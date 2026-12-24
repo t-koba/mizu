@@ -53,6 +53,33 @@ class EventWakesConfigTests(Fixture):
         self.assertEqual(len(event_watches(config, self.project)), len(names) - 1)
 
 
+class WakeRuleServiceTests(Fixture):
+    def test_rule_only_role_gets_a_timer_and_queue_change_path(self):
+        import dataclasses
+        from mizu.wake_rules import WakeRule
+        exe = Path("/usr/bin/mizu")
+        role = dataclasses.replace(self.config.roles["worker"], event_wakes=(), daemon=False,
+                                   wake_rules=(WakeRule(queue="proposals", pending=10),))
+        config = dataclasses.replace(self.config,
+                                     roles={**self.config.roles, "worker": role}, timezone="local")
+        self.project.config = config
+        watches = event_watches(config, self.project)
+        self.assertIn("worker", watches)
+        self.assertIn(str(self.project.root / "queues" / "proposals"), watches["worker"])
+        linux = render(config, self.project, exe, system="linux")
+        timer = next(value for key, value in linux.items()
+                     if key.endswith("worker-event.timer"))
+        self.assertIn("OnUnitInactiveSec=60s", timer)
+        self.assertTrue(any(key.endswith("worker-event.path") for key in linux))
+        mac = render(config, self.project, exe, system="macos")
+        event_plist = next(value for key, value in mac.items()
+                           if key.endswith("worker-event.plist"))
+        self.assertIn("StartInterval</key><integer>60</integer>", event_plist)
+        self.assertIn("/queues/proposals", event_plist)
+        windows = render(config, self.project, exe, system="windows")
+        self.assertTrue(any(key.endswith("worker-event.xml") for key in windows))
+
+
 class EventWakesGateTests(Fixture):
     def _role(self, name, **changes):
         self.config.roles[name] = dataclasses.replace(self.config.roles[name], **changes)

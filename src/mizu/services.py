@@ -141,13 +141,16 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
     watches: dict[str, list[str]] = {}
     for name in project.roles:
         role = config.roles[name]
-        if role.daemon or not role.event_wakes:
-            continue  # An empty event_wakes list can never admit a standalone dispatch.
+        if role.daemon or (not role.event_wakes and not role.wake_rules):
+            continue  # Daemons recheck admission; unconfigured roles have no event route.
         scheduled = bool(role.interval_seconds or role.calendar)
         unscheduled_on_change = bool(role.on_change and not scheduled)
         paths = []
         if waking(config, name):
             paths.append(str(project.root / "wake"))
+        paths.extend(str(project.root / "queues" / queue)
+                     for queue in sorted({rule.queue for rule in role.wake_rules
+                                          if rule.queue is not None}))
         if "check_job" in role.capabilities or (
                 role.workspace == "write" and scheduled):
             paths.append(str(project.root / "waits"))
@@ -164,7 +167,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
             # change wakes ``mizu run --event``; admission still compares the
             # role's observed cursor against the published code digest.
             paths.append(str(project.root / "current.json"))
-        if paths:
+        if paths or role.wake_rules:
             watches[name] = paths
     return watches
 
@@ -229,16 +232,19 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
                    "SuccessExitStatus=69 75 76 77 78 130"]
         result[event_base + ".service"] = "\n".join(event_service) + "\n"
         role = config.roles[name]
-        if role.event_batch_seconds is None:
+        if role.event_batch_seconds is None and watches[name]:
             trigger = ["[Unit]", f"Description=Mizu event trigger for {project.name} / {name}", "",
                        "[Path]",
                        *(f"PathChanged={watch}" for watch in watches[name]),
                        f"Unit={event_base}.service", "", "[Install]", "WantedBy=default.target"]
             result[event_base + ".path"] = "\n".join(trigger) + "\n"
-        if role.event_batch_seconds is not None or not (role.interval_seconds or role.calendar or role.daemon):
-            # Batch cadence replaces file hints; otherwise recovery rechecks
-            # persisted state after a lost/busy edge with the same admission gates.
-            poll = role.event_batch_seconds or role_event_poll_seconds(role)
+        if (role.event_batch_seconds is not None or role.wake_rules
+                or not (role.interval_seconds or role.calendar or role.daemon)):
+            # Rule evaluation needs a bounded timer for elapsed-age/interval
+            # facts, plus path hints for queue and event changes.
+            poll = role_event_poll_seconds(role)
+            if role.event_batch_seconds is not None:
+                poll = min(poll, role.event_batch_seconds) if role.wake_rules else role.event_batch_seconds
             result[event_base + ".timer"] = "\n".join([
                 "[Unit]", f"Description=Mizu event recovery for {project.name} / {name}",
                 "", "[Timer]", f"OnBootSec={poll}s",
@@ -285,13 +291,16 @@ def _render_launchd(config: Config, project: Project, executable: Path) -> dict[
                       "  <key>ProgramArguments</key>", "  <array>",
                       _plist_args(event_args).rstrip("\n"), "  </array>"]
         role = config.roles[name]
-        if role.event_batch_seconds is None:
+        if role.event_batch_seconds is None and watches[name]:
             event_body.extend(["  <key>WatchPaths</key>", "  <array>",
                 "".join(f"    <string>{_xml(watch)}</string>\n" for watch in watches[name]).rstrip("\n"),
                 "  </array>"])
-        if role.event_batch_seconds is not None or not (role.interval_seconds or role.calendar or role.daemon):
-            # Batch-only periodic job, or recovery combined with WatchPaths.
-            poll = role.event_batch_seconds or role_event_poll_seconds(role)
+        if (role.event_batch_seconds is not None or role.wake_rules
+                or not (role.interval_seconds or role.calendar or role.daemon)):
+            # Rule evaluation needs bounded elapsed-fact checks, plus paths for queue/event changes.
+            poll = role_event_poll_seconds(role)
+            if role.event_batch_seconds is not None:
+                poll = min(poll, role.event_batch_seconds) if role.wake_rules else role.event_batch_seconds
             event_body.append(f"  <key>StartInterval</key><integer>{poll}</integer>")
         result[event_base + ".plist"] = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                                '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -365,11 +374,13 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
     scheduled_names = {name for name, _, _, _ in _scheduled_roles(config, project, executable)}
     for name in sorted(watches):
         role = config.roles[name]
-        if name in scheduled_names and role.event_batch_seconds is None:
+        if name in scheduled_names and role.event_batch_seconds is None and not role.wake_rules:
             continue
         if role.daemon:
             continue
-        poll = role.event_batch_seconds or role_event_poll_seconds(role)
+        poll = role_event_poll_seconds(role)
+        if role.event_batch_seconds is not None:
+            poll = min(poll, role.event_batch_seconds) if role.wake_rules else role.event_batch_seconds
         base = _role_base(project, name)
         event_base = base + "-event"
         event_args = [resolved, "--config", str(config.file),

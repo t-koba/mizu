@@ -9,7 +9,7 @@ from mizu import config as config_module
 from mizu.errors import ConfigError
 from mizu.wake_rules import WakeFacts, WakeRule, evaluate, parse_wake_rules
 
-KINDS = ("queue", "wait", "ci", "operator", "unit_failure")
+KINDS = ("queue", "wait", "ci", "operator")
 
 
 def facts(pending=None, oldest=None, events=(), since=None):
@@ -69,10 +69,10 @@ class ParseTests(unittest.TestCase):
     def test_valid_rules(self):
         rules = self.parse([{"queue": "insights", "pending": 10},
                             {"in_seconds": 900},
-                            {"event": "unit_failure"}])
+                            {"event": "queue"}])
         self.assertEqual(rules[0], WakeRule(queue="insights", pending=10))
         self.assertEqual(rules[1], WakeRule(in_seconds=900))
-        self.assertEqual(rules[2], WakeRule(event="unit_failure"))
+        self.assertEqual(rules[2], WakeRule(event="queue"))
 
     def test_refusals(self):
         bad = [
@@ -88,6 +88,9 @@ class ParseTests(unittest.TestCase):
             [{"queue": "q", "pending": 1_000_001}],               # above bound
             [{"in_seconds": 0}],                                  # below bound
             [{"queue": "bad name!", "pending": 1}],               # bad queue shape
+            [{"queue": "q", "event": "queue"}],                 # queue isn't a condition
+            [{"queue": "q", "in_seconds": 1}],                  # queue isn't a condition
+            [{"event": "unit_failure"}],                         # not effective for this role
             [{"queue": "q", "pending": 1}, {"queue": "q", "pending": 1}],  # duplicate
             [{"in_seconds": 1}] * 17,                             # overbound count
             ["not-a-table"],
@@ -104,10 +107,12 @@ class SchedulingBranchTests(unittest.TestCase):
         base = dict(armed=True, paused=False, draining=False, goal_changed=False,
                     operator_woke=False, consumer_wake="", ci_wait_due=False,
                     messages_due=False)
-        decision = evaluate_daemon(DaemonFacts(**base, wake_rule_due=None))
+        common = {**base, "terminal": False, "routed_events_due": False,
+                  "ci_due": False, "wait_expired": False}
+        decision = evaluate_daemon(DaemonFacts(**common, wake_rule_due=None))
         self.assertIsNone(decision.ready)
         self.assertEqual(decision.needed, "wake_rule_due")
-        decision = evaluate_daemon(DaemonFacts(**base, wake_rule_due=True))
+        decision = evaluate_daemon(DaemonFacts(**common, wake_rule_due=True))
         self.assertTrue(decision.ready)
         self.assertEqual(decision.reason, "wake_rule")
         # Default (no collection) preserves the pre-rule order exactly.
@@ -136,12 +141,74 @@ class CollectorTests(support.Fixture):
         import time
         from mizu.role_admission import _wake_rule_due
         store = self.project.kernel_queues
-        self.assertFalse(_wake_rule_due(self.project, "worker", time.time(), queue_due=False))
-        self.assertFalse(_wake_rule_due(self.project, "searcher", time.time(), queue_due=False))
+        self.assertFalse(_wake_rule_due(self.project, "worker", time.time(), event_kinds=()))
+        self.assertFalse(_wake_rule_due(self.project, "searcher", time.time(), event_kinds=()))
         for index in range(3):
             store.append("proposals", {"title": f"t{index}", "body": "b"}, "role:searcher")
-            due = _wake_rule_due(self.project, "worker", time.time(), queue_due=False)
+            due = _wake_rule_due(self.project, "worker", time.time(), event_kinds=())
         self.assertTrue(due)
+
+    def test_event_trigger_admits_when_a_rule_threshold_is_met(self):
+        import dataclasses
+        from mizu.runtime import Engine
+        from mizu.wake_rules import WakeRule
+        role = dataclasses.replace(self.config.roles["worker"], event_wakes=(),
+                                   wake_rules=(WakeRule(queue="proposals", pending=1),))
+        self.config = dataclasses.replace(self.config,
+                                          roles={**self.config.roles, "worker": role})
+        self.project.config = self.config
+        self.project.kernel_queues.append(
+            "proposals", {"title": "threshold", "body": "b"}, "role:searcher")
+        state = Engine(self.config)._dispatch_state(
+            self.project, "worker", role, event_trigger=True, prepare=False)
+        self.assertIsNone(state.get("skip"))
+        self.assertEqual(state["_dispatch"].admission, "wake_rule")
+
+    def test_event_facts_reach_a_conjunctive_rule(self):
+        import dataclasses
+        import time
+        from unittest.mock import patch
+        from mizu.role_admission import _role_event_kinds_due, _wake_rule_due
+        from mizu.wake_rules import WakeRule
+        role = dataclasses.replace(self.config.roles["worker"],
+                                   event_wakes=("unit_failure",),
+                                   wake_rules=(WakeRule(queue="proposals", pending=3,
+                                                        event="unit_failure"),))
+        self.config = dataclasses.replace(self.config,
+                                          roles={**self.config.roles, "worker": role})
+        self.project.config = self.config
+        for index in range(3):
+            self.project.kernel_queues.append(
+                "proposals", {"title": f"event-{index}", "body": "b"}, "role:searcher")
+        with patch("mizu.role_admission.check_jobs.wake_ready", return_value=False), \
+                patch("mizu.role_admission._receipt_wait_due", return_value=False), \
+                patch("mizu.role_admission.failure_events.pending", return_value={"events": True}), \
+                patch("mizu.role_admission._held_fact_due", return_value=False):
+            kinds = _role_event_kinds_due(self.project, "worker")
+        self.assertIn("unit_failure", kinds)
+        self.assertFalse(_wake_rule_due(self.project, "worker", time.time(), event_kinds=()))
+        self.assertTrue(_wake_rule_due(self.project, "worker", time.time(), event_kinds=kinds))
+
+
+class DeadlineTests(support.Fixture):
+    def test_interval_rule_has_an_exact_deadline(self):
+        import dataclasses
+        from mizu.fs import write_json
+        from mizu.role_admission import wake_rule_deadline
+        from mizu.wake_rules import WakeRule
+        role = dataclasses.replace(self.config.roles["worker"],
+                                   wake_rules=(WakeRule(in_seconds=900),))
+        self.config = dataclasses.replace(self.config,
+                                          roles={**self.config.roles, "worker": role})
+        self.project.config = self.config
+        (self.project.root / "observed").mkdir(exist_ok=True)
+        write_json(self.project.root / "observed" / "worker.json",
+                   {"finished_at": "2026-01-01T00:00:00+00:00"})
+        now = 1767226500.0  # 2026-01-01T00:15:00+00:00
+        self.assertIsNone(wake_rule_deadline(self.project, "worker", now))
+        write_json(self.project.root / "observed" / "worker.json",
+                   {"finished_at": "2026-01-01T00:10:00+00:00"})
+        self.assertEqual(wake_rule_deadline(self.project, "worker", now), now + 600)
 
 
 class LoadRefusalTests(unittest.TestCase):
@@ -163,6 +230,37 @@ class LoadRefusalTests(unittest.TestCase):
     def test_invalid_rule_refused_at_load(self):
         with self.assertRaises(ConfigError):
             self._load_with('\n[[roles.worker.wake_rules]]\npending = 1\n')
+
+    def test_queue_rule_refuses_queues_the_role_cannot_read(self):
+        temporary = tempfile.TemporaryDirectory(prefix="mizu-wake-")
+        self.addCleanup(temporary.cleanup)
+        tree = Path(temporary.name) / "config"
+        shutil.copytree(support.default_config_tree(), tree)
+        file = tree / "config.toml"
+        text = file.read_text()
+        old = 'read = ["role:worker", "role:maintainer", "operator"]'
+        self.assertIn(old, text)
+        text = text.replace(old, 'read = ["operator", "role:maintainer"]', 1)
+        text = text.replace('wake = ["role:worker"]', 'wake = ["role:maintainer"]', 1)
+        text += '\n[[roles.worker.wake_rules]]\nqueue = "proposals"\npending = 1\n'
+        file.write_text(text)
+        with self.assertRaises(ConfigError) as caught:
+            config_module.load(file)
+        self.assertIn("requires read access", str(caught.exception))
+
+    def test_event_not_in_effective_event_wakes_refused_at_load(self):
+        temporary = tempfile.TemporaryDirectory(prefix="mizu-wake-")
+        self.addCleanup(temporary.cleanup)
+        tree = Path(temporary.name) / "config"
+        shutil.copytree(support.default_config_tree(), tree)
+        file = tree / "config.toml"
+        text = file.read_text().replace("[roles.worker]\n",
+                                       "[roles.worker]\nevent_wakes = []\n")
+        text += '\n[[roles.worker.wake_rules]]\nevent = "unit_failure"\n'
+        file.write_text(text)
+        with self.assertRaises(ConfigError) as caught:
+            config_module.load(file)
+        self.assertIn("supported wake kind", str(caught.exception))
 
 
 if __name__ == "__main__":

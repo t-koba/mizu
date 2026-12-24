@@ -2161,7 +2161,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         event_wakes = tuple(strings(raw_event_wakes, f"roles.{name}.event_wakes"))
         if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
             raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
-    wake_rules = parse_wake_rules(role.get("wake_rules"), name, event_kinds=EVENT_WAKE_KINDS)
+    wake_rules = parse_wake_rules(role.get("wake_rules"), name, event_kinds=event_wakes)
     raw_daemon_policy = role.get("daemon_policy")
     if raw_daemon_policy is None:
         daemon_policy = "signals" if workspace == "write" else "periodic"
@@ -2391,10 +2391,15 @@ def load(file: Path) -> Config:
     review_policy = _review_policy(data, roles)
     from mizu_development import consumers, work_protocol
     queues = _kernel_queues(data.get("queues", {}))
+    from .kernel.queues import allows as _queue_allows
     for _role_name, _role_obj in roles.items():
         for _rule in _role_obj.wake_rules:
-            if _rule.queue is not None and _rule.queue not in queues:
+            if _rule.queue is None:
+                continue
+            if _rule.queue not in queues:
                 raise ConfigError(f"roles.{_role_name}.wake_rules names undeclared queue {_rule.queue}")
+            if not _queue_allows(queues[_rule.queue].read, f"role:{_role_name}"):
+                raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
     vcs = _vcs(data, queues)

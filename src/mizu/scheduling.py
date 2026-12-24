@@ -82,6 +82,7 @@ class DispatchFacts:
     has_held_fact: bool = False
     has_wait: bool = False
     has_ci: bool = False
+    wake_rule_due: bool = False
     # Runtime normalizes role-consumable wakes. A role-cursored operator
     # wake may also admit an event probe; snapshot-wide wakes do not.
     explicit_wake: bool = False
@@ -103,6 +104,7 @@ def _has_event(facts: DispatchFacts) -> bool:
     return bool(facts.has_message or facts.consumer_wake
                 or facts.has_unit_failure
                 or facts.has_held_fact or facts.has_wait or facts.has_ci
+                or facts.wake_rule_due
                 or (facts.event_trigger and facts.operator_woke))
 
 
@@ -119,6 +121,8 @@ def _event_label(facts: DispatchFacts) -> str:
         return "wait"
     if facts.has_ci:
         return "ci"
+    if facts.wake_rule_due:
+        return "wake_rule"
     if facts.event_trigger and facts.operator_woke:
         return "operator"
     return "schedule"
@@ -150,10 +154,6 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="messages_due")
     if facts.messages_due:
         return DaemonDecision(ready=True, reason="queue")
-    if facts.wake_rule_due is None:
-        return DaemonDecision(ready=None, reason="collecting", needed="wake_rule_due")
-    if facts.wake_rule_due:
-        return DaemonDecision(ready=True, reason="wake_rule")
     if facts.terminal is None:
         return DaemonDecision(ready=None, reason="collecting", needed="terminal")
     if facts.terminal:
@@ -171,6 +171,10 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="wait_expired")
     if facts.wait_expired:
         return DaemonDecision(ready=True, reason="wait")
+    if facts.wake_rule_due is None:
+        return DaemonDecision(ready=None, reason="collecting", needed="wake_rule_due")
+    if facts.wake_rule_due:
+        return DaemonDecision(ready=True, reason="wake_rule")
     if not facts.progress_eligible:
         return DaemonDecision(ready=False, reason="outcome")
     if facts.progress_admits is None:

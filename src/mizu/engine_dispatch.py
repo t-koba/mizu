@@ -19,7 +19,7 @@ from .ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
-from .role_admission import _on_change_observed, _progress_self_admits
+from .role_admission import _on_change_observed, _progress_self_admits, _wake_rule_due
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
 
@@ -138,6 +138,25 @@ class EngineDispatchMixin:
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
         held_fact_wake = bool(held_fact_rows) and wakes("held_fact")
+        rule_events = set()
+        if message_wake:
+            rule_events.add("queue")
+        if unit_failure_wake:
+            rule_events.add("unit_failure")
+        if held_fact_wake:
+            rule_events.add("held_fact")
+        if has_wait:
+            rule_events.add("wait")
+        if ci_failures_wake:
+            rule_events.add("ci")
+        if operator_woke:
+            rule_events.add("operator")
+        if has_code_event:
+            rule_events.add("code")
+        if consumer_wake:
+            rule_events.add(consumer_wake)
+        wake_rule_due = bool(role.wake_rules and _wake_rule_due(
+            project, role_name, time.time(), event_kinds=rule_events))
         if event_trigger:
             event_gate = _scheduling.evaluate(_scheduling.DispatchFacts(
                 event_trigger=True,
@@ -153,6 +172,7 @@ class EngineDispatchMixin:
                 has_held_fact=held_fact_wake,
                 has_wait=has_wait,
                 has_ci=ci_failures_wake,
+                wake_rule_due=wake_rule_due,
             ))
             if event_gate.skipped == "no-event":
                 return {"skip": {"skipped": "no-event", "snapshot": snapshot["id"],
@@ -188,6 +208,7 @@ class EngineDispatchMixin:
             has_held_fact=held_fact_wake,
             has_wait=has_wait,
             has_ci=ci_failures_wake,
+            wake_rule_due=wake_rule_due,
             operator_woke=bool(operator_woke and role.workspace != "write"),
             progress_self_admits=bool(progress_self_admits),
             has_next_task=bool(next_task),

@@ -124,19 +124,14 @@ def _held_fact_due(project: Project, role_name, config) -> bool:
     return False
 
 
-def _role_events_due(project: Project, role_name=None, *,
-                     completed_wait_probes=None, include_held=True) -> bool:
-    """Check-job results, routed events and due waits for one role.
-
-    ``include_held`` lets a caller that already collected the held-fact gate
-    avoid a second read. Inspect the named role, else project write roles. ``completed_wait_probes``
-    names roles whose check-job/CI probes completed empty earlier in this same
-    ``should_run`` evaluation. An omitted role (or ``None``) is probed here;
-    errors never populate the set.
-    """
+def _role_event_kinds_due(project: Project, role_name=None, *,
+                          completed_wait_probes=None, include_held=True,
+                          first_only=False) -> frozenset[str]:
+    """Return the role-eligible durable event kinds currently due."""
     names = [role_name] if role_name in project.roles else [
         name for name in project.roles
         if name in project.config.roles and project.config.roles[name].workspace == "write"]
+    kinds = set()
     for name in names:
         wait_probes_completed = (completed_wait_probes is not None
                                  and name in completed_wait_probes)
@@ -144,14 +139,16 @@ def _role_events_due(project: Project, role_name=None, *,
             if (not wait_probes_completed
                     and "check_job" in project.config.roles[name].capabilities
                     and check_jobs.wake_ready(project, name)):
-                return True
+                kinds.add("wait")
+                if first_only:
+                    return frozenset(kinds)
             if (not wait_probes_completed
                     and _receipt_wait_due(QueueWorkStore(project), name, limit=1)):
-                return True
-            # A settled signals daemon must admit on the same subscribed,
-            # undelivered failure fact that wakes its event dispatch. Consult
-            # the identical pending truth; self-routing, subscription and
-            # already-delivered generations stay excluded there.
+                kinds.add("wait")
+                if first_only:
+                    return frozenset(kinds)
+            # The same subscribed, undelivered failure truth used by event
+            # dispatch; self-routing and already-delivered facts stay out.
             subscribed_failures = "unit_failure" in project.config.roles[name].event_wakes
             retry = failure_reaction(project.config).get("retry_seconds", 0)
             if type(retry) is not int or retry < 0:
@@ -160,16 +157,30 @@ def _role_events_due(project: Project, role_name=None, *,
                     project, name, roles=tuple(project.config.roles),
                     subscribed=subscribed_failures, current_time=time.time(),
                     retry_seconds=retry)["events"]):
-                return True
+                kinds.add("unit_failure")
+                if first_only:
+                    return frozenset(kinds)
             if include_held and _held_fact_due(project, name, project.config):
-                return True
+                kinds.add("held_fact")
+                if first_only:
+                    return frozenset(kinds)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
-            pass
-    return False
+            # Existing readiness fails closed on errors; do not turn an
+            # uncomputable event projection into a positive wake here.
+            continue
+    return frozenset(kinds)
 
+
+def _role_events_due(project: Project, role_name=None, *,
+                     completed_wait_probes=None, include_held=True) -> bool:
+    """Compatibility predicate over the exact event-kind projection."""
+    return bool(_role_event_kinds_due(project, role_name,
+                                      completed_wait_probes=completed_wait_probes,
+                                      include_held=include_held,
+                                      first_only=True))
 
 def _wake_rule_due(project: Project, name: str, current_time: float, *,
-                   queue_due: bool) -> bool:
+                   event_kinds=()) -> bool:
     """Whether one of the role's configured wake rules fires (never raises).
 
     Pending counts and the oldest pending age come from the same queue
@@ -193,7 +204,7 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
             if rows:
                 stamp = dt.datetime.fromisoformat(rows[0]["at"]).timestamp()
                 oldest_map[queue] = max(0.0, current_time - stamp)
-        except (Denied, LimitExceeded, OSError, ValueError):
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             pending_map[queue] = MAX_PENDING
             oldest_map[queue] = float(MAX_SECONDS)
     since = None
@@ -203,8 +214,79 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
             since = max(0.0, current_time - dt.datetime.fromisoformat(raw).timestamp())
         except ValueError:
             since = None
-    events = frozenset({"queue"}) if queue_due else frozenset()
-    return evaluate(role.wake_rules, WakeFacts(pending_map, oldest_map, events, since))
+    return evaluate(role.wake_rules,
+                    WakeFacts(pending_map, oldest_map, frozenset(event_kinds), since))
+
+
+def wake_rule_deadline(project: Project, name: str, current_time: float | None = None):
+    """Earliest exact future time condition for an otherwise eligible rule.
+
+    Queue/count/event conditions that are not yet true have no time-only
+    deadline; their queue or event writer supplies the wake edge. When they
+    are true, return the latest time condition in that rule. This makes an
+    age or interval condition a real deadline rather than a periodic guess.
+    """
+    current_time = time.time() if current_time is None else current_time
+    role = project.config.roles.get(name)
+    if role is None or not role.wake_rules:
+        return None
+    event_kinds = {rule.event for rule in role.wake_rules if rule.event is not None}
+    events = set()
+    if event_kinds.intersection({"wait", "unit_failure", "held_fact"}):
+        events.update(_role_event_kinds_due(project, name))
+    if "queue" in event_kinds and queue_facts.due(project, name):
+        events.add("queue")
+    if "operator" in event_kinds and _operator_woke(
+            project.control(), _role_cursor(project, name),
+            observer=role.workspace != "write"):
+        events.add("operator")
+    since = None
+    raw = _role_cursor(project, name).get("finished_at")
+    if isinstance(raw, str):
+        try:
+            since = max(0.0, current_time - dt.datetime.fromisoformat(raw).timestamp())
+        except ValueError:
+            pass
+    pending_map, oldest_map, queue_stamps = {}, {}, {}
+    for queue in sorted({rule.queue for rule in role.wake_rules if rule.queue is not None}):
+        try:
+            project.prepare_queues(name, project.config)
+            view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1)
+            pending_map[queue] = view["count"]
+            rows = view["messages"]
+            if rows:
+                stamp = dt.datetime.fromisoformat(rows[0]["at"]).timestamp()
+                queue_stamps[queue] = stamp
+                oldest_map[queue] = max(0.0, current_time - stamp)
+        except (Denied, LimitExceeded, OSError, ValueError):
+            pending_map[queue] = 1_000_000
+            oldest_map[queue] = 1_073_741_824.0
+    deadlines = []
+    for rule in role.wake_rules:
+        if rule.event is not None and rule.event not in events:
+            continue
+        if rule.pending is not None and pending_map.get(rule.queue, 0) < rule.pending:
+            continue
+        due_at = []
+        if rule.oldest_seconds is not None:
+            stamp = queue_stamps.get(rule.queue)
+            if stamp is None:
+                continue
+            due_at.append(stamp + rule.oldest_seconds)
+        if rule.in_seconds is not None:
+            last = raw
+            if isinstance(last, str):
+                try:
+                    due_at.append(dt.datetime.fromisoformat(last).timestamp() + rule.in_seconds)
+                except ValueError:
+                    due_at.append(current_time)
+            else:
+                due_at.append(current_time)
+        if due_at:
+            next_at = max(due_at)
+            if next_at > current_time:
+                deadlines.append(next_at)
+    return min(deadlines) if deadlines else None
 
 
 def should_run(project: Project, snapshot: dict, current_time: float | None = None,
@@ -246,6 +328,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             facts = dataclasses.replace(facts, continuation_ready=True)
             decision = _scheduling.evaluate(facts)
     completed_wait_probes = None
+    routed_event_kinds = frozenset()
     while decision.ready is None:
         needed = decision.needed
         if needed == "goal_changed":
@@ -290,13 +373,6 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 if queue_facts.due(project, name):
                     value = True
                     break
-        elif needed == "wake_rule_due":
-            names = ([role_name] if role_name in project.roles else
-                     [] if role_name is not None else
-                     [name for name in project.roles if name in project.config.roles])
-            value = any(_wake_rule_due(project, name, current_time,
-                                       queue_due=bool(facts.messages_due))
-                        for name in names)
         elif needed == "terminal":
             # An observer without a cursor has not finished yet. A named
             # finish without a valid pin cannot authorize ordinary events.
@@ -314,10 +390,18 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             # The daemon and the event gate read the same held-fact truth.
             held_due = _held_fact_due(project, role_name, effective)
             facts = dataclasses.replace(facts, has_held_fact=held_due)
-            value = (_role_events_due(project, role_name,
-                                      completed_wait_probes=completed_wait_probes,
-                                      include_held=False)
-                     or held_due)
+            rule_names = ([role_name] if role_name in project.roles else
+                          [name for name in project.roles if name in project.config.roles])
+            has_rules = any(project.config.roles[name].wake_rules for name in rule_names)
+            if has_rules:
+                routed_event_kinds = _role_event_kinds_due(
+                    project, role_name, completed_wait_probes=completed_wait_probes,
+                    include_held=False)
+                value = bool(routed_event_kinds or held_due)
+            else:
+                value = (_role_events_due(project, role_name,
+                                          completed_wait_probes=completed_wait_probes,
+                                          include_held=False) or held_due)
         elif needed == "ci_due":
             try:
                 effective = config if config is not None else getattr(project, "config", None)
@@ -334,6 +418,23 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             value = (not observer and effects["waiting"]
                      and snapshot.get("wake_at") is not None
                      and current_time >= snapshot["wake_at"])
+        elif needed == "wake_rule_due":
+            names = ([role_name] if role_name in project.roles else
+                     [] if role_name is not None else
+                     [name for name in project.roles if name in project.config.roles])
+            kinds = set(routed_event_kinds)
+            if facts.messages_due:
+                kinds.add("queue")
+            if facts.operator_woke:
+                kinds.add("operator")
+            if facts.consumer_wake:
+                kinds.add(facts.consumer_wake)
+            if facts.ci_due:
+                kinds.add("ci")
+            if facts.wait_expired:
+                kinds.add("wait")
+            value = any(_wake_rule_due(project, name, current_time,
+                                       event_kinds=kinds) for name in names)
         elif needed == "progress_admits":
             if observer:
                 value = _progress_self_admits(role_record, effective, role_name, current_time)

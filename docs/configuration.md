@@ -1443,7 +1443,10 @@ under an eight-hour `event_batch_seconds`, a `queue`/`pending = 10` rule
 wakes the role as soon as ten messages wait instead of when the batch
 expires. Unknown keys, wrong types, out-of-bound numbers, duplicate rules,
 a rule with no condition, and a queue the configuration does not declare
-are refused at load.
+are refused at load. `event` must also appear in that role's effective
+`event_wakes` list. Rule-only service roles receive queue path hints and a
+bounded `event_poll_seconds` recovery timer; daemon roles arm queue paths and
+exact interval/age deadlines in their resident wait loop.
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose

@@ -26,7 +26,7 @@ from mizu_development import ci_waits
 from .errors import Busy, ConfigError, Denied, MizuError
 from .fs import lock, now, read_json, write_json
 from .project import Project
-from .role_admission import should_run
+from .role_admission import should_run, wake_rule_deadline
 from . import scoped_pause
 from .vcs_poll_policy import (upstream_fetch_due, vcs_poll_enabled,
                               vcs_poll_interval, vcs_poll_proposals_enabled)
@@ -248,6 +248,13 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
             delivery_cache["at"] = delivery_at
     if delivery_at is not None:
         wake(now_mono + max(0.1, delivery_at - now_wall), fact=True)
+    if project is not None and control.get("armed") and not control.get("paused"):
+        try:
+            rule_at = wake_rule_deadline(project, role_name, now_wall)
+            if rule_at is not None:
+                wake(now_mono + max(0.1, rule_at - now_wall), fact=True)
+        except (MizuError, OSError, ValueError, TypeError, AttributeError):
+            pass
     if project is not None:
         try:
             # A restart resets cooldown, but a persisted check wait still holds
@@ -351,6 +358,12 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 # fingerprint also covers edits that add or remove includes.
                 config_path = config.file
                 input_files = tuple(config.input_files) or (config_path,)
+                if project is not None:
+                    role_config = config.roles[role_name]
+                    input_files += tuple(project.root / "queues" / queue
+                                         for queue in sorted({rule.queue
+                                                              for rule in role_config.wake_rules
+                                                              if rule.queue is not None}))
                 if admission_wait:
                     input_files += (admission.queue_state_path(config),)
                 baseline = daemon_wake.fingerprint(root, config_path,

@@ -13,7 +13,7 @@ the menu cannot express, e.g.::
     pending = 10            # also wake once ten deliveries wait in the queue
 
     [[roles.reporter.wake_rules]]
-    in_seconds = 900        # wake once 900s passed since the last wake
+    in_seconds = 900        # wake once 900s passed since the last unit finished
 
     [[roles.worker.wake_rules]]
     event = "unit_failure"  # also wake when that event kind is present
@@ -62,8 +62,8 @@ class WakeFacts:
     pending: dict[str, int]
     oldest_seconds: dict[str, float]
     events: frozenset[str]
-    #: Seconds since the role last woke; None means the role has never
-    #: woken, which satisfies an ``in_seconds`` condition (the first wake
+    #: Seconds since the role's last unit finished; None means it has never
+    #: finished, which satisfies an ``in_seconds`` condition (the first wake
     #: establishes the baseline).
     since_wake_seconds: float | None = None
 
@@ -104,6 +104,8 @@ def parse_wake_rules(value, role_name: str, *, event_kinds) -> tuple[WakeRule, .
             oldest = _number(oldest, f"{where}.oldest_seconds", MAX_SECONDS)
         if (pending is not None or oldest is not None) and queue is None:
             raise ConfigError(f"{where} pending/oldest_seconds require queue")
+        if queue is not None and pending is None and oldest is None:
+            raise ConfigError(f"{where}.queue requires pending or oldest_seconds")
         in_seconds = raw.get("in_seconds")
         if in_seconds is not None:
             in_seconds = _number(in_seconds, f"{where}.in_seconds", MAX_SECONDS)
