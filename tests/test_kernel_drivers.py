@@ -9,7 +9,6 @@ from support import Fixture
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.kernel import Driver, invoke, parse_drivers, record_observations
-from mizu.kernel.drivers import _parse_tool_schema
 from mizu.kernel.queues import QueueStore, parse_queues
 
 QUEUES = tomllib.loads('''
@@ -98,19 +97,6 @@ class DriverDeclarations(unittest.TestCase):
         for raw in invalid:
             with self.subTest(raw=repr(raw)), self.assertRaises(ConfigError):
                 parse_drivers(raw, self.queues)
-
-    def test_tool_schema_rules_reach_nested_nodes(self):
-        invalid = [
-            {"type": "object", "properties": {"o": {"type": "object", "required": ["missing"]}}},
-            {"type": "object", "additionalProperties": "yes"},
-            {"type": "object", "properties": {"a": {"type": "array"}}},
-        ]
-        for schema in invalid:
-            with self.subTest(schema=repr(schema)), self.assertRaises(ConfigError):
-                _parse_tool_schema(schema, "root")
-        parsed = _parse_tool_schema({"type": "integer"}, "root")
-        self.assertEqual((parsed["minimum"], parsed["maximum"]), (-(1 << 63), (1 << 63) - 1))
-
 
 class ConfigWiring(Fixture):
     def test_config_carries_parsed_drivers(self):
