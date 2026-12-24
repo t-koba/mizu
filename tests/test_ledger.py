@@ -1,4 +1,4 @@
-"""Current-state index path safety."""
+"""Ledger connection safety and durability."""
 import contextlib
 import os
 import sqlite3
@@ -9,6 +9,46 @@ from unittest.mock import patch
 
 from mizu import ledger as ledger_module
 from mizu.errors import Denied
+
+
+class _IndexSource:
+    def __init__(self, *, yield_first=False, fail_after_first=False):
+        self.yield_first = yield_first
+        self.fail_after_first = fail_after_first
+
+    def ledger_entries(self, *, recover, skip=frozenset()):
+        if self.yield_first:
+            yield "record"
+            if self.fail_after_first:
+                raise ValueError("source replay failed")
+
+    def ledger_item(self, key, hint, *, recover):
+        return ()
+
+
+class _IndexDomain(ledger_module.Domain):
+    def __init__(self, name, *, resumable=False, fail_put=False):
+        super().__init__(name, 1, f"CREATE TABLE {name}_rows (item TEXT PRIMARY KEY);")
+        self.resumable = resumable
+        self.fail_put = fail_put
+
+    def done(self, db):
+        return {row[0] for row in db.execute(f"SELECT item FROM {self.name}_rows")}
+
+    def put(self, db, entry):
+        if self.fail_put:
+            raise ValueError("index write failed")
+        db.execute(f"INSERT OR REPLACE INTO {self.name}_rows VALUES (?)", (entry,))
+
+    def replace(self, db, key, entries):
+        db.execute(f"DELETE FROM {self.name}_rows WHERE item=?", (key,))
+        for entry in entries:
+            self.put(db, entry)
+
+    def snapshot(self, db):
+        if db is None:
+            return ()
+        return tuple(row[0] for row in db.execute(f"SELECT item FROM {self.name}_rows"))
 
 
 class LedgerPathTests(unittest.TestCase):
@@ -94,6 +134,31 @@ class LedgerPathTests(unittest.TestCase):
             pass
         self.assertEqual(self.outside.read_bytes(), before)
         self.assertIsNone(self.ledger._connection)
+
+    def test_failed_resumable_build_discards_transaction_and_durability_state(self):
+        for failure in ("source", "put"):
+            with self.subTest(failure=failure):
+                root = self.root / failure
+                root.mkdir()
+                ledger = ledger_module.Ledger(root)
+                self.addCleanup(ledger.close)
+                broken = _IndexDomain("broken", resumable=True,
+                                      fail_put=failure == "put")
+                source = _IndexSource(yield_first=True, fail_after_first=failure == "source")
+                ledger.attach(broken, source)
+                with self.assertRaises(ValueError):
+                    ledger.rebuild("broken")
+                self.assertIsNone(ledger._connection)
+                self.assertIsNone(ledger._connection_identity)
+
+                healthy = _IndexDomain("healthy")
+                ledger.attach(healthy, _IndexSource())
+                with ledger.write("healthy", ("healthy-key",)):
+                    db = ledger._connection
+                    self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
+                    self.assertFalse(db.in_transaction)
+                self.assertEqual(ledger._connection.execute(
+                    "PRAGMA synchronous").fetchone()[0], 2)
 
     def test_unavailable_metadata_is_not_a_missing_index(self):
         for create in (False, True):

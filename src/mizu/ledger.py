@@ -21,8 +21,10 @@ private in-memory copy. A missing database, an older schema or an interrupted
 build is (re)built from the files by the next process holding the record
 lock; readers meanwhile build a private in-memory index. One durable writer
 connection stays open for the Ledger owner's lifetime, so WAL writes can group
-across operations; intent commits remain FULL and durable. Readers keep their
-independent short-lived connections. Call ``close`` when the owner ends.
+across operations; intent commits remain FULL and durable. A writer operation
+that exits with an exception discards its connection, so an open transaction
+or changed synchronous mode cannot leak into a later operation. Readers keep
+their independent short-lived connections. Call ``close`` when the owner ends.
 
 A domain supplies its tables and row operations (:class:`Domain`); its source
 replays files into entries (``ledger_entries`` for the whole domain,
@@ -173,7 +175,7 @@ class Ledger:
             if db is not None and identity == self._connection_identity:
                 try:
                     yield db
-                except sqlite3.DatabaseError:
+                except BaseException:
                     self._discard_connection(db)
                     raise
                 return
@@ -199,7 +201,7 @@ class Ledger:
                 raise
             try:
                 yield db
-            except sqlite3.DatabaseError:
+            except BaseException:
                 self._discard_connection(db)
                 raise
 
