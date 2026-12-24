@@ -374,7 +374,10 @@ class BareWaitHeldItemsTests(Fixture):
         saved = {name: (role.ready_work_bare_wait, role.capabilities)
                  for name, role in self.config.roles.items()}
         raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
+        raw = raw.replace('wait_driver = ""', 'wait_driver = "vcs_wait"', 1)
         raw = raw.replace("command = []", 'command = ["adapter"]', 1)
+        if "[drivers.vcs_wait]" not in raw:
+            raw += '\n[drivers.vcs_wait]\ncommand = ["adapter"]\ntimeout_seconds = 15\n'
         self.file.write_text(raw)
         self.config = load(self.file)
         roles = {}
@@ -540,7 +543,7 @@ class BareWaitExternalInflightTests(Fixture):
     def _select_branch(self):
         import dataclasses
         vcs = {**self.config.vcs, "ci_branch": "published", "poll_enabled": True,
-               "command": ["adapter"]}
+               "command": ["adapter"], "wait_driver": "vcs_wait"}
         self.config = dataclasses.replace(self.config, vcs=vcs)
         self.project.config = self.config
         self.project.work_items.vcs = vcs

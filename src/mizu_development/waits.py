@@ -110,13 +110,14 @@ def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=
     elif kind == "proposal_merged":
         from mizu_development import proposal_waits
         if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("poll_proposals_enabled")
-                               and store.vcs.get("command")):
-            raise Denied("Proposal waits require proposal polling, an adapter and a queue")
+                               and store.vcs.get("command") and store.vcs.get("wait_driver")):
+            raise Denied("Proposal waits require proposal polling, a host wait driver and an observation queue")
         result = proposal_waits.normalize(store, raw, stored=stored)
     else:
         from mizu_development import ci_waits
-        if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("command")):
-            raise Denied("CI waits require automatic VCS polling and an adapter")
+        if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("command")
+                               and store.vcs.get("wait_driver")):
+            raise Denied("CI waits require automatic VCS polling and a host wait driver")
         if kind == "publication_ci":
             result = ci_waits.normalize_publication(
                 raw, snapshots=store.snapshots, stored=stored,

@@ -26,6 +26,7 @@ class VcsConfigTests(Fixture):
         self.assertEqual(self.config.vcs["timeout_seconds"], 20)
         self.assertEqual(self.config.vcs["max_bytes"], 524288)
         self.assertEqual(self.config.vcs["diagnostic_bytes"], 2048)
+        self.assertEqual(self.config.vcs["wait_driver"], "")
 
     def test_example_config_documents_vcs(self):
         from support import ROOT
@@ -34,6 +35,7 @@ class VcsConfigTests(Fixture):
         self.assertIn("timeout_seconds", example)
         self.assertIn("max_bytes", example)
         self.assertIn("diagnostic_bytes", example)
+        self.assertIn('wait_driver = ""', example)
 
     def test_unknown_vcs_keys_fail(self):
         path = self.root / "config/bad-vcs.toml"
@@ -93,6 +95,28 @@ class VcsConfigTests(Fixture):
         self.assertEqual(list(config.vcs["command"]), ["vcs-adapter"])
         self.assertEqual(config.vcs["timeout_seconds"], 5)
         self.assertEqual(config.vcs["max_bytes"], 1024)
+
+    def test_active_polling_requires_a_host_only_wait_driver(self):
+        path = self.root / "config/active-vcs.toml"
+        text = replace_vcs_setting(self.file.read_text(), "command", "[]", '["vcs-adapter"]')
+        text = replace_vcs_setting(text, "poll_enabled", "false", "true")
+        path.write_text(text)
+        with self.assertRaisesRegex(ConfigError, "explicit host-only vcs.wait_driver"):
+            load(path)
+
+        text = replace_vcs_setting(text, "wait_driver", '""', '"vcs_wait"')
+        text += '\n[drivers.vcs_wait]\ncommand = ["vcs-wait-adapter"]\ntimeout_seconds = 15\n'
+        path.write_text(text)
+        config = load(path)
+        self.assertEqual(config.vcs["wait_driver"], "vcs_wait")
+        self.assertIsNone(config.drivers["vcs_wait"].observation_queue)
+        self.assertEqual(config.drivers["vcs_wait"].roles, ())
+
+        text = text.replace('[drivers.vcs_wait]\ncommand = ["vcs-wait-adapter"]\ntimeout_seconds = 15',
+                            '[drivers.vcs_wait]\ncommand = ["vcs-wait-adapter"]\ntimeout_seconds = 16')
+        path.write_text(text)
+        with self.assertRaisesRegex(ConfigError, "must not exceed poll_status_timeout_seconds"):
+            load(path)
 
     def test_unknown_root_keys_still_fail(self):
         path = self.root / "config/bad-root.toml"

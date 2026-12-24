@@ -4,7 +4,7 @@ import json
 import uuid
 from unittest.mock import Mock, patch
 
-from support import Fixture, ScriptDriver, without_blocked_age
+from support import Fixture, ScriptDriver, without_blocked_age, with_vcs_wait_driver
 from mizu import delivery_settlement, vcs
 from mizu_development import proposal_waits
 from mizu_development import open_pages, wait_resolutions, waits
@@ -24,9 +24,9 @@ SHA = "b" * 40
 class ProposalWaitTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
-            "poll_enabled": True, "poll_proposals_enabled": True, "command": ["configured-adapter"],
-            "observation_queue": "proposals"})
+        self.config = with_vcs_wait_driver(self.config, updates={
+            "poll_enabled": True, "poll_proposals_enabled": True,
+            "command": ["configured-adapter"], "observation_queue": "proposals"})
         self.project = Project(self.config, "sample")
         self.store = self.project.work_items
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",

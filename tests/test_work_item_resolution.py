@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from mizu_development import lifecycle, open_pages, work_review
 from support import (Fixture, ScriptDriver, bind_delivery, corrupt_history_record, forget_ledger,
-                     history_message, history_message_path, history_record)
+                     history_message, history_message_path, history_record, with_vcs_wait_driver)
 from mizu import queue_facts
 from mizu_development import work_order
 from mizu_development import wait_resolutions as resolutions
@@ -27,7 +27,7 @@ from mizu.platform import IS_WINDOWS
 class WaitResolutionTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
+        self.config = with_vcs_wait_driver(self.config, updates={
             'poll_enabled': True, 'command': ['configured-adapter'], 'ci_branch': 'published'})
         self.project = Project(self.config, 'sample')
         self.store = self.project.work_items

@@ -9,7 +9,8 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger
+from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
+                     with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement, held_fact_events, vcs
 from mizu_development import ci_requests, ci_waits
 from mizu.config import PublicationEvidence
@@ -32,12 +33,13 @@ SHA = "b" * 40
 class CiWaitFixture(Fixture):
     def setUp(self):
         super().setUp()
+        self.config = with_vcs_wait_driver(self.config, updates={
+            "poll_enabled": True, "command": ["configured-adapter"],
+            "poll_max_ci_wait_targets": 2})
         drivers = dict(self.config.drivers)
         drivers["ci_dispatch"] = Driver("ci_dispatch", ("configured-adapter",), 20, 524288,
                                         "ci_dispatch_observations", 0)
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
-            "poll_enabled": True, "command": ["configured-adapter"], "poll_max_ci_wait_targets": 2},
-            drivers=drivers)
+        self.config = dataclasses.replace(self.config, drivers=drivers)
         self.project = Project(self.config, "sample")
         self.store = self.project.work_items
         self.publication, self.receipt = self.published("a" * 40, code_digest="c" * 64, files={})
@@ -703,7 +705,8 @@ class CiWaitTests(CiWaitFixture):
         self.clock += 30
         with patch("mizu.vcs.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
             data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
-            self.assertNotIn("runs", data)
+        self.assertNotIn("runs", data)
+        with patch("mizu.host_drivers.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
             result = ci_waits.poll(self.config, self.project, self.state,
                                    now=self.clock, interval=15)
         self.assertEqual(result["observed"], 1)
@@ -1304,7 +1307,7 @@ class CiWaitTests(CiWaitFixture):
         with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
                 patch("mizu.daemon_runtime.poll_ci", return_value=None), \
                 patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
-                patch("mizu_development.vcs_responses.read_via", return_value={"checks": self.rows()}) as reader:
+                patch("mizu_development.vcs_responses.read_via_driver", return_value={"checks": self.rows()}) as reader:
             events = poll_project_vcs(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(events[0]["observed"], 1)
         reader.assert_called_once()
@@ -1315,10 +1318,10 @@ class CiWaitTests(CiWaitFixture):
     def test_default_reader_preserves_mismatched_duplicate_rows(self):
         self.block()
         rows = self.rows() + [{**self.rows()[0], "sha": "d" * 40}]
-        with patch("mizu.vcs.invoke", return_value={"checks": rows}) as adapter:
+        with patch("mizu.host_drivers.invoke", return_value={"checks": rows}) as adapter:
             result = ci_waits.poll(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(result["observed"], 0)
-        self.assertEqual(adapter.call_args.args[1], {"op": "status", "branch": "published", "sha": SHA})
+        self.assertEqual(adapter.call_args.args[2], {"op": "status", "branch": "published", "sha": SHA})
         # Existing exact-SHA tool behavior remains filtered.
         with patch("mizu.vcs.invoke", return_value={"checks": rows}):
             data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
@@ -1573,7 +1576,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             before = self.author_facts()
             self.poll(reader=Mock(return_value={"checks": [], "runs": [row, {"run_id": workflow}]}))
             self.assertEqual(self.author_facts(), before)
-            with patch("mizu.vcs.invoke", return_value={"checks": [], "runs": [{"run_id": "other"}, row]}):
+            with patch("mizu.host_drivers.invoke", return_value={"checks": [], "runs": [{"run_id": "other"}, row]}):
                 self.clock += 30
                 result = ci_waits.poll(self.config, self.project, self.state, now=self.clock, interval=15)
             self.assertTrue(result["ok"], (workflow, conclusion, result))
@@ -1957,10 +1960,10 @@ class PublicationCiWaitTests(CiWaitFixture):
         with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
                 patch("mizu.daemon_runtime.poll_ci", return_value=None), \
                 patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
-                patch("mizu.vcs.invoke", return_value={"checks": self.rows("failure")}) as adapter:
+                patch("mizu.host_drivers.invoke", return_value={"checks": self.rows("failure")}) as adapter:
             events = poll_project_vcs(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(events[0]["observed"], 1)
-        self.assertEqual(adapter.call_args.args[1], {"op": "status", "branch": "published", "sha": SHA})
+        self.assertEqual(adapter.call_args.args[2], {"op": "status", "branch": "published", "sha": SHA})
         self.assertTrue(should_run(self.project, snap, role_name="worker"))
         self.assertEqual(ci_waits.pending(self.store, "searcher"), [])
         context = self.delivery_context()
@@ -2066,7 +2069,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         for metadata in ({"branch": "other"}, {"sha": "e" * 40}, {"complete": False},
                          {"truncated": True}, {"scan_stopped": True}, {"cursor": "more"},
                          {"complete": None}, {"truncated": "false"}):
-            with self.subTest(metadata=metadata), patch("mizu.vcs.invoke", return_value={
+            with self.subTest(metadata=metadata), patch("mizu.host_drivers.invoke", return_value={
                     "checks": self.rows(), **metadata}):
                 self.clock += 30
                 result = ci_waits.poll(self.config, self.project, self.state,
@@ -3026,7 +3029,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         return self.block(), self.block("publication", wait=self.publication_wait)
 
     def test_exact_empty_inventory_makes_both_existing_waits_holder_ready(self):
-        with (patch("mizu.vcs.invoke") as adapter,
+        with (patch("mizu.host_drivers.invoke") as adapter,
               patch("mizu_development.ci_waits.vcs.ci_reachable",
                     return_value={"answer": "yes", "reason": ""})):
             items = self.block_both()
@@ -3070,7 +3073,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
     def test_same_live_wait_rewrite_is_immediately_ready_without_adapter_calls(self):
         items = self.block_both()
         self.observe()
-        with (patch("mizu.vcs.invoke") as adapter,
+        with (patch("mizu.host_drivers.invoke") as adapter,
               patch("mizu_development.ci_waits.vcs.ci_reachable",
                     return_value={"answer": "yes", "reason": ""})):
             refreshed = []
@@ -3208,7 +3211,9 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assertFalse(result["ok"])
             self.assert_readiness(items, False)
             self.observe()
-            with patch.dict(self.config.vcs, command=["different-adapter"]):
+            driver = self.config.drivers["vcs_wait"]
+            with patch.dict(self.config.drivers, vcs_wait=dataclasses.replace(
+                    driver, command=("different-driver",))):
                 self.assert_readiness(items, False)
             with patch.object(self.project, "lineage_target", None):
                 self.assert_readiness(items, False)
@@ -3366,11 +3371,12 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
 
     def test_poll_adapter_passes_attestation_without_changing_public_status(self):
         items = self.block_both()
-        with patch("mizu.vcs.invoke", return_value=self.empty_inventory()) as adapter:
+        with patch("mizu.host_drivers.invoke", return_value=self.empty_inventory()) as adapter:
             ci_waits.poll(self.config, self.project, {}, now=1000, interval=15)
             adapter.assert_called_once()
             self.assert_readiness(items, True)
-            data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+            data = vcs_responses.read_via_driver(
+                self.config, "status", {"branch": "published", "sha": SHA})
         self.assertNotIn("ci_inventory", data)
 
 class CiRequestStateSurfaceTests(CiWaitFixture):
@@ -3438,7 +3444,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(self.store.get(item["id"]), self._without_state(item))
         seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
         with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
+             patch("mizu_development.vcs_responses.read_via_driver", side_effect=AssertionError("no adapter")):
             diagnostics = ci_waits.status_diagnostics(
                 self.store, "worker", self.receipt, {"checks": self.rows()},
                 policy=self.config.ci_requests)
@@ -3453,7 +3459,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         seek.unlink()
         self.assertFalse(seek.exists())
         with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
+             patch("mizu_development.vcs_responses.read_via_driver", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="t-miss", title="T")["record"]["work_item"]
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
@@ -3558,7 +3564,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self._write_reserve(self.publication.id, SHA, [marker])
         before_seek = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
         with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
+             patch("mizu_development.vcs_responses.read_via_driver", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="r-pend", title="R")["record"]["work_item"]
             item = self._block(seed["id"])
             self.assertEqual(item["ci_request_state"]["state"], "unknown")

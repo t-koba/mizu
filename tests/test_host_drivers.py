@@ -35,6 +35,7 @@ class HostDriverFixture(Fixture):
         for name in ("echo", "refused"):
             text += (f"\n[drivers.{name}]\ncommand = {json.dumps(argv[name])}\n"
                      'observation_queue = "notices"\n')
+        text += f"\n[drivers.action]\ncommand = {json.dumps(argv['echo'])}\n"
         self.file.write_text(text)
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
@@ -82,6 +83,15 @@ class HostObservation(HostDriverFixture):
         with self.assertRaises(Denied):
             report(self.config, self.project, "echo", {"body": "different"}, id="a" * 32)
         self.assertEqual(self.page()["head"], 1)
+
+    def test_host_only_action_driver_needs_no_queue_and_cannot_report(self):
+        response = invoke(self.config, "action", {"value": "one"})
+        self.assertEqual(response, {"observations": [{"body": "one"}]})
+        with self.assertRaises(Denied):
+            report(self.config, self.project, "action", {"body": "one"}, id="b" * 32)
+        with self.assertRaises(Denied):
+            observe(self.config, self.project, "action", {"value": "one"})
+        self.assertEqual(self.page()["head"], 0)
 
     def test_host_only_invoke_refuses_a_role_callable_driver(self):
         path = self.root / "visible.py"

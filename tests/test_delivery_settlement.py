@@ -4,7 +4,7 @@ import os
 import time
 from unittest.mock import Mock, patch
 
-from support import Fixture, ScriptDriver
+from support import Fixture, ScriptDriver, with_vcs_wait_driver
 from mizu import delivery_settlement as settlement, storage_runs
 from mizu_development import ci_waits
 from mizu.distribution import public_source_identity
@@ -21,8 +21,9 @@ class DeliverySettlementTests(Fixture):
         super().setUp()
         roles = dict(self.config.roles)
         roles['reviewer'] = dataclasses.replace(roles['reviewer'], on_change=False)
-        self.config = dataclasses.replace(self.config, roles=roles,
-            vcs={**self.config.vcs, 'poll_enabled': True, 'command': ['configured-adapter']})
+        self.config = with_vcs_wait_driver(self.config, updates={
+            'poll_enabled': True, 'command': ['configured-adapter']})
+        self.config = dataclasses.replace(self.config, roles=roles)
         self.project = Project(self.config, 'sample')
         publication = Publication(self.project.root, 'a' * 40, 'c' * 64, 'published', 'push',
                                   projection=public_source_identity({}))

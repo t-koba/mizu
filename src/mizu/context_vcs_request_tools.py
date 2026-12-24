@@ -310,8 +310,9 @@ class ContextVcsRequestToolsMixin:
             raise Denied("A CI request covers at most 16 work items")
         if raw and "work_items_transition" not in set(self.role.capabilities):
             raise Denied("Covering work items requires the work-item capability")
-        if raw and not (self.config.vcs.get("poll_enabled") and self.config.vcs.get("command")):
-            raise Denied("Covering work items requires automatic VCS polling and an adapter")
+        if raw and not (self.config.vcs.get("poll_enabled") and self.config.vcs.get("command")
+                        and self.config.vcs.get("wait_driver")):
+            raise Denied("Covering work items requires automatic VCS polling and a host wait driver")
         from mizu_development.ci_waits import normalize as normalize_ci_wait
         waits = []
         seen = set()

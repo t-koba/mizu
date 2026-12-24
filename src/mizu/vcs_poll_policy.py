@@ -33,8 +33,9 @@ def upstream_fetch_due(last_fetch: float | None, now: float, interval: float) ->
 #: `[vcs]` carries the same values; see ``vcs_poll_*`` below). Branch and
 #: exact wait-target budgets bound adapter calls per due tick
 #: even when every adapter call uses its full per-call timeout. The
-#: per-call caps bound daemon ticks via `min(timeout_seconds, cap)` so a
-#: large on-demand timeout cannot stall the loop.
+#: generic VCS calls use `min(timeout_seconds, cap)` so a large on-demand
+#: timeout cannot stall the loop. The separate receipt-wait driver has an
+#: operator-configured timeout validated no greater than the status cap.
 MAX_CI_BRANCHES = 4
 MAX_CI_WAIT_TARGETS = 16
 POLL_CALL_TIMEOUT_CAP = 15
@@ -91,11 +92,15 @@ def vcs_poll_status_timeout(config) -> int:
 
 
 def vcs_poll_proposals_enabled(config) -> bool:
-    """True only when both polling opt-ins and an observation queue are on."""
+    """True only when proposal polling, its queue and a host-only wait driver are configured."""
     try:
+        name = config.vcs.get("wait_driver")
+        driver = config.drivers.get(name) if isinstance(name, str) and name else None
         return (vcs_poll_enabled(config)
                 and config.vcs.get("poll_proposals_enabled") is True
-                and bool(config.vcs.get("observation_queue")))
+                and bool(config.vcs.get("observation_queue"))
+                and driver is not None and not driver.roles
+                and driver.observation_queue is None)
     except (AttributeError, TypeError):
         return False
 

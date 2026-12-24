@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from support import Fixture
+from support import Fixture, with_vcs_wait_driver
 from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import read_json
@@ -338,6 +338,35 @@ class ProposalSchemaV2Tests(Fixture):
         self.assertIsNone(out["cursor"])
         self.assertIsNone(out["proposals"][0]["reviews"])
 
+class WaitDriverReadTests(Fixture):
+    def test_driver_status_and_proposals_use_the_single_response_validator(self):
+        code = (
+            "import json, sys\n"
+            "request = json.load(sys.stdin)\n"
+            "if request['op'] == 'status':\n"
+            "    response = {'branch': request['branch'], 'sha': request['sha'], "
+            "'checks': [], 'runs': [], 'complete': True, 'truncated': False, "
+            "'scan_stopped': False, 'cursor': None}\n"
+            "else:\n"
+            "    response = {'proposals': [], 'complete': True, 'cursor': None}\n"
+            "print(json.dumps(response))\n")
+        config = with_vcs_wait_driver(
+            self.config, command=(sys.executable, "-c", code),
+            updates={"poll_enabled": True, "command": ["unused-vcs"]})
+        with mock.patch("mizu_development.vcs_responses._vcs.invoke",
+                        side_effect=AssertionError("direct VCS transport used")):
+            status = vcs_responses.read_via_driver(
+                config, "status", {"branch": "main", "sha": SHA_A},
+                preserve_status_rows=True, defer_run_validation=True)
+            proposals = vcs_responses.read_via_driver(
+                config, "proposals", {"branch": "main"})
+        self.assertEqual(status["checks"], [])
+        self.assertEqual(status["sha"], SHA_A)
+        self.assertEqual(status["runs"], [])
+        self.assertEqual(proposals["proposals"], [])
+        self.assertTrue(proposals["complete"])
+
+
 class ProposalPollingTests(Fixture):
     def setUp(self):
         super().setUp()
@@ -347,7 +376,7 @@ class ProposalPollingTests(Fixture):
         settings = {**self.config.vcs, "command": ["offline-vcs"],
                     "poll_enabled": True, "poll_proposals_enabled": True,
                     "observation_queue": OBSERVATION_QUEUE, **updates}
-        return dataclasses.replace(self.config, vcs=settings)
+        return with_vcs_wait_driver(self.config, updates=settings)
 
     def test_proposal_poll_requires_both_opt_ins_and_adapter(self):
         calls = []
@@ -366,6 +395,19 @@ class ProposalPollingTests(Fixture):
                                interval=15, reader=reader)
         self.assertTrue(event["ok"])
         self.assertEqual(calls, [("proposals", {})])
+
+    def test_default_proposal_poll_uses_host_wait_driver(self):
+        code = ("import json; print(json.dumps({"
+                "'proposals': [], 'complete': True, 'cursor': None}))")
+        base = self._config()
+        config = with_vcs_wait_driver(
+            base, command=(sys.executable, "-c", code), updates=base.vcs)
+        self.project.config = config
+        with mock.patch("mizu.vcs.invoke",
+                        side_effect=AssertionError("direct VCS transport used")):
+            event = poll_proposals(config, self.project, {}, now=0, interval=15)
+        self.assertTrue(event["ok"], event)
+        self.assertEqual(event["observed"], 0)
 
     def test_complete_inventory_survives_restart_and_pages_without_event_exposure(self):
         row = proposal()

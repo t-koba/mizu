@@ -628,10 +628,13 @@ advisory catalog does not prove complete candidate coverage, and the fixture
 scheduler is not evidence of live VCS polling. Do not switch runtime authority
 or retire the dedicated store until cutover validation exercises
 queue-authoritative discovery and exact result delivery for each wait kind.
-After cutover the temporary CI/VCS producer reads queue-authoritative wait
-state and appends results here without reading or mutating the dedicated work
-store. Stage 5 replaces only the producer with declared driver operations; the
-message and reader contract stays the same.
+This remains a rehearsal target: no live CI/VCS wait producer appends here.
+The live producer still writes its dedicated evidence path; its provider
+status/proposal reads use the declared `[vcs].wait_driver` operation, but that
+transport cutover does not change evidence authority. Do not run the unwired
+fixture producer alongside the live path. A later queue-authoritative cutover
+must bind real `work_history` wait events and switch readers, delivery and
+retention together; the message and reader contract stays the same.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. `operator` has read access for the non-consuming

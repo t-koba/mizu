@@ -26,9 +26,12 @@ MAX_PROPOSAL_CURSOR = 256
 
 
 def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
-             preserve_status_rows: bool = False, defer_run_validation: bool = False) -> dict:
-    """Read ``status`` or ``proposals`` through the generic VCS transport.
+             preserve_status_rows: bool = False, defer_run_validation: bool = False,
+             transport=None) -> dict:
+    """Read ``status`` or ``proposals`` through a configured provider transport.
 
+    By default this uses the generic VCS transport; the host wait driver uses
+    the same request builder and response validator through ``transport``.
     Schema and bounds match the adapter response contracts in this module.
     ``status`` requires ``branch`` and accepts an optional exact ``sha`` and
     host-only ``publication_id``; exact-SHA queries filter other-commit rows
@@ -87,8 +90,11 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
         expected = lineage.check_target(settings.get("lineage_target"))
         if expected is not None:
             request["lineage_target"] = expected
+    if transport is not None and not callable(transport):
+        raise Denied("Invalid VCS response transport")
     started = dt.datetime.now(dt.timezone.utc)
-    data = _vcs.invoke(settings, request, cancel=cancel)
+    invoke = _vcs.invoke if transport is None else transport
+    data = invoke(settings, request, cancel=cancel)
     ended = dt.datetime.now(dt.timezone.utc)
     if op == "status":
         checks = parse_status_checks(data)
@@ -127,6 +133,32 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     return {"op": op, "branch": branch, "proposals": parse_proposals(data),
             "complete": complete, "cursor": cursor_out,
             "trust": "external-untrusted"}
+
+
+def read_via_driver(config, op: str, params: dict, *, cancel=lambda: False,
+                    preserve_status_rows: bool = False,
+                    defer_run_validation: bool = False) -> dict:
+    """Read a status/proposal response through the configured host-only driver.
+
+    The driver receives the same normalized adapter request as the generic
+    transport; this policy retains the single response validator and leaves
+    the returned provider data external-untrusted. Missing or model-callable
+    drivers fail closed. The caller owns any durable evidence and retry policy.
+    """
+    from mizu.host_drivers import invoke as invoke_host_driver
+
+    name = config.vcs.get("wait_driver")
+    driver = config.drivers.get(name) if isinstance(name, str) and name else None
+    if driver is None or driver.roles or driver.observation_queue is not None:
+        raise Denied("Receipt-backed VCS polling requires its configured host-only action driver")
+
+    def transport(_settings, request, *, cancel):
+        return invoke_host_driver(config, name, request, cancel=cancel)
+
+    return read_via(config.vcs, op, params, cancel=cancel,
+                    preserve_status_rows=preserve_status_rows,
+                    defer_run_validation=defer_run_validation,
+                    transport=transport)
 
 
 #: Maximum CI checks per status response (adapter payload already capped).

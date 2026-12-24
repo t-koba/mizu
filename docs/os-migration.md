@@ -438,6 +438,16 @@ remain on their existing route. The new queue adds no polling cadence or idle
 work, and existing private configs need an explicit declaration because
 `mizu configure` does not overwrite them.
 
+Receipt-backed CI status and proposal polling now use an explicit `[vcs].wait_driver`
+host-only action driver. It receives the same validated status/proposal request
+shape, and `mizu_development.vcs_responses` remains the sole response parser;
+there is no fallback to the direct VCS transport for those wait reads. This is
+only a provider-operation cutover: the established CI/proposal evidence and
+holder-delivery paths remain authoritative. The Stage-3 `work_wait_results`
+queue is still an unwired rehearsal target, not a parallel runtime producer;
+its full queue-authoritative cutover must bind real `work_history` wait events
+and switch its readers and delivery/retention paths together.
+
 The three stage-5 behaviour-code branch literals are removed: the CI live-ref
 fallback, the empty-workspace poll target and the sync receipt's `upstream` SHA
 come from `[vcs] default_branch` (empty in the kernel, `"main"` in the shipped

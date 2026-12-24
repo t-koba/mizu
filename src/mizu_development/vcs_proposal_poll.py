@@ -5,9 +5,8 @@ from mizu.errors import Denied
 from mizu import vcs as _vcs
 from mizu.fs import now as now_iso, lock, read_json, write_json
 from mizu_development.ci_observation import POLL_STATE_FILE
-from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
-                              vcs_poll_proposals_enabled,
-                              vcs_poll_status_timeout)
+from mizu.vcs_poll_policy import (upstream_fetch_due,
+                              vcs_poll_proposals_enabled)
 from mizu_development import vcs_responses
 
 #: Proposal-poll diagnostics can include adapter/storage errors; retain only a
@@ -58,10 +57,8 @@ def poll_proposals(config, project, state: dict, *, now: float,
     cursor = _valid_proposal_cursor(state.get("proposal_cursor"))
     params = {"cursor": cursor} if cursor is not None else {}
 
-    def _default_reader(settings, op, request):
-        return vcs_responses.read_via(
-            capped_vcs_settings(settings, vcs_poll_status_timeout(config)),
-            op, request)
+    def _default_reader(_settings, op, request):
+        return vcs_responses.read_via_driver(config, op, request)
 
     do_read = reader if reader is not None else _default_reader
     observed = 0

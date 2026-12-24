@@ -48,7 +48,7 @@ class QueueWorkStore(WorkItems):
             completion_evidence=project.config.completion_evidence,
             writer_roles_lookup=lambda: wait_writer_roles(project.config, project.roles),
             wait_settings=lambda: project.settings,
-            ci_wait_settings=project.vcs_settings,
+            ci_wait_settings=project.ci_wait_settings,
             ci_request_settings=project.config.ci_requests,
             ci_request_roles=lambda: wait_ci_request_roles(project.config, project.roles),
             record_kinds=project.config.record_kinds,

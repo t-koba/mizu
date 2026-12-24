@@ -155,6 +155,8 @@ class CiWakeTests(Fixture):
         active = original.replace('ci_branch = ""', 'ci_branch = "mizu"', 1)
         active = active.replace('command = []', 'command = ["test-adapter"]', 1)
         active = active.replace("poll_enabled = false", "poll_enabled = true", 1)
+        active = active.replace('wait_driver = ""', 'wait_driver = "vcs_wait"', 1)
+        active += '\n[drivers.vcs_wait]\ncommand = ["test-adapter"]\ntimeout_seconds = 15\n'
         without_route = "".join(
             line for line in active.splitlines(keepends=True)
             if not line.lstrip().startswith("ci_wake_queue ="))

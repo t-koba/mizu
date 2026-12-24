@@ -97,6 +97,10 @@ class CiRequestTests(PublicationFixture):
             drivers["ci_dispatch"] = ci_driver(settings)
         else:
             drivers.pop("ci_dispatch", None)
+        if settings.get("poll_enabled"):
+            drivers["vcs_wait"] = Driver("vcs_wait", ("configured-wait-driver",),
+                                         15, 524288, None, 0)
+            settings = {**settings, "wait_driver": "vcs_wait"}
         config = dataclasses.replace(self.config, vcs=settings, drivers=drivers)
         drop = extra.pop("drop", ())
         add = extra.pop("add", ())

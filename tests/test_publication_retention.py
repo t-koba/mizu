@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import mizu.fs
 
-from support import ci_binding, Fixture, bind_delivery, set_project_target
+from support import ci_binding, Fixture, bind_delivery, set_project_target, with_vcs_wait_driver
 from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
 from mizu import acceptance, publication_retention
@@ -80,11 +80,10 @@ def _hard_stop_at_receipt_write(config_file, number):
 class RetentionFixture(Fixture):
     def setUp(self):
         super().setUp()
-        self.config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "poll_enabled": True,
-                              "poll_proposals_enabled": True,
-                              "observation_queue": "proposals",
-                              "ci_branch": BRANCH, "command": ["configured-adapter"]})
+        self.config = with_vcs_wait_driver(self.config, updates={
+            "poll_enabled": True, "poll_proposals_enabled": True,
+            "observation_queue": "proposals", "ci_branch": BRANCH,
+            "command": ["configured-adapter"]})
         self.project = Project(self.config, "sample")
         self.root = self.project.root
         self.directory = self.root / "evidence" / "publications"

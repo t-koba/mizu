@@ -924,10 +924,11 @@ any validated run, the call leaves coverage unchanged and reports it as
 `not_applied`. Replaying or reconciling known runs can complete the original
 coverage registration without new dispatch. Requested items outside the recorded
 coverage are reported as not applied. Covering work items requires the work-item
-capability and automatic CI polling.
+capability, automatic CI polling and the configured host-only `wait_driver`.
 
-Registration requires `[vcs].poll_enabled = true` and a configured trusted
-adapter, otherwise it fails closed. An active polling daemon is needed to
+Registration requires `[vcs].poll_enabled = true`, a configured trusted VCS
+adapter and the host-only `[vcs].wait_driver` for exact status/proposal reads;
+otherwise it fails closed. An active polling daemon is needed to
 observe new results; disabling polling later leaves existing waits unresolved
 until polling resumes (already retained evidence remains deliverable).
 An exact receipt that is truly absent is unresolved, not successful evidence:

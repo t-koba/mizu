@@ -313,7 +313,10 @@ class ReadyWorkTests(Fixture):
 
     def ci_receipt(self):
         raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
+        raw = raw.replace('wait_driver = ""', 'wait_driver = "vcs_wait"', 1)
         raw = raw.replace("command = []", 'command = ["adapter"]', 1)
+        if "[drivers.vcs_wait]" not in raw:
+            raw += '\n[drivers.vcs_wait]\ncommand = ["adapter"]\ntimeout_seconds = 15\n'
         self.file.write_text(raw)
         self.config = load(self.file)
         self.project.config = self.config

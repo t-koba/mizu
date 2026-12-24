@@ -868,8 +868,10 @@ by trusted host policy; it does not appear in a model-facing driver tool.
 Each `[drivers.<name>]` table declares a lowercase name, `command`, optional
 `timeout_seconds` (default 20, range 1–86400), `max_bytes` (default 524288,
 range 1024–16777216), `diagnostic_bytes` (default 0, range 0–8192),
-`max_value_nodes` (default 4096, range 1–65536), and at least one of
-`observation_queue` or `roles`. The command is a nonempty argv of
+`max_value_nodes` (default 4096, range 1–65536), and optional
+`observation_queue` and `roles`. A driver with neither is an action available
+only to trusted host code; it is not reachable from a role tool and records no
+generic observation. The command is a nonempty argv of
 strings without newline or NUL. An observation queue must be declared and
 writable by `host`. `roles` is a nonempty list of exact configured role IDs;
 no wildcard or default grants exist. A driver with `roles` must provide a

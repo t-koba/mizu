@@ -136,9 +136,11 @@ delete evidence. See the [development rehearsal](../examples/development/README.
 
 A `[drivers.<name>]` table declares an operator-owned command and its bounded
 `timeout_seconds`, `max_bytes`, `diagnostic_bytes` and optional generic
-`max_value_nodes` (default 4096, range 1–65536). It must name either a
-host-writable `observation_queue`, an exact `roles` grant, or both. A callable
-driver's command begins with an absolute executable path; the host runs it from
+`max_value_nodes` (default 4096, range 1–65536). It may name a host-writable
+`observation_queue`, an exact `roles` grant, both, or neither. A driver with
+neither is an action callable only from trusted host code and records no
+observation queue fact. A role-callable driver's command begins with an
+absolute executable path; the host runs it from
 a host-owned directory and removes workspace paths from `PATH`. `driver_tools`
 is an additional role capability and is never granted by default. A driver
 with `roles` must also supply a nonempty `description` of at most 2000
@@ -195,7 +197,9 @@ automatically retry.
 Observation responses carry at most 1024 plain objects. The kernel appends each
 body to the declared queue and returns only the append count; queue schemas
 remain the authoritative format check. A driver without an observation queue
-cannot enter this append path. Appends are not transactional: an invalid later
+cannot enter this append path. Host-only action drivers are invoked without
+that append path; their caller owns durable evidence. Appends are not
+transactional: an invalid later
 body refuses after any earlier append remains durable.
 
 ### Migrating an existing configuration
@@ -2678,14 +2682,15 @@ best-effort daemon periodic fetch.
 | `ci_wake_queue` | `""` | Dedicated host-only-writable, host-readable queue for cached-CI wake events; explicit empty disables admission. Active polling with a configured adapter, selected CI branch and any `ci_wake` role requires this key to be present so existing configs cannot silently lose wakes; configured readers must satisfy queue grants and prompt/event gates |
 | `ci_cache_max_branches` | `128` | Retained branches per failure/success map (integer 1–2048); effective capacity is the maximum of this value, the deduplicated selected wake-branch count, and one |
 | `ci_cache_max_checks_per_branch` | `16` | Retained rows per branch (integer 1–1024, bounded by the local VCS status-parser cap); effective branch capacity times this value must not exceed 2048 |
-| `poll_enabled` | `false` | Explicit opt-in for daemon upstream/CI polling, including receipt-pinned work-item waits; `false` disables all daemon adapter calls and refuses new receipt-bound waits |
+| `poll_enabled` | `false` | Explicit opt-in for daemon upstream/CI polling, including receipt-pinned work-item waits; active polling with a VCS adapter requires an explicit host-only `wait_driver`; `false` disables all daemon adapter calls and refuses new receipt-bound waits |
+| `wait_driver` | `""` | Name of a configured host-only action driver with no role grants or observation queue; it receives validated `status`/`proposals` requests and returns external-untrusted provider data for the one userland validator. It must be configured when `poll_enabled` and `command` are active; its timeout must not exceed `poll_status_timeout_seconds`. There is no fallback to the old VCS command for receipt-wait status/proposal reads |
 | `change_stream_enabled` | `false` | Opt in to adapter-wide `changes` pages for receipt-wait CI observation; unsupported or invalid pages use bounded full status reads; branch-head notification polling is unchanged |
-| `poll_proposals_enabled` | `false` | Enables external-proposal observations and exact `proposal_merged` work-item waits in the configured host-writable `observation_queue`; requires `poll_enabled = true` and a configured adapter; does not change CI polling |
+| `poll_proposals_enabled` | `false` | Enables external-proposal observations and exact `proposal_merged` work-item waits in the configured host-writable `observation_queue`; requires `poll_enabled = true`, `wait_driver` and a configured adapter; does not change CI polling |
 | `poll_interval_seconds` | `300` | Daemon poll cadence in seconds (15–86,400) |
 | `poll_max_branches` | `4` | Actual CI branches polled per daemon tick (1–64), separate from work-item CI waits |
 | `poll_max_ci_wait_targets` | `16` | Unique receipt-resolved `(branch, SHA)` work-item CI wait targets per due tick (1–64) |
 | `poll_fetch_timeout_seconds` | `30` | Daemon upstream-fetch adapter cap in seconds (1–300); each tick uses `min(timeout_seconds, this)` |
-| `poll_status_timeout_seconds` | `15` | Daemon per-status-call adapter cap in seconds (1–300); each tick uses `min(timeout_seconds, this)` |
+| `poll_status_timeout_seconds` | `15` | Daemon per-status-call cap in seconds (1–300); the host wait driver timeout must not exceed it |
 | `ci_rewake_seconds` | `1800` | Unchanged-red re-wake interval in seconds (60–86,400); an unchanged red still re-wakes eventually so it can never park a writer forever |
 
 Adapter contract: stdin is one JSON object `{"op": ...}` bounded by
@@ -2837,7 +2842,11 @@ rebasing `upstream/main` stays worker policy: ordinary workspace edits,
 then `verify` and publish. No silent auto-merge runs in the mechanism.
 
 Daemon polling is an explicit opt-in (`poll_enabled = true` plus a
-configured `command`); by default the daemon never spawns the adapter.
+configured `command` and host-only `wait_driver`); by default the daemon never
+spawns either provider program. Receipt-backed CI status and proposal reads
+use only `wait_driver`, with its configured timeout no greater than
+`poll_status_timeout_seconds`; they never fall back to the generic VCS
+command. Other VCS poll operations retain their existing adapter route.
 Cadence uses `poll_interval_seconds` (default 300 s). Polling is best-effort
 host-side work with no capability check (operator-scheduled, not model
 authority): each daemon iteration takes the per-project `vcs-poll.lock`
@@ -2845,7 +2854,10 @@ authority): each daemon iteration takes the per-project `vcs-poll.lock`
 once even with a daemon per role; a daemon that misses the lock skips the
 tick. Adapter calls are individually capped at
 `min(timeout_seconds, poll_fetch_timeout_seconds)` for fetches and
-`min(timeout_seconds, poll_status_timeout_seconds)` for status reads. CI polls
+`min(timeout_seconds, poll_status_timeout_seconds)` for cached-status reads.
+Receipt-wait status/proposal driver calls are capped by the driver's configured
+`timeout_seconds`, which load validation requires to be no greater than
+`poll_status_timeout_seconds`. CI polls
 at most `poll_max_branches` actual branches per tick. Work-item CI waits have a
 separate `poll_max_ci_wait_targets` budget (default 16, range 1–64) for unique
 receipt-resolved `(branch, SHA)` pairs, not items or candidate snapshots. A
@@ -2924,8 +2936,9 @@ The per-project lock prevents overlapping polls; shared timestamps keep
 the usual cadence, though a tick that exceeds its interval makes the next
 attempt due on the following daemon iteration. Proposal polling uses
 the same status-timeout cap and cadence, but is separately opted in with
-`poll_proposals_enabled = true`; the global `poll_enabled` and configured
-adapter are also required. It fetches at most one normalized page (up to 256
+`poll_proposals_enabled = true`; the global `poll_enabled`, configured VCS
+adapter, host-only `wait_driver` and `observation_queue` are also required.
+It fetches at most one normalized page (up to 256
 rows) per proposal tick, persists the opaque cursor in `vcs-poll.json`, and
 resumes it next tick until `complete = true`; a non-paginated response without
 a cursor completes the enumeration. Adapter, invalid-page, recording, and

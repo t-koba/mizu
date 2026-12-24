@@ -39,7 +39,11 @@ class CiChangesTests(CiWaitFixture):
         if advance:
             self.clock += 30
         self.trace.clear()
-        with patch.object(vcs, "invoke", side_effect=adapter or self.adapter):
+        selected = adapter or self.adapter
+        def wait_adapter(config, name, request, **kwargs):
+            return selected(config.vcs, request, **kwargs)
+        with patch.object(vcs, "invoke", side_effect=selected), \
+                patch("mizu.host_drivers.invoke", side_effect=wait_adapter):
             return ci_waits.poll(self.config, self.project, self.state,
                                  now=self.clock, interval=15)
 
@@ -209,7 +213,9 @@ class CiChangesTests(CiWaitFixture):
                 patch("mizu.daemon_runtime.poll_ci", return_value=None), \
                 patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
                 patch("mizu.daemon_runtime._live_ci_branches", return_value=set()), \
-                patch.object(vcs, "invoke", side_effect=self.adapter):
+                patch.object(vcs, "invoke", side_effect=self.adapter), \
+                patch("mizu.host_drivers.invoke", side_effect=lambda config, name, request, **kwargs:
+                      self.adapter(config.vcs, request, **kwargs)):
             poll_project_vcs(self.config, self.project, self.state, now=1000, interval=15)
         shared = read_json(self.project.root / "vcs-poll.json")
         self.assertEqual(shared["ci_changes_cursor"], self.next_cursor)

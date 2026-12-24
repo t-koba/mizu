@@ -47,7 +47,8 @@ class ContextVcsRequestDispatchTests(unittest.TestCase):
 def _coverage_context(capabilities=("work_items_transition",), poll=True):
     context = Mock()
     context.role.capabilities = set(capabilities)
-    context.config.vcs = {"poll_enabled": poll, "command": ["git"] if poll else ""}
+    context.config.vcs = {"poll_enabled": poll, "command": ["git"] if poll else "",
+                          "wait_driver": "vcs_wait" if poll else ""}
     return context
 
 
@@ -64,7 +65,7 @@ class InvalidCoveredItemsTests(unittest.TestCase):
             (_coverage_context(capabilities=()), [item],
              "Covering work items requires the work-item capability"),
             (_coverage_context(poll=False), [item],
-             "Covering work items requires automatic VCS polling and an adapter"),
+             "Covering work items requires automatic VCS polling and a host wait driver"),
         )
         for context, raw, message in cases:
             with self.subTest(message=message), \

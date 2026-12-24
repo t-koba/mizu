@@ -63,6 +63,10 @@ class DriverDeclarations(unittest.TestCase):
         self.assertEqual((explicit.timeout_seconds, explicit.max_bytes,
                           explicit.diagnostic_bytes), (1.5, 1024, 8))
         self.assertEqual(parse_drivers({}, self.queues), {})
+        action = parse_drivers({"action": {"command": ["python", "-c", "pass"]}},
+                               self.queues)["action"]
+        self.assertIsNone(action.observation_queue)
+        self.assertEqual(action.roles, ())
 
     def test_fail_closed_declarations(self):
         invalid = [

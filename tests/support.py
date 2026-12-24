@@ -91,6 +91,19 @@ def capture_main(main, argv, *, stdin=None):
             incoming.close()
 
 
+def with_vcs_wait_driver(config, *, updates=None, command=("configured-adapter",),
+                         timeout=15, max_bytes=524288):
+    """Bind receipt-backed VCS polling to one declared host-only action driver."""
+    from dataclasses import replace
+    from mizu.kernel import Driver
+
+    name = "vcs_wait"
+    drivers = dict(config.drivers)
+    drivers[name] = Driver(name, tuple(command), timeout, max_bytes, None, 0)
+    settings = {**config.vcs, **(updates or {}), "wait_driver": name}
+    return replace(config, vcs=settings, drivers=drivers)
+
+
 def fill_history(store, template, stop):
     """Populate disposable middle revisions without flushing each journal write."""
     from unittest.mock import patch

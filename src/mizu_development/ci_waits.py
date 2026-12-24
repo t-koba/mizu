@@ -201,8 +201,10 @@ def _exact_empty(params, data, rows, repository):
 
 def _absence_source(settings):
     target = lineage.check_target(settings.get("lineage_target"))
-    if target and settings.get("command") and settings.get("poll_enabled"):
-        return target["repository"], digest(canonical([settings["command"], target]))
+    driver_identity = settings.get("wait_driver_identity")
+    if target and isinstance(driver_identity, str) and DIGEST.fullmatch(driver_identity) \
+            and settings.get("poll_enabled"):
+        return target["repository"], digest(canonical([driver_identity, target]))
     return None, None
 
 
@@ -295,8 +297,8 @@ def holder_only(store, item):
 class _Absences:
     """Poll-owned, one disposable exact absence record per live held wait.
 
-    The source binds the configured adapter command and trusted repository
-    descriptor. The target and item bind the exact receipt, holder and wait;
+    The source binds the configured host wait-driver operation and trusted
+    repository descriptor. The target and item bind the exact receipt, holder and wait;
     a revision that keeps all those bindings need not wait for another poll.
     """
     def __init__(self, project, config):
@@ -1658,10 +1660,11 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
 
 
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
-    from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
-                                  vcs_poll_max_ci_wait_targets, vcs_poll_status_timeout)
-    from mizu_development.vcs_responses import read_via
-    if not config.vcs.get("poll_enabled") or not config.vcs.get("command"):
+    from mizu.vcs_poll_policy import (upstream_fetch_due,
+                                  vcs_poll_max_ci_wait_targets)
+    from mizu_development.vcs_responses import read_via_driver
+    if not config.vcs.get("poll_enabled") or not config.vcs.get("command") \
+            or not config.vcs.get("wait_driver"):
         return None
     if not upstream_fetch_due(state.get("last_ci_wait_poll"), now, interval):
         return None
@@ -1802,9 +1805,9 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 responses[target] = None
                 params = {"branch": target[0], "sha": target[1]}
                 stamp = time()
-                data = (reader(config.vcs, "status", params) if reader else read_via(
-                    capped_vcs_settings(config.vcs, vcs_poll_status_timeout(config)),
-                    "status", params, preserve_status_rows=True, defer_run_validation=True))
+                data = (reader(config.vcs, "status", params) if reader else read_via_driver(
+                    config, "status", params, preserve_status_rows=True,
+                    defer_run_validation=True))
                 if _complete_status(params, data):
                     rows = parse_status_checks(data)
                     empty = data.get("runs", []) == [] and _exact_empty(params, data, rows, absences.repository)

@@ -9,8 +9,9 @@ configuration; operation-specific schemas and meaning belong to the driver and
 its caller.
 
 Schema: ``[drivers.<name>]`` declares ``command``, ``timeout_seconds``,
-``max_bytes``, ``diagnostic_bytes`` and at least one of ``observation_queue``
-or ``roles``. Bounds: request and combined program output are each capped at
+``max_bytes`` and ``diagnostic_bytes``, with optional ``observation_queue``
+and ``roles``. A driver with neither is an action available only to trusted
+host code. Bounds: request and combined program output are each capped at
 ``max_bytes``; a call is bounded by ``timeout_seconds``; generic JSON values
 have a fixed depth and configured node bound; an observation response holds at
 most 1024 objects. Trust: the command
@@ -155,8 +156,6 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
                     raise ConfigError(f"{where}.roles names an invalid or unknown role: {role}")
             if not Path(driver.command[0]).is_absolute():
                 raise ConfigError(f"{where}.command[0] must be an absolute executable path for callable drivers")
-        if queue is None and not roles:
-            raise ConfigError(f"{where} must declare observation_queue or roles")
         result[name] = dataclasses.replace(driver, observation_queue=queue, roles=tuple(roles),
                                            max_value_nodes=max_value_nodes,
                                            description=description)

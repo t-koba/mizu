@@ -2261,12 +2261,12 @@ def _validate_effects(config: Config, roles: dict) -> None:
 
 
 
-def _vcs(data: dict, queues: dict, roles: dict) -> dict:
+def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
     """Parse the VCS section and cross-check the queues it names."""
     vcs = data.get("vcs", {})
     keys(vcs, {"artifact_full_read_chars", "artifact_page_bytes", "command", "timeout_seconds",
                "max_bytes", "diagnostic_bytes", "ci_branch", "default_branch", "ci_wake_extra_branches", "ci_rewake_seconds",
-               "poll_enabled", "poll_proposals_enabled", "observation_queue", "ci_wake_queue", "approval_queue", "change_stream_enabled", "ci_wait_descendants",
+               "poll_enabled", "poll_proposals_enabled", "wait_driver", "observation_queue", "ci_wake_queue", "approval_queue", "change_stream_enabled", "ci_wait_descendants",
                "poll_interval_seconds", "poll_max_branches", "poll_max_ci_wait_targets",
                "ci_cache_max_branches", "ci_cache_max_checks_per_branch",
                "poll_fetch_timeout_seconds", "poll_status_timeout_seconds",
@@ -2277,7 +2277,7 @@ def _vcs(data: dict, queues: dict, roles: dict) -> dict:
            "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,
            "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
            "ci_branch": "", "default_branch": "", "ci_wake_extra_branches": [], "ci_rewake_seconds": 1800,
-           "poll_enabled": False, "poll_proposals_enabled": False, "observation_queue": "", "ci_wake_queue": "", "approval_queue": "",
+           "poll_enabled": False, "poll_proposals_enabled": False, "wait_driver": "", "observation_queue": "", "ci_wake_queue": "", "approval_queue": "",
            "change_stream_enabled": False, "ci_wait_descendants": True,
            "poll_interval_seconds": DEFAULT_VCS_POLL_INTERVAL_SECONDS, "poll_max_branches": 4, "poll_max_ci_wait_targets": 16,
            "ci_cache_max_branches": DEFAULT_CI_CACHE_MAX_BRANCHES,
@@ -2341,6 +2341,16 @@ def _vcs(data: dict, queues: dict, roles: dict) -> dict:
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
+    vcs["wait_driver"] = string(vcs["wait_driver"], "vcs.wait_driver")
+    wait_driver = drivers.get(vcs["wait_driver"]) if vcs["wait_driver"] else None
+    if vcs["wait_driver"] and (wait_driver is None or wait_driver.roles
+                                or wait_driver.observation_queue is not None):
+        raise ConfigError("vcs.wait_driver must name a configured host-only action driver without roles or an observation queue")
+    if vcs["poll_enabled"] and vcs["command"] and not wait_driver:
+        raise ConfigError("Active VCS polling requires an explicit host-only vcs.wait_driver")
+    if vcs["poll_proposals_enabled"] and not (vcs["poll_enabled"] and wait_driver
+                                               and vcs["observation_queue"]):
+        raise ConfigError("vcs.poll_proposals_enabled requires poll_enabled, vcs.wait_driver and observation_queue")
     active_ci_wake = (vcs["poll_enabled"] and bool(vcs["command"])
                       and bool(vcs["ci_branch"] or vcs["ci_wake_extra_branches"])
                       and any(role.ci_wake for role in roles.values()))
@@ -2397,6 +2407,8 @@ def _vcs(data: dict, queues: dict, roles: dict) -> dict:
     number(vcs["poll_max_ci_wait_targets"], "vcs.poll_max_ci_wait_targets", 1, 64)
     number(vcs["poll_fetch_timeout_seconds"], "vcs.poll_fetch_timeout_seconds", 1, 300)
     number(vcs["poll_status_timeout_seconds"], "vcs.poll_status_timeout_seconds", 1, 300)
+    if wait_driver is not None and wait_driver.timeout_seconds > vcs["poll_status_timeout_seconds"]:
+        raise ConfigError("vcs.wait_driver.timeout_seconds must not exceed poll_status_timeout_seconds")
     return vcs
 
 
@@ -2450,7 +2462,7 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
-    vcs = _vcs(data, queues, roles)
+    vcs = _vcs(data, queues, roles, drivers)
     ci_wake_queue = vcs["ci_wake_queue"]
     if ci_wake_queue and (vcs["observation_queue"] == ci_wake_queue
                           or any(driver.observation_queue == ci_wake_queue

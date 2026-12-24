@@ -8,10 +8,20 @@
 # driver likewise projects the opt-in aggregate prompt facts; without it an
 # explicit `ci` section carries no aggregate facts.
 
-# CI request dispatch is an optional host-only operation. Configure the
-# operator's provider adapter command here; keep `roles` absent so no model can
-# call dispatch outside the durable request ledger. The queue carries normalized
-# read-only outcome facts; retry and wait authority remains in CiRequests.
+# Receipt-backed wait reads are a host-only action operation: it receives the
+# normalized {op: "status"|"proposals", ...} adapter request and returns the
+# ordinary provider response for userland validation. It has no queue and no
+# role grant; current wait evidence/delivery remains authoritative.
+# [drivers.vcs_wait]
+# command = ["/absolute/path/to/vcs-adapter"]
+# timeout_seconds = 15 # Must not exceed [vcs].poll_status_timeout_seconds.
+# max_bytes = 524288
+# diagnostic_bytes = 0
+
+# CI request dispatch is an optional host-only observation operation. Configure
+# the operator's provider adapter command here; keep `roles` absent so no model
+# can call dispatch outside the durable request ledger. The queue carries
+# normalized read-only outcome facts; retry and wait authority remains in CiRequests.
 # [drivers.ci_dispatch]
 # command = ["/absolute/path/to/ci-adapter"]
 # observation_queue = "ci_dispatch_observations"

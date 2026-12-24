@@ -757,11 +757,11 @@ class CiRequestStateDisplayTests(Fixture):
         from mizu.publication import Publication
         from mizu.distribution import public_source_identity
         import dataclasses
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True, "wait_driver": "vcs_wait",
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
         self.project.work_items.vcs = self.project.work_items.vcs = {
-            **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"]}
+            **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"], "wait_driver": "vcs_wait"}
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
@@ -792,11 +792,11 @@ class CiRequestStateDisplayTests(Fixture):
 
     def test_opening_generation_captures_request_state_change(self):
         import dataclasses
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True, "wait_driver": "vcs_wait",
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
         self.project.work_items.vcs = self.project.work_items.vcs = {
-            **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"]}
+            **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"], "wait_driver": "vcs_wait"}
         from mizu.publication import Publication
         from mizu.distribution import public_source_identity
         from mizu_development.ci_requests import CiRequests, request_id
@@ -836,11 +836,11 @@ class CiRequestStateDisplayTests(Fixture):
     def test_prompt_opening_preserves_pagination_and_signature(self):
         import dataclasses, json
         from mizu.unit_prompts import prompt_for
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
+        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True, "wait_driver": "vcs_wait",
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
         self.project.work_items.vcs = self.project.work_items.vcs = {
-            **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"]}
+            **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"], "wait_driver": "vcs_wait"}
         from mizu.publication import Publication
         from mizu.distribution import public_source_identity
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
