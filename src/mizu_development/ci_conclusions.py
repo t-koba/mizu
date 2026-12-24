@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import re
 
-from .errors import MizuError
-from .fs import read_json, write_json
+from mizu.errors import MizuError
+from mizu.fs import read_json, write_json
 
 CONCLUSIONS_VERSION = 1
 #: Most identities one role keeps pending; the oldest is dropped first.
@@ -107,7 +107,7 @@ def deliverable(project, project_config, role_name) -> list:
         if not pending:
             return []
         from mizu_development.ci_requests import CiRequests
-        from .publication import Publication
+        from mizu.publication import Publication
         store = CiRequests(project.root, project_config.ci_requests)
         rows = []
         for identity in pending:

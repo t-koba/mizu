@@ -136,7 +136,11 @@ Wait grammar, registration, validation and readiness (transferred):
   its declared read-only queue as an idempotent projection. The queue never
   authorizes retries or settles waits; the development ledger remains the sole
   correctness authority. Receipt, marker, seek, activity and
-  publication/workflow/attempt bindings are unchanged.
+  publication/workflow/attempt bindings are unchanged. One-shot delivery of
+  conclusions for runs a role requested — its bounded pending identities,
+  branch-moved projection and prompt schema — lives with that policy in
+  `mizu_development.ci_conclusions`; the pending record path, version and
+  consume-once semantics are unchanged.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read

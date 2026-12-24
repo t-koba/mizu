@@ -2,7 +2,7 @@
 import json
 
 from support import Fixture
-from mizu.ci_conclusions import (MAX_PENDING, consume_pending, deliverable,
+from mizu_development.ci_conclusions import (MAX_PENDING, consume_pending, deliverable,
                                  note_pending, read_pending, valid_entry)
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity

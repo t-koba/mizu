@@ -29,7 +29,7 @@ from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
 from .publish_gap import publish_gap_fact
 from .head_state_observation import ci_head_state_facts
 from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
-from .ci_conclusions import MAX_PENDING, valid_entry
+from mizu_development.ci_conclusions import MAX_PENDING, valid_entry
 from .summary_observation import ci_summary_facts
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
