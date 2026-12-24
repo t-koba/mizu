@@ -82,6 +82,7 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                               defer_branch_cap=not ci_poll_due)
             polled = poll_ci(config, project, ci_state, now=now, interval=interval)
             if polled is not None:
+                ci_state["last_poll_ok"] = polled.get("ok") is True
                 events.append(polled)
             waited = ci_waits.poll(config, project, state, now=now, interval=interval)
             if waited is not None:
@@ -95,6 +96,7 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                 write_json(project.root / POLL_STATE_FILE,
                            {"last_fetch": state.get("last_fetch"),
                             "last_poll": ci_state.get("last_poll"),
+                            "last_poll_ok": ci_state.get("last_poll_ok"),
                             "last_proposal_poll": state.get("last_proposal_poll"),
                             "proposal_cursor": state.get("proposal_cursor"),
                             "proposal_refs": state.get("proposal_refs", {}),

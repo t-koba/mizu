@@ -1670,6 +1670,31 @@ class CiNondeterminismTests(Fixture):
         self.assertEqual(len(state["failures"]), 128)
         self.assertEqual(len(state["successes"]), 128)
 
+    def test_poll_project_persists_last_ci_poll_outcome(self):
+        from mizu import vcs
+        from mizu.fs import read_json
+
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        successful = self._adapter_config({
+            "main": [{"check": "unit", "state": "success", "sha": SHA_A}],
+        })
+        state = {}
+        events = self._poll_project(successful, state, 0.0)
+        poll, = [event for event in events if event["event"] == "ci_poll"]
+        self.assertTrue(poll["ok"])
+        self.assertIs(read_json(self.project.root / "vcs-poll.json", {})["last_poll_ok"], True)
+
+        restarted = {}
+        events = self._poll_project(successful, restarted, 1.0)
+        self.assertFalse(any(event["event"] == "ci_poll" for event in events))
+        self.assertIs(read_json(self.project.root / "vcs-poll.json", {})["last_poll_ok"], True)
+
+        failed = self._adapter_config({"main": None})
+        events = self._poll_project(failed, restarted, 15.0)
+        poll, = [event for event in events if event["event"] == "ci_poll"]
+        self.assertFalse(poll["ok"])
+        self.assertIs(read_json(self.project.root / "vcs-poll.json", {})["last_poll_ok"], False)
+
     def test_cross_poll_success_survives_refresh_and_project_persistence(self):
         from mizu import vcs
         from mizu.fs import read_json

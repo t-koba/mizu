@@ -24,6 +24,8 @@ the kernel.
 from __future__ import annotations
 
 import datetime as dt
+import math
+import time
 
 from . import host_drivers
 from mizu_development import ci_observation
@@ -33,6 +35,7 @@ from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
 from .publication import ObsoletePublicationKeyIndex, Publication
 from .vcs import REF_STORE_NAME, check_ci_name, read_ref
+from .vcs_poll_policy import vcs_poll_enabled, vcs_poll_interval
 
 #: Matches the example driver's projection and response bounds.
 MAX_BRANCHES = MAX_CI_WAKE_BRANCHES
@@ -107,7 +110,9 @@ def _poll_cache(project, config, branches):
     contribute no run identity to the driver. The cache is read once with the
     same bounds the writer uses; dropped or malformed rows, invalid run
     identities, and a summary row that already admits dropped checks make the
-    observation conservatively incomplete. No result is interpreted as a verdict.
+    observation conservatively incomplete. Disabled, failed, never-completed,
+    or overdue polling also makes coverage incomplete. No result is interpreted
+    as a verdict.
     """
     global_incomplete = False
     branch_incomplete = {branch: False for branch in branches}
@@ -118,6 +123,16 @@ def _poll_cache(project, config, branches):
         raw = None
     if not isinstance(raw, dict):
         return observed, True, branch_incomplete
+    try:
+        last_poll = float(raw.get("last_poll"))
+        poll_age = time.time() - last_poll
+    except (TypeError, ValueError, OverflowError):
+        poll_age = math.inf
+    if (not math.isfinite(poll_age) or poll_age < 0
+            or poll_age >= vcs_poll_interval(config)
+            or not vcs_poll_enabled(config)
+            or raw.get("last_poll_ok") is not True):
+        global_incomplete = True
     for name, clean, result in (("failures", ci_observation._clean_ci_failures, "failure"),
                                 ("successes", ci_observation._clean_ci_successes, "success")):
         value = raw.get(name, {})

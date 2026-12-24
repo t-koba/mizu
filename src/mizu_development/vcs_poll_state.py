@@ -47,6 +47,10 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
         current = _wall(target.get(key))
         if current is None or seen > current:
             target[key] = seen
+    if type(shared.get("last_poll_ok")) is bool:
+        ci_state["last_poll_ok"] = shared["last_poll_ok"]
+    else:
+        ci_state.pop("last_poll_ok", None)
     # The CI-wait controller owns the cursor schema. Preserve a present value
     # unchanged so it can refuse invalid state rather than silently resetting it.
     if "ci_wait_cursor" in shared:

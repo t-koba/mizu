@@ -61,14 +61,18 @@ retention controls how long readers can inspect these facts.
 A message here says what a driver observed about CI branch heads: the head
 revision, exact-head run and request identities, up to four exact-head check
 names with their observed `success`/`failure` results, and whether evidence is
-incomplete. A passing check is evidence even without a run identity;
-`no_evidence` means a nonempty revision has no check, run or request fact.
-These are separate facts, not an aggregate verdict. The message has the same
-envelope and trust rule as the other queues. The declared `ci_head_state`
-driver projects the fixed `ci_head_state` prompt rows
-from raw host evidence; its `detail` is external-untrusted evidence, never a
-verdict or a CI request, and the prompt key is empty when the driver is absent
-or refuses.
+incomplete. A passing check is evidence even without a run identity. A request
+or run identity without an exact-head check result is not an outcome and makes
+`may_be_incomplete` true. The same flag is true when CI polling is disabled, has
+not succeeded, or is overdue under the configured polling interval; a complete
+recent poll with no check, run or request is distinguishable from an
+unobserved cache. `no_evidence` means a nonempty revision has no check, run or
+request fact; it does not assert that the external provider has no run. These
+are separate facts, not an aggregate verdict. The message has the same envelope
+and trust rule as the other queues. The declared `ci_head_state` driver
+projects the fixed `ci_head_state` prompt rows from raw host evidence; its
+`detail` is external-untrusted evidence, never a verdict or a CI request, and
+the prompt key is empty when the driver is absent or refuses.
 
 Unlike the general observation queues, this queue's `read` grant names only
 `role:worker` (the role that acts on CI facts) and the operator, so other

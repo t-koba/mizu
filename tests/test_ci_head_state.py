@@ -6,6 +6,7 @@ import itertools
 import json
 import subprocess
 import sys
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -40,10 +41,13 @@ class CiHeadStateTests(Fixture):
     def setUp(self):
         super().setUp()
         self.config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "main"})
+            self.config, vcs={**self.config.vcs, "ci_branch": "main",
+                              "poll_enabled": True, "command": ["test-adapter"],
+                              "poll_interval_seconds": 300})
         self.project.config = self.config
         self.ticks = itertools.count()
         self.base_time = dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc)
+        self.cache()
 
     def receipt(self, sha, *, branch="main", code_digest="e" * 64):
         stamp = (self.base_time + dt.timedelta(seconds=next(self.ticks))).isoformat()
@@ -66,8 +70,10 @@ class CiHeadStateTests(Fixture):
         mkdir(root)
         (root / branch).write_text(sha + "\n")
 
-    def cache(self, *, failures=None, successes=None):
+    def cache(self, *, failures=None, successes=None, last_poll=None, last_poll_ok=True):
         write_json(self.project.root / "vcs-poll.json", {
+            "last_poll": time.time() if last_poll is None else last_poll,
+            "last_poll_ok": last_poll_ok,
             "failures": failures or {}, "successes": successes or {}})
 
     def facts(self, config=None):
@@ -148,6 +154,26 @@ class CiHeadStateTests(Fixture):
         identity = self.request(SHA, receipt)
         self.assertEqual(self.facts(), [driver._row(
             "main", SHA, requests=[identity])])
+
+    def test_request_without_an_observed_check_result_is_incomplete(self):
+        receipt = self.receipt(SHA)
+        identity = self.request(SHA, receipt)
+        row, = self.facts()
+        self.assertEqual(row["requests"], [identity])
+        self.assertEqual(row["checks"], [])
+        self.assertTrue(row["may_be_incomplete"])
+
+    def test_head_cache_requires_enabled_recent_successful_poll(self):
+        self.receipt(SHA)
+        self.cache(last_poll=time.time() - 301)
+        self.assertTrue(self.facts()[0]["may_be_incomplete"])
+        self.cache(last_poll=time.time(), last_poll_ok=False)
+        self.assertTrue(self.facts()[0]["may_be_incomplete"])
+        self.cache()
+        disabled = dataclasses.replace(
+            self.config, vcs={**self.config.vcs, "poll_enabled": False})
+        self.assertTrue(self.facts(disabled)[0]["may_be_incomplete"])
+        self.assertFalse(self.facts()[0]["may_be_incomplete"])
 
     def test_runs_come_from_both_cache_maps_at_the_exact_head(self):
         self.receipt(SHA)
@@ -277,7 +303,7 @@ class CiHeadStateTests(Fixture):
                 "total": 2, "truncated": True, "scan_stopped": False}):
             self.assertTrue(self.facts()[0]["may_be_incomplete"])
 
-    def test_large_history_reports_the_new_head_without_incompleteness(self):
+    def test_large_history_reports_head_and_marks_unobserved_request_outcome(self):
         older = []
         for index in range(101):
             receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
@@ -292,7 +318,7 @@ class CiHeadStateTests(Fixture):
         identity = self.request(SHA, head, dispatched_at="2026-10-01T12:00:00+00:00")
         row = self.facts()[0]
         self.assertEqual(row, driver._row("main", SHA, requests=[identity]))
-        self.assertFalse(row["may_be_incomplete"])
+        self.assertTrue(row["may_be_incomplete"])
 
     def test_long_history_before_the_head_window_still_reports_the_head_request(self):
         self.base_time = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
@@ -307,7 +333,7 @@ class CiHeadStateTests(Fixture):
         row = self.facts()[0]
         self.assertEqual(row, driver._row("main", SHA, requests=[identity]))
         self.assertFalse(row["no_evidence"])
-        self.assertFalse(row["may_be_incomplete"])
+        self.assertTrue(row["may_be_incomplete"])
 
     def test_fresh_head_with_long_history_passes_exact_instant_and_skips_scan(self):
         self.base_time = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)

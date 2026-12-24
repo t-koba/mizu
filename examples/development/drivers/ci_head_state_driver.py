@@ -155,10 +155,13 @@ def _identity_ids(values, cap=MAX_IDENTITIES):
 def _row(subject, revision, runs=(), requests=(), checks=(), *, no_head=False,
          may_be_incomplete=False):
     runs, requests, checks = list(runs), list(requests), list(checks)
+    # A request or run identity without an exact-head check result does not
+    # establish the outcome. Keep that distinction visible to the reader.
+    outcome_unobserved = bool(runs or requests) and not checks
     return {"subject": subject, "revision": revision, "runs": runs,
             "requests": requests, "checks": checks, "no_head": bool(no_head),
             "no_evidence": bool(revision) and not runs and not requests and not checks,
-            "may_be_incomplete": bool(may_be_incomplete)}
+            "may_be_incomplete": bool(may_be_incomplete or outcome_unobserved)}
 
 
 def _project(branch):
