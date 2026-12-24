@@ -21,8 +21,7 @@ from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
-from mizu.fs import atomic_write, digest, identifier, lock, read_json, safe_read
-from mizu.kernel.drivers import _loads, validate_request
+from mizu.fs import atomic_write, digest, identifier, lock, loads_finite, read_json, safe_read, unique_object
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority
 from mizu.project import ProjectSettings
@@ -77,6 +76,8 @@ def check_done(body, lookup, receipt):
 
 
 VCS_WAITS = ("ci", "publication_ci", proposal_waits.KIND)
+MAX_PAGE_LIMIT = 256
+MAX_PAGE_ROWS = 256
 
 
 def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, receipt):
@@ -715,8 +716,13 @@ def discover(store, schema, actor, request, snapshots, config):
     if action not in LIST_ACTIONS or set(request) - {"action", "cursor", "limit"}:
         raise ValueError
     require_listing(store, actor)
-    maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
-    size = min(request.get("limit", maximum), driver.tool.response_schema["properties"]["rows"]["maxItems"])
+    limit = request.get("limit", MAX_PAGE_LIMIT)
+    if type(limit) is not int or not 1 <= limit <= MAX_PAGE_LIMIT:
+        raise ValueError
+    if "cursor" in request and (not isinstance(request["cursor"], str)
+                                 or not 66 <= len(request["cursor"]) <= 80):
+        raise ValueError
+    size = min(limit, MAX_PAGE_ROWS)
     path = store.root / f"work-{action}.page"
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise Denied("Unsafe work projection")
@@ -1219,7 +1225,7 @@ def main(envelope):
     required = declared["work"]
     if (root != Path(context["project_root"]) or root.resolve(strict=True) != root
             or not (root / "project.toml").is_file()
-            or driver.tool.roles != ("worker",)
+            or driver.roles != ("worker",)
             or "driver_tools" not in config.roles["worker"].capabilities
             or policy.retain_days != 0 or policy.retain_last is not None
             or policy.generic_write is not False or "item" not in policy.query_indexes
@@ -1228,8 +1234,9 @@ def main(envelope):
             or policy.fields != required.fields):
         raise ValueError
     work_records.check_work_policy(root, policy, required)
-    validate_request(driver, envelope["request"])
     request = envelope["request"]
+    if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+        raise ValueError
     action = request["action"]
     if action == "open_request":
         work_open_requests.check_queues(config.queues, declared)
@@ -1276,7 +1283,7 @@ def main(envelope):
 
 if __name__ == "__main__":
     try:
-        result = main(_loads(sys.stdin.buffer.read().decode("utf-8")))
+        result = main(loads_finite(sys.stdin.buffer.read().decode("utf-8"), object_pairs_hook=unique_object))
         sys.stdout.buffer.write(work_writer.canonical(result))
     except AdmissionPending as exc:
         sys.exit(str(exc))

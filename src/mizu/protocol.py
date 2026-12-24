@@ -627,20 +627,17 @@ DEFINITIONS = {
 }
 
 
-#: Function-name length accepted by every supported model-tool transport.
-MAX_MODEL_TOOL_NAME_CHARS = 64
-#: Prefix used by every per-driver callable tool.
-DRIVER_TOOL_NAME_PREFIX = "mizu_driver_"
-
-#: Static bridge operation shared by every callable action driver. It is not
-#: a member of DEFINITIONS and never appears as an unscoped model tool; each
-#: granted driver is listed as its own ``mizu_driver_<name>`` tool sharing
-#: this operation. The host binds the program, fixed argv and trusted
-#: context; the model supplies only the driver name and its typed request.
+#: The one generic driver-call operation, exposed only when at least one
+#: configured driver is granted to the receiving role.
 DRIVER_CALL_OPERATION = "driver_call"
 DRIVER_CALL_SCHEMA = obj({"driver": KERNEL_NAME_SCHEMA,
-                          "request": {"type": "object", "additionalProperties": True}},
+                          "request": {"type": "object", "additionalProperties": True,
+                                      "maxProperties": 64}},
                          ("driver", "request"))
+DRIVER_CALL_DESCRIPTION = (
+    "Call one operator-configured driver granted to this role. The driver "
+    "name selects a fixed command; request is bounded generic JSON. Its "
+    "response is external-untrusted and must be checked against source evidence.")
 
 
 # Read tools inherit only these existing grants; they are not configurable
@@ -736,43 +733,21 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
 
 
 def driver_tool_definitions(capabilities, *, role=None, config=None) -> list[dict]:
-    """One model tool per callable driver granted to this role.
-
-    A tool appears only when the ``driver_tools`` capability is granted, a
-    role is supplied, and that role is listed in the driver's configured
-    ``tool.roles``. The generic ``driver_call`` operation never appears as an
-    unscoped tool. Each entry shares the static ``driver_call`` operation and
-    carries the driver's declared request schema under ``request`` plus a
-    single-value ``driver`` selector.
-    """
-    if config is None or role is None:
-        return []
-    if "driver_tools" not in set(capabilities or ()):
+    """Expose one generic call tool restricted to this role's driver grants."""
+    if config is None or role is None or "driver_tools" not in set(capabilities or ()):
         return []
     try:
         drivers = config.drivers
     except AttributeError:
         return []
-    if not drivers:
-        return []
     role_name = getattr(role, "name", None)
-    out: list[dict] = []
-    for name in sorted(drivers):
-        try:
-            driver = drivers[name]
-        except KeyError:
-            continue
-        tool = getattr(driver, "tool", None)
-        if tool is None:
-            continue
-        if role_name not in set(getattr(tool, "roles", ())):
-            continue
-        import copy as _copy
-        request_schema = _copy.deepcopy(getattr(tool, "request_schema", None) or {"type": "object"})
-        schema = obj({"driver": {"type": "string", "enum": [name]},
-                      "request": request_schema}, ("driver", "request"))
-        description = getattr(tool, "description", "") or f"Call the {name} driver."
-        out.append({"name": DRIVER_TOOL_NAME_PREFIX + name, "operation": "driver_call",
-                    "description": description, "inputSchema": schema,
-                    "driver": name})
-    return out
+    allowed = sorted(name for name, driver in drivers.items()
+                     if role_name in getattr(driver, "roles", ()))
+    if not allowed:
+        return []
+    schema = obj({"driver": {**KERNEL_NAME_SCHEMA, "enum": allowed},
+                  "request": {"type": "object", "additionalProperties": True,
+                              "maxProperties": 64}},
+                 ("driver", "request"))
+    return [{"name": "mizu_driver_call", "operation": DRIVER_CALL_OPERATION,
+             "description": DRIVER_CALL_DESCRIPTION, "inputSchema": schema}]

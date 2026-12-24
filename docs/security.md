@@ -83,21 +83,20 @@ Operator-owned action drivers are trusted code outside mutable workspace code,
 selected by fixed configured argv (absolute executable) and a host-owned
 run-directory cwd, never by model input; direct argv paths resolving inside
 the active model workspace are refused, and PATH entries there are removed.
-Model input carries only the driver name and its typed request; project root, config
-file, project, role and run id are host-injected context fields that never
-appear in the model schema and cannot be overridden. Each call needs both the
-explicit `[drivers.<name>.tool]` declaration (concrete role-ID list, bounded
-description, bounded typed schemas without `pattern`) and the `driver_tools`
-role grant, with no wildcard or default grant. Request/response values are
-shape-bounded before traversal so hostile nesting cannot exhaust host CPU.
-The driver runs under the Mizu process account; workspace PATH entries are
-removed, but sanitized environment does not sandbox it or prove transitive
-imports. A configured driver may interpret typed request fields or load project
-files, so operators must audit its request handling/imports and restrict its
-role list. Host-only
-observations stay host-only without both. Output, including failure
-diagnostics, stays external-untrusted under the existing tool-result bounds;
-per-driver attempts are counted without raw arguments or trusted paths.
+The single `mizu_driver_call` tool accepts only a driver name granted to the
+role and a bounded generic JSON request. Project root, config file, project,
+role and run id are host-injected context fields that never appear in the model
+schema and cannot be overridden. Each call needs both an exact driver role
+grant and the global `driver_tools` role capability; there are no wildcard or
+default grants. Request/response values are bounded before serialization and
+return, so hostile nesting cannot exhaust host CPU. Operation-specific request
+validation and evidence meaning belong to the configured driver and its
+userland caller. The driver runs under the Mizu process account; sanitized
+environment does not sandbox it or prove transitive imports. Operators must
+audit request handling/imports and restrict role lists. Host-only observations
+stay inaccessible through action calls. Output, including failure diagnostics,
+stays external-untrusted under the existing tool-result bounds; per-driver
+attempts are counted without raw arguments or trusted paths.
 
 ## What is trusted
 

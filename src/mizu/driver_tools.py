@@ -1,9 +1,9 @@
-"""Model-facing action-driver dispatch over the single ``driver_call`` operation.
+"""Model-facing dispatch for one generic configured-driver operation.
 
-One static bridge operation serves every callable driver; per-driver model
-tools (``mizu_driver_<name>``) share it and differ only by their declared
-request schema. The host binds the program, its fixed argv and the trusted
-context; the model supplies only the driver name and its typed request.
+The role receives one tool whose driver selector is limited to configured
+role grants. The model supplies a bounded JSON object; the host binds the
+fixed program and context, while the driver and its caller own operation
+semantics. Responses are external-untrusted.
 """
 from __future__ import annotations
 
@@ -65,10 +65,10 @@ def command_environment(driver, cwd: Path, workspace: Path, *excluded: Path) -> 
 
 def op_driver_call(context, args: dict) -> dict:
     """Invoke one callable driver once and return its external-untrusted response."""
-    from .kernel.drivers import invoke, validate_request, validate_response
+    from .kernel.drivers import invoke
 
     if "driver_tools" not in set(getattr(context.role, "capabilities", ()) or ()):
-        raise Denied("Role has no capability: driver_call")
+        raise Denied("Role has no capability: driver_tools")
     if not isinstance(args, dict):
         raise Denied("Invalid arguments for driver_call")
     # Generic validation already enforced the driver/request shape; re-check
@@ -83,13 +83,11 @@ def op_driver_call(context, args: dict) -> dict:
         raise Denied(f"Unknown driver: {driver_name}")
     if driver is None:
         raise Denied(f"Unknown driver: {driver_name}")
-    tool = getattr(driver, "tool", None)
-    if tool is None:
-        raise Denied(f"Driver has no callable tool: {driver_name}")
-    if context.role.name not in set(getattr(tool, "roles", ())):
+    if context.role.name not in set(getattr(driver, "roles", ())):
         raise Denied(f"Role has no grant for driver: {driver_name}")
     env = _check_command_boundary(context, driver)
-    validate_request(driver, request)
+    if not isinstance(request, dict):
+        raise Denied("Driver request must be an object")
     # Per-driver attempt evidence without raw arguments or trusted paths.
     try:
         context._activity_counts[f"driver:{driver_name}"] = (
@@ -107,7 +105,5 @@ def op_driver_call(context, args: dict) -> dict:
             "run_id": context.run_dir.name,
         },
     }
-    response = invoke(driver, envelope, cancel=context.tools_cancelled,
-                      cwd=context.run_dir, env=env)
-    validate_response(driver, response)
-    return response
+    return invoke(driver, envelope, cancel=context.tools_cancelled,
+                  cwd=context.run_dir, env=env)

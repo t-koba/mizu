@@ -354,6 +354,12 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaises(Denied):
             self.call(**claim)
 
+    def test_discover_rejects_invalid_page_limits(self):
+        self.install()
+        for limit in (True, 0, 257):
+            with self.subTest(limit=limit), self.assertRaises(Denied):
+                self.call(action="ready", limit=limit)
+
     def test_discover_pages(self):
         self.install()
         store = self.project.kernel_queues
@@ -697,6 +703,8 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(self.messages(), rows)
 
     def read_pages(self, page):
+        if "page" not in page:
+            return page
         chunks = [page["page"]]
         while "continue" in page:
             page = self.ctx.handle("result_read", {k: page["continue"][k] for k in ("cursor", "offset")})
@@ -748,14 +756,13 @@ class WorkAction(DevelopmentWorkFixture):
         request = dict(action="done", item=item, expected_rev=2, evidence=evidence)
         role = self.config.roles["worker"]
         tools = tool_definitions(role.capabilities, role=role, config=self.config)
-        schema = next(t["inputSchema"] for t in tools if t["name"] == "mizu_driver_work_action")
+        schema = next(t["inputSchema"] for t in tools if t["name"] == "mizu_driver_call")
+        self.assertEqual(schema["properties"]["driver"]["enum"], ["work_action"])
         validate(dict(driver="work_action", request=request), schema)
         self.assertEqual(self.call(**request)["status"], "done")
         read = self.read_pages(self.call(action="read", item=item))
         self.assertEqual(read["completion_rule"]["required_keys"], required)
         self.assertEqual(read["completion_rule"]["maximum_evidence_bytes"], 65536)
-        schema = self.config.drivers["work_action"].tool.response_schema
-        validate(read, schema)
 
     def test_actions(self):
         seed = self.apply(**CREATE)
@@ -845,8 +852,6 @@ class WorkAction(DevelopmentWorkFixture):
         item = self.apply(**CREATE, smoke_refs=[key])["item"]
         doing = self.apply(action="doing", item=item, expected_rev=1)
         wait = dict(action="wait", item=item, expected_rev=2, code_change=True)
-        work_action.validate_request(self.config.drivers["work_action"], dict(
-            action="dropped", item=item, expected_rev=work_records.MAX_REVISIONS, reason="obsolete"))
         # Exercise an existing overlay without permitting a new one at the ceiling.
         # The ceiling is read as a local copy by each development module, so the
         # scenario must lower all of them together.
@@ -946,10 +951,6 @@ class WorkAction(DevelopmentWorkFixture):
         self.file.write_text(config.replace('maximum_evidence_bytes = 8192', 'maximum_evidence_bytes = 1'))
         read = self.call(action="read", item=item, event=receipt["event"])
         self.assertEqual(read["completion_rule"], rule)
-        schema = self.config.drivers["work_action"].tool.response_schema
-        validate(dict(read, completion_rule=None), schema)
-        with self.assertRaises(Denied):
-            validate(dict(read, completion_rule=dict(rule, unexpected=1)), schema)
         self.assertEqual((read["completion_policy"], read["proof"]), ("holder_attestation_v1", body["proof"]))
         self.assertEqual(self.call(**dict(done, evidence=dict(detail=[True], statement="checked"))), receipt)
         with self.assertRaises(Denied):

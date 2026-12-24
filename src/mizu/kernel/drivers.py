@@ -1,42 +1,30 @@
 """Generic configured drivers: bounded, operator-owned host programs.
 
-A driver is an operator-configured command that speaks one JSON
-request/response protocol over stdin/stdout. The kernel passes a request and
-returns a response without interpreting its contents; an observing driver
-reports what it found as plain objects that are appended to a declared queue.
-A role-callable action driver instead exposes a typed tool: the model calls
-it through the single ``driver_call`` bridge operation and the kernel
-validates the typed request/response against the declared schemas.
-No name of an external system, record, state, event or workflow appears here:
-commands, bounds, destination queues, role grants and schemas are deployment
-configuration.
+A driver is an operator-configured command that speaks one bounded JSON
+request/response protocol over stdin/stdout. A single role-granted tool can
+call any configured driver by name; request and response objects remain opaque
+to the kernel. An observing driver reports plain objects that the kernel appends
+to its declared queue. Commands, bounds, destination queues and role grants are
+configuration; operation-specific schemas and meaning belong to the driver and
+its caller.
 
 Schema: ``[drivers.<name>]`` declares ``command``, ``timeout_seconds``,
 ``max_bytes``, ``diagnostic_bytes`` and at least one of ``observation_queue``
-or ``[drivers.<name>.tool]``. A response is one JSON object; an observation
-response carries an ``observations`` list of plain objects. A tool declaration
-carries ``roles`` (concrete configured role IDs), a bounded model-visible
-``description`` and typed ``request_schema``/``response_schema`` without
-``pattern`` (string patterns are refused; only static ``protocol.py`` patterns
-remain for built-in tools). Bounds: the
-canonical request and the program's combined output are each capped at
-``max_bytes``; a single call is bounded by ``timeout_seconds`` and an
-observation response holds at most 1024 objects. Tool schemas are bounded in
-size, node count and depth; callable-tool request/response values are bounded
-by an iterative shape check before schema traversal. Trust: the command is
-operator configuration, never model-provided argv, and never run in the
-sandbox. Requests and
-responses, including the bounded stderr tail attached to a nonzero-exit
-failure, stay external-untrusted. Retry: one invocation per call under an
-optional ``cancel`` callback, with no automatic replay. Evidence: callers bind
-the returned dict and append receipt to their own records; the kernel records
-no driver-specific evidence. Failure: fail-closed ``Denied`` on any bound,
-exit, transport, decoding or schema violation, and on any observation body the
+or ``roles``. Bounds: request and combined program output are each capped at
+``max_bytes``; a call is bounded by ``timeout_seconds``; generic JSON values
+have a fixed depth and configured node bound; an observation response holds at
+most 1024 objects. Trust: the command
+is operator configuration, never model-provided argv, and never run in the
+sandbox. Requests and responses, including the bounded stderr tail attached to
+a nonzero-exit failure, stay external-untrusted. Retry: one invocation per call
+under an optional ``cancel`` callback, with no automatic replay. Evidence:
+callers bind returned data and append receipts to their own records; the kernel
+records no driver-specific evidence. Failure: fail-closed ``Denied`` on any
+bound, exit, transport or decoding violation, and on any observation body the
 destination queue refuses.
 """
 from __future__ import annotations
 
-import copy
 import dataclasses
 import math
 from collections.abc import Mapping
@@ -65,40 +53,10 @@ DIAGNOSTIC_BYTES_DEFAULT = 0
 MAX_OBSERVATIONS = 1024
 _COMMAND_KEYS = frozenset({"command", "timeout_seconds", "max_bytes",
                           "diagnostic_bytes"})
-_TOOL_KEYS = frozenset({"roles", "description", "request_schema", "response_schema"})
-
-#: Model-visible tool description bound (characters, no NUL/controls).
-TOOL_DESCRIPTION_MAX = 2000
-#: Tool schema mechanism bounds (fixed, never operator policy).
-TOOL_SCHEMA_MAX_CHARS = 8192
-TOOL_SCHEMA_MAX_NODES = 64
-TOOL_SCHEMA_MAX_DEPTH = 8
-TOOL_SCHEMA_MAX_PROPERTIES = 64
-TOOL_SCHEMA_STRING_MAX = 8192
-TOOL_SCHEMA_ARRAY_MAX = 1024
-# Explicit value bounds are independent of schema size and omitted defaults.
-TOOL_PROPERTY_LIMIT = 16384
-TOOL_LENGTH_LIMIT = 65536
-TOOL_ITEM_LIMIT = 8192
-TOOL_SCHEMA_ENUM_MAX = 64
-TOOL_ROLES_MAX = 64
-#: Request/response value shape bounds (fixed mechanism, iterative check).
-#: Values deeper or larger than this are denied before any recursive
-#: traversal or serialization, so hostile nesting cannot raise outside Denied.
-TOOL_VALUE_MAX_DEPTH = 32
-TOOL_VALUE_DEFAULT_NODES = 4096
-TOOL_VALUE_MAX_NODES = 65536
-
-_SCHEMA_TYPES = frozenset({"object", "string", "integer", "boolean", "array"})
-
-
-@dataclasses.dataclass(frozen=True)
-class DriverTool:
-    roles: tuple[str, ...]
-    description: str
-    request_schema: dict
-    response_schema: dict
-    max_value_nodes: int = TOOL_VALUE_DEFAULT_NODES
+#: Generic request/response value bound before serialization or interpretation.
+VALUE_MAX_DEPTH = 32
+VALUE_MAX_NODES = 4096
+VALUE_MAX_NODES_MAX = 65536
 
 
 @dataclasses.dataclass(frozen=True)
@@ -109,245 +67,25 @@ class Driver:
     max_bytes: int
     observation_queue: str | None
     diagnostic_bytes: int
-    tool: DriverTool | None = None
+    roles: tuple[str, ...] = ()
+    max_value_nodes: int = VALUE_MAX_NODES
 
 
 def _number(value: Any, where: str, low: int, high: int, *, integral: bool = False):
     """Return a bounded finite number, coerced to int when bytes require it."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(f"{where} must be a finite number in [{low}, {high}]")
-    if isinstance(value, int):
-        # No finite conversion is needed; huge integers are rejected by the
-        # range check rather than overflowing a float conversion.
-        finite = True
-    else:
-        finite = math.isfinite(value)
+    finite = isinstance(value, int) or math.isfinite(value)
     if (not finite or not low <= value <= high
             or (integral and int(value) != value)):
         raise ConfigError(f"{where} must be a finite number in [{low}, {high}]")
     return int(value) if integral else float(value)
 
 
-def _schema_bounds(node, path, suffix, default, limit) -> None:
-    minimum, maximum = "min" + suffix, "max" + suffix
-    for bound in (minimum, maximum):
-        if bound in node:
-            value = node[bound]
-            if type(value) is not int or not 0 <= value <= limit:
-                raise ConfigError(f"{path}.{bound} must be an integer in [0, {limit}]")
-    if node.get(minimum, 0) > node.get(maximum, default):
-        raise ConfigError(f"{path}.{minimum} exceeds {maximum}")
-
-
-def _normalize_schema(node: dict) -> None:
-    """Make Mizu's bounded validator rules explicit in provider schemas."""
-    kind = node["type"]
-    if kind in ("object", ["object", "null"]):
-        node.setdefault("additionalProperties", False)
-        node.setdefault("maxProperties", TOOL_SCHEMA_MAX_PROPERTIES)
-        for child in node.get("properties", {}).values():
-            _normalize_schema(child)
-    elif kind == "string":
-        node.setdefault("maxLength", TOOL_SCHEMA_STRING_MAX)
-    elif kind == "integer":
-        node.setdefault("minimum", -(1 << 63))
-        node.setdefault("maximum", (1 << 63) - 1)
-    elif kind == "array":
-        node.setdefault("maxItems", TOOL_SCHEMA_ARRAY_MAX)
-        _normalize_schema(node["items"])
-
-
-def _schema_object(node, path, depth, check) -> None:
-    props = node.get("properties", {})
-    if not isinstance(props, dict):
-        raise ConfigError(f"{path}.properties must be a table")
-    if len(props) > TOOL_SCHEMA_MAX_PROPERTIES:
-        raise ConfigError(f"{path}.properties exceeds {TOOL_SCHEMA_MAX_PROPERTIES} entries")
-    for key in props:
-        if not isinstance(key, str) or not key or len(key) > 128 or "\x00" in key:
-            raise ConfigError(f"{path}.properties keys must be bounded nonempty strings")
-    required = node.get("required", [])
-    if not isinstance(required, list) or any(not isinstance(r, str) for r in required):
-        raise ConfigError(f"{path}.required must be an array of strings")
-    if len(set(required)) != len(required) or any(r not in props for r in required):
-        raise ConfigError(f"{path}.required must name distinct declared properties")
-    additional = node.get("additionalProperties", False)
-    if type(additional) is not bool:
-        raise ConfigError(f"{path}.additionalProperties must be boolean")
-    _schema_bounds(node, path, "Properties", TOOL_SCHEMA_MAX_PROPERTIES, TOOL_PROPERTY_LIMIT)
-    for key, child in props.items():
-        check(child, f"{path}.properties.{key}", depth + 1)
-
-def _schema_array(node, path, depth, check) -> None:
-    items = node.get("items")
-    if items is None:
-        raise ConfigError(f"{path}.items is required for array schemas")
-    _schema_bounds(node, path, "Items", TOOL_SCHEMA_ARRAY_MAX, TOOL_ITEM_LIMIT)
-    unique = node.get("uniqueItems", False)
-    if type(unique) is not bool:
-        raise ConfigError(f"{path}.uniqueItems must be boolean")
-    check(items, f"{path}.items", depth + 1)
-
-
-def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
-    """Validate one typed tool schema; return a deep copy. Fail closed."""
-    if not isinstance(raw, Mapping):
-        raise ConfigError(f"{where} must be a table")
-    try:
-        size = len(canonical(dict(raw)))
-    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
-        raise ConfigError(f"{where} is not JSON-serializable") from exc
-    if size > TOOL_SCHEMA_MAX_CHARS:
-        raise ConfigError(f"{where} exceeds {TOOL_SCHEMA_MAX_CHARS} bytes")
-    nodes = [0]
-
-    def check(node: Any, path: str, depth: int) -> None:
-        if depth > TOOL_SCHEMA_MAX_DEPTH:
-            raise ConfigError(f"{path} exceeds schema depth {TOOL_SCHEMA_MAX_DEPTH}")
-        nodes[0] += 1
-        if nodes[0] > TOOL_SCHEMA_MAX_NODES:
-            raise ConfigError(f"{where} exceeds {TOOL_SCHEMA_MAX_NODES} schema nodes")
-        if not isinstance(node, Mapping):
-            raise ConfigError(f"{path} must be a table")
-        kind = node.get("type")
-        if response and depth and kind == ["object", "null"]:
-            kind = "object"
-        if not isinstance(kind, str) or kind not in _SCHEMA_TYPES:
-            raise ConfigError(f"{path}.type must be one of {sorted(_SCHEMA_TYPES)}")
-        allowed = {"type", "description", "enum"}
-        if kind == "object":
-            allowed |= {"properties", "required", "additionalProperties",
-                        "minProperties", "maxProperties"}
-        elif kind == "string":
-            allowed |= {"minLength", "maxLength"}
-        elif kind == "integer":
-            allowed |= {"minimum", "maximum"}
-        elif kind == "array":
-            allowed |= {"items", "minItems", "maxItems", "uniqueItems"}
-        elif kind == "boolean":
-            pass
-        unknown = set(node) - allowed
-        if unknown:
-            raise ConfigError(f"Unsupported keys in {path}: {', '.join(sorted(unknown))}")
-        desc = node.get("description")
-        if desc is not None and (not isinstance(desc, str) or len(desc) > TOOL_DESCRIPTION_MAX
-                                 or "\x00" in desc):
-            raise ConfigError(f"{path}.description must be a string of at most {TOOL_DESCRIPTION_MAX} chars")
-        enum = node.get("enum")
-        if enum is not None:
-            if not isinstance(enum, list) or not enum or len(enum) > TOOL_SCHEMA_ENUM_MAX:
-                raise ConfigError(f"{path}.enum must list 1-{TOOL_SCHEMA_ENUM_MAX} scalar values")
-            if kind in ("object", "array"):
-                raise ConfigError(f"{path}.enum values must match {kind} type")
-            seen: list = []
-            for value in enum:
-                if kind == "string":
-                    if type(value) is not str:
-                        raise ConfigError(f"{path}.enum values must match string type")
-                elif kind == "integer":
-                    if type(value) is not int:
-                        raise ConfigError(f"{path}.enum values must match integer type")
-                elif kind == "boolean":
-                    if type(value) is not bool:
-                        raise ConfigError(f"{path}.enum values must match boolean type")
-                else:
-                    raise ConfigError(f"{path}.enum values must match {kind} type")
-                if isinstance(value, str):
-                    if len(value) > TOOL_SCHEMA_STRING_MAX or "\x00" in value:
-                        raise ConfigError(f"{path}.enum strings must be bounded without NUL")
-                if isinstance(value, int) and not isinstance(value, bool):
-                    if not -(1 << 63) <= value <= (1 << 63) - 1:
-                        raise ConfigError(f"{path}.enum integers out of range")
-                if any(type(prior) is type(value) and prior == value for prior in seen):
-                    raise ConfigError(f"{path}.enum must not repeat values")
-                seen.append(value)
-        if kind == "object":
-            _schema_object(node, path, depth, check)
-        elif kind == "string":
-            _schema_bounds(node, path, "Length", TOOL_SCHEMA_STRING_MAX, TOOL_LENGTH_LIMIT)
-        elif kind == "integer":
-            for bound in ("minimum", "maximum"):
-                if bound in node:
-                    value = node[bound]
-                    if (type(value) is not int
-                            or not -(1 << 63) <= value <= (1 << 63) - 1):
-                        raise ConfigError(f"{path}.{bound} must be a signed 64-bit integer")
-            low = node.get("minimum", -(1 << 63))
-            high = node.get("maximum", (1 << 63) - 1)
-            if low > high:
-                raise ConfigError(f"{path}.minimum exceeds maximum")
-        elif kind == "array":
-            _schema_array(node, path, depth, check)
-
-    check(dict(raw), where, 0)
-    schema = copy.deepcopy(dict(raw))
-
-    _normalize_schema(schema)
-    try:
-        normalized_size = len(canonical(schema))
-    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
-        raise ConfigError(f"{where} is not JSON-serializable") from exc
-    if normalized_size > TOOL_SCHEMA_MAX_CHARS:
-        raise ConfigError(f"{where} exceeds {TOOL_SCHEMA_MAX_CHARS} bytes after defaults")
-    return schema
-
-
-def _parse_tool(raw: Any, where: str, role_names: set[str] | None) -> DriverTool:
-    """Validate one ``[drivers.<name>.tool]`` table."""
-    if not isinstance(raw, Mapping):
-        raise ConfigError(f"{where} must be a table")
-    unknown = set(raw) - _TOOL_KEYS - {"max_value_nodes"}
-    if unknown:
-        raise ConfigError(f"Unknown keys in {where}: {', '.join(sorted(unknown))}")
-    missing = _TOOL_KEYS - set(raw)
-    if missing:
-        raise ConfigError(f"Missing keys in {where}: {', '.join(sorted(missing))}")
-    roles = raw.get("roles")
-    if (not isinstance(roles, list) or not roles or len(roles) > TOOL_ROLES_MAX
-            or any(not isinstance(r, str) for r in roles)):
-        raise ConfigError(f"{where}.roles must be a nonempty array of role names")
-    if len(set(roles)) != len(roles):
-        raise ConfigError(f"{where}.roles must not repeat roles")
-    if role_names is None:
-        raise ConfigError(f"{where}.roles cannot be validated without configured role IDs")
-    for role in roles:
-        if not ID.fullmatch(role):
-            raise ConfigError(f"{where}.roles holds an invalid role name: {role}")
-        if role_names is not None and role not in role_names:
-            raise ConfigError(f"{where}.roles names an unknown role: {role}")
-    description = raw.get("description")
-    if (not isinstance(description, str) or not 1 <= len(description) <= TOOL_DESCRIPTION_MAX
-            or "\x00" in description):
-        raise ConfigError(f"{where}.description must be 1-{TOOL_DESCRIPTION_MAX} chars without NUL")
-    if any(ord(c) < 0x20 and c not in ("\n", "\t") for c in description):
-        raise ConfigError(f"{where}.description must not hold control characters")
-    request_schema = _parse_tool_schema(raw.get("request_schema"), f"{where}.request_schema")
-    response_schema = _parse_tool_schema(raw.get("response_schema"), f"{where}.response_schema", response=True)
-    if request_schema.get("type") != "object" or response_schema.get("type") != "object":
-        raise ConfigError(f"{where} request/response schemas must be objects")
-    if request_schema.get("additionalProperties", False):
-        raise ConfigError(f"{where}.request_schema must close the top-level request object")
-    reserved = {"command", "argv", "cwd", "env", "environment", "executable", "path",
-                "workspace", "project_root", "config_file", "project", "role", "run_id",
-                "actor", "code", "config", "context", "driver"}
-    top = set((request_schema.get("properties") or {}))
-    clash = top & reserved
-    if clash:
-        raise ConfigError(f"{where}.request_schema must not declare reserved fields: "
-                          f"{', '.join(sorted(clash))}")
-    nodes = raw.get("max_value_nodes", TOOL_VALUE_DEFAULT_NODES)
-    if type(nodes) is not int or not 1 <= nodes <= TOOL_VALUE_MAX_NODES:
-        raise ConfigError(f"{where}.max_value_nodes must be an integer in [1, {TOOL_VALUE_MAX_NODES}]")
-    return DriverTool(tuple(roles), description, request_schema, response_schema, nodes)
-
-
 def parse_command(name: str, spec: Any, where: str) -> Driver:
     """Parse bounded argv without granting observation or model access."""
     if not isinstance(spec, Mapping):
         raise ConfigError(f"{where} must be a table")
-    unknown = set(spec) - _COMMAND_KEYS
-    if unknown:
-        raise ConfigError(f"Unknown keys in {where}: {', '.join(sorted(unknown))}")
     command = spec.get("command")
     if not isinstance(command, list) or not command:
         raise ConfigError(f"{where}.command must be a non-empty argv array")
@@ -366,55 +104,58 @@ def parse_command(name: str, spec: Any, where: str) -> Driver:
 
 
 def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -> Mapping[str, Driver]:
-    """Validate every declared driver; refuse the whole set on any error."""
+    """Validate bounded driver commands, their queue destinations and call grants."""
     if not isinstance(raw, Mapping):
         raise ConfigError("drivers must be a table")
-    names: set[str] | None = None
-    if role_names is not None:
-        try:
-            names = set(role_names)
-        except TypeError as exc:
-            raise ConfigError("drivers role names must be iterable") from exc
-        for role in names:
-            if not isinstance(role, str):
-                raise ConfigError("drivers role names must be strings")
+    names = None if role_names is None else set(role_names)
+    if names is not None and any(not isinstance(role, str) for role in names):
+        raise ConfigError("drivers role names must be strings")
     result = {}
+    allowed = _COMMAND_KEYS | {"observation_queue", "roles"}
     for name, spec in raw.items():
         where = f"drivers.{name}"
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ConfigError(f"{where} must be a lowercase identifier")
         if not isinstance(spec, Mapping):
             raise ConfigError(f"{where} must be a table")
-        driver = parse_command(name, {k: v for k, v in spec.items()
-                                      if k not in ("observation_queue", "tool")}, where)
+        unknown = set(spec) - allowed - {"max_value_nodes"}
+        if unknown:
+            raise ConfigError(f"Unknown keys in {where}: {', '.join(sorted(unknown))}")
+        driver = parse_command(name, spec, where)
+        max_value_nodes = spec.get("max_value_nodes", VALUE_MAX_NODES)
+        if type(max_value_nodes) is not int or not 1 <= max_value_nodes <= VALUE_MAX_NODES_MAX:
+            raise ConfigError(f"{where}.max_value_nodes must be an integer in [1, {VALUE_MAX_NODES_MAX}]")
         queue = spec.get("observation_queue")
-        tool_raw = spec.get("tool")
-        if queue is None and tool_raw is None:
-            raise ConfigError(f"{where} must declare observation_queue, tool, or both")
-        if queue is not None:
-            if (not isinstance(queue, str) or queue not in queues
-                    or not allows(queues[queue].write, "host")):
-                raise ConfigError(f"{where}.observation_queue must name a declared queue that host may write")
-        tool = None
-        if tool_raw is not None:
-            from ..protocol import DRIVER_TOOL_NAME_PREFIX, MAX_MODEL_TOOL_NAME_CHARS
-            if len(DRIVER_TOOL_NAME_PREFIX) + len(name) > MAX_MODEL_TOOL_NAME_CHARS:
-                raise ConfigError(
-                    f"{where} action tool name exceeds {MAX_MODEL_TOOL_NAME_CHARS} characters")
+        if queue is not None and (not isinstance(queue, str) or queue not in queues
+                                  or not allows(queues[queue].write, "host")):
+            raise ConfigError(f"{where}.observation_queue must name a declared queue that host may write")
+        roles = spec.get("roles", [])
+        if (not isinstance(roles, list) or ("roles" in spec and not roles)
+                or len(roles) > 64 or any(not isinstance(role, str) for role in roles)):
+            raise ConfigError(f"{where}.roles must be a nonempty bounded array of role names")
+        if len(set(roles)) != len(roles):
+            raise ConfigError(f"{where}.roles must not repeat roles")
+        if roles:
+            if names is None:
+                raise ConfigError(f"{where}.roles cannot be validated without configured role IDs")
+            for role in roles:
+                if not ID.fullmatch(role) or role not in names:
+                    raise ConfigError(f"{where}.roles names an invalid or unknown role: {role}")
             if not Path(driver.command[0]).is_absolute():
-                raise ConfigError(f"{where}.command[0] must be an absolute executable path for action drivers")
-            tool = _parse_tool(tool_raw, f"{where}.tool", names)
-        result[name] = dataclasses.replace(driver, observation_queue=queue, tool=tool)
+                raise ConfigError(f"{where}.command[0] must be an absolute executable path for callable drivers")
+        if queue is None and not roles:
+            raise ConfigError(f"{where} must declare observation_queue or roles")
+        result[name] = dataclasses.replace(driver, observation_queue=queue, roles=tuple(roles),
+                                           max_value_nodes=max_value_nodes)
     return MappingProxyType(result)
 
 
 def _check_shape(value: Any, max_nodes: int) -> None:
     """Iteratively bound a JSON value's shape before recursion or serialization.
 
-    Counts nodes, limits container depth and refuses NUL without recursion.
-    Callable-driver request and response values pass through here before
-    recursive schema traversal or serialization. Non-JSON scalars and
-    non-string keys are denied; ``canonical`` would refuse them later too.
+    Counts keys and values, limits container depth and refuses NUL without
+    recursion. Generic driver input and output pass through here before
+    serialization or return. Non-JSON scalars and non-string keys are denied.
     """
     count = 0
     stack: list[tuple[Any, int]] = [(value, 0)]
@@ -424,7 +165,7 @@ def _check_shape(value: Any, max_nodes: int) -> None:
         if count > max_nodes:
             raise Denied("Driver value exceeds node bound")
         if isinstance(obj, dict):
-            if depth > TOOL_VALUE_MAX_DEPTH:
+            if depth > VALUE_MAX_DEPTH:
                 raise Denied("Driver value exceeds depth bound")
             if count + 2 * len(obj) > max_nodes:
                 raise Denied("Driver value exceeds node bound")
@@ -438,7 +179,7 @@ def _check_shape(value: Any, max_nodes: int) -> None:
                     raise Denied("Driver value exceeds node bound")
                 stack.append((item, depth + 1))
         elif isinstance(obj, (list, tuple)):
-            if depth > TOOL_VALUE_MAX_DEPTH:
+            if depth > VALUE_MAX_DEPTH:
                 raise Denied("Driver value exceeds depth bound")
             if count + len(obj) > max_nodes:
                 raise Denied("Driver value exceeds node bound")
@@ -452,26 +193,6 @@ def _check_shape(value: Any, max_nodes: int) -> None:
             continue
         else:
             raise Denied("Driver value is not JSON-serializable")
-
-
-def _has_nul(value: Any) -> bool:
-    """Iteratively detect NUL without recursing into untrusted JSON."""
-    stack: list[Any] = [value]
-    while stack:
-        obj = stack.pop()
-        if isinstance(obj, str):
-            if "\x00" in obj:
-                return True
-        elif isinstance(obj, dict):
-            for key, item in obj.items():
-                if isinstance(key, str) and "\x00" in key:
-                    return True
-                stack.append(item)
-                # Keys are strings; non-string keys hold no NUL but are
-                # rejected later by the shape check.
-        elif isinstance(obj, (list, tuple)):
-            stack.extend(obj)
-    return False
 
 
 def _loads(raw: str) -> Any:
@@ -489,8 +210,7 @@ def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
     """
     if not isinstance(request, dict):
         raise Denied("Driver request must be a dict")
-    if _has_nul(request):
-        raise Denied("Driver request must not contain NUL")
+    _check_shape(request, driver.max_value_nodes)
     try:
         payload = canonical(request)
     except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
@@ -518,34 +238,8 @@ def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
         raise Denied("Driver must return a JSON object") from exc
     if not isinstance(response, dict):
         raise Denied("Driver must return a JSON object")
+    _check_shape(response, driver.max_value_nodes)
     return response
-
-
-def _validate_message(driver: Driver, value: Any, schema: str, label: str) -> None:
-    """Validate one driver message against its declared schema (never trusts it)."""
-    if driver.tool is None:
-        raise Denied(f"Driver has no callable tool: {driver.name}")
-    if not isinstance(value, dict):
-        raise Denied(f"Driver {label} must be an object")
-    try:
-        _check_shape(value, driver.tool.max_value_nodes)
-    except RecursionError as exc:
-        raise Denied(f"Driver {label} exceeds depth bound") from exc
-    from ..protocol import validate
-    try:
-        validate(value, getattr(driver.tool, schema), label)
-    except RecursionError as exc:
-        raise Denied(f"Driver {label} exceeds depth bound") from exc
-
-
-def validate_request(driver: Driver, value: Any) -> None:
-    """Validate a model request against the driver's declared request schema."""
-    _validate_message(driver, value, "request_schema", "request")
-
-
-def validate_response(driver: Driver, value: Any) -> None:
-    """Validate a driver response against the declared response schema."""
-    _validate_message(driver, value, "response_schema", "response")
 
 
 def record_observations(store: Any, driver: Driver, response: dict) -> dict:
@@ -561,6 +255,7 @@ def record_observations(store: Any, driver: Driver, response: dict) -> dict:
         raise Denied("Driver has no observation queue")
     if not isinstance(response, dict):
         raise Denied("Driver response must be a dict")
+    _check_shape(response, driver.max_value_nodes)
     items = response.get("observations")
     if not isinstance(items, list):
         raise Denied("Driver response must carry a list of observations")

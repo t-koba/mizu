@@ -7,107 +7,8 @@ timeout_seconds = 15
 # Allow escaped multi-event reads and full-size attestation requests with context.
 max_bytes = 131072
 diagnostic_bytes = 128 # Show the bounded catch-up retry notice.
-[drivers.work_action.tool]
-# Inline JSON can contain over 32000 small values, plus request fields.
 max_value_nodes = 65536
 roles = ["worker"]
-description = "Work-queue rehearsal driver. discover: catalog pages; ready: advisory ready/due, unknown. read: exact item/event; rev/event select expected_rev/expected_event. doing/open: item, expected_rev, optional reason/scope; a blocked-to-open action requires the exact operator request when applicable. bind: held doing item and retained snapshot_id. blocked/wait: held item, expected_rev, one supported wait source; blocked advances rev, wait changes the same-revision overlay. resolve: held blocked item with exact predecessor and validated evidence. done: held item or dropped correction; the deployment completion rule selects holder, reason, evidence, delivery and snapshot requirements. dropped: open/doing/blocked item and nonblank reason; revision 256 allows only drop. reopen: configured roles only; clears completion evidence and reactivates catalog. pin_ci/pin_merge/ci_result inspect exact held-wait evidence. open_request is worker-only; reconcile reopens one due resolution from complete catalog evidence. Every write action appends to the configured work queue and is rehearsal-only: never run it on operational data."
-[drivers.work_action.tool.request_schema]
-type = "object"
-required = ["action"]
-additionalProperties = false
-[drivers.work_action.tool.request_schema.properties]
-action = {type="string", enum=["discover", "ready", "resolve", "pin_merge", "pin_ci", "ci_result", "read", "doing", "open", "bind", "wait", "blocked", "dropped", "done", "reopen", "open_request", "reconcile"], maxLength=12}
-limit = {type="integer", minimum=1, maximum=256}
-cursor = {type="string", minLength=66, maxLength=80}
-title = {type="string", minLength=1, maxLength=200}
-smoke_refs = {description="Item IDs on doing/open/bind/blocked/done/dropped (except retirement). Omit to inherit, [] clears. Complete lowercase hex pairs required; no retention pin.", type="array", maxItems=64, uniqueItems=true, items={type="string", minLength=32, maxLength=32}}
-wait_smoke_refs = {description="blocked/wait only: independent complete lowercase hex pair IDs in wait JSON (4096 canonical bytes total). No inheritance or retention. Retry exactly.", type="array", maxItems=64, uniqueItems=true, items={type="string", minLength=32, maxLength=32}}
-idempotency_key = {type="string", minLength=1, maxLength=128}
-description = {type="string", minLength=1, maxLength=4000}
-origin = {type="string", minLength=1, maxLength=512}
-scope = {type="string", minLength=1, maxLength=4000}
-item = {type="string", minLength=35, maxLength=35}
-event = {type="string", minLength=32, maxLength=32}
-expected_event = {type="string", minLength=32, maxLength=32}
-expected_rev = {type="integer", minimum=1, maximum=256}
-status = {type="string", enum=["open", "doing", "blocked", "done", "dropped"]}
-evidence = {type="object", additionalProperties=true, maxProperties=16384, description="Deployment policy inline evidence: finite JSON object with the policy required keys as nonblank text; empty required_keys refuses evidence. Canonical evidence byte limit applies. Inspect proof_bundle via work queue event."}
-snapshot_id = {type="string", minLength=64, maxLength=64, description="Retained snapshot for bind or publication waits; for done supply exactly when the actor rule requires a snapshot."}
-publication_id = {type="string", minLength=64, maxLength=64}
-proposal_id = {type="string", minLength=1, maxLength=128}
-checks = {type="array", minItems=1, maxItems=64, uniqueItems=true, items={type="string", minLength=1, maxLength=256}}
-code_change = {type="boolean", enum=[true]}
-target_item = {type="string", minLength=35, maxLength=35}
-request_id = {type="string", minLength=32, maxLength=32}
-reason = {type="string", minLength=1, maxLength=4000}
-[drivers.work_action.tool.response_schema]
-type = "object"
-minProperties = 4
-additionalProperties = false
-[drivers.work_action.tool.response_schema.properties]
-at = {type="string", minLength=1, maxLength=64}
-previous_event = {type="string", minLength=32, maxLength=32}
-item = {type="string", minLength=35, maxLength=35}
-rev = {type="integer", minimum=1, maximum=256}
-status = {type="string", enum=["doing", "open", "blocked", "dropped", "done"], maxLength=7}
-event = {type="string", minLength=32, maxLength=32}
-title = {type="string", minLength=1, maxLength=200}
-smoke_refs = {type="array", maxItems=64, uniqueItems=true, items={type="string", minLength=32, maxLength=32}}
-description = {type="string", minLength=1, maxLength=4000}
-origin = {type="string", minLength=1, maxLength=512}
-scope = {type="string", minLength=1, maxLength=4000}
-reason = {type="string", minLength=1, maxLength=4000}
-holder = {type="string", enum=["role:worker"]}
-wait = {type="string", minLength=1, maxLength=4096}
-completion_policy = {type="string", minLength=1, maxLength=64}
-proof = {type="string", minLength=64, maxLength=64}
-delivery = {type="string", minLength=1, maxLength=512}
-next_cursor = {type="string", minLength=66, maxLength=80}
-stale_count = {type="integer", minimum=0}
-gap_count = {type="integer", minimum=0}
-coverage_complete = {type="boolean"}
-source_coverage_proved = {type="boolean", enum=[false]}
-capacity_limit = {type="integer", minimum=1}
-capacity_in_use = {type="integer", minimum=0}
-ready_count = {type="integer", minimum=0}
-unknown_count = {type="integer", minimum=0}
-pending_count = {type="integer", minimum=0}
-outcome = {type="string", enum=["success", "failure", "refused", "superseded", "opened", "missing", "stale", "nonblocked", "exhausted"]}
-request_id = {type="string", minLength=32, maxLength=32}
-result = {type="string", minLength=32, maxLength=32}
-transition = {type="string", minLength=32, maxLength=32}
-observed_rev = {type="integer", minimum=1, maximum=256}
-publication_id = {type="string", minLength=64, maxLength=64}
-sha = {type="string", minLength=40, maxLength=64}
-snapshot_relation = {type="string", enum=["exact", "strict_descendant"]}
-source_digest = {type="string", minLength=64, maxLength=64}
-replacement_snapshot = {type="string", minLength=64, maxLength=64}
-reason_truncated = {type="boolean"}
-[drivers.work_action.tool.response_schema.properties.checks]
-type = "array"
-minItems = 1
-maxItems = 64
-[drivers.work_action.tool.response_schema.properties.checks.items]
-type = "object"
-required = ["check", "state"]
-additionalProperties = false
-[drivers.work_action.tool.response_schema.properties.checks.items.properties]
-check = {type="string", minLength=1, maxLength=256}
-state = {type="string", enum=["success", "failure"]}
-[drivers.work_action.tool.response_schema.properties.rows]
-type = "array"
-maxItems = 256
-[drivers.work_action.tool.response_schema.properties.rows.items]
-type = "object"
-required = ["item", "kind"]
-additionalProperties = false
-[drivers.work_action.tool.response_schema.properties.rows.items.properties]
-item = {type="string", minLength=35, maxLength=35}
-kind = {type="string", enum=["active", "stale", "incomplete", "ready", "due", "unknown"]}
-status = {type="string", enum=["doing", "open", "blocked"]}
-reason = {type="string", enum=["missing_work", "missing_candidate", "abort_cleanup"]}
-
 [queues.work_merge_refs] # rehearsal: immutable pointers, never host results
 write = ["role:worker"]
 read = ["role:worker", "operator"]
@@ -132,18 +33,3 @@ wait_digest = {type = "digest", required = true}
 publication_id = {type = "digest", required = true}
 code_digest = {type = "digest", required = true}
 checks = {type = "string", max = 65536, required = true}
-
-[drivers.work_action.tool.response_schema.properties.completion_rule]
-type = ["object", "null"]
-description = "Host-selected completion declaration; null only for unknown historical facts."
-required = ["case", "require_holder", "require_reason", "require_snapshot", "require_delivery", "require_retained", "required_keys", "maximum_evidence_bytes"]
-additionalProperties = false
-[drivers.work_action.tool.response_schema.properties.completion_rule.properties]
-case = {type="string", enum=["ordinary", "dropped"]}
-require_holder = {type="boolean"}
-require_reason = {type="boolean"}
-require_snapshot = {type="boolean"}
-require_delivery = {type="boolean"}
-require_retained = {type="boolean"}
-required_keys = {type="array", maxItems=8192, uniqueItems=true, items={type="string", minLength=1, maxLength=65536}}
-maximum_evidence_bytes = {type="integer", minimum=1, maximum=65536}

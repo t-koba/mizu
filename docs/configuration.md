@@ -134,53 +134,57 @@ delete evidence. See the [development rehearsal](../examples/development/README.
 
 ## Observation and action drivers
 
-Drivers are declared `[drivers.<name>]` tables: an operator-owned `command`
-argv, bounded `timeout_seconds`, `max_bytes` and `diagnostic_bytes`, plus at
-least one of `observation_queue` (that `host` may write) or
-`[drivers.<name>.tool]`. Action-driver `command[0]` must be an absolute
-executable path, and the host sets its working directory to the host-owned run
-directory. The kernel invokes the command once with a bounded JSON request; an observing driver appends any returned observations to the
-declared queue, while an action driver validates the typed request/response
-against its declared schemas. The kernel attaches no meaning to either. The
-development example declares `ci_costs`, `ci_head_state` and `ci_summary`
-observation-only drivers in `examples/development/observation_drivers.toml`;
-no example grants action calls.
+A `[drivers.<name>]` table declares an operator-owned command and its bounded
+`timeout_seconds`, `max_bytes`, `diagnostic_bytes` and optional generic
+`max_value_nodes` (default 4096, range 1–65536). It must name either a
+host-writable `observation_queue`, an exact `roles` grant, or both. A callable
+driver's command begins with an absolute executable path; the host runs it from
+a host-owned directory and removes workspace paths from `PATH`. `driver_tools`
+is an additional role capability and is never granted by default.
 
-An action driver adds `[drivers.<name>.tool]` with explicit `roles`
-(concrete configured role IDs, no wildcards), a driver name of at most 52
-characters (so `mizu_driver_<name>` remains within the supported 64-character
-tool-name limit), a bounded model-visible `description`, and typed `request_schema`/`response_schema` objects in the
-`protocol.py` subset with bounded size, node count and depth and no `pattern`
-(string patterns are refused; built-in `protocol.py` patterns are unaffected).
-`enum` values must exactly match the declared scalar type and `min*`/`max*`
-pairs must be internally consistent. Omitted `additionalProperties` is false;
-objects default to 64 properties, strings to 8192 characters, arrays to 1024
-items, and integers to signed 64-bit bounds. Explicit `maxProperties`,
-`maxLength` and `maxItems` may reach 16384, 65536 and 8192 respectively.
-The top-level request object must
-be closed. Request/response values are additionally bounded by an iterative
-shape check before schema traversal (maximum depth 32, 4096 nodes by default).
-Set `max_value_nodes` in the tool table (integer 1–65536) to change that
-budget for each request and response. Every value and object key counts;
-this does not change schema defaults or `max_bytes`. The role also needs the
-strict `driver_tools` capability, which is never granted by default. Each
-granted role sees one `mizu_driver_<name>` tool sharing the
-static `driver_call` operation; the generic operation is never listed alone.
-Model input carries only `driver` plus the typed `request`; the host injects
-`project_root`, `config_file`, project, role and run id as separate context
-fields, and the driver output stays external-untrusted under the existing
-tool-result bounds. A declaration with neither `observation_queue` nor `tool`
-is refused.
-`mizu configure` writes equivalent working declarations with their bounded
-`[queues.ci_observations]`, `[queues.ci_head_state_observations]` and
-`[queues.ci_summary_observations]` queues into the private config it
-creates, using `sys.executable` and absolute script paths so the commands are
-independent of the working directory. The static top-level template
-deliberately declares no active driver or observation queue, so including
-`examples/development/observation_drivers.toml` (or
-`observation_queues.toml`) in a generated config would duplicate those keys.
-See [kernel.md](kernel.md#drivers) for the full protocol, bounds and failure
-behavior.
+When a role has at least one declared driver grant, it receives one
+`mizu_driver_call` tool. Its `driver` selector is limited to the role's exact
+declared grants, and its `request` is a generic JSON object. The kernel enforces
+finite JSON, a fixed depth bound, the configured node bound, command and
+output byte limits, timeout, cancellation and workspace isolation; it does not
+parse driver-specific schemas. The configured driver and its caller own request/response meanings and
+must validate operation-specific facts. The response is external-untrusted.
+This keeps one operation shape while preserving explicit per-driver grants and
+operator-owned commands.
+
+An observing driver returns an `observations` list. The host seam invokes it
+once and appends each object to its declared queue as `host`; each queue's own
+schema and body bound validate the message. Appends are sequential, so a later
+queue refusal can follow earlier successful appends. The development example
+declares `ci_costs`, `ci_head_state` and `ci_summary` observation-only drivers
+in `examples/development/observation_drivers.toml`.
+
+The host invokes an observation driver with `mizu observe PROJECT DRIVER
+--request JSON|-` (`-` reads the JSON object from stdin). The seam resolves the
+operator-declared command and delegates the bounded call and queue append to the
+kernel. An unknown driver, non-object request or kernel/queue refusal fails
+closed without a success receipt. `ci_costs` receives exact receipt-bound
+status results and a dispatch page; `ci_head_state` receives raw branch heads,
+publication/run/request identities and projects fixed prompt rows; `ci_summary`
+receives one coherent poll-cache read and produces opt-in aggregates. Their
+queue observations remain external-untrusted facts, not verdicts.
+
+### Protocol and records
+
+The driver receives one JSON envelope containing the generic request and
+host-injected project, role and run context. It must return one JSON object;
+any valid object is opaque to the kernel and stays external-untrusted. Request
+and combined program output are independently capped by `max_bytes`; a call is
+bounded by `timeout_seconds`. Generic request/response values are limited to
+32 container levels and `max_value_nodes` nodes, including object keys (4096
+by default). Driver-specific schemas, partial-result semantics and evidence bindings belong to the driver
+and userland consumer, not the kernel. The kernel does not automatically retry.
+
+Observation responses carry at most 1024 plain objects. The kernel appends each
+body to the declared queue and returns only the append count; queue schemas
+remain the authoritative format check. A driver without an observation queue
+cannot enter this append path. Appends are not transactional: an invalid later
+body refuses after any earlier append remains durable.
 
 ### Migrating an existing configuration
 

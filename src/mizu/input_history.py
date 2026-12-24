@@ -17,8 +17,8 @@ Coverage boundary (exact, Mizu-owned only):
   transcripts/summaries, credentials, environment, bridge tokens/config and
   adapter-private paths are never captured.
 - ``tool``: the final model-facing result object of a declared Mizu tool
-  (``protocol.DEFINITIONS`` plus the static ``driver_call`` operation, which
-  is model-visible only as per-driver ``mizu_driver_<name>`` tools) handled
+  (``protocol.DEFINITIONS`` plus the single generic ``driver_call`` tool,
+  exposed only when the role holds a configured driver grant) handled
   on the common Bridge (``Context._handle``), after ``tool_results.bounded``
   paging, serialized as canonical JSON. Hidden host protocol operations
   (``_hello``, ``_request_done``, ``_model_usage``, ``_check_steer*``,
@@ -879,10 +879,10 @@ def capture_prompt(context, prompt: str, *, provenance=None) -> str | None:
 def capture_tool(context, operation: str, result) -> str | None:
     """Persist one final model-facing declared-tool result best-effort.
 
-    The static ``driver_call`` operation is model-visible only through its
-    per-driver ``mizu_driver_<name>`` tools; it is intentionally absent from
-    ``DEFINITIONS`` so no unscoped ``mizu_driver_call`` tool is listed, yet an
-    opted-in ``input_history`` role still captures its bounded final result.
+    The generic ``driver_call`` operation is model-visible through one
+    ``mizu_driver_call`` tool when the role has the global capability and at
+    least one configured per-driver grant; opted-in history captures its
+    bounded final result without raw request data.
     """
     try:
         if not enabled(getattr(context.role, "capabilities", ())):

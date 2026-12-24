@@ -610,8 +610,10 @@ nothing here specially.
   proof. `retain_last` is never allowed on these queues. No shipped
   configuration includes this fragment.
 
-  Call `mizu_driver_work_action` via `driver_call` only. The script trusts the
-  host, not a standalone caller, to supply context and enforce the 15-second
+  Call the single `mizu_driver_call` tool with `driver="work_action"` and a
+  JSON request whose `action` selects the rehearsal operation. The script
+  validates its own operation-specific fields. It trusts the host, not a
+  standalone caller, to supply context and enforce the 15-second
   timeout and `max_bytes` separately on request and response. The example
   uses 128 KiB: a read can combine description, scope and reason from
   separate calls (up to 72,000 JSON bytes at six per character), plus
