@@ -616,13 +616,12 @@ class WriterParkingTests(Fixture):
         self.assertEqual(store.get(item["id"]), item)
 
     def test_accepted_message_between_read_and_finish_survives_restart(self):
-        from mizu.project import Project
         role = "role:worker"
         notices = dataclasses.replace(self.config.queues["notices"], independent_delivery=True,
                                       write=(role, "operator", "host"))
         config = dataclasses.replace(self.config, queues={**self.config.queues, "notices": notices})
         self.quiet_baseline()
-        project = Project(config, self.project.name)
+        project = self.replace_project(config)
         queues = project.kernel_queues
         future = queues.append("notices", {"body": "later"}, role, deliver_at="2099-01-01T00:00:00Z")
         self.assertFalse(queues.due("notices", role))
@@ -639,7 +638,8 @@ class WriterParkingTests(Fixture):
         due, = arrived
         self.assertFalse(queues.delivered("notices", due["seq"], role))
         self.assertTrue(should_run(project, project.snapshots.get(), role_name="worker"))
-        project = Project(config, project.name)
+        project = self.replace_project(config)
+        queues = project.kernel_queues
         self.assertTrue(should_run(project, project.snapshots.get(), role_name="worker"))
         self.assertEqual(engine.run(project, "worker", event_trigger=True)["status"], "completed")
         self.assertEqual(openings, [[], [due["id"]]])

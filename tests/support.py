@@ -406,6 +406,15 @@ class Fixture(unittest.TestCase):
             root = Path(project.root).absolute()
             _fixture_projects.setdefault(root, weakref.WeakSet()).add(project)
 
+    def replace_project(self, config):
+        """Close the current owner and register its reopened fixture Project."""
+        from mizu.project import Project
+
+        name = self.project.name
+        self.project.close()
+        self.project = Project(config, name)
+        return self.project
+
     def extend_config(self, text):
         """Add test-specific policy before the project is initialized."""
         return text

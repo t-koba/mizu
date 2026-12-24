@@ -1104,6 +1104,7 @@ class LineageTargetConfiguredTests(PublishFixture):
 
         second = initialize(self.config, "other", self.root / "source", self.goal,
                             ["worker", "reviewer"], ["python3 -m unittest"])
+        self.addCleanup(second.close)
         second.set_control(armed=True, paused=False, wake_generation="test-wake")
         first = self.project
         config, role = with_caps(self, "worker", ["vcs_publish", "vcs_read"])
@@ -1164,7 +1165,10 @@ class LineageTargetConfiguredTests(PublishFixture):
             text = base + f'\n[vcs.lineage_target]\nrepository = "{"1" * 64}"\nremote = "origin"\ntarget_ref = "{ref}"\nversion = 1\n'
             path.write_text(text)
             loaded = Project(self.config, self.project.name)
-            self.assertEqual(loaded.lineage_target["target_ref"], ref)
+            try:
+                self.assertEqual(loaded.lineage_target["target_ref"], ref)
+            finally:
+                loaded.close()
         # Missing keys, unknown keys, bad values and implicit defaults are refused.
         bad_fragments = [
             'repository = "1" * 64',  # invalid TOML type context, still fails load
