@@ -2,7 +2,7 @@
 import dataclasses
 import unittest
 
-from support import Fixture
+from support import Fixture, with_vcs_wait_driver
 from mizu import vcs
 from mizu.config import load
 from mizu.errors import Busy, ConfigError
@@ -14,6 +14,26 @@ from mizu.vcs_poll_policy import (MAX_CI_BRANCHES, capped_vcs_settings,
                                   vcs_poll_enabled, vcs_poll_interval)
 
 
+def replace_vcs_settings(text, updates):
+    """Edit settings only within the top-level [vcs] TOML table."""
+    start = text.index("[vcs]") + len("[vcs]")
+    end = text.find("\n[", start)
+    if end < 0:
+        end = len(text)
+    section = text[start:end]
+    lines = section.splitlines(keepends=True)
+    for name, value in updates.items():
+        prefix = f"{name} = "
+        for index, line in enumerate(lines):
+            if line.startswith(prefix):
+                newline = "\n" if line.endswith("\n") else ""
+                lines[index] = f"{prefix}{value}{newline}"
+                break
+        else:
+            raise AssertionError(f"missing [vcs] setting: {name}")
+    return text[:start] + "".join(lines) + text[end:]
+
+
 class PollBoundsTests(Fixture):
     def test_disabled_by_default(self):
         self.assertFalse(vcs_poll_enabled(self.config))
@@ -23,7 +43,7 @@ class PollBoundsTests(Fixture):
         self.assertEqual(vcs_poll_interval(self.config), 300.0)
 
     def test_opt_in_requires_command_and_flag(self):
-        cfg = dataclasses.replace(self.config, vcs={**self.config.vcs,
+        cfg = with_vcs_wait_driver(self.config, updates={
             "command": ["true"], "poll_enabled": True, "poll_interval_seconds": 60})
         self.assertTrue(vcs_poll_enabled(cfg))
         self.assertEqual(vcs_poll_interval(cfg), 60.0)
@@ -42,20 +62,21 @@ class PollBoundsTests(Fixture):
         self.assertFalse(vcs_poll_enabled(off))
 
     def test_proposal_flag_is_a_validated_default_false_boolean(self):
-        original = self.file.read_text()
+        original = replace_vcs_settings(self.file.read_text(), {
+            "command": '["test-adapter"]', "poll_enabled": "true",
+            "wait_driver": '"vcs_wait"', "observation_queue": '"notices"'})
+        original += '\n[drivers.vcs_wait]\ncommand = ["test-adapter"]\ntimeout_seconds = 15\n'
         self.assertIs(self.config.vcs["poll_proposals_enabled"], False)
         for value, expected in (("true", True), ("false", False)):
             with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    "poll_proposals_enabled = false",
-                    f"poll_proposals_enabled = {value}", 1))
+                self.file.write_text(replace_vcs_settings(
+                    original, {"poll_proposals_enabled": value}))
                 config = load(self.file)
                 self.assertIs(config.vcs["poll_proposals_enabled"], expected)
         for value in ('"true"', "1", "yes"):
             with self.subTest(malformed=value):
-                self.file.write_text(original.replace(
-                    "poll_proposals_enabled = false",
-                    f"poll_proposals_enabled = {value}", 1))
+                self.file.write_text(replace_vcs_settings(
+                    original, {"poll_proposals_enabled": value}))
                 with self.assertRaises(ConfigError):
                     load(self.file)
 
