@@ -3,6 +3,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support  # noqa: F401 -- puts src on sys.path for the standalone unittest run
 
+import mizu.charge_ledger as charge_ledger
 from mizu.charge_ledger import (
     INTEGER_LIMIT, MAX_COUNTS_BYTES, MAX_LINE_BYTES, MAX_META_BYTES,
     MAX_OFFSET_BYTES, MAX_PROJECTS, MAX_PROJECT_CHARS, MAX_REQUEST_ID_CHARS,
@@ -65,9 +67,11 @@ class ChargeLedgerTests(unittest.TestCase):
         with open(base.log_path, "ab") as stream:
             stream.write(line)
         offset = base.log_path.stat().st_size
-        # The log line is durable first; the sidecars follow in order, so only
-        # these prefixes are reachable states after a crash.
-        for done in ((), ("key",), ("key", "counts"), ("key", "counts", "offset")):
+        # Model an older unversioned index and both ordered and independently
+        # surviving sidecars. Recovery must rebuild membership from the log.
+        base.index_marker_path.unlink()
+        for done in ((), ("key",), ("key", "counts"),
+                     ("key", "counts", "offset"), ("counts", "offset")):
             with self.subTest(written=done):
                 ledger = DayLedger(self.root / ("sidecar-" + ("-".join(done) or "none")), self.DAY)
                 shutil.copytree(base.root, ledger.root)
@@ -83,6 +87,75 @@ class ChargeLedgerTests(unittest.TestCase):
                     self.assertTrue(ledger.has(third.project, third.id))
                     ledger.append(self._even(3))
                 self.assertEqual(ledger.log_path.read_bytes().count(b"\n"), 4)
+
+    def test_legacy_checkpoint_rebuilds_a_lost_membership_key_before_retry(self):
+        self.ledger.append(Charge("request-once", "alpha", 0))
+        key = self.ledger.index_dir / self.ledger._key("alpha", "request-once")
+        key.unlink()
+        # The old format had no marker and could persist counts/offset without
+        # the unsynchronized membership rename.
+        self.ledger.index_marker_path.unlink()
+
+        fresh = DayLedger(self.root, self.DAY)
+        with fresh.lock():
+            self.assertEqual(fresh.recover(), 1)
+            self.assertTrue(fresh.has("alpha", "request-once"))
+            with self.assertRaisesRegex(Denied, "Duplicate"):
+                fresh.append(Charge("request-once", "alpha", 1))
+        self.assertEqual(fresh.log_path.read_bytes().count(b"\n"), 1)
+        self.assertEqual(fresh.counts()["shared"], 1)
+
+    def test_failed_index_marker_publication_forces_rebuild_on_retry(self):
+        self.ledger.append(Charge("request-once", "alpha", 0))
+        (self.ledger.index_dir / self.ledger._key("alpha", "request-once")).unlink()
+        self.ledger.index_marker_path.unlink()
+        fresh = DayLedger(self.root, self.DAY)
+        real_atomic_write = charge_ledger.atomic_write
+
+        def fail_after_marker_replace(path, data, **kwargs):
+            real_atomic_write(path, data, **kwargs)
+            if path == fresh.index_marker_path:
+                raise OSError("simulated marker sync failure")
+
+        with mock.patch("mizu.charge_ledger.atomic_write", side_effect=fail_after_marker_replace):
+            with self.assertRaisesRegex(OSError, "marker sync failure"):
+                fresh.recover()
+        self.assertTrue(fresh.index_rebuilding_path.exists())
+
+        retry = DayLedger(self.root, self.DAY)
+        with retry.lock():
+            self.assertEqual(retry.recover(), 1)
+            with self.assertRaisesRegex(Denied, "Duplicate"):
+                retry.append(Charge("request-once", "alpha", 1))
+
+    def test_membership_file_and_directory_are_synced_before_count_checkpoint(self):
+        self.ledger.append(Charge("first", "alpha", 0))
+        events = []
+        write_counts = self.ledger._write_counts
+        real_fsync = os.fsync
+
+        def record_fsync(fd):
+            info = os.fstat(fd)
+            if stat.S_ISDIR(info.st_mode):
+                events.append("directory-sync")
+            elif info.st_size == 0:
+                events.append("membership-file-sync")
+            else:
+                events.append("log-file-sync")
+            real_fsync(fd)
+
+        def record_counts(counts):
+            events.append("counts")
+            write_counts(counts)
+
+        self.ledger._write_counts = record_counts
+        with mock.patch.object(os, "fsync", record_fsync):
+            self.ledger.append(Charge("second", "alpha", 1))
+        expected = ["log-file-sync", "membership-file-sync"]
+        if os.name == "posix":
+            expected.append("directory-sync")
+        expected.append("counts")
+        self.assertEqual(events, expected)
 
     def test_a_torn_tail_from_an_unacknowledged_append_is_dropped(self):
         self._append(self.ledger, 2)
@@ -205,8 +278,6 @@ class ChargeLedgerTests(unittest.TestCase):
         body = self.ledger.log_path.read_bytes()
         with self.assertRaisesRegex(Denied, "Duplicate"):
             self.ledger.append(Charge("dup", "alpha", 1))
-        with self.assertRaisesRegex(Denied, "Duplicate"):
-            self.ledger.add("alpha", "dup")
         self.assertEqual(self.ledger.counts(), counts)
         self.assertEqual(self.ledger.log_path.read_bytes(), body)
         self.assertTrue(self.ledger.has("alpha", "dup"))
@@ -214,21 +285,25 @@ class ChargeLedgerTests(unittest.TestCase):
     def test_project_and_id_bounds_fail_closed(self):
         projects = {f"p{i:04d}": 0 for i in range(MAX_PROJECTS)}
         self._write_counts({"shared": 0, "projects": projects})
+        self.ledger._publish_membership_index()
         self.assertEqual(len(self.ledger.counts()["projects"]), MAX_PROJECTS)
         with self.assertRaisesRegex(InfraExceeded, "project table is full"):
             self.ledger.append(Charge("new-id", "new-project", 0))
 
-        self._write_counts({"shared": 100000, "projects": {"alpha": 100000}})
-        with self.assertRaises(Denied):  # counts alone cannot establish the prefix
-            self.ledger.recover()
-        # Simulate a checkpointed prefix without appending 100,000 records.
-        prefix = charge_line(Charge("last", "alpha", 99999))
-        self.ledger.log_path.write_bytes(prefix)
-        self.ledger.offset_path.write_bytes(canonical({"shared": 100000, "offset": len(prefix)}))
-        self.ledger.append(Charge("new-id", "alpha", 100000))
-        self.assertEqual(self.ledger.counts()["shared"], 100001)
-        self.ledger.add("alpha", "another-id")
-        self.assertTrue(self.ledger.has("alpha", "another-id"))
+        checkpoint = DayLedger(self.root / "checkpoint", self.DAY)
+        first = Charge("first", "alpha", 0)
+        second = Charge("second", "alpha", 1)
+        checkpoint.append(first)
+        checkpoint.append(second)
+        first_offset = len(charge_line(first))
+        checkpoint._write_counts({"shared": 1, "projects": {"alpha": 1}})
+        checkpoint._write_offset(1, first_offset)
+        fresh = DayLedger(checkpoint.root, self.DAY)
+        with fresh.lock():
+            self.assertEqual(fresh.recover(), 1)
+            self.assertEqual(fresh.counts()["shared"], 2)
+            fresh.append(Charge("third", "alpha", 2))
+        self.assertTrue(fresh.has("alpha", "third"))
 
         self._write_counts({"shared": INTEGER_LIMIT, "projects": {"alpha": INTEGER_LIMIT}})
         self.assertEqual(self.ledger.counts()["shared"], INTEGER_LIMIT)
@@ -391,6 +466,7 @@ class ChargeLedgerTests(unittest.TestCase):
         self.assertNotIn(b"\r", self.ledger.log_path.read_bytes())
 
     def test_durable_log_append_precedes_sidecar_updates(self):
+        self.ledger._publish_membership_index()
         calls = []
         real_fsync = os.fsync
         original_log = self.ledger._append_log
@@ -569,6 +645,7 @@ class ChargeLedgerTests(unittest.TestCase):
                          {"shared": 2, "offset": fresh.log_path.stat().st_size})
 
     def test_offset_is_published_after_counts_in_append_and_recovery(self):
+        self.ledger._publish_membership_index()
         calls = self._trace_sidecars(self.ledger)
         with self.ledger.lock():
             self.ledger.append(Charge("one", "alpha", 0))

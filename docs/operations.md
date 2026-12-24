@@ -594,12 +594,20 @@ final LF. Stage these suffixes for each day:
 * `.offset.json`: `{"shared":N,"offset":B}` with B the log length in bytes.
 * `.ids/<digest>`: one empty file per charge, named by the lowercase SHA-256
   hex of canonical `{"id":"request","project":"name"}`.
+* `.ids/membership.json`: `{"schema":1}`, published only after the complete
+  membership index has been rebuilt and its directory synchronized.
 * `.meta.json`: `{"zone":"name"}` only.
+
+Runtime may create `.ids/rebuilding.json` as a temporary crash marker while
+upgrading an unversioned index. Do not include it in staged final state; if it
+remains after interruption, the next admission clears and replays the index,
+then removes the marker after publishing `membership.json`.
 
 Independently replay every staged line, checking ordinals, identities,
 membership, byte offset, shared and per-scope totals against source evidence
-and sidecars. Only after all days verify, install the staged state without
-old day files or markers and restart writers. Keep the backup for rollback.
+and sidecars. Publish each membership marker last; after every day verifies,
+replace its old state with the staged state, then restart writers. Keep the
+backup for rollback.
 
 ### CI evidence before installation
 

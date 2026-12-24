@@ -2,17 +2,14 @@
 
 One day's charges go to a single append-only log. The log is the system of
 record: a charge commits when its canonical line is written and fsynced there.
-Running counts, request membership and a byte-offset checkpoint are
-synchronously derived views in small bounded sidecars, so the write and read
-cost of one charge does not depend on accumulated volume.
-
-Callers hold :meth:`DayLedger.lock` across admission and append. A process
-starting admission after a crash must call :meth:`DayLedger.recover` under
-that lock before using :meth:`DayLedger.has` or :meth:`DayLedger.counts`, so a
-durable-but-unindexed charge cannot be charged twice. Recovery seeks to the
-checkpointed line for the counts position and replays only the tail; an
-incoherent checkpoint falls back to a bounded scan from byte zero. Sidecar
-writes are idempotent.
+Running counts, request membership and a byte-offset checkpoint are derived
+views. Once an index is current, its membership entries are synchronized before
+new count checkpoints can refer to them. An in-progress marker keeps a legacy
+rebuild untrusted until the complete index is synchronized and versioned, so
+interrupted migrations retry. New recoveries seek to the checkpoint and replay
+only the tail. Callers hold
+:meth:`DayLedger.lock` across admission and append, and recover before using
+:meth:`DayLedger.has` or :meth:`DayLedger.counts`.
 State is local; every bound is a mechanism limit and every violation is
 refused.
 """
@@ -45,6 +42,8 @@ INTEGER_LIMIT = (1 << 63) - 1
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _COUNT_KEYS = frozenset({"shared", "projects"})
+_INDEX_KEYS = frozenset({"schema"})
+_INDEX_SCHEMA = 1
 _OFFSET_KEYS = frozenset({"shared", "offset"})
 _RECORD_KEYS = frozenset({"id", "project", "seq"})
 _MISSING = object()
@@ -146,6 +145,8 @@ class DayLedger:
         self.offset_path = self.root / f"{day}.offset.json"
         self.meta_path = self.root / f"{day}.meta.json"
         self.index_dir = self.root / f"{day}.ids"
+        self.index_marker_path = self.index_dir / "membership.json"
+        self.index_rebuilding_path = self.index_dir / "rebuilding.json"
         self.lock_path = self.root / f"{day}.charges.lock"
         # Validated log prefix (counts checkpoint, log bytes) for this instance.
         self._recovered: tuple[int, int] | None = None
@@ -255,6 +256,87 @@ class DayLedger:
             return None
         return value["offset"]
 
+    def _membership_index_ready(self) -> bool:
+        """Whether the index was rebuilt and checkpoint ordering is current."""
+        try:
+            self.index_rebuilding_path.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Denied("Charge id index rebuild marker is unreadable") from exc
+        else:
+            return False
+        try:
+            info = self.index_dir.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise Denied("Charge id index is unreadable") from exc
+        if not stat.S_ISDIR(info.st_mode):
+            raise Denied("Charge id index is not a directory")
+        try:
+            info = self.index_marker_path.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise Denied("Charge id index marker is unreadable") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        try:
+            value = read_json(self.index_marker_path, None, max_bytes=MAX_META_BYTES)
+        except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
+            return False
+        return (isinstance(value, dict) and set(value) == _INDEX_KEYS
+                and type(value["schema"]) is int and value["schema"] == _INDEX_SCHEMA)
+
+    def _clear_membership_index(self) -> None:
+        """Discard an unversioned derived index before rebuilding it from the log."""
+        try:
+            info = self.index_dir.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise Denied("Charge id index is unreadable") from exc
+        if not stat.S_ISDIR(info.st_mode):
+            raise Denied("Charge id index is not a directory")
+        try:
+            for entry in self.index_dir.iterdir():
+                # Keep an existing progress marker across retries; unlink never
+                # follows a symlink and directories fail closed.
+                if entry.name != self.index_rebuilding_path.name:
+                    entry.unlink()
+        except OSError as exc:
+            raise Denied("Charge id index cannot be rebuilt") from exc
+
+    def _begin_membership_rebuild(self) -> None:
+        """Persist an in-progress marker before replay can publish counts."""
+        try:
+            info = self.index_rebuilding_path.lstat()
+        except FileNotFoundError:
+            mkdir(self.index_dir)
+            atomic_write(self.index_rebuilding_path, b"", exclusive=True, durable=True)
+            return
+        except OSError as exc:
+            raise Denied("Charge id index rebuild marker is unreadable") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Denied("Charge id index rebuild marker is not a regular file")
+
+    def _publish_membership_index(self) -> None:
+        """Publish the completion marker after syncing the rebuilt index."""
+        mkdir(self.index_dir)
+        body = canonical({"schema": _INDEX_SCHEMA})
+        atomic_write(self.index_marker_path, body, durable=True)
+
+    def _finish_membership_rebuild(self) -> None:
+        """Remove the in-progress marker after the complete index is durable."""
+        try:
+            self.index_rebuilding_path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise Denied("Charge id index rebuild marker cannot be removed") from exc
+        sync_dir(self.index_dir)
+
     def _has_key(self, key: str) -> bool:
         entry = self.index_dir / key
         try:
@@ -280,16 +362,12 @@ class DayLedger:
             raise Denied("Charge id index is not a directory")
         mkdir(self.index_dir)
         try:
-            # A membership entry is derived from the durable log and rebuilt
-            # by recover(), so atomic visibility is enough.
-            atomic_write(self.index_dir / key, b"", exclusive=True, durable=False)
+            # Flush the empty staged file now; recover() batches the directory
+            # barrier before publishing the count checkpoint.
+            atomic_write(self.index_dir / key, b"", exclusive=True,
+                         durable=True, sync_directory=False)
         except Denied as exc:
             raise Denied("Duplicate charge request id") from exc
-
-    def add(self, project: str, request_id: str) -> None:
-        """Record one membership key, refusing a duplicate."""
-        key = self._key(project, request_id)
-        self._add_key(key)
 
     def _log_size(self) -> int:
         try:
@@ -325,31 +403,33 @@ class DayLedger:
     def recover(self) -> int:
         """Derive sidecars from the log tail after the counts checkpoint.
 
-        Caller holds :meth:`lock`. Replay is forward-only and bounded: the log
-        is committed before any sidecar, so it is never behind the derived
-        view. Existing membership keys are kept, making replay idempotent.
-        Returns the number of records applied. A cold instance seeks straight
-        to the checkpoint when it is coherent with the counts sidecar. An
-        incomplete tail left by a crash during an append is dropped first,
-        since it was never an acknowledged record. An
-        unreadable or malformed counts sidecar is treated as absent and
-        rebuilt from the validated log, because a crash can tear a derived
-        view; ordinary reads of it stay fail-closed.
+        Caller holds :meth:`lock`. An unversioned membership index is cleared
+        and rebuilt from the durable log before a marker is published. For a
+        current index, membership changes are directory-synced before their
+        count checkpoint where supported, and cold recovery seeks to a coherent
+        checkpoint and replays only the tail. An incomplete log tail is dropped because
+        it was never an acknowledged record. A malformed counts view is
+        rebuilt from the validated log; ordinary reads still fail closed.
         """
+        index_ready = self._membership_index_ready()
         try:
             counts = self.counts()
         except Denied:
-            # A crash can tear a derived sidecar. The log is the record, so
-            # recovery rebuilds from it instead of blocking on the view;
-            # ordinary reads stay fail-closed.
+            # The log is the record, so rebuild a torn view instead of
+            # blocking recovery; ordinary reads stay fail-closed.
             counts = {"shared": 0, "projects": {}}
             rebuild = True
         else:
-            rebuild = False
-        seq = counts["shared"]
+            rebuild = not index_ready
         log_size = self._log_size()
-        if seq and not log_size:
+        if counts["shared"] and not log_size:
             raise Denied("Charge log is missing or empty")
+        if not index_ready:
+            self._clear_membership_index()
+            self._begin_membership_rebuild()
+        if rebuild:
+            counts = {"shared": 0, "projects": {}}
+        seq = counts["shared"]
         if not rebuild and self._recovered == (seq, log_size):
             return 0
         checkpoint = None if rebuild else self._checkpoint(seq, log_size)
@@ -374,6 +454,9 @@ class DayLedger:
                     self._write_offset(seq, page.end_offset)
                 if rebuild and applied == 0:
                     self._write_counts({"shared": seq, "projects": projects})
+                if not index_ready:
+                    self._publish_membership_index()
+                    self._finish_membership_rebuild()
                 self._recovered = (seq, log_size)
                 return applied
             for charge, next_seq in page:
@@ -383,6 +466,10 @@ class DayLedger:
                 projects[charge.project] = projects.get(charge.project, 0) + 1
                 seq = next_seq
                 applied += 1
+            if index_ready:
+                # A checkpoint may survive a crash; its membership entries
+                # must already be durable when that happens.
+                sync_dir(self.index_dir)
             self._write_counts({"shared": seq, "projects": projects})
             start = page.end_offset
             self._write_offset(seq, start)
@@ -405,6 +492,8 @@ class DayLedger:
                    "projects": {**projects,
                                 charge.project: projects.get(charge.project, 0) + 1}}
         self._add_key(self._key(charge.project, charge.id))
+        # A persisted count checkpoint must never get ahead of its membership.
+        sync_dir(self.index_dir)
         self._write_counts(updated)
         self._write_offset(updated["shared"], offset + len(line))
         self._recovered = (updated["shared"], self._log_size())
