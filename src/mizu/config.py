@@ -968,6 +968,11 @@ class Role:
     #: opt-in unit_failure; an empty tuple means only schedules, daemons and
     #: continuations start the role.
     event_wakes: tuple[str, ...] = DEFAULT_EVENT_WAKE_KINDS
+    #: Generic wake rules over recorded facts (``mizu.wake_rules``); empty
+    #: keeps the fixed trigger menu authoritative. Slice A of the stage-4
+    #: wake-policy cutover: parsed and validated here, consulted by
+    #: scheduling consumers in the following slices.
+    wake_rules: tuple = ()
     #: Explicit daemon scheduling policy: ``signals`` consults the
     #: role-aware ``should_run`` readiness gate, ``periodic`` runs at the
     #: ordinary cadence while the project is armed and neither paused nor
@@ -2047,13 +2052,14 @@ def _role_policies(name: str, role: dict, file: Path) -> tuple[Path, ...]:
 def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) -> Role:
     """Validate one role declaration and build its policy object."""
     from .engine_config import validate_compaction_summary_instructions
+    from .wake_rules import parse_wake_rules
     from .selection import attributes
     if not ID.fullmatch(name):
         raise ConfigError("Invalid role name")
     keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
     profile = string(role.get("profile", ""), f"roles.{name}.profile")
     selector = string(role.get("selector", ""), f"roles.{name}.selector")
     if ("profile" in role) == ("selector" in role):
@@ -2156,6 +2162,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         event_wakes = tuple(strings(raw_event_wakes, f"roles.{name}.event_wakes"))
         if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
             raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
+    wake_rules = parse_wake_rules(role.get("wake_rules"), name, event_kinds=EVENT_WAKE_KINDS)
     raw_daemon_policy = role.get("daemon_policy")
     if raw_daemon_policy is None:
         daemon_policy = "signals" if workspace == "write" else "periodic"
@@ -2206,6 +2213,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        event_poll_seconds=role_event_poll,
                        event_batch_seconds=role_event_batch,
                        event_wakes=event_wakes,
+                       wake_rules=wake_rules,
                        daemon_policy=daemon_policy,
                        daemon_spacing_seconds=role_daemon_spacing,
                        unit_opening=_prompt_statement(role.get("unit_opening", ""),
@@ -2384,6 +2392,10 @@ def load(file: Path) -> Config:
     review_policy = _review_policy(data, roles)
     from mizu_development import consumers, work_protocol
     queues = _kernel_queues(data.get("queues", {}))
+    for _role_name, _role_obj in roles.items():
+        for _rule in _role_obj.wake_rules:
+            if _rule.queue is not None and _rule.queue not in queues:
+                raise ConfigError(f"roles.{_role_name}.wake_rules names undeclared queue {_rule.queue}")
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
     vcs = _vcs(data, queues)

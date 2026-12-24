@@ -1,0 +1,132 @@
+"""Generic role wake rules over recorded facts.
+
+A wake rule is one bounded, fail-closed configuration claim: when every
+condition it states holds over the facts the kernel already records, the
+role may wake. Rules are alternatives (any firing rule wakes); conditions
+inside one rule are conjunctive. This replaces the fixed trigger menu
+(immediate / batched / interval / calendar) with one mechanism whose
+behaviors a deployment composes, e.g.::
+
+    [[roles.worker.wake_rules]]
+    queue = "insights"
+    pending = 10            # wake once ten deliveries wait in the queue
+
+    [[roles.reporter.wake_rules]]
+    in_seconds = 900        # wake once 900s passed since the last wake
+
+    [[roles.worker.wake_rules]]
+    event = "unit_failure"  # wake when that event kind is present
+
+Validation is strict: unknown keys, wrong types (bools are not ints),
+out-of-bound numbers, duplicate rules and condition-less rules are refused
+at configuration load. A rule naming a queue counts deliveries in that
+queue; an undeclared queue name is refused when the whole configuration
+is assembled (see config.load), so a typo can never silently disarm a rule.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .errors import ConfigError
+
+#: Bounds mirror the neighboring per-role numeric policies.
+MAX_WAKE_RULES = 16
+MAX_PENDING = 1_000_000
+MAX_SECONDS = 1073741824
+
+_FIELDS = frozenset({"queue", "pending", "oldest_seconds", "in_seconds", "event"})
+_QUEUE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+
+
+@dataclass(frozen=True)
+class WakeRule:
+    """One conjunctive wake condition set; see module docstring."""
+
+    queue: str | None = None
+    pending: int | None = None
+    oldest_seconds: int | None = None
+    in_seconds: int | None = None
+    event: str | None = None
+
+
+@dataclass(frozen=True)
+class WakeFacts:
+    """Recorded facts one rule evaluation consults (never raises)."""
+
+    pending: dict[str, int]
+    oldest_seconds: dict[str, float]
+    events: frozenset[str]
+    #: Seconds since the role last woke; None means never/unknown, which
+    #: never satisfies an ``in_seconds`` condition (fail closed).
+    since_wake_seconds: float | None = None
+
+
+def _number(value, label: str, maximum: int) -> int:
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ConfigError(f"{label} must be an integer in 1-{maximum}")
+    return value
+
+
+def parse_wake_rules(value, role_name: str, *, event_kinds) -> tuple[WakeRule, ...]:
+    """Validate the raw ``roles.<name>.wake_rules`` value (fail closed)."""
+    label = f"roles.{role_name}.wake_rules"
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ConfigError(f"{label} must be a list of rule tables")
+    if len(value) > MAX_WAKE_RULES:
+        raise ConfigError(f"{label} holds at most {MAX_WAKE_RULES} rules")
+    rules = []
+    for index, raw in enumerate(value):
+        where = f"{label}[{index}]"
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{where} must be a table")
+        unknown = set(raw) - _FIELDS
+        if unknown:
+            raise ConfigError(f"{where} has unknown keys: {', '.join(sorted(unknown))}")
+        queue = raw.get("queue")
+        if queue is not None and (not isinstance(queue, str)
+                                  or not _QUEUE_NAME.fullmatch(queue)
+                                  or len(queue) > 128):
+            raise ConfigError(f"{where}.queue must be a queue name")
+        pending = raw.get("pending")
+        if pending is not None:
+            pending = _number(pending, f"{where}.pending", MAX_PENDING)
+        oldest = raw.get("oldest_seconds")
+        if oldest is not None:
+            oldest = _number(oldest, f"{where}.oldest_seconds", MAX_SECONDS)
+        if (pending is not None or oldest is not None) and queue is None:
+            raise ConfigError(f"{where} pending/oldest_seconds require queue")
+        in_seconds = raw.get("in_seconds")
+        if in_seconds is not None:
+            in_seconds = _number(in_seconds, f"{where}.in_seconds", MAX_SECONDS)
+        event = raw.get("event")
+        if event is not None and (not isinstance(event, str) or event not in event_kinds):
+            raise ConfigError(f"{where}.event must be a supported wake kind")
+        if pending is None and oldest is None and in_seconds is None and event is None:
+            raise ConfigError(f"{where} states no wake condition")
+        rules.append(WakeRule(queue=queue, pending=pending, oldest_seconds=oldest,
+                              in_seconds=in_seconds, event=event))
+    if len(set(rules)) != len(rules):
+        raise ConfigError(f"{label} must not contain duplicate rules")
+    return tuple(rules)
+
+
+def _fires(rule: WakeRule, facts: WakeFacts) -> bool:
+    if rule.pending is not None and facts.pending.get(rule.queue, 0) < rule.pending:
+        return False
+    if rule.oldest_seconds is not None \
+            and facts.oldest_seconds.get(rule.queue, 0) < rule.oldest_seconds:
+        return False
+    if rule.in_seconds is not None and (facts.since_wake_seconds is None
+                                        or facts.since_wake_seconds < rule.in_seconds):
+        return False
+    if rule.event is not None and rule.event not in facts.events:
+        return False
+    return True
+
+
+def evaluate(rules, facts: WakeFacts) -> bool:
+    """True when any rule fires; no rules never wake (fail closed)."""
+    return any(_fires(rule, facts) for rule in rules)

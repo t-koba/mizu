@@ -1426,6 +1426,21 @@ have no author and do not wake a role. `mizu publication record` records a
 retained snapshot and its code digest. Unbound, unavailable or mismatched
 snapshots create no fact; `event_wakes` and `held_fact_wake` still gate delivery.
 
+`roles.<name>.wake_rules` is a list of at most 16 generic wake rules over facts
+the kernel already records (`mizu.wake_rules`); any firing rule may wake the
+role, and conditions inside one rule must all hold. A rule states any of:
+`queue` plus `pending` (at least that many undelivered messages wait in the
+queue), `queue` plus `oldest_seconds` (the oldest undelivered message is at
+least that old), `in_seconds` (at least that many seconds passed since the
+role last woke; never true before the first wake), or `event` (a wake kind
+from `event_wakes` is present). For example, `queue = "insights"` with
+`pending = 10` wakes a role once ten insights wait, instead of on the first
+one or after a fixed batching delay. Unknown keys, wrong types, out-of-bound
+numbers, duplicate rules, a rule with no condition, and a queue the
+configuration does not declare are refused at load. Wake rules are additive
+policy beside the trigger settings above: they never wake a role the other
+gates refuse, and an empty list changes nothing.
+
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose
 generation is newer than that observer's acknowledged or delivered generation.
