@@ -8,6 +8,7 @@ records. SQLite incremental-blob tracing proves previews and body pages read onl
 import contextlib
 import dataclasses
 import json
+import re
 import sqlite3
 from unittest.mock import patch
 
@@ -20,6 +21,18 @@ from mizu.fs import canonical, digest
 def with_history(role):
     caps = tuple(dict.fromkeys((*role.capabilities, "input_history")))
     return dataclasses.replace(role, capabilities=caps)
+
+
+def corrupt_block(db, record_id, block, block_digest):
+    row = db.execute("SELECT digest FROM records WHERE id = ?", (record_id,)).fetchone()
+    if row is None:
+        raise AssertionError("input-history record is missing")
+    changed = db.execute(
+        "UPDATE body_blocks SET block_digest = ? WHERE digest = ? AND block = ?",
+        (block_digest, row[0], block),
+    )
+    if changed.rowcount != 1:
+        raise AssertionError("input-history integrity block is missing")
 
 
 class InputHistoryPreviewTests(Fixture):
@@ -155,8 +168,7 @@ class InputHistoryPreviewTests(Fixture):
         db_path = self.project.root / "sessions" / "worker" / "input-history" / "index.sqlite"
         with contextlib.closing(sqlite3.connect(str(db_path))) as db:
             for rid in intervening:
-                db.execute("UPDATE record_blocks SET digest = ? WHERE id = ? AND block = 1",
-                           ("0" * 64, rid))
+                corrupt_block(db, rid, 1, "0" * 64)
             db.commit()
         # Repeated session rotations with intervening compacted-summary rows:
         # history remains in role state rather than the replaced session file.
@@ -183,6 +195,8 @@ class InputHistoryPreviewTests(Fixture):
             def read(self, size=-1):
                 blob_reads.append((self.rowid, size))
                 return self.blob.read(size)
+            def __len__(self):
+                return len(self.blob)
             def seek(self, offset, origin=0):
                 return self.blob.seek(offset, origin)
             def __enter__(self):
@@ -217,7 +231,7 @@ class InputHistoryPreviewTests(Fixture):
                 cursor = nxt
                 if pages > 20:
                     self.fail("paging did not terminate")
-        self.assertFalse(any("body" in query.lower() for query in queries))
+        self.assertFalse(any(re.search(r"\bbody\b", query, re.IGNORECASE) for query in queries))
         self.assertTrue(blob_reads)
         self.assertTrue(all(0 < size <= input_history.BLOCK_BYTES for _, size in blob_reads))
         self.assertIn(input_history.BLOCK_BYTES, [size for _, size in blob_reads])
@@ -250,6 +264,8 @@ class InputHistoryPreviewTests(Fixture):
             def read(self, size=-1):
                 reads.append((self.rowid, size))
                 return self.blob.read(size)
+            def __len__(self):
+                return len(self.blob)
             def seek(self, offset, origin=0):
                 return self.blob.seek(offset, origin)
             def __enter__(self):
@@ -282,8 +298,7 @@ class InputHistoryPreviewTests(Fixture):
                                       {"operation": "files"}, operation="files")
         db_path = self.project.root / "sessions" / "worker" / "input-history" / "index.sqlite"
         with contextlib.closing(sqlite3.connect(str(db_path))) as db:
-            db.execute("UPDATE record_blocks SET digest = ? WHERE id = ? AND block = 0",
-                       ("f" * 64, victim))
+            corrupt_block(db, victim, 0, "f" * 64)
             db.commit()
         page = ctx.handle("input_history_list", {"limit": 10})
         ids = {r["id"] for r in page["records"]}

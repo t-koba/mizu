@@ -11,10 +11,12 @@ import tempfile
 import time
 import tomllib
 import unittest
+import weakref
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 _default_config = None
 _default_config_temporary = None
+_fixture_projects: dict[Path, weakref.WeakSet] = {}
 
 
 def default_config_tree() -> Path:
@@ -121,10 +123,22 @@ def fill_history(store, template, stop):
 
 
 def forget_ledger(root: Path) -> None:
-    """Drop the derived record index after a fixture edits records directly."""
+    """Drop the derived record index after a fixture edits records directly.
+
+    Close fixture-owned SQLite writers first: Windows does not allow the test
+    to unlink their database while a cached connection still holds it open.
+    """
+    root = Path(root).absolute()
+    for project in tuple(_fixture_projects.get(root, ())):
+        project.ledger.close()
     from mizu.ledger import NAME
     for suffix in ("", "-wal", "-shm"):
-        (Path(root) / (NAME + suffix)).unlink(missing_ok=True)
+        (root / (NAME + suffix)).unlink(missing_ok=True)
+
+
+def _close_fixture_projects(root: Path) -> None:
+    for project in tuple(_fixture_projects.pop(Path(root).absolute(), ())):
+        project.close()
 
 
 def forget_work_view(root: Path) -> None:
@@ -381,6 +395,17 @@ def ci_binding(identity, publication):
 
 
 class Fixture(unittest.TestCase):
+    @property
+    def project(self):
+        return self._project
+
+    @project.setter
+    def project(self, project):
+        self._project = project
+        if getattr(project, "ledger", None) is not None:
+            root = Path(project.root).absolute()
+            _fixture_projects.setdefault(root, weakref.WeakSet()).add(project)
+
     def extend_config(self, text):
         """Add test-specific policy before the project is initialized."""
         return text
@@ -406,7 +431,7 @@ class Fixture(unittest.TestCase):
         self.goal.write_text("Preserve correctness. Improve only with evidence.\n")
         self.project = initialize(self.config, "sample", source, self.goal,
                                   ["worker", "searcher", "reviewer", "reporter", "consult"], ["python3 -m unittest"])
-        self.addCleanup(lambda: self.project.close())
+        self.addCleanup(_close_fixture_projects, self.project.root)
         self.project.set_control(armed=True, paused=False, wake_generation="test-wake")
 
     def _check_publication_replacement(self, kind, operation):
