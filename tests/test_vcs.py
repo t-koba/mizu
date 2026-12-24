@@ -7,6 +7,19 @@ from mizu.errors import ConfigError
 from mizu_development import vcs_responses
 
 
+def replace_vcs_setting(text, name, old, new):
+    """Replace one option only inside the top-level [vcs] table."""
+    start = text.index("[vcs]") + len("[vcs]")
+    end = text.find("\n[", start)
+    if end < 0:
+        end = len(text)
+    section = text[start:end]
+    setting = f"{name} = {old}"
+    if setting not in section:
+        raise AssertionError(f"missing [vcs] setting: {setting}")
+    return text[:start] + section.replace(setting, f"{name} = {new}", 1) + text[end:]
+
+
 class VcsConfigTests(Fixture):
     def test_defaults_keep_existing_configs_loading(self):
         self.assertEqual(self.config.vcs["command"], [])
@@ -71,9 +84,9 @@ class VcsConfigTests(Fixture):
     def test_valid_vcs_loads(self):
         path = self.root / "config/good-vcs.toml"
         base = self.file.read_text()
-        text = base.replace("command = []", 'command = ["vcs-adapter"]', 1)
-        text = text.replace("timeout_seconds = 20", "timeout_seconds = 5", 1)
-        text = text.replace("max_bytes = 524288", "max_bytes = 1024", 1)
+        text = replace_vcs_setting(base, "command", "[]", '["vcs-adapter"]')
+        text = replace_vcs_setting(text, "timeout_seconds", "20", "5")
+        text = replace_vcs_setting(text, "max_bytes", "524288", "1024")
         assert text != base
         path.write_text(text)
         config = load(path)
