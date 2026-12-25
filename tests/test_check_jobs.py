@@ -2157,37 +2157,97 @@ class CacheInputTests(CheckJobFixture):
                                    'changed.py': [fs.digest(b'new'), 0, fresh],
                                    'added.py': [fs.digest(b'added'), 0, fresh]})
 
-    def test_removed_source_rebuilds_cached_output_from_remaining_inputs(self):
-        self.seed('one')
+    def test_deleted_wildcard_prerequisite_matches_a_clean_build_after_cache_reset(self):
+        make = shutil.which('make')
+        if os.name != 'posix' or make is None:
+            self.skipTest('GNU Make with a POSIX shell is required')
+
+        makefile = ("SOURCES := $(wildcard src/*.txt)\n"
+                    "target/bundle: $(SOURCES)\n"
+                    "\t@mkdir -p target\n"
+                    "\t@if [ -n \"$(SOURCES)\" ]; then cat $(SOURCES) > $@; else : > $@; fi\n")
+
+        def run_make(directory):
+            subprocess.run([make, '-s', '-f', 'Makefile'], cwd=directory, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            return (directory / 'target' / 'bundle').read_bytes()
+
+        def capture_files(directory, names):
+            files = {}
+            for name in names:
+                body = (directory / name).read_bytes()
+                files[name] = {'sha256': fs.digest(body), 'bytes': len(body), 'executable': False}
+            return {'files': files}
+
+        built = self.root / 'built'
+        (built / 'src').mkdir(parents=True)
+        (built / 'Makefile').write_text(makefile)
+        (built / 'src' / 'required.txt').write_bytes(b'required\n')
+        self.assertEqual(run_make(built), b'required\n')
+        old_source, old_output = 1_000_000_000, 5_000_000_000
+        for name in ('Makefile', 'src/required.txt'):
+            os.utime(built / name, ns=(old_source, old_source))
+        os.utime(built / 'target' / 'bundle', ns=(old_output, old_output))
+        self.cache.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(built / 'target', self.cache)
         current = self.fingerprint()
-        workspace = self.root / 'input'
-        workspace.mkdir()
-        kept = workspace / 'kept.txt'
-        removed = workspace / 'required.txt'
-        kept.write_bytes(b'kept\n')
-        removed.write_bytes(b'required\n')
-        bundle = workspace / 'bundle'
-        bundle.write_bytes(b'kept\nrequired\n')
-        old_source = 1_000_000_000
-        old_output = 5_000_000_000
-        for path in (kept, removed):
-            os.utime(path, ns=(old_source, old_source))
-        os.utime(bundle, ns=(old_output, old_output))
-        self.write_identity({'kept.txt': [fs.digest(b'kept\n'), 0, old_source],
-                             'required.txt': [fs.digest(b'required\n'), 0, old_source]},
-                            cache_input=current, newest=old_output)
-        removed.unlink()
-        capture = {'files': {'kept.txt': {'sha256': fs.digest(b'kept\n'),
-                                          'bytes': len(b'kept\n'), 'executable': False}}}
+        original_capture = capture_files(built, ('Makefile', 'src/required.txt'))
+        old_identity = {name: [entry['sha256'], 0, old_source]
+                        for name, entry in original_capture['files'].items()}
+        self.write_identity(old_identity, cache_input=current, newest=old_output)
+        old_cache = self.root / 'old-cache'
+        shutil.copytree(self.cache, old_cache)
 
-        check_jobs.apply_cache_identity(self.project, capture, workspace, current)
-        sources = sorted(workspace.glob('*.txt'))
-        if any(source.stat().st_mtime_ns > bundle.stat().st_mtime_ns for source in sources):
-            bundle.write_bytes(b''.join(source.read_bytes() for source in sources))
+        submitted = self.root / 'submitted'
+        submitted.mkdir()
+        (submitted / 'Makefile').write_text(makefile)
+        (submitted / 'src').mkdir()
+        (submitted / 'src' / 'required.txt').write_bytes(b'required\n')
+        (submitted / 'src' / 'required.txt').unlink()
+        current_capture = capture_files(submitted, ('Makefile',))
 
-        self.assertGreater(kept.stat().st_mtime_ns, old_output)
-        self.assertEqual(bundle.read_bytes(), b'kept\n')
-        self.assertNotIn(b'required', bundle.read_bytes())
+        # GNU Make cannot infer that the empty wildcard used to name a source;
+        # its warm answer is the stale output from before deletion.
+        warm = self.root / 'warm'
+        warm.mkdir()
+        (warm / 'Makefile').write_text(makefile)
+        shutil.copytree(old_cache, warm / 'target')
+        stale = run_make(warm)
+        self.assertEqual(stale, b'required\n')
+
+        applied = check_jobs.apply_cache_identity(self.project, current_capture, submitted, current)
+        self.assertEqual(set(applied), {'Makefile'})
+        self.assertFalse(self.cache.exists())
+
+        # A prior owner can repopulate the cache after submission. Rebinding
+        # must compare its source set and discard this old-topology output too.
+        self.cache.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(old_cache, self.cache)
+        rebound_mtime = old_output + 1_000_000_000
+        os.utime(self.cache / 'bundle', ns=(rebound_mtime, rebound_mtime))
+        rebound = self.fingerprint()
+        self.assertNotEqual(rebound, current)
+        self.write_identity(old_identity, cache_input=rebound, newest=rebound_mtime)
+        directory = check_jobs.root(self.project) / 'job-race'
+        input_tree = directory / 'input'
+        input_tree.mkdir(parents=True)
+        (input_tree / 'Makefile').write_text(makefile)
+        job = {'id': 'job-race', 'cache_input': current,
+               'cache_source_set': check_jobs._source_set_digest(current_capture['files'])}
+        refresh = check_jobs.refresh_cache_identity(self.project, job)
+        self.assertEqual(refresh, job['cache_input'])
+        self.assertTrue(job['cache_input_empty'])
+        self.assertFalse(self.cache.exists())
+        self.assertFalse((directory / check_jobs.PENDING_IDENTITY_NAME).exists())
+
+        clean = self.root / 'clean'
+        clean.mkdir()
+        (clean / 'Makefile').write_text(makefile)
+        clean_result = run_make(clean)
+        warm_after_reset = run_make(input_tree)
+        self.assertEqual(clean_result, b'')
+        self.assertEqual(warm_after_reset, clean_result)
+        self.assertNotEqual(warm_after_reset, stale)
 
     def test_removing_the_last_source_resets_the_retained_cache(self):
         self.seed('one')
@@ -2208,22 +2268,24 @@ class CacheInputTests(CheckJobFixture):
         self.assertFalse(self.cache.exists())
         self.assertFalse((self.cache.parent / check_jobs.CACHE_IDENTITY_NAME).exists())
 
-    def test_a_stale_identity_leaves_every_time_alone(self):
+    def test_a_stale_identity_leaves_input_times_untouched(self):
         self.seed('one')
         current = self.fingerprint()
         workspace = self.root / 'input'
         workspace.mkdir()
-        (workspace / 'kept.py').write_bytes(b'kept')
-        before = (workspace / 'kept.py').stat().st_mtime_ns
+        source = workspace / 'kept.py'
+        source.write_bytes(b'kept')
+        before = source.stat().st_mtime_ns
         capture = {'files': {'kept.py': {'sha256': fs.digest(b'kept'), 'bytes': 4,
                                          'executable': False}}}
         self.write_identity({'kept.py': [fs.digest(b'kept'), 0, 1_000_000_000]},
                             cache_input='0' * 64, newest=5_000_000_000)
         applied = check_jobs.apply_cache_identity(self.project, capture, workspace, current)
-        self.assertEqual((workspace / 'kept.py').stat().st_mtime_ns, before)
+        self.assertEqual(source.stat().st_mtime_ns, before)
         self.assertEqual(applied['kept.py'], [fs.digest(b'kept'), 0, before])
+        self.assertTrue(self.cache.exists())
 
-    def test_a_rebound_cache_discards_the_prepared_times(self):
+    def test_a_rebound_cache_discards_prepared_times_for_a_matching_source_set(self):
         self.seed('one')
         current = self.fingerprint()
         directory = check_jobs.root(self.project) / 'job-1'
@@ -2232,31 +2294,37 @@ class CacheInputTests(CheckJobFixture):
         (workspace / 'kept.py').write_bytes(b'kept')
         capture = {'files': {'kept.py': {'sha256': fs.digest(b'kept'), 'bytes': 4,
                                          'executable': False}}}
+        self.write_identity({'kept.py': [fs.digest(b'kept'), 0, 1_000_000_000]},
+                            cache_input=current, newest=5_000_000_000)
         applied = check_jobs.apply_cache_identity(self.project, capture, workspace, current)
         pending = directory / check_jobs.PENDING_IDENTITY_NAME
         pending.write_bytes(fs.canonical({'files': applied}))
-        # Another check completed after this input was prepared.
+        # Another check completed after this input was prepared and rebound
+        # the matching source identity to its new cache output.
         (self.cache / 'object').write_text('newer')
         os.utime(self.cache / 'object', ns=(9_000_000_000, 9_000_000_000))
-        check_jobs.refresh_cache_identity(self.project, {'id': 'job-1'})
+        rebound = self.fingerprint()
+        self.write_identity({'kept.py': [fs.digest(b'kept'), 0, 1_000_000_000]},
+                            cache_input=rebound, newest=9_000_000_000)
+        job = {'id': 'job-1', 'cache_input': rebound,
+               'cache_source_set': check_jobs._source_set_digest(capture['files'])}
+        check_jobs.refresh_cache_identity(self.project, job)
         self.assertGreater((workspace / 'kept.py').stat().st_mtime_ns, 9_000_000_000)
         self.assertFalse(pending.exists())
+        self.assertTrue(self.cache.exists())
 
-    def test_a_rebound_cache_retimes_sources_without_a_prepared_identity(self):
+    def test_a_rebound_cache_without_identity_is_discarded(self):
         self.seed('one')
         directory = check_jobs.root(self.project) / 'job-1'
         workspace = directory / 'input'
         (workspace / 'build').mkdir(parents=True)
         (workspace / 'kept.py').write_bytes(b'kept')
         (workspace / 'build' / 'object').write_bytes(b'built')
-        for name in ('kept.py', 'build/object'):
-            os.utime(workspace / name, ns=(1_000_000_000, 1_000_000_000))
-        # Submitted while another check owned the cache: no identity was prepared.
-        (self.cache / 'object').write_text('newer')
-        os.utime(self.cache / 'object', ns=(9_000_000_000, 9_000_000_000))
-        check_jobs.refresh_cache_identity(self.project, {'id': 'job-1'})
-        self.assertGreater((workspace / 'kept.py').stat().st_mtime_ns, 9_000_000_000)
-        self.assertGreater((workspace / 'build' / 'object').stat().st_mtime_ns, 9_000_000_000)
+        job = {'id': 'job-1', 'cache_input': '0' * 64,
+               'cache_source_set': check_jobs._source_set_digest({'kept.py': {}, 'build/object': {}})}
+        check_jobs.refresh_cache_identity(self.project, job)
+        self.assertTrue(job['cache_input_empty'])
+        self.assertFalse(self.cache.exists())
         self.assertFalse((directory / check_jobs.PENDING_IDENTITY_NAME).exists())
 
     def _publish_completed(self, record):
@@ -2293,6 +2361,14 @@ class CacheInputTests(CheckJobFixture):
     def fingerprint(self):
         with check_jobs.cache_guard(self.project):
             return check_jobs.cache_input(self.project)
+
+    def bind_current_cache(self, context):
+        capture = self.project.snapshots.capture_files(context.workspace)
+        files = {name: [entry['sha256'], int(entry['executable']),
+                        (context.workspace / name).stat().st_mtime_ns]
+                 for name, entry in capture['files'].items()}
+        newest = check_jobs._retained_output_time(self.project)
+        self.write_identity(files, cache_input=self.fingerprint(), newest=newest or 0)
 
     def seed(self, content='one'):
         self.cache.mkdir(parents=True, exist_ok=True)
@@ -2449,11 +2525,13 @@ class CacheInputTests(CheckJobFixture):
     def test_replay_after_binding_and_start_keeps_request_identity(self):
         self.seed('initial')
         ctx = self.context()
+        self.bind_current_cache(ctx)
         with check_jobs.cache_guard(self.project):
             job = check_jobs.submit(ctx)
         path = check_jobs.root(self.project) / job['id'] / 'job.json'
         request = acceptance.read_job(self.project, job['id'])['cache_request']
         self.seed('actual-start')
+        self.bind_current_cache(ctx)
         expected = self.fingerprint()
         entered, release = threading.Event(), threading.Event()
         outcomes = []
@@ -2710,6 +2788,7 @@ class CacheInputTests(CheckJobFixture):
         self.project.config = self.config
         ctx = self.context()
         self.seed('enqueue-identity')
+        self.bind_current_cache(ctx)
         job = check_jobs.submit(ctx)
         before = acceptance.read_job(self.project, job['id'])
         self.assertIsNone(before['environment'])
@@ -2719,6 +2798,7 @@ class CacheInputTests(CheckJobFixture):
         bounds = dict(before['environment_bounds'])
         reuse = before['inputs_bound_required']
         self.seed('execution-identity')
+        self.bind_current_cache(ctx)
         execution_input = self.fingerprint()
         self.assertNotEqual(execution_input, enqueue_input)
         self.assertEqual(self.run_job()['status'], 'completed')
@@ -2744,11 +2824,13 @@ class CacheInputTests(CheckJobFixture):
     def test_cache_subscription_tracks_execution_start_binding(self):
         self.seed('enqueue')
         first_ctx = self.context()
+        self.bind_current_cache(first_ctx)
         first = check_jobs.submit(first_ctx)
         second_ctx = self.context()
         second = check_jobs.submit(second_ctx)
         self.assertEqual(second['shared_job'], first['id'])
         self.seed('start')
+        self.bind_current_cache(first_ctx)
         expected = self.fingerprint()
         self.assertEqual(self.run_job()['status'], 'completed')
         self.assertEqual(check_jobs.read(self.project, second['id'])['cache_input'], expected)
@@ -2889,7 +2971,7 @@ class CacheInputTests(CheckJobFixture):
         self.seed()
         self.assertEqual(check_jobs.submit(ctx)['id'], absent['id'])
         self.assertEqual(self.run_job()['status'], 'completed')
-        (self.cache / 'object').write_text('two')
+        self.seed('two')
         changed = check_jobs.submit(ctx)
         self.assertNotEqual(changed['id'], absent['id'])
         self.assertNotIn('shared_job', changed)
@@ -2929,10 +3011,12 @@ class CacheInputTests(CheckJobFixture):
                 return super().execute(workspace, script, **kwargs)
         self.seed('one')
         ctx = self.context()
+        self.bind_current_cache(ctx)
         job = check_jobs.submit(ctx)
         enqueue_input = check_jobs.read(self.project, job['id'])['cache_input']
         self.assertEqual(enqueue_input, self.fingerprint())
         (self.cache / 'object').write_text('two')
+        self.bind_current_cache(ctx)
         execution_input = self.fingerprint()
         self.assertNotEqual(execution_input, enqueue_input)
         self.assertEqual(self.run_job(Observing)['status'], 'completed')

@@ -355,18 +355,19 @@ directories (only a completed check rebinds the cache), while an experiment
 discards its scratch contents unless it completes cleanly. A completed check
 also keeps the identity of the source tree it ran on next to the cache (path,
 content digest, executable bit and modification time of each file, at most 4
-MiB and the configured input count): when the next input tree is prepared, a
-file whose path, digest and mode are unchanged keeps its old time, while a new
-or changed file gets a time later than every retained output. If a recorded
-source path has disappeared, all remaining source files are retimed past the
-retained outputs so a build cannot keep output that still depends on the removed
-path; if no source files remain, the retained cache is reset. This also covers
-renames. A missing, damaged or stale identity (one recorded for another cache
-state) is not trusted; a cache that changed after the input was prepared likewise
-discards prepared times and retimes the whole staged tree (an input staged while
-another check owned the cache prepared none). Mizu's digests determine whether
-saved times are applicable, but the build tool still decides from those times
-whether it rebuilds, so source-set removal explicitly invalidates that hint.
+MiB and the configured input count). With a matching cache identity, an
+unchanged path, digest and mode may keep its old time; a new or changed file
+gets a time later than retained outputs. If a recorded source path disappears,
+the cache is reset: retiming survivors is insufficient because a build tool may
+no longer see a deleted wildcard prerequisite and can report the old output
+current. A missing or stale identity is not used to retime inputs. If the cache
+is rebound after preparation, Mizu requires a valid identity bound to that
+cache fingerprint and the same recorded source-path set before staging; an
+unknown or different identity discards outputs, while a matching identity can
+retime the staged tree to request rebuilds for changed content. An input staged
+while another check owned the cache has no prepared identity, so an unbound
+rebound cache is discarded. Renames are removals plus additions and follow the
+same reset rule.
 Cache storage requires ordinary
 operator disk maintenance and remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not

@@ -557,18 +557,20 @@ def cache_matches(project, job, current):
             or current is not None and job.get('cache_input') == current)
 
 
-# A retained build tree is kept together with the identity of the source tree
-# it was built from: every path with its content digest, executable bit and the
-# modification time it had. A tool that compares modification times then sees
-# exactly the files that changed - unchanged sources keep their old time, new
-# or changed ones get a time later than every retained output. Times are only
-# hints for the tool; digests remain the validity evidence, so a wrong time can
-# cost a rebuild but never change an answer.
+# A retained build tree is kept together with the source paths, content digests,
+# executable bits and modification times it was built from. Times can request a
+# rebuild for changed inputs, but build tools may not notice a removed wildcard
+# prerequisite; removals and rebound path-set changes discard retained outputs.
 CACHE_IDENTITY_NAME = '.identity.json'
 PENDING_IDENTITY_NAME = 'identity.pending.json'
 CACHE_IDENTITY_VERSION = 1
 MAX_CACHE_IDENTITY_BYTES = 4 * MEBIBYTE_BYTES
 CACHE_IDENTITY_OUTPUT_ENTRIES = 250_000  # bounded walk of the retained outputs
+
+
+def _source_set_digest(files):
+    """Bind an input identity to its complete set of source paths."""
+    return digest(canonical(sorted(files)))
 
 
 def cache_base(project):
@@ -608,29 +610,25 @@ def _read_cache_identity(project):
 
 
 def apply_cache_identity(project, capture, workspace, current):
-    """Reapply the times of the source tree that produced the retained cache.
+    """Reapply source times unless a previously recorded path disappeared.
 
-    ``current`` is the cache fingerprint the caller just measured; an identity
-    recorded for another tree is ignored, as is a missing or damaged one. Only a
-    file whose path, digest and executable bit match keeps its recorded time; a
-    new or changed file gets a time later than every retained output and every
-    recorded source. If a previously recorded source path disappeared, all
-    remaining sources get fresh times so a build cannot keep output that still
-    depends on the removed path; if no sources remain, reset the retained cache.
-    Returns the identity to keep with the cache as name -> [digest, executable,
-    time], or None when no cache applies.
+    ``current`` is the cache fingerprint the caller just measured. Content and
+    executable-bit changes can use newer source times to request a rebuild, but
+    a removed path can disappear from a build tool's wildcard prerequisites.
+    In that case no surviving timestamp can invalidate the old output, so the
+    entire retained cache is discarded. The returned identity is name ->
+    [digest, executable, time], or None when no cache applies.
     """
     if not project.config.sandbox.check_cache_paths or current is None:
         return None
     identity = _read_cache_identity(project)
-    if identity is not None and identity['cache_input'] != current:
-        identity = None
     removed = (identity is not None
                and bool(identity['files'].keys() - capture['files'].keys()))
-    if removed and not capture['files']:
+    if removed:
         reset_cache(project)
         identity = None
-        removed = False
+    elif identity is not None and identity['cache_input'] != current:
+        identity = None
     latest = 0
     if identity is not None:
         latest = identity['output_mtime_ns']
@@ -695,21 +693,43 @@ def _retime_tree(tree, fresh):
 
 
 def refresh_cache_identity(project, job):
-    """Make every staged source new when the cache was rebound before the run.
+    """Reconcile a rebound cache before staging it, returning its new identity.
 
-    The input tree was prepared against the cache known at submission. If
-    another check completed since, the staged tree's outputs may be newer than
-    every time the input kept, and a tool could then skip a rebuild it needs.
-    Nothing is preserved in that case and no identity is kept: every source
-    looks new, exactly as it does without a cache.
+    A cache written after submission can belong to a different source-path
+    set. Retiming the staged tree cannot invalidate an output whose wildcard
+    prerequisite was removed, so a missing identity or one not bound to the
+    current cache fingerprint and source set discards the retained output tree.
+    A matching identity may be retimed to request rebuilds for content changes.
+    No prepared identity is kept after a rebound.
     """
     directory = root(project) / job['id']
-    # The staged cache is frozen here, so the current time is later than any
-    # output even when the clock disagrees with the recorded times.
-    fresh = max(_retained_output_time(project) or 0, time.time_ns()) + MTIME_HINT_STEP_NS
-    _retime_tree(directory / 'input', fresh)
+    identity = _read_cache_identity(project)
+    expected = job.get('cache_source_set')
+    if (identity is None or identity['cache_input'] != job.get('cache_input')
+            or _source_set_digest(identity['files']) != expected):
+        reset_cache(project)
+        state = {}
+        current = cache_input(project, state=state)
+        if current is None:
+            raise Denied('Configured check cache reset failed')
+        job['cache_input'] = current
+        job['cache_input_empty'] = state['empty']
+    else:
+        newest = _retained_output_time(project)
+        if newest is None:
+            reset_cache(project)
+            state = {}
+            current = cache_input(project, state=state)
+            if current is None:
+                raise Denied('Configured check cache reset failed')
+            job['cache_input'] = current
+            job['cache_input_empty'] = state['empty']
+        else:
+            fresh = max(newest, time.time_ns()) + MTIME_HINT_STEP_NS
+            _retime_tree(directory / 'input', fresh)
     with contextlib.suppress(OSError):
         (directory / PENDING_IDENTITY_NAME).unlink()
+    return job['cache_input']
 
 
 def keep_cache_identity(project, directory, record):
@@ -1305,6 +1325,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                        'inputs_bound_required': context.config.sandbox.check_reuse}
                 if cache_configured:
                     job['cache_request'] = cache_request
+                    job['cache_source_set'] = _source_set_digest(capture['files'])
                     job['request_sequence'] = request_sequence
                     # Durable request mode and bounds survive binding and
                     # start; they are validated and compared on every lookup,
@@ -2032,9 +2053,9 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
         job['cache_input'] = current_cache
         job['cache_input_empty'] = cache_state['empty']
         if rebound:
-            # A cache that changed since preparation invalidates the times the
-            # input kept: make them all new rather than trust a stale identity.
-            refresh_cache_identity(project, job)
+            # A changed cache may have a different source topology. Reconcile
+            # before staging; deletion cannot be repaired by timestamp hints.
+            current_cache = refresh_cache_identity(project, job)
         job.pop('cache_binding_pending', None)
         if job.get('environment') is not None and not job.get('scratch_paths'):
             job['shared_key'] = digest(canonical({'source': job['code_digest'], 'execution': job['execution'],
