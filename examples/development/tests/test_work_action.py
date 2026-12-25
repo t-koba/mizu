@@ -24,7 +24,6 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from mizu_development import work_action
     from mizu_development import work_catalog
     from mizu_development import work_open_requests
-    import migrate_work_open_results as migration
     from work_publication_pulse import publication_pulse
     from mizu_development import work_ready
     from mizu_development import work_replay, work_view
@@ -2511,7 +2510,7 @@ print((root / 'response').read_text())
         self.assertEqual(resumed["status"], "doing")
         self.assertNotIn("proof_bundle", self.messages()[-1]["body"])
 
-    def test_open_request_marked_and_unmarked_via_installed_writer(self):
+    def test_open_request_and_smoke_pins_via_installed_writer(self):
         self.install_open_requests()
         store = self.project.kernel_queues
         seed = self.apply(**CREATE)
@@ -2522,9 +2521,6 @@ print((root / 'response').read_text())
         store.append(work_open_requests.REQUESTS,
                      work_open_requests.request_body(item, 3, "please reopen"),
                      "operator", id=request_id)
-        with self.assertRaises(Denied):
-            self.call(action="open_request", request_id=request_id)
-        self.assertTrue(migration.migrate(store))
         direct = self.apply(action="open_request", request_id=request_id)
         self.assertEqual(direct["outcome"], "opened")
         self.assertEqual((direct["item"], direct["rev"], direct["status"]), (item, 4, "open"))
@@ -2561,10 +2557,32 @@ print((root / 'response').read_text())
         self.assertEqual(marked["outcome"], "opened")
         self.assertEqual(self.open_thread(smoked)["item"].get("smoke_refs"), [key])
 
+    def test_open_request_refuses_previous_result_identity(self):
+        self.install_open_requests()
+        store = self.project.kernel_queues
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
+        request_id = "71" * 16
+        store.append(work_open_requests.REQUESTS,
+                     work_open_requests.request_body(item, 3, "please reopen"),
+                     "operator", id=request_id)
+        previous_id = work_open_requests.previous_result_id(request_id)
+        previous = store.append(
+            work_open_requests.RESULTS,
+            {"version": 2, "binding_state": "bound", "request": request_id,
+             "item": item, "expected_rev": 3, "outcome": "stale", "observed_rev": 2},
+            "role:worker", id=previous_id, refs=[request_id])
+        with self.assertRaisesRegex(work_records.ConversionError,
+                                    "open result version 1 is unsupported; expected version 2"):
+            self.apply(action="open_request", request_id=request_id)
+        self.assertEqual(store.message(previous_id, "role:worker"), previous)
+        self.assertEqual((self.open_thread(item)["item"]["status"],
+                          self.open_thread(item)["item"]["rev"]), ("blocked", 3))
+
     def test_open_request_negative_and_recovery(self):
         self.install_open_requests()
         store = self.project.kernel_queues
-        self.assertTrue(migration.migrate(store))
         seed = self.apply(**CREATE)
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)

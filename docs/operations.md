@@ -469,10 +469,13 @@ the fault. `validation/retention-audit.json` retains the latest 128 successful
 pair-level deletion/recovery events, never a success for a partial deletion.
 Project audit/history is unaffected and permanent.
 
-Legacy flat `validation/smoke-<16-hex>.json` and `.project` artifacts remain
-untouched indefinitely: there is no migration or inferred citation scan. The
-shared fixed `validation/smoke-probe-policy.md` is outside retention too. See
-[configuration](configuration.md#shared-smoke-retention) for schemas and bounds.
+Legacy flat `validation/smoke-<16-hex>.json` and `.project` files are inert:
+current readers and pair retention do not consume them, migrate them, infer
+citations from them, or expire them. Archive or remove these old files outside
+Mizu if desired; only current `validation/pairs/<smoke_id>/` bundles participate
+in retention. The shared fixed `validation/smoke-probe-policy.md` is outside
+retention too. See [configuration](configuration.md#shared-smoke-retention) for
+current schemas and bounds.
 
 `--keep-artifacts N` は最新の成果物を含め N 件を保持します。`[web] cache_seconds` を過ぎた共有 web-cache（`data_dir/web-cache/*.json`）の期限切れエントリも候補となり、次回 fetch で再取得されるため削除は安全に再試行できます。セッション（`sessions/`）は監査証跡として保持され、削除対象になりません（`mizu storage` で件数・バイト数を報告）。削除ログは `maintenance/prune-*.json` に記録され、バックアップ対象となります。
 
@@ -1721,10 +1724,11 @@ mizu status demo-restored
 
 ## バージョン更新とロールバック
 
-開発用の `work_open_requests` を使う場合は、新規導入時も更新時も、書き込みを停止し、
-[結果キューの移行手順](../examples/development/policies/messages.md#work_open_results) に従って
-`python3 examples/development/migrate_work_open_results.py PROJECT` を `complete` まで繰り返します。
-中断後も同じコマンドで再開できます。復元時は進捗ファイルとキューを一緒に戻してください。
+開発用の `work_open_requests` を使う場合は、現行のキュー宣言とアクションを導入します。
+実行時に旧形式の結果を読み替えたり変換したりはしません。既存プロジェクトに現行形式以外の
+結果データがある場合は、全 writer を停止した状態で Mizu 外部の変換を完了してから現行版を
+起動してください。現行結果契約は
+[work_open_results](../examples/development/policies/messages.md#work_open_results) を参照してください。
 
 新しいソースコードツリーの内容をレビューした後、`./scripts/setup.sh --stage-only` を実行します。コマンドの出力に表示された候補版の絶対パスを記録してください（初回セットアップ時を除き、通常の既定動作もこのステージング処理となります）。
 

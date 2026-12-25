@@ -22,7 +22,7 @@ from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
-from mizu.fs import atomic_write, digest, identifier, lock, loads_finite, read_json, safe_read, unique_object
+from mizu.fs import atomic_write, digest, identifier, lock, loads_finite, read_json, unique_object
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority
 from mizu.project import ProjectSettings
@@ -834,6 +834,10 @@ def open_result(store, operator, thread):
     worker = catalog.WORKER
     key = work_open_requests.result_id(operator["id"])
     store._grant(work_open_requests.RESULTS, worker, write=False)
+    previous = work_open_requests.previous_result_id(operator["id"])
+    with store._locked():
+        if store._id_pointer(previous) is not None:
+            raise work_records.ConversionError("open result version 1 is unsupported; expected version 2")
     try:
         result = store.message(key, worker)
         if not isinstance(result, dict) or result.get("id") != key:
@@ -961,8 +965,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         if actor != "worker" or set(request) != {"action", "request_id"}:
             raise ValueError
         key = work_open_requests.check_request_id(request["request_id"])
-        if safe_read(store.root, work_open_requests.MIGRATION, 1024) != work_open_requests.COMPLETE:
-            raise work_records.ConversionError("open result migration incomplete")
         operator = catalog_lookup(store)(key)
         if not isinstance(operator, dict) or operator.get("id") != key:
             raise ValueError

@@ -4,18 +4,18 @@ from __future__ import annotations
 from hashlib import sha256
 
 from mizu_development import work_records
-from mizu_development.work_records import (ConversionError, DIGEST, ITEM_ID, MAX_TEXT,
+from mizu_development.work_records import (ConversionError, ITEM_ID, MAX_TEXT,
                           MESSAGE_ID, canonical, timestamp)
 from mizu_development.work_transitions import WORKER, transition_body
 
 REQUESTS = "work_open_requests"
 RESULTS = "work_open_results"
-MIGRATION = "work-open-results-v2.json"
-COMPLETE = canonical({"version": 2, "phase": "complete"})
 
 
 def check_queues(actual, declared):
-    if any(actual[name] != declared[name] for name in (REQUESTS, RESULTS)):
+    """Require the action's exact current request and result contracts."""
+    if any(name not in actual or name not in declared or actual[name] != declared[name]
+           for name in (REQUESTS, RESULTS)):
         raise ConversionError("install current open request and result queues")
 
 
@@ -71,6 +71,11 @@ def result_id(request_id: str) -> str:
     return _identity("work-open-result-v2", request_id)
 
 
+def previous_result_id(request_id: str) -> str:
+    """Identify a former result slot for refusal only; never decode its body."""
+    return _identity("work-open-result-v1", request_id)
+
+
 def transition_id(request_id: str) -> str:
     return _identity("work-open-transition-v1", request_id)
 
@@ -108,21 +113,12 @@ def _result(request_id: str, item: str, expected_rev: int, outcome: str,
 
 
 def _check_exact(result: dict, expected: dict) -> None:
-    body = dict(expected["body"])
-    if result.get("author") == "operator":
-        source = result.get("replaces")
-        digest = result["body"].get("source_digest")
-        if (not _id(source) or source != _identity("work-open-result-v1", expected["body"]["request"])
-                or not isinstance(digest, str) or not DIGEST.fullmatch(digest)):
-            raise ConversionError("invalid operator migration evidence")
-        body.update(source_id=source, source_digest=digest)
-    elif (result.get("author") != WORKER or "replaces" in result
-          or body["binding_state"] != "bound"):
-        raise ConversionError("invalid open result writer")
-    if (result.get("queue") != RESULTS or result.get("removed", False) is not False
+    if (result.get("author") != WORKER or "replaces" in result
+            or result.get("queue") != RESULTS or result.get("removed", False) is not False
             or type(result.get("seq")) is not int or result["seq"] < 1
             or "replaced_by" in result or result.get("id") != expected["id"]
-            or result.get("refs") != expected["refs"] or canonical(result["body"]) != canonical(body)):
+            or result.get("refs") != expected["refs"]
+            or canonical(result.get("body")) != canonical(expected["body"])):
         raise ConversionError("open result does not match its exact work/request binding")
 
 
@@ -135,19 +131,8 @@ def check_refusal(body: dict, expected_rev: int | None) -> None:
         raise ConversionError("invalid open refusal result")
 
 
-def _check_unavailable(result: dict, request_id: str) -> None:
-    body = result["body"]
-    check_refusal(body, None)
-    expected = {"version": 2, "binding_state": "unavailable", "request": request_id,
-                "outcome": body["outcome"]}
-    if "observed_rev" in body:
-        expected["observed_rev"] = body["observed_rev"]
-    _check_exact(result, {"id": result_id(request_id), "refs": [], "body": expected})
-
-
 def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
-                  opened: dict | None, thread: dict | None = None, *,
-                  unreferenced_migration: bool = False) -> None:
+                  opened: dict | None, thread: dict | None = None) -> None:
     """Match immutable results to the request and any supplied replayed thread."""
     if not isinstance(result, dict) or not isinstance(result.get("body"), dict):
         raise ConversionError("invalid open result")
@@ -183,10 +168,6 @@ def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
             if outcome == "nonblocked" and statuses.get(rev) in {None, "blocked"}:
                 raise ConversionError("nonblocked refusal contradicts the replayed work thread")
         opened = _result(request_id, item, expected_rev, outcome, rev)
-    if unreferenced_migration:
-        if result.get("author") != "operator" or "replaces" not in result:
-            raise ConversionError("unreferenced result is not a migration")
-        opened = dict(opened, refs=[])
     _check_exact(result, opened)
 
 
@@ -218,23 +199,11 @@ def plan_request_retirement(request: dict, result: dict, thread: dict | None,
                 or set(request) != {"id", "seq", "queue", "removed"}):
             raise ConversionError("request tombstone is not an exact operator retirement")
         timestamp(removed["at"], "request retirement")
-        if result_body.get("binding_state") == "unavailable":
-            _check_unavailable(result, request_id)
-            if referrers:
-                raise ConversionError("retired request still has incoming references")
-            return (result["id"],)
         binding = result_body
         check_binding(binding.get("item"), binding.get("expected_rev"))
         request_removal = None
     item = binding["item"]
-    unreferenced_migration = (request_removal is None and result.get("author") == "operator"
-                              and result.get("refs") == [])
-    _check_result(result, request_id, item, binding["expected_rev"], None, thread=thread,
-                  unreferenced_migration=unreferenced_migration)
-    if unreferenced_migration:
-        if referrers:
-            raise ConversionError("retired request still has incoming references")
-        return (result["id"],)
+    _check_result(result, request_id, item, binding["expected_rev"], None, thread=thread)
 
     result_refs = 0
     for referrer in referrers:

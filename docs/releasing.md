@@ -126,11 +126,12 @@ claim of byte-reproducible transitive npm resolution.
 
 ## Current formats and dependency changes
 
-Version lives in `src/mizu/__init__.py` and product metadata. When removing a
-reader for a stored format, keep a bounded conversion at promotion and make the
-runtime refuse unconverted data, naming the migration. Current promotions do not
-convert removed record families; operator-led conversions of stored project data
-are described in [operations](operations.md).
+Version lives in `src/mizu/__init__.py` and product metadata. Mizu-owned
+durable data has one current format: the runtime refuses earlier forms and does
+not convert them. Complete any required stored-data conversion with an external
+tool while the project is stopped, before starting the new runtime. Document the
+exact current form and its refusal boundary in [operations](operations.md); do
+not ship earlier-format readers or converters in Mizu.
 
 Activation removes the replaced managed release after successful pointer and
 launcher updates. Keep its source bundle and the pre-conversion archives for rollback;

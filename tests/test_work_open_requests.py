@@ -1,5 +1,4 @@
 """Exercise the Stage-3 operator request path through authenticated queue reads."""
-from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +17,6 @@ EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
     from mizu_development import work_open_requests as requests
     from mizu_development import work_replay, work_view
-    import migrate_work_open_results as migration
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -38,11 +36,6 @@ def work_row(kind, rev, status, seq, **fields):
 
 
 class OpenRequestsTest(unittest.TestCase):
-    def migrate(self, *args, **kwargs):
-        """Run the migration with every queue it reads declared."""
-        with support.work_config(extra=("work_open_requests", "work_open_results")):
-            return migration.migrate(*args, **kwargs)
-
     def setUp(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
         self.lookup = partial(self.store.message, actor=WORKER)
@@ -281,113 +274,6 @@ class OpenRequestsTest(unittest.TestCase):
                                "refs": [stale["id"]]}], refs_complete=True)
         with self.assertRaisesRegex(requests.ConversionError, "does not prove the exact result"):
             requests.plan_request_retirement(stale, stale_receipt, thread, [], refs_complete=True)
-
-    def legacy_result(self, request, *, bound=False, **changes):
-        queues = deepcopy(QUEUES)
-        for key in ("version", "binding_state", "source_id", "source_digest"):
-            del queues[requests.RESULTS]["schema"][key]
-        old = QueueStore(self.store.root, parse_queues(queues))
-        transition, result = requests.plan_open_request(request, self.thread(), result=None)
-        if transition:
-            old.append("work", actor=WORKER, **transition)
-        body = result["body"]
-        del body["version"], body["binding_state"]
-        if not bound:
-            del body["item"], body["expected_rev"]
-        return old.append(requests.RESULTS, dict(body, **changes), WORKER,
-                          refs=result["refs"], id=migration.v1_id(request["id"]))
-
-    def test_migrate_and_resume_request_retirement(self):
-        success = self.request()
-        first = self.legacy_result(success)
-        refusal = self.request(3, "c" * 32)
-        second = self.legacy_result(refusal, bound=True)
-        retired = self.request(2, "d" * 32)
-        third = self.legacy_result(retired)
-        retired_bound = self.request(3, "e" * 32)
-        fourth = self.legacy_result(retired_bound, bound=True)
-        self.store.remove(retired["id"], "operator")
-        self.store.remove(retired_bound["id"], "operator")
-        thread = self.thread()
-        for request, source in ((success, first), (refusal, second)):
-            with self.assertRaises(requests.ConversionError):
-                requests.plan_open_request(request, thread, result=dict(source, id=requests.result_id(request["id"])))
-        self.assertFalse(self.migrate(self.store, limit=1))
-        for operation in ("append", "remove"):
-            original = getattr(self.store, operation)
-
-            def interrupt(*args, **kwargs):
-                original(*args, **kwargs)
-                raise OSError("interrupted")
-
-            with patch.object(self.store, operation, interrupt), self.assertRaisesRegex(OSError, "interrupted"):
-                self.migrate(self.store)
-        self.assertTrue(self.migrate(self.store))
-        self.assertTrue(self.migrate(self.store))
-        migrated = {}
-        for request, source in ((success, first), (refusal, second),
-                                (retired, third), (retired_bound, fourth)):
-            receipt = self.lookup(requests.result_id(request["id"]))
-            migrated[request["id"]] = receipt
-            self.assertEqual(receipt["replaces"], source["id"])
-            self.assertEqual(self.lookup(source["id"])["removed"]["by"], "operator")
-            if request not in (retired, retired_bound):
-                self.assertEqual(requests.plan_open_request(request, thread, result=receipt), (None, None))
-        unavailable = migrated[retired["id"]]
-        self.assertEqual(unavailable["body"]["binding_state"], "unavailable")
-        self.assertFalse({"item", "expected_rev"} & unavailable["body"].keys())
-        self.assertEqual(unavailable["refs"], [])
-        bound = migrated[retired_bound["id"]]
-        self.assertEqual(bound["body"]["binding_state"], "bound")
-        self.assertEqual((bound["body"]["item"], bound["body"]["expected_rev"]), (ITEM, 3))
-        self.assertEqual(bound["refs"], [])
-        for request, receipt in ((retired, unavailable), (retired_bound, bound)):
-            self.assertEqual(requests.plan_request_retirement(
-                self.lookup(request["id"]), receipt, thread, self.referrers(request["id"]),
-                refs_complete=True), (receipt["id"],))
-            self.store.remove(receipt["id"], "operator")
-        self.assertEqual(self.thread(), thread)
-
-    def test_migration_preflight_before_any_result_write(self):
-        first = self.legacy_result(self.request())
-        self.legacy_result(self.request(1, "c" * 32), observed_rev=4)
-        self.assertFalse(self.migrate(self.store, limit=1))
-        with self.assertRaises(requests.ConversionError):
-            self.migrate(self.store)
-        self.assertEqual(self.lookup(first["id"]), first)
-        self.assertEqual(self.store._head(requests.RESULTS), 2)
-
-    def test_migration_preserves_external_reference_to_live_request(self):
-        request = self.request()
-        source = self.legacy_result(request)
-        citation = self.store.append("questions", {"question": "Review this request"},
-                                     WORKER, refs=[request["id"]])
-
-        self.assertTrue(self.migrate(self.store))
-        self.assertEqual(self.lookup(citation["id"]), citation)
-        self.assertEqual(self.lookup(citation["id"])["refs"], [request["id"]])
-        migrated = self.lookup(requests.result_id(request["id"]))
-        self.assertEqual(migrated["body"]["request"], request["id"])
-        self.assertEqual(self.lookup(source["id"])["removed"]["by"], "operator")
-
-    def test_migration_requires_complete_refs_for_retired_request(self):
-        request = self.request(rev=3, request_id="c" * 32)
-        source = self.legacy_result(request, bound=True)
-        citation = self.store.append("questions", {"question": "Review this request"},
-                                     WORKER, refs=[request["id"]])
-        self.store.remove(request["id"], "operator")
-
-        with self.assertRaisesRegex(requests.ConversionError, "incomplete request references"):
-            self.migrate(self.store)
-        self.assertEqual(self.lookup(source["id"]), source)
-        self.assertEqual(self.lookup(citation["id"]), citation)
-
-    def test_migration_keeps_externally_referenced_source(self):
-        source = self.legacy_result(self.request(1))
-        self.store.append("questions", {"question": "Check this refusal"}, WORKER, refs=[source["id"]])
-        with self.assertRaises(requests.ConversionError):
-            self.migrate(self.store)
-        self.assertEqual(self.lookup(source["id"]), source)
 
     def test_a_recorded_refusal_cannot_be_retried_as_success(self):
         request = self.request(rev=3)

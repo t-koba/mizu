@@ -15,7 +15,8 @@ is never offered, so smoke tests the engine/provider path only.
 Retry/cancellation: single run under the run deadline; no retry.
 Evidence: one manifest-bound pass/fail pair (JSON and the moved project when
 initialized) under ``<data>/validation/pairs/<128-bit-id>``. Legacy flat outputs
-are never migrated or expired. See ``smoke_retention`` for the shared policy.
+are not read or migrated and are outside pair retention. See ``smoke_retention``
+for the shared policy.
 Failure: ``Denied`` when the engine does not return the probe contents.
 """
 from __future__ import annotations

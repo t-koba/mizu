@@ -155,13 +155,16 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(open_requests.query_indexes, ("item",))
         open_results = example["work_open_results"]
         self.assertEqual((open_results.write, open_results.read, open_results.wake),
-                         (("role:worker", "operator"), ("operator", "host", "role:worker"), ()))
+                         (("role:worker",), ("operator", "host", "role:worker"), ()))
         self.assertEqual((open_results.retain_days, open_results.replace, open_results.remove),
-                         (0, ("operator",), ("operator",)))
+                         (0, (), ("operator",)))
         self.assertEqual(open_results.operation_retain_days, 30)
         self.assertEqual(set(open_results.fields),
-                         {"version", "binding_state", "source_id", "source_digest",
-                          "request", "item", "expected_rev", "outcome", "observed_rev", "transition"})
+                         {"version", "binding_state", "request", "item", "expected_rev",
+                          "outcome", "observed_rev", "transition"})
+        self.assertEqual(open_results.fields["binding_state"].values, ("bound",))
+        self.assertTrue(open_results.fields["item"].required)
+        self.assertTrue(open_results.fields["expected_rev"].required)
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
@@ -289,7 +292,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("unavailable", open_requests)
         self.assertIn("complete incoming-reference scan", open_requests)
         open_results = " ".join(policy.split("## work_open_results", 1)[1].split()).lower()
-        self.assertIn("migrate_work_open_results.py", open_results)
+        self.assertIn("current result format and writer", open_results)
         self.assertIn("work-open-result-v2", open_results)
         self.assertIn("include the seed message's id in `refs`", work)
         self.assertIn("this delivers that direct message, not its descendant", work)

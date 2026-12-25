@@ -508,10 +508,10 @@ the request. Page `mizu queue PROJECT refs REQUEST_ID --direction in` until
 It rejects success results, missing or ambiguous evidence, and any work event
 that refers to the request. After handling the refusal, remove the request
 first and its result second with `queue_remove`, in the returned order. A `bound`
-receipt retains the request binding for interrupted cleanup. A migrated
-`unavailable` refusal instead requires the exact operator request tombstone
-and a complete incoming-reference scan with no remaining links. Both resume
-with just the result removal. Never remove the
+receipt retains the request binding for interrupted cleanup. A current
+bound refusal requires the exact operator request tombstone and a complete
+incoming-reference scan; only the exact current worker result is accepted.
+Both resume with just the result removal. Never remove the
 result first: its tombstone omits the outcome and cannot prove safe request
 retirement. Successful requests stay live because the planner refuses any
 request used by a work transition. The operator removal grant is a policy
@@ -547,61 +547,39 @@ and no work transition.
 
 ## work_open_results
 
-**Install or upgrade offline, including new projects.** Stop the daemon and
-all queue writers and back up the project. Install both current open queue
-declarations from `queues.toml` and the matching action. With the project's
-`MIZU_CONFIG` (or platform default), run
-`python3 examples/development/migrate_work_open_results.py PROJECT` repeatedly
-until it prints `complete`. Keep writers stopped throughout. Each invocation
-covers up to 64 sequence slots across preflight and conversion. The private
-project file `work-open-results-v2.json` stores atomic progress and finally
-the completion marker required by `open_request`. Never edit or copy it
-independently of the queues. Resume after interruption with the same command.
-On refusal, keep the project offline and investigate the evidence or restore
-the whole backup. Do not bypass the gate or use result views during migration.
-
-The operator program checks the full source range before changing receipts.
-It rejects malformed evidence, unexpected inbound refs and conflicting IDs.
-It replays live request threads, appends each v2 replacement as `operator`
-with `replaces` and `source_id` naming the v1 ID and `source_digest` the
-SHA-256 of its canonical body, verifies the exact replacement, then removes
-the source. A refusal with an exact operator request tombstone and no other inbound links
-keeps its existing item/revision binding when one was recorded. Only when the
-old result itself lacks that binding does migration use
-`binding_state=unavailable`, with no item, expected revision or refs. Finish its
-cleanup before tombstone expiry.
-Migration is the only operator write/replace path in this policy. Generic
-writes are disabled. Replay and retirement accept only v2.
-
-After confirming the work event (if any), the worker writes a separate result.
-Worker results require `version=2`, `binding_state=bound`, `request`, `item`, `expected_rev`, `outcome` (`opened`, or a
-refusal: `missing`, `stale`, `nonblocked`, `exhausted`), and `observed_rev` as
-it was before apply (omitted for `missing`). Revision 256 reports `exhausted`;
-otherwise a revision mismatch reports `stale` before checking status. `opened`
-alone also names `transition`. The ordered refs are `[request_id]` for a
-refusal and `[request_id, transition_id]` for success. IDs for the work event
-and result are the first 32 hex digits of SHA-256 of the canonical JSON array
-`[domain, request_id]`, with domains `work-open-transition-v1` and
-`work-open-result-v2` respectively. Retry with the same IDs, bodies and refs.
-After an interruption between writes,
-replay validates the already committed transition and the worker emits only the
-exact missing result. A live exact result seals the outcome, even if the
-item's revision or status later changes.
-Delivery, handling, acknowledgement and removal never change work state.
+This queue stores immutable results written only by the worker. Each current
+result has `version=2`, `binding_state=bound`, and an exact `request`, `item`,
+`expected_rev`, and `outcome` (`opened`, `missing`, `stale`, `nonblocked`, or
+`exhausted`). `missing` omits `observed_rev`; every other outcome records the
+revision observed before apply. `opened` also names `transition`. `missing`
+means the item is absent; a revision mismatch is `stale` before status is
+checked; an equal revision that is not blocked is `nonblocked`; revision 256 is
+`exhausted`. A refusal refs only the request; success refs the request and its
+exact work transition. IDs for the work event and result are the first 32 hex
+digits of SHA-256 of the canonical JSON array `[domain, request_id]`, with
+domains `work-open-transition-v1` and `work-open-result-v2` respectively.
+Retries reuse the same IDs, bodies and refs. The worker serializes each
+request against the exact blocked revision, appends and validates the work
+transition before the result, and on retry writes only a missing exact receipt.
+An existing exact result seals that outcome even if later work changes the
+item. The worker accepts only this current result format and writer; other
+result formats are refused, never converted by Mizu. Any stopped-project
+conversion must be completed by an external tool before the current action is
+started.
 
 The operator and host read results; the worker may read the exact receipt for
 retry. Kernel queue wakes target concrete roles only, so the result cannot
 wake the `operator` principal: the operator or host reads the result queue
 explicitly. The operator may use the read-only mode
 `--open-request-result REQUEST_ID` for a bounded, non-consuming view of one
-exact request and its deterministic result; `not_present_at_read` does not mean the request is
-pending. This view does not submit requests or replace the dedicated-store
-`mizu work-items open` command. Results never age out. Only the operator
-may explicitly remove a refusal result, after handling it and following the
-request retirement order above. Successful requests and results stay live for
-replay. This is consumer policy, not a kernel acknowledgement guard. For
-refusal cleanup, keep the live result until the request is removed; its item and
-expected revision make interrupted cleanup resumable. A tombstone
+exact request and its deterministic result; `not_present_at_read` does not mean
+the request is pending. This view does not submit requests or replace the
+dedicated-store `mizu work-items open` command. Results never age out. Only
+the operator may explicitly remove a refusal result, after handling it and
+following the request retirement order above. Successful requests and results
+stay live for replay. This is consumer policy, not a kernel acknowledgement
+guard. For refusal cleanup, keep the live result until the request is removed;
+its item and expected revision make interrupted cleanup resumable. A tombstone
 or an ambiguous missing result (including after tombstone expiry) does not
 establish an unprocessed request. Do not re-admit archived requests on the
 strength of a missing result alone. There is no automatic operator ack;
