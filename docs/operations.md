@@ -602,10 +602,14 @@ final LF. Stage these suffixes for each day:
   membership index has been rebuilt and its directory synchronized.
 * `.meta.json`: `{"zone":"name"}` only.
 
-Runtime may create `.ids/rebuilding.json` as a temporary crash marker while
-upgrading an unversioned index. Do not include it in staged final state; if it
-remains after interruption, the next admission clears and replays the index,
-then removes the marker after publishing `membership.json`.
+A nonempty `.charges` log without a valid current `.ids/membership.json` is
+refused at runtime; it is not converted on first admission. For an existing log,
+stop writers and rebuild every `.ids/<digest>` entry from the validated current
+log before publishing the schema-1 `membership.json` last. A runtime repair of
+current sidecars writes `.ids/rebuilding.json` as `{"schema":1}` before
+clearing membership entries; the marker is retained until the rebuilt index and
+its membership marker are durable. Only this versioned in-progress marker can
+resume after interruption. An empty new day may initialize its current marker.
 
 Independently replay every staged line, checking ordinals, identities,
 membership, byte offset, shared and per-scope totals against source evidence

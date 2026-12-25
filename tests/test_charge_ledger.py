@@ -67,11 +67,10 @@ class ChargeLedgerTests(unittest.TestCase):
         with open(base.log_path, "ab") as stream:
             stream.write(line)
         offset = base.log_path.stat().st_size
-        # Model an older unversioned index and both ordered and independently
-        # surviving sidecars. Recovery must rebuild membership from the log.
-        base.index_marker_path.unlink()
+        # Model current crash points after the durable log append; the current
+        # membership marker remains throughout the tail recovery.
         for done in ((), ("key",), ("key", "counts"),
-                     ("key", "counts", "offset"), ("counts", "offset")):
+                     ("key", "counts", "offset")):
             with self.subTest(written=done):
                 ledger = DayLedger(self.root / ("sidecar-" + ("-".join(done) or "none")), self.DAY)
                 shutil.copytree(base.root, ledger.root)
@@ -88,28 +87,40 @@ class ChargeLedgerTests(unittest.TestCase):
                     ledger.append(self._even(3))
                 self.assertEqual(ledger.log_path.read_bytes().count(b"\n"), 4)
 
-    def test_legacy_checkpoint_rebuilds_a_lost_membership_key_before_retry(self):
+    def test_unversioned_nonempty_index_requires_external_migration(self):
         self.ledger.append(Charge("request-once", "alpha", 0))
         key = self.ledger.index_dir / self.ledger._key("alpha", "request-once")
         key.unlink()
-        # The old format had no marker and could persist counts/offset without
-        # the unsynchronized membership rename.
         self.ledger.index_marker_path.unlink()
+        log = self.ledger.log_path.read_bytes()
+        counts = self.ledger.counts_path.read_bytes()
 
+        fresh = DayLedger(self.root, self.DAY)
+        with fresh.lock(), self.assertRaisesRegex(Denied, "offline migration"):
+            fresh.recover()
+        self.assertEqual(fresh.log_path.read_bytes(), log)
+        self.assertEqual(fresh.counts_path.read_bytes(), counts)
+        self.assertFalse(fresh.index_marker_path.exists())
+
+        fresh.index_marker_path.write_bytes(canonical({"schema": 2}))
+        with fresh.lock(), self.assertRaisesRegex(
+                Denied, r"schema version 2; expected 1"):
+            fresh.recover()
+        self.assertEqual(fresh.index_marker_path.read_bytes(), canonical({"schema": 2}))
+        self.assertEqual(fresh.log_path.read_bytes(), log)
+
+        fresh.index_marker_path.write_bytes(canonical({"schema": 1}))
+        fresh.index_rebuilding_path.write_bytes(b"")
+        with fresh.lock(), self.assertRaisesRegex(Denied, "rebuild marker"):
+            fresh.recover()
+        self.assertEqual(fresh.log_path.read_bytes(), log)
+
+    def test_failed_current_index_marker_publication_resumes_rebuild(self):
+        self.ledger.append(Charge("request-once", "alpha", 0))
         fresh = DayLedger(self.root, self.DAY)
         with fresh.lock():
-            self.assertEqual(fresh.recover(), 1)
-            self.assertTrue(fresh.has("alpha", "request-once"))
-            with self.assertRaisesRegex(Denied, "Duplicate"):
-                fresh.append(Charge("request-once", "alpha", 1))
-        self.assertEqual(fresh.log_path.read_bytes().count(b"\n"), 1)
-        self.assertEqual(fresh.counts()["shared"], 1)
-
-    def test_failed_index_marker_publication_forces_rebuild_on_retry(self):
-        self.ledger.append(Charge("request-once", "alpha", 0))
-        (self.ledger.index_dir / self.ledger._key("alpha", "request-once")).unlink()
-        self.ledger.index_marker_path.unlink()
-        fresh = DayLedger(self.root, self.DAY)
+            fresh._begin_membership_rebuild()
+            fresh._clear_membership_index()
         real_atomic_write = charge_ledger.atomic_write
 
         def fail_after_marker_replace(path, data, **kwargs):
@@ -119,7 +130,8 @@ class ChargeLedgerTests(unittest.TestCase):
 
         with mock.patch("mizu.charge_ledger.atomic_write", side_effect=fail_after_marker_replace):
             with self.assertRaisesRegex(OSError, "marker sync failure"):
-                fresh.recover()
+                with fresh.lock():
+                    fresh.recover()
         self.assertTrue(fresh.index_rebuilding_path.exists())
 
         retry = DayLedger(self.root, self.DAY)

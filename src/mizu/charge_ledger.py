@@ -3,11 +3,13 @@
 One day's charges go to a single append-only log. The log is the system of
 record: a charge commits when its canonical line is written and fsynced there.
 Running counts, request membership and a byte-offset checkpoint are derived
-views. Once an index is current, its membership entries are synchronized before
-new count checkpoints can refer to them. An in-progress marker keeps a legacy
-rebuild untrusted until the complete index is synchronized and versioned, so
-interrupted migrations retry. New recoveries seek to the checkpoint and replay
-only the tail. Callers hold
+views. A nonempty ledger requires the current versioned membership marker;
+older or unmarked indexes are refused for external migration. A full
+membership-index rebuild of current sidecars starts with a durable progress
+marker and can resume after an interruption. Once an index is current,
+membership entries are synchronized before new count checkpoints can refer to
+them. Normal recovery seeks to the
+checkpoint and replays only the tail. Callers hold
 :meth:`DayLedger.lock` across admission and append, and recover before using
 :meth:`DayLedger.has` or :meth:`DayLedger.counts`.
 State is local; every bound is a mechanism limit and every violation is
@@ -256,20 +258,34 @@ class DayLedger:
             return None
         return value["offset"]
 
-    def _membership_index_ready(self) -> bool:
-        """Whether the index was rebuilt and checkpoint ordering is current."""
+    def _membership_index_state(self) -> str:
+        """Classify the current marker or a positively journaled rebuild."""
+        rebuilding = False
         try:
-            self.index_rebuilding_path.lstat()
+            info = self.index_rebuilding_path.lstat()
         except FileNotFoundError:
             pass
         except OSError as exc:
             raise Denied("Charge id index rebuild marker is unreadable") from exc
         else:
-            return False
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Denied("Charge id index rebuild marker is not a regular file")
+            try:
+                marker = read_json(self.index_rebuilding_path, _MISSING, max_bytes=MAX_META_BYTES)
+            except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError) as exc:
+                raise Denied("Charge id index rebuild marker is unreadable") from exc
+            if (not isinstance(marker, dict) or set(marker) != _INDEX_KEYS
+                    or type(marker.get("schema")) is not int):
+                raise Denied("Charge id index rebuild marker is malformed")
+            if marker["schema"] != _INDEX_SCHEMA:
+                raise Denied(f"Unsupported charge id index rebuild version {marker['schema']}; "
+                             f"expected {_INDEX_SCHEMA}")
+            rebuilding = True
+
         try:
             info = self.index_dir.lstat()
         except FileNotFoundError:
-            return False
+            return "rebuilding" if rebuilding else "missing"
         except OSError as exc:
             raise Denied("Charge id index is unreadable") from exc
         if not stat.S_ISDIR(info.st_mode):
@@ -277,20 +293,25 @@ class DayLedger:
         try:
             info = self.index_marker_path.lstat()
         except FileNotFoundError:
-            return False
+            return "rebuilding" if rebuilding else "missing"
         except OSError as exc:
             raise Denied("Charge id index marker is unreadable") from exc
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            return False
+            raise Denied("Charge id index marker is not a regular file")
         try:
-            value = read_json(self.index_marker_path, None, max_bytes=MAX_META_BYTES)
-        except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
-            return False
-        return (isinstance(value, dict) and set(value) == _INDEX_KEYS
-                and type(value["schema"]) is int and value["schema"] == _INDEX_SCHEMA)
+            value = read_json(self.index_marker_path, _MISSING, max_bytes=MAX_META_BYTES)
+        except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError) as exc:
+            raise Denied("Charge id index marker is unreadable") from exc
+        if (not isinstance(value, dict) or set(value) != _INDEX_KEYS
+                or type(value.get("schema")) is not int):
+            raise Denied("Charge id index marker is malformed")
+        if value["schema"] != _INDEX_SCHEMA:
+            raise Denied(f"Unsupported charge id index schema version {value['schema']}; "
+                         f"expected {_INDEX_SCHEMA}")
+        return "rebuilding" if rebuilding else "ready"
 
     def _clear_membership_index(self) -> None:
-        """Discard an unversioned derived index before rebuilding it from the log."""
+        """Discard derived entries after the current rebuild marker is durable."""
         try:
             info = self.index_dir.lstat()
         except FileNotFoundError:
@@ -311,15 +332,15 @@ class DayLedger:
     def _begin_membership_rebuild(self) -> None:
         """Persist an in-progress marker before replay can publish counts."""
         try:
-            info = self.index_rebuilding_path.lstat()
+            self.index_rebuilding_path.lstat()
         except FileNotFoundError:
             mkdir(self.index_dir)
-            atomic_write(self.index_rebuilding_path, b"", exclusive=True, durable=True)
+            atomic_write(self.index_rebuilding_path,
+                         canonical({"schema": _INDEX_SCHEMA}), exclusive=True, durable=True)
             return
         except OSError as exc:
             raise Denied("Charge id index rebuild marker is unreadable") from exc
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise Denied("Charge id index rebuild marker is not a regular file")
+        self._membership_index_state()
 
     def _publish_membership_index(self) -> None:
         """Publish the completion marker after syncing the rebuilt index."""
@@ -403,15 +424,23 @@ class DayLedger:
     def recover(self) -> int:
         """Derive sidecars from the log tail after the counts checkpoint.
 
-        Caller holds :meth:`lock`. An unversioned membership index is cleared
-        and rebuilt from the durable log before a marker is published. For a
-        current index, membership changes are directory-synced before their
-        count checkpoint where supported, and cold recovery seeks to a coherent
-        checkpoint and replays only the tail. An incomplete log tail is dropped because
-        it was never an acknowledged record. A malformed counts view is
-        rebuilt from the validated log; ordinary reads still fail closed.
+        Caller holds :meth:`lock`. A nonempty ledger without the current
+        membership marker is refused; it requires offline migration. A current
+        rebuild resumes only with its durable progress marker. Empty ledgers
+        initialize the marker, and malformed current counts rebuild from the
+        durable log. For a current index, membership changes are directory-synced
+        before their count checkpoint where supported, and cold recovery seeks
+        to a coherent checkpoint and replays only the tail. An incomplete log
+        tail is dropped because it was never an acknowledged record. A malformed
+        counts view is rebuilt from the validated log; ordinary reads still fail
+        closed.
         """
-        index_ready = self._membership_index_ready()
+        index_state = self._membership_index_state()
+        log_size = self._log_size()
+        if index_state == "missing" and log_size:
+            raise Denied("Charge id index schema marker is missing for a nonempty ledger; "
+                         "expected schema 1 (offline migration required)")
+        index_ready = index_state == "ready"
         try:
             counts = self.counts()
         except Denied:
@@ -421,12 +450,11 @@ class DayLedger:
             rebuild = True
         else:
             rebuild = not index_ready
-        log_size = self._log_size()
         if counts["shared"] and not log_size:
             raise Denied("Charge log is missing or empty")
         if not index_ready:
-            self._clear_membership_index()
             self._begin_membership_rebuild()
+            self._clear_membership_index()
         if rebuild:
             counts = {"shared": 0, "projects": {}}
         seq = counts["shared"]
