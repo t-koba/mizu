@@ -357,15 +357,17 @@ also keeps the identity of the source tree it ran on next to the cache (path,
 content digest, executable bit and modification time of each file, at most 4
 MiB and the configured input count): when the next input tree is prepared, a
 file whose path, digest and mode are unchanged keeps its old time, while a new
-or changed file gets a time later than every retained output. An mtime-based
-build tool then rebuilds only what actually changed. A missing, damaged or
-stale identity (one recorded for another cache state) rewrites nothing, so
-every file looks new exactly as before; a cache that changed after the input
-was prepared likewise discards the prepared times instead of trusting them and
-retimes the whole staged tree (an input staged while another check owned the
-cache prepared none). Times are only hints: the digest kept
-with the cache decides whether a file counts as unchanged, so a wrong time can
-cost a rebuild but never makes different content look unchanged. Cache storage requires ordinary
+or changed file gets a time later than every retained output. If a recorded
+source path has disappeared, all remaining source files are retimed past the
+retained outputs so a build cannot keep output that still depends on the removed
+path; if no source files remain, the retained cache is reset. This also covers
+renames. A missing, damaged or stale identity (one recorded for another cache
+state) is not trusted; a cache that changed after the input was prepared likewise
+discards prepared times and retimes the whole staged tree (an input staged while
+another check owned the cache prepared none). Mizu's digests determine whether
+saved times are applicable, but the build tool still decides from those times
+whether it rebuilds, so source-set removal explicitly invalidates that hint.
+Cache storage requires ordinary
 operator disk maintenance and remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not
 wait. Cache content is provenance, not lookup identity: a slot is the non-cache

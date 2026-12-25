@@ -614,15 +614,23 @@ def apply_cache_identity(project, capture, workspace, current):
     recorded for another tree is ignored, as is a missing or damaged one. Only a
     file whose path, digest and executable bit match keeps its recorded time; a
     new or changed file gets a time later than every retained output and every
-    recorded source. Without a matching identity nothing is rewritten, so every
-    file looks new exactly as before. Returns the identity to keep with the
-    cache as name -> [digest, executable, time], or None when no cache applies.
+    recorded source. If a previously recorded source path disappeared, all
+    remaining sources get fresh times so a build cannot keep output that still
+    depends on the removed path; if no sources remain, reset the retained cache.
+    Returns the identity to keep with the cache as name -> [digest, executable,
+    time], or None when no cache applies.
     """
     if not project.config.sandbox.check_cache_paths or current is None:
         return None
     identity = _read_cache_identity(project)
     if identity is not None and identity['cache_input'] != current:
         identity = None
+    removed = (identity is not None
+               and bool(identity['files'].keys() - capture['files'].keys()))
+    if removed and not capture['files']:
+        reset_cache(project)
+        identity = None
+        removed = False
     latest = 0
     if identity is not None:
         latest = identity['output_mtime_ns']
@@ -635,7 +643,10 @@ def apply_cache_identity(project, capture, workspace, current):
         recorded = identity['files'].get(name) if identity is not None else None
         path = workspace / name
         try:
-            if recorded is not None and recorded[0] == entry['sha256'] and recorded[1] == executable:
+            if removed:
+                mtime = fresh
+                os.utime(path, ns=(mtime, mtime))
+            elif recorded is not None and recorded[0] == entry['sha256'] and recorded[1] == executable:
                 mtime = recorded[2]
                 os.utime(path, ns=(mtime, mtime))
             elif identity is not None:

@@ -2157,6 +2157,57 @@ class CacheInputTests(CheckJobFixture):
                                    'changed.py': [fs.digest(b'new'), 0, fresh],
                                    'added.py': [fs.digest(b'added'), 0, fresh]})
 
+    def test_removed_source_rebuilds_cached_output_from_remaining_inputs(self):
+        self.seed('one')
+        current = self.fingerprint()
+        workspace = self.root / 'input'
+        workspace.mkdir()
+        kept = workspace / 'kept.txt'
+        removed = workspace / 'required.txt'
+        kept.write_bytes(b'kept\n')
+        removed.write_bytes(b'required\n')
+        bundle = workspace / 'bundle'
+        bundle.write_bytes(b'kept\nrequired\n')
+        old_source = 1_000_000_000
+        old_output = 5_000_000_000
+        for path in (kept, removed):
+            os.utime(path, ns=(old_source, old_source))
+        os.utime(bundle, ns=(old_output, old_output))
+        self.write_identity({'kept.txt': [fs.digest(b'kept\n'), 0, old_source],
+                             'required.txt': [fs.digest(b'required\n'), 0, old_source]},
+                            cache_input=current, newest=old_output)
+        removed.unlink()
+        capture = {'files': {'kept.txt': {'sha256': fs.digest(b'kept\n'),
+                                          'bytes': len(b'kept\n'), 'executable': False}}}
+
+        check_jobs.apply_cache_identity(self.project, capture, workspace, current)
+        sources = sorted(workspace.glob('*.txt'))
+        if any(source.stat().st_mtime_ns > bundle.stat().st_mtime_ns for source in sources):
+            bundle.write_bytes(b''.join(source.read_bytes() for source in sources))
+
+        self.assertGreater(kept.stat().st_mtime_ns, old_output)
+        self.assertEqual(bundle.read_bytes(), b'kept\n')
+        self.assertNotIn(b'required', bundle.read_bytes())
+
+    def test_removing_the_last_source_resets_the_retained_cache(self):
+        self.seed('one')
+        current = self.fingerprint()
+        workspace = self.root / 'input'
+        workspace.mkdir()
+        source = workspace / 'required.txt'
+        source.write_bytes(b'required\n')
+        old = 1_000_000_000
+        os.utime(source, ns=(old, old))
+        self.write_identity({'required.txt': [fs.digest(b'required\n'), 0, old]},
+                            cache_input=current, newest=5_000_000_000)
+        source.unlink()
+        applied = check_jobs.apply_cache_identity(
+            self.project, {'files': {}}, workspace, current)
+
+        self.assertEqual(applied, {})
+        self.assertFalse(self.cache.exists())
+        self.assertFalse((self.cache.parent / check_jobs.CACHE_IDENTITY_NAME).exists())
+
     def test_a_stale_identity_leaves_every_time_alone(self):
         self.seed('one')
         current = self.fingerprint()
