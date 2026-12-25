@@ -66,8 +66,8 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `workspace_reads.py` | Role-scoped workspace file listing, paged reads, and snapshot diff projections, including virtual upstream refs | Role grants, workspace write policy, or publication semantics |
 | `evidence_records.py` | Exact role-bound retained-evidence reads and durable per-invocation/mutation evidence records | Adapter retries, reconciliation, or evidence truth |
 | `run_health.py` | Role-health failure/streak bookkeeping and capture-cause persistence; runtime re-exports its helpers | Terminal outcome classification, recovery/rotation, or successful-run lifecycle decisions |
-| `mizu_development/ci_observation.py` | Read-only cached-CI failure projection and wake-branch normalization (bounded, never raises) | Polling, wake policy, admission, dispatch, session lifecycle |
-| `mizu_development/ci_wake.py` | Per-role CI wake record/due helpers and compact declared-queue event publication (bounded, never raises) | CI cache authority, generic queue admission, session lifecycle |
+| `mizu_development/ci_observation.py` | Read-only cached-CI failure and aggregate projection plus wake-branch normalization (bounded, never raises) | Polling, queue admission, session lifecycle |
+| `mizu_development/ci_wake.py` | Compact host-authored queue event publication, digest-bound prompt projection, and unchanged-red interval policy | CI cache authority, generic recipient delivery/admission, session lifecycle |
 | `mizu_development/ci_acceptance.py` | Configured CI equivalence, exact provider evidence validation, retained acceptance selection and operator ingestion | Generic acceptance storage and check execution |
 | `mizu_development/ci_ancestry.py` | Restartable bounded ancestry proofs, exact receipt-pinned CI wait verification, and proof-retention walks | Snapshot storage and generic ancestry evidence |
 | `mizu_development/ci_conclusions.py` | Per-role bounded record of requested CI runs, one-shot conclusion delivery facts and their prompt schema (never raises) | Request identity, polling, wake policy, admission, dispatch |
@@ -77,7 +77,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `vcs_upstream_poll.py` | Upstream ref fetch/injection and due periodic fetch events, with capped adapter settings | Sync grant checks, shared poll-state persistence, daemon orchestration, admission, dispatch, session lifecycle |
 | `mizu_development/vcs_poll_state.py` | Bounded fail-safe merge of persisted VCS poll timestamps, cursors and CI caches | Adapter calls, evidence writes, admission, dispatch, session lifecycle |
 | `mizu_development/vcs_responses.py` | Development-owned CI status-run/check and proposal response schemas, exact-SHA/wait metadata filtering, lineage observation, proposal facts and the single status/proposal read boundary over generic `mizu.vcs.invoke` | Generic VCS transport, non-status/proposal reads, publication authority |
-| `mizu_development/ci_polling.py` | CI branch polling, its configured branch budget, and CI notification-cache merge/prune helpers over `vcs_responses` | Poll coordination, shared poll-state persistence, daemon orchestration, cache projections, per-role wake policy, admission, dispatch, session lifecycle |
+| `mizu_development/ci_polling.py` | CI branch polling, its configured branch budget, and CI notification-cache merge/prune helpers over `vcs_responses` | Poll coordination, shared poll-state persistence, daemon orchestration, cache projections, queue-event publication, admission, dispatch, session lifecycle |
 | `mizu_development/ci_requests.py` | Durable CI workflow-attempt markers, validated outcomes, seek proofs/reservations/activity token and bounded local scans at exact publications | Which workflows to request, provider transport or CI wait/acceptance policy |
 | `pi.py`, `adapters/pi/` | Version-specific RPC and session transport | Model selection policy |
 | `codex.py`, `claude.py` | Trusted CLI argv, isolated per-run config, event parsing | Research quality, host-tool absence |
@@ -404,10 +404,12 @@ read-only native call cannot keep a unit productive. A native tool that changes
 the workspace shows up as the code signal when that unit's workspace is captured.
 The free-text `state` signal remains opt-in; a paraphrase alone is not progress
 under the default. Input means a changed inbox or operator
-wake generation, consumed decision/wait events, or CI failures due for this
-snapshot; a role's own expired wait deadline re-admits it but is not new
-input, because without an observation the unit learned nothing. Persistent
-pending obligations and cached red CI presence do not count repeatedly: pending obligations are fingerprinted
+wake generation, or consumed decision/wait events; the separate message signal
+covers newly consumed queue messages, including cached-CI notifications. A
+role's own expired wait deadline re-admits it but is not new input, because
+without an observation the unit learned nothing. Persistent pending obligations
+and cached red CI state without a new queue delivery do not count repeatedly:
+pending obligations are fingerprinted
 by stable identity, so a newly offered obligation counts once while unchanged
 visibility does not reset the streak. Finish alone is
 not progress. The default `no_progress_continuations = 0` therefore parks a read-only

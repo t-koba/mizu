@@ -6,11 +6,11 @@ plus their tightly coupled bounded projection helpers and role-configured
 opening text. Snapshot proof and its diagnostic are projected together
 for both prompt variants.
 
-Fixed ``ci_head_state`` facts come from the declared observation driver
-(:func:`_head_state_prompt_facts`); its observation is a readable prompt fact
-that does not wake the role, so CI admission stays kernel-side. Opt-in
-``ci_summary`` aggregates are projected by the ``ci_summary`` observation
-driver the same way. Session selection and its rotation/recovery/fallback
+Cached-CI facts are prompt enrichment from a host-authored declared queue
+event; generic queue delivery owns admission. Fixed ``ci_head_state`` facts
+come from the declared observation driver (:func:`_head_state_prompt_facts`),
+and opt-in ``ci_summary`` aggregates are projected by the ``ci_summary``
+observation driver the same way. Session selection and its rotation/recovery/fallback
 policy (:func:`session_prompt`) now also live here, re-exported by ``runtime``.
 Session selection uses the ready-work presence probe in
 ``mizu_development.open_pages``.
@@ -29,6 +29,7 @@ from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
 from .publish_gap import publish_gap_fact
 from .head_state_observation import ci_head_state_facts
 from mizu_development.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
+from mizu_development.ci_wake import event_facts as _ci_wake_event_facts
 from mizu_development.ci_conclusions import MAX_PENDING, valid_entry
 from .summary_observation import ci_summary_facts
 from .errors import ConfigError, Denied, LimitExceeded
@@ -94,7 +95,7 @@ def _head_state_prompt_facts(context: Context):
 
     The fixed key carries the observation's rows to the role. The same opening
     also surfaces the appended observation in ``context.queues`` so the fact is
-    visible without waking the role; CI admission stays kernel-side.
+    visible in the generic queue context; queue delivery owns admission.
     """
     caps = set(context.role.capabilities)
     if "vcs_request" not in caps or "ci_head_state" not in context.config.drivers:
@@ -497,16 +498,37 @@ def _previous_state(context: Context) -> dict | None:
 
 
 def _external_check_wake(context: Context) -> dict:
-    """Copy dispatch-frozen aggregates, never rereading the poll cache.
+    """Project validated facts only from a delivered, digest-bound CI event.
 
-    Malformed entries are dropped within the cache row envelope. Conclusions
-    of the role's own requested runs are carried once and then consumed; they
-    are absent when none is sealed. The details route is offered once, only
-    with vcs_read; local check jobs are unrelated.
+    The queue message owns admission and delivery. Prompt facts are read from
+    the validated cache only when the host-authored event digest still matches;
+    a cache race fails closed until the replacement event is delivered.
+    Conclusions of the role's requested runs are carried once and then
+    consumed; the details route is offered only with ``vcs_read``.
     """
-    stored = getattr(context, "external_check_wake_facts", [])
-    facts = ([dict(fact) for fact in stored[:MAX_CI_WAKE_ROWS]
-              if _valid_ci_summary_fact(fact)] if isinstance(stored, list) else [])
+    facts = []
+    queue_name = context.config.vcs.get("ci_wake_queue", "")
+    queues = getattr(context, "queues", [])
+    if isinstance(queue_name, str) and queue_name and isinstance(queues, list):
+        for row in queues:
+            if not isinstance(row, dict) or row.get("queue") != queue_name:
+                continue
+            messages = row.get("messages")
+            if not isinstance(messages, list):
+                continue
+            for message in messages:
+                if not isinstance(message, dict) or message.get("author") != "host":
+                    continue
+                body = message.get("body")
+                if (isinstance(body, dict) and body.get("driver") == "ci_wake"
+                        and body.get("kind") == "failure"):
+                    offered = _ci_wake_event_facts(context.project, context.config, body)
+                    if offered:
+                        facts = offered[:MAX_CI_WAKE_ROWS]
+                        break
+            if facts:
+                break
+    facts = [dict(fact) for fact in facts if _valid_ci_summary_fact(fact)]
     stored_conclusions = getattr(context, "external_check_conclusions", [])
     conclusions = ([dict(entry) for entry in stored_conclusions[:MAX_PENDING]
                     if valid_entry(entry)]

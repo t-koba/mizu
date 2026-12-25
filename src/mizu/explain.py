@@ -265,7 +265,7 @@ def explain(config, project, role_name: str) -> dict:
     triggers = {"configured_profile": role.profile, "selector": role.selector,
                 "daemon": role.daemon, "interval_seconds": role.interval_seconds,
                 "calendar": list(role.calendar), "on_change": role.on_change,
-                "ci_wake": role.ci_wake}
+                "event_wakes": list(role.event_wakes)}
     return {
         "schema_version": 1,
         "generated_at": now(),

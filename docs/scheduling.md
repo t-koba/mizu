@@ -3,7 +3,7 @@
 This is a record of current role scheduling behavior, not a target design.
 It separates the code mechanisms (admission, locks, service rendering) from
 the schedule settings (`daemon` / `interval_seconds` / `calendar`, event
-subscriptions, `wake_rules`, `on_change`, `ci_wake`) that operator policy selects and
+subscriptions, `wake_rules`, and `on_change`) that operator policy selects and
 `src/mizu/config.py` validates.
 
 ## Schedule modes and additive subscriptions
@@ -1129,21 +1129,19 @@ survives selection of the prior identity. Progress records keep a constant
 continuity; there are no delivered obligation rows.
 See [the receipt contract](configuration.md) for bounds and failure behavior.
 
-CI-wake policy: `ci_wake` defaults to true for writable roles and false
-otherwise. A role is actually woken by cached CI only when it is named in the
-configured `[vcs].ci_wake_queue` declaration; that queue must grant host write,
-host read, role read and wake, and the role must carry queue context. A
-non-daemon reader also needs the `queue` event kind. `mizu configure` generates
-`ci_wake_observations` with seven-day retention and unread-message expiry;
-existing private configs are not rewritten. Empty `ci_wake_queue` means there
-is no cache-derived CI event route and cached red presence alone never wakes a
-role. Queue replacement keeps one pending projection of the selected failure
-facts, while the per-role CI wake record still controls which cached facts are
-offered. The unchanged-red re-wake interval is `ci_rewake_seconds`; an unread
-prior event suppresses duplicate timer messages, while changed failure/head
-facts replace it immediately. This queue is a delivery projection, not a
-second CI authority: the poll cache supplies facts and receipt-pinned wait
-settlement remains separate.
+Cached-CI wakes are ordinary declared queue events, not a role-specific
+schedule setting. `[vcs].ci_wake_queue` names a host-only-writable, host-readable
+queue; its explicit `read` and `wake` grants select recipients, and each
+non-daemon reader must include queue prompt context and subscribe to the
+`queue` event kind. `mizu configure` generates `ci_wake_observations` with
+seven-day retention and unread-message expiry. An empty route disables this
+notification path, and red cache presence alone never wakes a role. The poller
+persists the cache before publishing a compact digest/snapshot event. Changed
+failure/head facts replace the prior event; unchanged red is re-emitted at
+`ci_rewake_seconds` only after every declared reader has delivered the previous
+event. The prompt includes cached aggregates only when the event digest still
+matches the selected failure rows; a cache race omits them until the replacement
+queue event arrives. Receipt-pinned wait settlement remains separate.
 
 
 Independently of holder notification, the existing `ci_waits.poll` producer

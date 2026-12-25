@@ -626,58 +626,6 @@ if __name__ == "__main__":
     raise SystemExit(unittest.main())
 
 class CiStickyRedTests(Fixture):
-    def _wait_snapshot(self):
-        import time
-        cap = self.project.snapshots.capture_files(self.project.workspace)
-        wait = self.project.snapshots.create(
-            cap, goal=self.project.goal,
-            state="Now: parked\nNext: none\nTasks: none\nBlocking: none",
-            run=None, outcome="wait", summary="parked", verification=None,
-            wake_at=time.time() + 86400,
-            wake_generation=self.project.control().get("wake_generation", ""))
-        self.project.snapshots.publish(wait)
-        return self.project.snapshots.get()
-
-    def test_only_selected_branch_wakes_writer(self):
-        import dataclasses
-        import time
-        from mizu.fs import write_json
-        from mizu.runtime import current_ci_failures, wake_ci_failures
-        from mizu_development.ci_wake import _ci_due_for
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
-        self.project.config = config
-        snap = self._wait_snapshot()
-        # Red on an unrelated branch stays visible but never wakes.
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 0.0, "failures": {"alpha": [{"sha": SHA_A, "check": "unit"}],
-                                                      "codex/old": [{"sha": SHA_A, "check": "perf"}]}})
-        self.assertEqual(len(current_ci_failures(self.project)), 2)
-        self.assertEqual(wake_ci_failures(self.project, config), [])
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], time.time()), [])
-        # Red on the selected branch becomes due for a declared queue producer.
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 1.0, "failures": {"alpha": [{"sha": SHA_A, "check": "unit"}],
-                                                      "mizu": [{"sha": SHA_A, "check": "unit"}]}})
-        self.assertEqual(wake_ci_failures(self.project, config),
-                         [{"branch": "mizu", "sha": SHA_A, "check": "unit"}])
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], time.time()))
-
-    def test_empty_branch_disables_wake_fail_closed(self):
-        import time
-        from mizu.fs import write_json
-        from mizu.runtime import current_ci_failures, wake_ci_failures
-        from mizu_development.ci_wake import _ci_due_for
-        # Default fixture has empty ci_branch: any red stays visible, none wakes.
-        self.assertEqual(self.project.config.vcs.get("ci_branch"), "")
-        snap = self._wait_snapshot()
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 0.0, "failures": {"mizu": [{"sha": SHA_A, "check": "unit"}]}})
-        self.assertTrue(current_ci_failures(self.project))
-        self.assertEqual(wake_ci_failures(self.project, self.project.config), [])
-        self.assertEqual(_ci_due_for(self.project, self.project.config, "worker",
-                                     snap["id"], time.time()), [])
-
     def test_superseding_sha_replaces_cached_failure(self):
         import dataclasses
         from mizu_development.ci_polling import poll_ci
@@ -714,116 +662,7 @@ class CiStickyRedTests(Fixture):
 
 
 class CiRewakeTests(Fixture):
-    """Change-based CI wake: an unchanged red parks until sha/check/head/interval changes."""
-
-    def _wait_snapshot(self):
-        import time
-        cap = self.project.snapshots.capture_files(self.project.workspace)
-        wait = self.project.snapshots.create(
-            cap, goal=self.project.goal,
-            state="Now: parked\nNext: none\nTasks: none\nBlocking: none",
-            run=None, outcome="wait", summary="parked", verification=None,
-            wake_at=time.time() + 86400,
-            wake_generation=self.project.control().get("wake_generation", ""))
-        self.project.snapshots.publish(wait)
-        return self.project.snapshots.get()
-
-    def _red(self, branch="mizu", sha=None, check="unit"):
-        import dataclasses
-        from mizu.fs import write_json
-        sha = SHA_A if sha is None else sha
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": branch})
-        self.project.config = config
-        snap = self._wait_snapshot()
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 1000.0,
-                    "failures": {branch: [{"sha": sha, "check": check}]}})
-        return config, snap
-
-    def test_identical_red_parks_after_record(self):
-        from mizu.runtime import _ci_due_for, wake_ci_failures, write_ci_wake
-        config, snap = self._red()
-        base = 2000.0
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base))
-        present = wake_ci_failures(self.project, config)
-        self.assertEqual(len(present), 1)
-        write_ci_wake(self.project, "worker", ("mizu",), present, snap["id"], base)
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        self.assertEqual(
-            _ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-
-    def test_new_sha_wakes(self):
-        from mizu.fs import write_json
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config, snap = self._red(sha=SHA_A)
-        base = 2000.0
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 2001.0,
-                    "failures": {"mizu": [{"sha": SHA_B, "check": "unit"}]}})
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
-
-    def test_new_check_wakes(self):
-        from mizu.fs import write_json
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config, snap = self._red(check="unit")
-        base = 2000.0
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 2001.0,
-                    "failures": {"mizu": [{"sha": SHA_A, "check": "lint"}]}})
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
-
-    def test_interval_elapsed_wakes(self):
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config, snap = self._red()
-        base = 2000.0
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 1799), [])
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 1800))
-
-    def test_moved_snapshot_wakes(self):
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config, snap = self._red()
-        base = 2000.0
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        moved = self._wait_snapshot()
-        self.assertNotEqual(moved["id"], snap["id"])
-        self.assertTrue(_ci_due_for(self.project, config, "worker", moved["id"], base + 11))
-
-    def test_malformed_record_wakes(self):
-        from mizu.fs import write_json
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config, snap = self._red()
-        base = 2000.0
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        wake_path = self.project.root / "vcs-ci-wake-worker.json"
-        for bad in ({"version": 1, "branch": "mizu", "fact": "nope",
-                     "snapshot": snap["id"], "at": base},
-                    {"version": 999, "branch": "mizu",
-                     "fact": [{"sha": SHA_A, "check": "unit"}],
-                     "snapshot": snap["id"], "at": base},
-                    {"version": 1, "branch": "mizu",
-                     "fact": [{"sha": SHA_A, "check": "unit"}],
-                     "snapshot": snap["id"], "at": "bad"},
-                    "garbage-string"):
-            write_json(wake_path, bad)
-            self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 10),
-                            msg=repr(bad))
+    """Validate the configured unchanged-red queue re-wake interval."""
 
     def test_ci_rewake_seconds_load(self):
         from mizu.config import load
@@ -855,7 +694,7 @@ class CiRewakeTests(Fixture):
 
     def test_rewake_seconds_defensive(self):
         import dataclasses
-        from mizu.runtime import _ci_rewake_seconds
+        from mizu_development.ci_wake import _ci_rewake_seconds
         self.assertEqual(_ci_rewake_seconds(self.config), 1800)
         for value, expected in ((60, 60.0), (86400, 86400.0),
                                 (59, 1800.0), (86401, 1800.0)):
@@ -871,36 +710,6 @@ class CiRewakeTests(Fixture):
             vcs={key: value for key, value in self.config.vcs.items()
                  if key != "ci_rewake_seconds"})
         self.assertEqual(_ci_rewake_seconds(missing), 1800)
-
-    def test_dispatch_rewake_suppresses_identical_red(self):
-        import dataclasses
-        from mizu.fs import read_json, write_json
-        from mizu.runtime import Engine
-        from mizu_development.ci_wake import publish_ci_wake_observation
-        from support import ScriptDriver
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
-        self.project.config = config
-        self._wait_snapshot()
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": 1000.0,
-                    "failures": {"mizu": [{"sha": SHA_A, "check": "unit"}]}})
-        publish_ci_wake_observation(self.project, config, self.project.snapshots.current_id(), 1000.0)
-        driver = ScriptDriver()
-        first = Engine(config, driver=driver).run(
-            self.project, "worker", event_trigger=True)
-        self.assertEqual(first.get("status"), "completed")
-        started = read_json(
-            self.project.root / "runs" / first["run"] / "started.json")
-        self.assertEqual(started["admission"], "queue")
-        self.assertEqual(started["ci_failures"], 1)
-        calls_after_first = len(driver.calls)
-        self.assertGreater(calls_after_first, 0)
-        second = Engine(config, driver=driver).run(
-            self.project, "worker", event_trigger=True)
-        self.assertEqual(second.get("skipped"), "no-event")
-        self.assertEqual(len(driver.calls), calls_after_first)
-
 
 class CiCheckTimeTests(Fixture):
     """A provider's check times make the job time of a run derivable."""
@@ -1052,70 +861,6 @@ class CiRunIdentityTests(Fixture):
                          {"main": [{"sha": SHA_A, "check": "unit"},
                                    {"sha": SHA_A, "check": "lint", "run": "ok-1"}]})
 
-    def _wait_snapshot(self):
-        import time
-        cap = self.project.snapshots.capture_files(self.project.workspace)
-        wait = self.project.snapshots.create(
-            cap, goal=self.project.goal,
-            state="Now: parked\nNext: none\nTasks: none\nBlocking: none",
-            run=None, outcome="wait", summary="parked", verification=None,
-            wake_at=time.time() + 86400,
-            wake_generation=self.project.control().get("wake_generation", ""))
-        self.project.snapshots.publish(wait)
-        return self.project.snapshots.get()
-
-    def test_wake_new_run_due_same_run_parked(self):
-        import dataclasses
-        from mizu.fs import write_json
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
-        self.project.config = config
-        snap = self._wait_snapshot()
-        base = 2000.0
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": base,
-                    "failures": {"mizu": [{"sha": SHA_A, "check": "unit",
-                                           "run": "run-1"}]}})
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base))
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        # Identical fact including the same run parks.
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        # Same sha+check with a NEW run wakes.
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": base + 11,
-                    "failures": {"mizu": [{"sha": SHA_A, "check": "unit",
-                                           "run": "run-2"}]}})
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base + 11)
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 12), [])
-
-    def test_wake_legacy_absent_run_stays_sha_keyed(self):
-        import dataclasses
-        from mizu.fs import write_json
-        from mizu.runtime import wake_ci_failures, write_ci_wake
-        from mizu_development.ci_wake import _ci_due_for
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
-        self.project.config = config
-        snap = self._wait_snapshot()
-        base = 3000.0
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": base,
-                    "failures": {"mizu": [{"sha": SHA_A, "check": "unit"}]}})
-        write_ci_wake(self.project, "worker", ("mizu",),
-                      wake_ci_failures(self.project, config), snap["id"], base)
-        # Re-polled without identity: identical sha-keyed fact parks.
-        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        # Old record without run mismatches a new fact with run exactly once.
-        write_json(self.project.root / "vcs-poll.json",
-                   {"last_poll": base + 11,
-                    "failures": {"mizu": [{"sha": SHA_A, "check": "unit",
-                                           "run": "run-9"}]}})
-        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
 
     def test_prompts_include_run_only_when_sent(self):
         import dataclasses
@@ -1605,29 +1350,6 @@ class CiWakeExtraBranchTests(Fixture):
         from mizu.fs import write_json
         write_json(self.project.root / "vcs-poll.json", {"failures": failures})
 
-    def test_extra_branch_wakes_and_selected_set_red_parks(self):
-        from mizu.runtime import (effective_ci_wake_branches, _ci_due_for,
-                                  wake_ci_failures, write_ci_wake)
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "primary",
-                              "ci_wake_extra_branches": ("extra", "extra")})
-        failures = {"primary": [{"sha": SHA_A, "check": "unit"}],
-                    "extra": [{"sha": SHA_B, "check": "lint"}],
-                    "unselected": [{"sha": SHA_A, "check": "other"}]}
-        self._cache(failures)
-        present = wake_ci_failures(self.project, config)
-        self.assertEqual(effective_ci_wake_branches(config), ("extra", "primary"))
-        self.assertEqual({row["branch"] for row in present}, {"primary", "extra"})
-        write_ci_wake(self.project, "worker", effective_ci_wake_branches(config),
-                      present, "published-head", 100.0)
-        self.assertEqual(_ci_due_for(self.project, config, "worker",
-                                     "published-head", 110.0), [])
-        # Only the extra branch fact changes; the primary red is unchanged.
-        failures["extra"] = [{"sha": "c" * 40, "check": "lint"}]
-        self._cache(failures)
-        due = _ci_due_for(self.project, config, "worker", "published-head", 111.0)
-        self.assertEqual({row["branch"] for row in due}, {"primary", "extra"})
-
     def test_empty_primary_still_fails_closed_unless_extra_is_listed(self):
         from mizu.runtime import wake_ci_failures
         self._cache({"extra": [{"sha": SHA_A, "check": "unit"}]})
@@ -1660,50 +1382,6 @@ class CiWakeExtraBranchTests(Fixture):
                          [{"branch": "selected", "sha": SHA_B, "check": "lint"}])
         self.assertTrue(any(row["branch"] != "selected"
                             for row in current_ci_failures(self.project)))
-
-    def test_full_selected_fact_set_beyond_prompt_cap_drives_wake_digest(self):
-        from mizu.runtime import (effective_ci_wake_branches, _ci_due_for,
-                                  wake_ci_failures, write_ci_wake)
-        branches = ("primary", "extra-a", "extra-b")
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "primary",
-                              "ci_wake_extra_branches": branches[1:]})
-        failures = {
-            branch: [{"sha": SHA_A, "check": f"check-{index:02d}"}
-                     for index in range(16)]
-            for branch in branches
-        }
-        self._cache(failures)
-        present = wake_ci_failures(self.project, config)
-        self.assertEqual(len(present), 48)  # More than the 32-row prompt projection.
-        selected = effective_ci_wake_branches(config)
-        write_ci_wake(self.project, "worker", selected, present,
-                      "published-head", 100.0)
-        self.assertEqual(_ci_due_for(self.project, config, "worker",
-                                     "published-head", 110.0), [])
-        failures["extra-b"][15] = {"sha": SHA_B, "check": "check-15"}
-        self._cache(failures)
-        self.assertTrue(_ci_due_for(self.project, config, "worker",
-                                    "published-head", 111.0))
-
-    def test_old_wake_record_is_due_once_then_parks(self):
-        from mizu.fs import write_json
-        from mizu.runtime import _ci_due_for, wake_ci_failures, write_ci_wake
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "ci_branch": "primary"})
-        self._cache({"primary": [{"sha": SHA_A, "check": "unit"}]})
-        present = wake_ci_failures(self.project, config)
-        write_json(self.project.root / "vcs-ci-wake-worker.json",
-                   {"version": 1, "branch": "primary",
-                    "fact": [{"sha": SHA_A, "check": "unit"}],
-                    "snapshot": "published-head", "at": 100.0})
-        self.assertTrue(_ci_due_for(self.project, config, "worker",
-                                    "published-head", 101.0))
-        write_ci_wake(self.project, "worker", ("primary",), present,
-                      "published-head", 101.0)
-        self.assertEqual(_ci_due_for(self.project, config, "worker",
-                                     "published-head", 102.0), [])
-
 
 class CiNondeterminismTests(Fixture):
     def _adapter_config(self, status_by_branch):

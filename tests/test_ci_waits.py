@@ -208,7 +208,8 @@ class CiWaitTests(CiWaitFixture):
         item = self.block()
         row = {**self.rows("cancelled")[0], "completed_at": "2026-07-20T05:03:20+00:00"}
         worker = self.config.roles["worker"]
-        self.config.roles["worker"] = dataclasses.replace(worker, ci_wake=False)
+        self.config.roles["worker"] = dataclasses.replace(
+            worker, event_wakes=tuple(kind for kind in worker.event_wakes if kind != "wait"))
         self.poll([row])
         self.assertFalse(ci_waits.pending(self.store, "worker"))
         self.config.roles["worker"] = worker

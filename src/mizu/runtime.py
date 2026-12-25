@@ -32,11 +32,6 @@ from mizu_development.ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FA
                              ci_failures_projection, current_ci_failures,
                              effective_ci_wake_branches,
                              wake_ci_failures)  # preserved runtime re-export seam
-# CI-wake helpers keep their established runtime re-export seam.
-from mizu_development.ci_wake import (CI_WAKE_VERSION, DEFAULT_CI_REWAKE_SECONDS,
-                      _ci_due, _ci_due_for, _ci_rewake_seconds,
-                      _ci_wake_fact_digest, _ci_wake_path,
-                      _normalize_ci_wake_branches, read_ci_wake, wake_facts_cover_due, write_ci_wake)
 from mizu_development import ci_waits
 from .budget import Budget
 from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
@@ -246,7 +241,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.admission: str | None = None
         # Validated writer handoff copied from dispatch, even if an event wins.
         self.pending_next_step: str | None = None
-        self.external_check_wake_facts = []
         self.external_check_conclusions = []
         self.wake_generation = _normalized_wake_generation(
             project.control().get("wake_generation", ""))

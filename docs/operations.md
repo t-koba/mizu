@@ -491,7 +491,9 @@ mizu storage demo --apply                   # 未参照マニフェストと孤�
 Role-to-role information belongs in declared [queues](kernel.md#queues).
 There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records externally
-before installation. Prepare [CI evidence](#ci-evidence-before-installation) offline.
+before installation. Remove obsolete `vcs-ci-wake-<role>.json` files offline;
+queue delivery now owns cached-CI wake state and the running product does not
+read or convert those per-role records. Prepare [CI evidence](#ci-evidence-before-installation) offline.
 Inventory `evidence/ci-waits/*.result.json` with `shared-records/` and
 `shared-record-receipts/` offline as the live CI-wait delivery state. Before startup, rewrite superseded snapshot notices externally to the
 [current identities](scheduling.md), recomputing envelope digests and updating

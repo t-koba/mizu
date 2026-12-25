@@ -2013,7 +2013,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 exact_empty = empty_at is not None and candidate is None
                 notice = None
                 if (rows is None and status_rows and wait["kind"] == "ci"
-                        and getattr(config.roles.get(item["holder"]), "ci_wake", False)):
+                        and "wait" in getattr(config.roles.get(item["holder"]), "event_wakes", ())):
                     for name in wait["checks"]:
                         row = _exact_check(wait, status_rows, name)
                         if row and (notice := _cancellation(item, row)):

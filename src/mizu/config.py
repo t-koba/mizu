@@ -904,11 +904,6 @@ class Role:
     #: both the listed tool schema and invocation admission. Unknown or
     #: empty lists fail at load.
     allowed_wait_kinds: tuple[str, ...] | None = None
-    #: Whether a red operator-selected ``ci_branch`` wakes this role.
-    #: Default true for writable roles (the writer keeps its sticky-red wake),
-    #: false otherwise, so event-only/read roles never spend runs on CI they
-    #: never subscribed to unless the operator opts them in.
-    ci_wake: bool = False
     #: One automatic dispatch per owned terminal result; inert without check_job.
     check_result_wake: bool = True
     #: Whether a recorded review verdict wakes the author of the reviewed
@@ -2060,7 +2055,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
     profile = string(role.get("profile", ""), f"roles.{name}.profile")
     selector = string(role.get("selector", ""), f"roles.{name}.selector")
     if ("profile" in role) == ("selector" in role):
@@ -2107,7 +2102,6 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     daemon = boolean(role.get("daemon", False), "daemon")
     if sum((bool(interval), bool(calendar), daemon)) > 1:
         raise ConfigError("Choose one scheduling method per role")
-    ci_wake = boolean(role.get("ci_wake", workspace == "write"), f"roles.{name}.ci_wake")
     check_result_wake = boolean(role.get("check_result_wake", True),
                                 f"roles.{name}.check_result_wake")
     held_fact_wake = boolean(role.get("held_fact_wake", True),
@@ -2202,7 +2196,6 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     return Role(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
-                       ci_wake=ci_wake,
                        check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
                        finish_outcomes=finish_outcomes,
                        persistent_exec=persistent_exec,
@@ -2352,8 +2345,7 @@ def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
                                                and vcs["observation_queue"]):
         raise ConfigError("vcs.poll_proposals_enabled requires poll_enabled, vcs.wait_driver and observation_queue")
     active_ci_wake = (vcs["poll_enabled"] and bool(vcs["command"])
-                      and bool(vcs["ci_branch"] or vcs["ci_wake_extra_branches"])
-                      and any(role.ci_wake for role in roles.values()))
+                      and bool(vcs["ci_branch"] or vcs["ci_wake_extra_branches"]))
     if active_ci_wake and "ci_wake_queue" not in raw_vcs:
         raise ConfigError(
             "Active cached-CI wake policy requires an explicit vcs.ci_wake_queue; "
@@ -2368,34 +2360,14 @@ def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
             if (set(queue.write) != {"host"} or not _queue_allows(queue.read, "host")
                     or not queue.wake):
                 raise ConfigError("vcs.ci_wake_queue must be host-only writable, host-readable and declare role wake readers")
-            event_fields = {
-                "driver": ("string", "ci_wake"),
-                "kind": ("string", "failure"),
-                "summary": ("string", "Selected CI failure facts changed or are due for re-wake"),
-                "observed_at": ("instant", None),
-                "digest": ("digest", None),
-                "snapshot": ("string", None),
-            }
-            for field, (kind, value) in event_fields.items():
-                spec = queue.fields.get(field)
-                if spec is None or spec.type != kind:
-                    raise ConfigError("vcs.ci_wake_queue schema must accept the bounded CI wake event")
-                if kind == "string":
-                    minimum = 64 if field == "snapshot" else len(value)
-                    if ((spec.max is not None and spec.max < minimum)
-                            or (value is not None and spec.values and value not in spec.values)):
-                        raise ConfigError("vcs.ci_wake_queue schema cannot accept the poller's event values")
-            if any(spec.required and field not in event_fields
-                   for field, spec in queue.fields.items()):
-                raise ConfigError("vcs.ci_wake_queue schema cannot require fields the poller does not write")
             if not ({"host", "author"} & set(queue.replace)):
                 raise ConfigError("vcs.ci_wake_queue must allow the host to replace its prior event")
             from .prompt_sections import included as _prompt_sections_included
             for principal in queue.wake:
                 role_name = principal.removeprefix("role:")
                 role = roles.get(role_name)
-                if role is None or not role.ci_wake:
-                    raise ConfigError("vcs.ci_wake_queue wake readers must be configured CI-wake roles")
+                if role is None:
+                    raise ConfigError("vcs.ci_wake_queue wake readers must name configured roles")
                 if not _queue_allows(queue.read, principal):
                     raise ConfigError("vcs.ci_wake_queue wake readers must have queue read access")
                 if "queues" not in _prompt_sections_included(role):

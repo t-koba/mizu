@@ -178,10 +178,14 @@ class ExternalCheckWakePromptTests(Fixture):
                             {"sha": "a" * 40, "check": "unit", "state": "failure"}]})
         self.assertTrue(event["ok"])
         write_json(self.project.root / "vcs-poll.json", state)
+        self.state = state
         self.assertEqual(wake_ci_facts(self.project, self.config), self.facts)
+        from mizu_development.ci_wake import publish_ci_wake_observation
+        event = publish_ci_wake_observation(
+            self.project, self.config, self.project.snapshots.current_id())
+        self.assertIsInstance(event, dict)
 
     def frozen_context(self, capabilities, *, include_ci=False):
-        import copy
         import dataclasses
         from mizu import prompt_sections
         ctx = self.context("worker")
@@ -189,8 +193,8 @@ class ExternalCheckWakePromptTests(Fixture):
             context_include=("ci",) if include_ci else (),
             context_exclude=tuple(name for name in prompt_sections.SECTIONS
                                   if name != "ci" or not include_ci))
-        # Engine's dispatch capture is authoritative, not a prompt-time read.
-        ctx.external_check_wake_facts = copy.deepcopy(self.facts)
+        from mizu import queue_facts
+        ctx.queues = queue_facts.opening(self.project, "worker")
         return ctx
 
     def builders(self):
@@ -253,23 +257,36 @@ class ExternalCheckWakePromptTests(Fixture):
                             self.assertNotIn("ci_summary", payload)
                         self.assertNotIn("off-wake", json.dumps(payload))
 
-    def test_cache_mutation_does_not_change_dispatch_frozen_wake(self):
+    def test_only_host_events_from_the_configured_queue_project_ci_facts(self):
+        from mizu.unit_prompts import prompt_for
+        ctx = self.frozen_context(("vcs_read",))
+        queue_name = self.config.vcs["ci_wake_queue"]
+        row = next(row for row in ctx.queues if row.get("queue") == queue_name)
+
+        row["queue"] = "another_queue"
+        self.assertEqual(json.loads(prompt_for(ctx))["external_check_wake"]["facts"], [])
+        row["queue"] = queue_name
+        message = row["messages"][0]
+        message["author"] = "role:worker"
+        self.assertEqual(json.loads(prompt_for(ctx))["external_check_wake"]["facts"], [])
+
+    def test_cache_race_with_event_fails_closed(self):
         from mizu.fs import write_json
+        replacement = {"failures": {
+            "main": [{"sha": "b" * 40, "check": "different"}]}}
         for builder, args in self.builders():
             with self.subTest(builder=builder.__name__):
+                write_json(self.project.root / "vcs-poll.json", self.state)
                 ctx = self.frozen_context(("vcs_read",), include_ci=True)
                 before = json.loads(builder(ctx, *args))
-                write_json(self.project.root / "vcs-poll.json", {"failures": {
-                    "main": [{"sha": "b" * 40, "check": "different"}]}})
+                self.assertEqual(before["external_check_wake"]["facts"], self.facts)
+                write_json(self.project.root / "vcs-poll.json", replacement)
                 after = json.loads(builder(ctx, *args))
-                self.assertEqual(after["external_check_wake"], before["external_check_wake"])
-                self.assertEqual(after["external_check_wake"]["facts"], self.facts)
+                self.assertEqual(after["external_check_wake"]["facts"], [])
                 self.assertNotEqual(after["ci_summary"], before["ci_summary"])
                 self.assertEqual(after["ci_summary"], [{
                     "subject": "main", "revision": "b" * 40, "outcome": "failure",
                     "non_passing_checks": 1, "may_be_incomplete": True}])
-                # Distinct mutation for the second builder as well.
-                (self.project.root / "vcs-poll.json").unlink()
 
 
 if __name__ == "__main__":

@@ -3,18 +3,19 @@
 This leaf owns periodic CI status polling into the dedicated CI
 notification cache plus its bounded cache merge/prune helpers. Poll coordination
 (``poll_project_vcs``), shared poll-state persistence and daemon orchestration
-live in ``daemon_runtime``; CI cache projection stays in ``ci_observation`` and per-role
-wake records/due policy stay in ``ci_wake``. This module never imports runtime.
+live in ``daemon_runtime``; CI cache projection stays in ``ci_observation`` and
+queue-event publication/re-wake policy stays in ``ci_wake``. This module never
+imports runtime.
 """
 from __future__ import annotations
 
 from mizu import vcs as _vcs
 from mizu_development.ci_observation import (ci_cache_limits, _clean_ci_failures,
                              _clean_ci_successes, _clean_ci_check_summaries,
-                             _clean_ci_head_coverage, _valid_ci_run)
+                             _clean_ci_head_coverage, _valid_ci_run,
+                             effective_ci_wake_branches)
 from mizu_development.ci_requests import CiRequests
 from mizu.config import MAX_CI_CACHE_ROWS
-from mizu_development.ci_wake import effective_ci_wake_branches
 from mizu.errors import Denied, MizuError
 from mizu.fs import now as now_iso
 from mizu.publication import Publication

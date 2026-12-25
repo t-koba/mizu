@@ -8,7 +8,6 @@ from mizu_development.ci_observation import ci_cache_limits, wake_ci_failures
 from mizu_development.ci_polling import poll_ci
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
-from mizu_development.ci_wake import _ci_due_for, write_ci_wake
 from mizu.fs import write_json
 
 
@@ -141,33 +140,29 @@ class CiWakeFactTests(Fixture):
                 write_json(self.project.root / "vcs-poll.json", state)
                 self.assertEqual(ci_observation.wake_ci_facts(self.project, self.config), expected)
 
-    def test_dispatch_uses_one_cache_read_and_keeps_rerun_suppression(self):
+    def test_prompt_facts_require_a_current_digest_bound_queue_event(self):
         state = {}
         rows = [{"sha": SHA_A, "check": "unit", "state": "failure", "run": "first"}]
         self.poll(state, rows)
-        due = wake_ci_failures(self.project, self.config)
-        facts = [self.fact()]
-        with patch("mizu_development.ci_observation.read_json", side_effect=[state, {}]) as read:
-            self.assertEqual(ci_wake._ci_due_for_with_facts(
-                self.project, self.config, "worker", "head", 1000), (due, facts))
-            read.assert_called_once()
-        self.assertEqual(_ci_due_for(self.project, self.config, "worker", "head", 1000), due)
-        write_ci_wake(self.project, "worker", ("main", "release"), due, "head", 1000)
-        for role, head, now, expected in (("worker", "head", 1001, ([], [])),
-                ("worker", "new-head", 1001, (due, facts)),
-                ("worker", "head", 2800, (due, facts)),
-                ("worker", None, None, (due, facts)),
-                ("reporter", "head", 1001, ([], []))):
-            with self.subTest(role=role, head=head, now=now):
-                self.assertEqual(ci_wake._ci_due_for_with_facts(
-                    self.project, self.config, role, head, now), expected)
-                self.assertEqual(_ci_due_for(
-                    self.project, self.config, role, head, now), expected[0])
+        present = wake_ci_failures(self.project, self.config)
+        branches = ci_observation.effective_ci_wake_branches(self.config)
+        digest = ci_wake._ci_wake_fact_digest(present, branches)
+        event = {"driver": "ci_wake", "kind": "failure", "digest": digest}
+        self.assertEqual(ci_wake.event_facts(self.project, self.config, event), [self.fact()])
+        self.assertEqual(ci_wake.event_facts(self.project, self.config,
+                                             {**event, "digest": "0" * 64}), [])
+        self.assertEqual(ci_wake.event_facts(self.project, self.config,
+                                             {**event, "kind": "success"}), [])
+
+        # A rerun identity changes the event digest even when its aggregate
+        # prompt fact is unchanged; an old delivered event cannot claim it.
         rows[0]["run"] = "rerun"
         self.poll(state, rows, now=1020)
-        rerun, frozen = ci_wake._ci_due_for_with_facts(self.project, self.config, "worker", "head", 1020)
-        self.assertEqual(rerun[0]["run"], "rerun")
-        self.assertEqual(frozen, facts)
+        self.assertEqual(ci_wake.event_facts(self.project, self.config, event), [])
+        new_digest = ci_wake._ci_wake_fact_digest(
+            wake_ci_failures(self.project, self.config), branches)
+        self.assertEqual(ci_wake.event_facts(
+            self.project, self.config, {**event, "digest": new_digest}), [self.fact()])
 
     def test_summary_replaced_on_refresh_and_unreadable_checks_are_not_exact(self):
         # A recorded line places both SHAs: B is the newer head, so its read

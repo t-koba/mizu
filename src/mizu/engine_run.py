@@ -25,9 +25,7 @@ from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
-from mizu_development.ci_observation import effective_ci_wake_branches
 from mizu_development.ci_conclusions import consume_pending
-from mizu_development.ci_wake import wake_facts_cover_due, write_ci_wake
 from .config import (failure_reaction, recorded_finish_effects,
                      role_cooldown_seconds, role_policy_bytes, role_progress_signals)
 from .context_lifecycle import WRAP_UP_OPS
@@ -375,8 +373,6 @@ class _RunState:
     result: object = None
     session_dir: object = None
     role_cursor: object = None
-    ci_present: list = dataclasses.field(default_factory=list)
-    _ci_wake_branches: object = None
     recovery: object = None
     driver: object = None
     prompt: str = ""
@@ -643,24 +639,12 @@ class EngineRunMixin:
                                row_details=session_row_evidence(state.context, state.session_dir, grant))
 
     def _publish_snapshot(self, state, snapshot):
-        """Publish the run's snapshot and refresh the wake record to it."""
+        """Publish the run's snapshot; generic queue delivery owns event wakes."""
         if state.role.workspace != "write":
             return
         state.project.snapshots.publish(snapshot)
         if state.context.safe_point_yield_requested:
             safe_point.guard(state.project.snapshots, state.role_name)
-        # Own publication moves the head without new CI facts: refresh
-        # the wake record to the published head so this run does not
-        # re-wake itself; a new sha/check or a later head still wakes.
-        _refresh_present = state.ci_present
-        _refresh_branch = state._ci_wake_branches
-        if _refresh_present:
-            try:
-                write_ci_wake(state.project, state.role_name, _refresh_branch, _refresh_present,
-                              snapshot["id"] if isinstance(snapshot, dict) else None,
-                              time.time())
-            except Exception:
-                pass
 
     def _write_result(self, state):
         """Build and persist the prepared result record."""
@@ -837,7 +821,6 @@ class EngineRunMixin:
             if dispatch_state.get("skip"):
                 return dispatch_state["skip"]
             snapshot = dispatch_state['snapshot']
-            ci_present = dispatch_state['ci_present']
             # Pre-execution selection probe: evaluate before allocating a run
             # directory so unchanged waits coalesce onto one audit run
             # instead of one directory per idle poll. A changed wait reason
@@ -859,7 +842,7 @@ class EngineRunMixin:
                 project=project, role_name=role_name, continuation=continuation,
                 dispatch_state=dispatch_state, snapshot=snapshot, run_id=run_id,
                 run_dir=run_dir, workspace=workspace, active=active, role=role,
-                ci_present=ci_present, recovery=recovery)
+                recovery=recovery)
             try:
                 early = self._open_unit(state, stack, attributes, probed, probe_error,
                                         recovery_authority, admission_elapsed, evidence)
@@ -1082,25 +1065,21 @@ class EngineRunMixin:
         run_id = state.run_id
         run_dir = state.run_dir
         active = state.active
-        ci_present = state.ci_present
         recovery = state.recovery
         decision = None
         selection_role = None
         queues = dispatch_state['queues']
         wait_events = dispatch_state['wait_events']
-        ci_failures = dispatch_state['ci_failures']
         _dispatch = dispatch_state['_dispatch']
         if continuation is None:
             write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
         admission = _dispatch.admission
-        state._ci_wake_branches = effective_ci_wake_branches(self.config)
         started = evidence.started = {"run": run_id, "role": role_name,
                     "snapshot": snapshot["id"], "started_at": now(),
                     "admission_elapsed_seconds": round(admission_elapsed, 6),
                     "admission": admission,
                     "queue_messages": sum(row.get("count", 0) for row in queues),
                     "wait_events": len(wait_events),
-                    "ci_failures": len(ci_present),
                     "config_sha256": digest(self.config.file.read_bytes()),
                     "policy_sha256": digest(role_policy_bytes(role))}
         from . import continuations
@@ -1180,8 +1159,6 @@ class EngineRunMixin:
         context = Context(self.config, project, role, run_dir, snapshot, workspace,
                           stop=self.stop, consult=self.consult, delegate=self.delegate)
         state.context = context
-        context.external_check_wake_facts = [
-            dict(fact) for fact in dispatch_state["external_check_wake_facts"]]
         context.external_check_conclusions = [
             dict(entry) for entry in dispatch_state.get("ci_conclusions", [])]
         if role.workspace == "write":
@@ -1216,7 +1193,7 @@ class EngineRunMixin:
             _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
                            observer=role.workspace != "write")
             or bool(queues or context.failure_events
-                    or context.held_fact_events or wait_events or ci_failures))
+                    or context.held_fact_events or wait_events))
         # Capture the completion index with the opening prompt: its
         # terminal IDs are seeded as seen and filtered as `already`,
         # while changes omitted by the bounded prompt stay eligible.
@@ -1278,16 +1255,6 @@ class EngineRunMixin:
         # The same opening-prompt facts seed this unit's in-run steer
         # presentation, so a result shown here is never steered again.
         context.check_steer_seen = frozenset(opening_results)
-        # Settle only the frozen CI observation actually offered, once
-        # before dispatch; prompt construction may have raced a cache update.
-        if ci_failures:
-            try:
-                _offered_facts = (decoded.get("external_check_wake") or {}).get("facts", [])
-                if wake_facts_cover_due(_offered_facts, dispatch_state["external_check_wake_facts"]):
-                    write_ci_wake(project, role_name, state._ci_wake_branches, ci_failures,
-                                  snapshot["id"] if isinstance(snapshot, dict) else None, time.time())
-            except Exception:
-                pass
 
     def _execute_loop(self, state: _RunState, stack, attributes, retry_busy) -> None:
         """Dispatch the unit's model turn, retrying or wrapping up within bounds."""

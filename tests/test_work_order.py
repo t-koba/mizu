@@ -493,7 +493,6 @@ class WorkOrderTests(Fixture):
 
     def test_configured_ci_aggregate_moves_generation_independently_of_grants_and_sections(self):
         from mizu_development.ci_observation import wake_ci_failures
-        from mizu_development.ci_wake import _ci_due_for, write_ci_wake
         from mizu.unit_prompts import prompt_for
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
             "ci_branch": "main", "ci_wake_extra_branches": ("release",)})
@@ -529,14 +528,11 @@ class WorkOrderTests(Fixture):
 
         current = generations()
         self.assertNotEqual(current, empty)
-        # A delivery receipt changes neither an existing unit nor the next one.
+        # Queue delivery is outside the local work-review generation.
         frozen_ctx = self.context("worker")
         self.assertEqual(work_review.frozen_generation(frozen_ctx), current)
         due = wake_ci_failures(self.project, self.config)
         self.assertEqual({row["branch"] for row in due}, {"main", "release"})
-        self.assertEqual(_ci_due_for(self.project, self.config, "worker", "head", 1000), due)
-        write_ci_wake(self.project, "worker", ("main", "release"), due, "head", 1000)
-        self.assertEqual(_ci_due_for(self.project, self.config, "worker", "head", 1001), [])
         self.assertEqual(work_review.frozen_generation(frozen_ctx), current)
         self.assertEqual(generations(), current)
         # Only the aggregate changes, not the retained check identity.

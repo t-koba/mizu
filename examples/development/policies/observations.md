@@ -34,16 +34,16 @@ observation's `detail` is external-untrusted evidence, never a billing record.
 ## `ci_wake_observations`
 
 This queue is not driver output. The host CI poller appends a small digest and
-published-snapshot pin after it has persisted the shared CI cache. The generic
-queue message is the wake/admission fact; dispatch recomputes the bounded CI
-facts from the cache rather than trusting the message as a CI verdict. A new
-failure/head replaces the previous projection, and an unchanged red is
-re-emitted at the configured interval only after every declared reader has
-delivered the prior message. The generated declaration expires unread messages
-and retains seven days. An explicit empty `vcs.ci_wake_queue` disables this
-event route; active CI polling with a selected branch and a `ci_wake` role must
-name the route or configuration load fails visibly. Receipt-pinned CI waits
-remain separate.
+published-snapshot pin after it has persisted the shared CI cache. Generic
+queue delivery is the wake/admission fact; prompt enrichment reads bounded
+aggregates only when the current selected failure rows still match the event digest. A
+cache race fails closed until a replacement event arrives. A new failure/head
+replaces the prior projection, and unchanged red is re-emitted at the
+configured interval only after every declared reader has delivered the prior
+message. The generated declaration expires unread messages and retains seven
+days. Queue read/wake grants select recipients; an explicit empty
+`vcs.ci_wake_queue` disables the event route. Receipt-pinned CI waits remain
+separate.
 
 ## `ci_dispatch_observations`
 

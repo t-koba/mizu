@@ -2,8 +2,9 @@
 
 This module owns bounded normalization and presentation of the shared CI poll
 cache, including exact branch/revision bindings for complete head status reads.
-Status polling lives in ``mizu_development.ci_polling``; per-role wake records
-and due policy live in ``mizu_development.ci_wake``.
+Status polling lives in ``mizu_development.ci_polling``; queue-event
+publication and unchanged-red re-wake policy live in
+``mizu_development.ci_wake``.
 """
 from __future__ import annotations
 

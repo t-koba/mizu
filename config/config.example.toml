@@ -782,9 +782,6 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "queues", "work_i
 # so only a changed code digest arms a new review.
 on_change = true
 interval_seconds = 900
-# Cached CI wakes require both this role's ci_wake policy and membership in
-# [vcs].ci_wake_queue's read/wake grants. Queue messages are the admission fact.
-# ci_wake = false
 # A recorded verdict, durable publication receipt or passing CI conclusion
 # wakes the authored snapshot's role by default; this wake fact grants no
 # review or publication authority.
