@@ -2486,8 +2486,10 @@ digests), `delivered` (partial progress for new identities), and `checksum`
 identity lists contain distinct, disjoint 64-hex digests, at most 1,000 each;
 they contain no feed content. Reads are bounded to 135,024 bytes, refuse links,
 and validate canonical encoding, checksum, scope, digest format, uniqueness and
-disjoint sets. Any non-v2 cursor is refused as `corrupt_state` and left
-unchanged. Mizu does not migrate old cursors; stop the daemon and use an
+disjoint sets. An unsupported integer version reports
+`unsupported_cursor_version` with the found and expected versions in `detail`;
+malformed current-format contents report `corrupt_state`. Neither case rewrites
+the cursor. Mizu does not migrate old cursors; stop the daemon and use an
 external migration to write the current exact version-2 form before reuse.
 Network observations run one feed at a time
 without holding cursor locks; only one worker result plus bounded response/status data

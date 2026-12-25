@@ -160,7 +160,7 @@ class FeedUpdatesTests(Fixture):
                 broken = {**state, field: keys}
                 corrupt.append(canonical({**broken, "checksum": digest(canonical(broken))}))
         for changes in ({"delivered": state["identities"]}, {"role": "reviewer"},
-                        {"feed": "f" * 64}, {"version": True}, {"version": 1}, {"version": 3}):
+                        {"feed": "f" * 64}, {"version": True}):
             broken = {**state, **changes}
             corrupt.append(canonical({**broken, "checksum": digest(canonical(broken))}))
         for content in corrupt:
@@ -224,18 +224,21 @@ class FeedUpdatesTests(Fixture):
             self.assertEqual(set(state["delivered"]), set() if final else emitted)
         self.assertEqual(self.read()["feeds"][0]["entries"], [])
 
-    def test_v1_cursor_fails_closed(self):
+    def test_unsupported_integer_cursor_versions_report_and_preserve(self):
         self.read()
         state = read_json(self.state_path())
-        legacy = {key: state[key] for key in ("role", "feed", "identities")}
-        legacy["version"] = 1
-        raw = canonical({**legacy, "checksum": digest(canonical(legacy))})
-        self.state_path().write_bytes(raw)
-        result = self.read()["feeds"][0]
-        self.assertEqual(result["errors"], ["corrupt_state"])
-        self.assertFalse(result["complete"])
-        self.assertFalse(result["cursor_advanced"])
-        self.assertEqual(self.state_path().read_bytes(), raw)
+        cursor = {key: state[key] for key in ("role", "feed", "identities")}
+        for found in (1, 3):
+            legacy = {**cursor, "version": found}
+            raw = canonical({**legacy, "checksum": digest(canonical(legacy))})
+            self.state_path().write_bytes(raw)
+            result = self.read()["feeds"][0]
+            self.assertEqual(result["errors"], ["unsupported_cursor_version"])
+            self.assertEqual(result["detail"],
+                             f"Unsupported feed cursor version {found}; expected 2")
+            self.assertFalse(result["complete"])
+            self.assertFalse(result["cursor_advanced"])
+            self.assertEqual(self.state_path().read_bytes(), raw)
 
     def test_incomplete_sources_preserve_partial_state_and_complete_sources_prune_it(self):
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits,

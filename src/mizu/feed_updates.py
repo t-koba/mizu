@@ -19,6 +19,13 @@ _STATE_BYTES = 2 * 1000 * 67 + 1024
 _CONFIGURATION = "configuration"
 
 
+class UnsupportedCursorVersion(Denied):
+    """A durable cursor version outside the current format."""
+
+    def __init__(self, found):
+        super().__init__(f"Unsupported feed cursor version {found}; expected 2")
+
+
 def _previous(root, name, role, feed):
     path = root / name
     try:
@@ -33,7 +40,9 @@ def _previous(root, name, role, feed):
     if checksum != digest(canonical(state)):
         raise Denied("Invalid feed cursor checksum")
     version = state.get("version")
-    if (type(version) is not int or version != 2
+    if type(version) is int and version != 2:
+        raise UnsupportedCursorVersion(version)
+    if (type(version) is not int
             or set(state) != {"version", "role", "feed", "identities", "delivered"}
             or state["role"] != role or state["feed"] != feed):
         raise Denied("Invalid feed cursor")
@@ -166,6 +175,8 @@ def _read_feed(context, role, root, name, status, room, signature):
         _directory(root)
         try:
             previous, delivered = _previous(root, name, role, name[:-5])
+        except UnsupportedCursorVersion as exc:
+            observation = {"errors": ["unsupported_cursor_version"], "detail": str(exc)}
         except (MizuError, OSError, ValueError, TypeError):
             status["errors"] = ["corrupt_state"]
             return room
