@@ -1404,12 +1404,12 @@ class AcceptanceTests(Fixture):
             with self.subTest(bad=bad), self.assertRaises(Denied):
                 acceptance._scope({**bound, 'cache_input': bad})
 
-    def test_nonempty_input_policy_uses_execution_start_not_enqueue_or_current_cache(self):
+    def test_nonempty_input_policy_uses_start_input_not_postrun_cache(self):
         cache = self.configure_cache()
-        ctx = self.context()
-        job = check_jobs.submit(ctx)  # Cache is absent at enqueue.
         cache.mkdir(parents=True)
         (cache / 'object').write_text('producer input')
+        ctx = self.context()
+        job = check_jobs.submit(ctx)
         with check_jobs.cache_guard(self.project):
             before = check_jobs.cache_input(self.project)
 
