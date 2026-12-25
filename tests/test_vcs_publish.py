@@ -1002,10 +1002,8 @@ class LineageTargetConfiguredTests(PublishFixture):
         # Ordinary publish still succeeds without a descriptor.
         self.assertTrue(published["published"])
         receipt = Publication.read_receipt(self.project.root, published["publication_id"])
-        # Without a descriptor the new fact stays unbound legacy (or absent if mismatched).
-        # Here the adapter returned origin/main so it is stored unbound.
-        self.assertIn("lineage", receipt)
-        self.assertEqual(receipt["lineage"]["schema"], 1)
+        # Without a descriptor no durable lineage fact is written.
+        self.assertNotIn("lineage", receipt)
         lineage = self.status_with(config, role, published["publication_id"], self.fact,
                                    expect_request_target=False)
         self.assertEqual((lineage["status"], lineage["reason"]), ("unknown", "unconfigured"))
@@ -1074,20 +1072,16 @@ class LineageTargetConfiguredTests(PublishFixture):
         self.assertEqual((lineage["status"], lineage["reason"]), ("unknown", "descriptor_mismatch"))
         self.assertEqual((lineage["receipt_status"], lineage["receipt_reason"]), ("stale", "descriptor_mismatch"))
 
-    def test_unbound_legacy_never_establishes_readiness(self):
-        # Publish without a descriptor to mint a legacy unbound receipt.
+    def test_unconfigured_product_observation_is_not_rebound_later(self):
         config0, _, _, published = self.publish_with(self.fact, None)
         receipt = Publication.read_receipt(self.project.root, published["publication_id"])
-        self.assertEqual(receipt["lineage"]["schema"], 1)
-        # Later configuration cannot retroactively ready it.
+        self.assertNotIn("lineage", receipt)
         expected = self.target()
         set_project_target(self, expected)
-        config = config0
-        role = config0.roles if hasattr(config0, "roles") else None
-        # Reuse a worker role with read grant.
         _, read_role = with_caps(self, "worker", ["vcs_read"])
-        lineage = self.status_with(config, read_role, published["publication_id"], self.fact)
-        self.assertEqual((lineage["status"], lineage["reason"]), ("unknown", "unbound"))
+        lineage = self.status_with(config0, read_role, published["publication_id"], self.fact)
+        self.assertEqual((lineage["status"], lineage["reason"]),
+                         ("unknown", "receipt_missing_or_invalid"))
 
     def test_unrelated_publication_without_lineage_succeeds(self):
         expected = self.target()

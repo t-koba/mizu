@@ -1001,10 +1001,11 @@ class Publication:
         the product path and must bind the published SHA; when present the
         receipt carries schema 4 with exactly the schema-3 fields plus
         ``lineage``, otherwise schema 3 with no lineage. When
-        ``lineage_target`` (the configured promotion descriptor) is given,
-        the observation is bound to that descriptor and must match it;
-        without it the observation stays unbound legacy. Lineage never
-        enters the publication ID. A receipt without lineage stays unknown.
+        ``lineage_target`` (the configured promotion descriptor) is required
+        to persist lineage; the observation is bound to that descriptor and
+        must match it. Unbound adapter observations are refused instead of
+        becoming durable facts. Lineage never enters the publication ID. A
+        receipt without lineage stays unknown.
         With ``snapshot_id``, schema 5 also binds that exact stored manifest to
         the code digest and includes the ID in the publication identity. The
         binding is checked under snapshot GC exclusion, even on replay. The
@@ -1053,26 +1054,10 @@ class Publication:
         from . import lineage as lineage_module
         validated = None
         if lineage is not None:
-            if lineage_target is None:
-                validated = lineage_module.validate(lineage, published_sha)
-                if validated is not None and validated.get("schema") != lineage_module.SCHEMA:
-                    validated = None
-            else:
-                target = lineage_module.check_target(lineage_target)
-                if target is None:
-                    raise Denied("Invalid lineage target for external publication")
-                # Accept an already-bound fact matching the target, or bind an
-                # unbound adapter observation to the target.
-                existing = lineage_module.validate(lineage, published_sha)
-                if existing is not None and existing.get("schema") == lineage_module.BOUND_SCHEMA:
-                    if (existing.get("expected_repository") != target["repository"]
-                            or existing.get("expected_remote") != target["remote"]
-                            or existing.get("expected_target_ref") != target["target_ref"]
-                            or existing.get("expected_version") != target["version"]):
-                        raise Denied("Invalid lineage observation for external publication")
-                    validated = existing
-                else:
-                    validated = lineage_module.bind(lineage, published_sha, target)
+            target = lineage_module.check_target(lineage_target)
+            if target is None:
+                raise Denied("A configured lineage target is required for external publication")
+            validated = lineage_module.bind(lineage, published_sha, target)
             if validated is None:
                 raise Denied("Invalid lineage observation for external publication")
         compared = ("branch", "published_sha", "code_digest", "approval",
@@ -2344,14 +2329,15 @@ class Publication:
         return observation.resolve(branch, code_digest)
 
     def complete(self, intent: dict, published_sha: str, observation=None, *,
-                 snapshot_id: str | None = None, snapshots=None,
+                 lineage_target=None, snapshot_id: str | None = None, snapshots=None,
                  branch_parent=_UNSET,
                  policy: PublicationEvidence | None = None) -> dict:
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied(f"Invalid published SHA: {self.id}")
         receipt = {**intent, "published_sha": published_sha}
-        if lineage.validate(observation, published_sha) is not None:
-            receipt["lineage"] = observation
+        bound = lineage.bind(observation, published_sha, lineage_target)
+        if bound is not None:
+            receipt["lineage"] = bound
         before_stamp = _directory_stamp(self.root)
         cls = type(self)
         if snapshot_id is not None:

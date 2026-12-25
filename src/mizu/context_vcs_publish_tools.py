@@ -98,6 +98,7 @@ class ContextVcsPublishMixin:
                     parent = self._branch_parent(args["branch"], data["published_sha"])
                     receipt = publication.complete(
                         intent, data["published_sha"], data.get("lineage"),
+                        lineage_target=self.project.lineage_target,
                         snapshot_id=snapshot_id, snapshots=self.project.snapshots,
                         **({} if parent is _UNKNOWN else {"branch_parent": parent}),
                         policy=self.config.publication_evidence)

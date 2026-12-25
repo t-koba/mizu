@@ -1014,13 +1014,14 @@ The same validation path lets an exact-SHA CI wait pin a `publication_id` to
 either receipt shape.
 
 A product receipt may carry an optional lineage observation returned by the
-VCS adapter and bound by Mizu to the project-specific `project.toml` `[vcs.lineage_target]`
-(schema 2); the publication identity does not include it. An external
-receipt may carry the same bound observation as schema 4, supplied at record time
-with `--lineage` and bound to the configured descriptor; schema-2/3 external
-receipts and legacy unbound lineage (schema 1) remain readable without proof
-but never establish configured-target readiness. Exact-publication `vcs_read
-status` retains both the immutable receipt fact and a fresh optional adapter
+VCS adapter and bound by Mizu to the project-specific `project.toml`
+`[vcs.lineage_target]` (schema 2); the publication identity does not include
+it. An external receipt may carry the same bound observation as schema 4,
+supplied at record time with `--lineage` and bound to the configured
+descriptor. Schema-1 observations remain an external adapter protocol, not a
+stored format: old nested unbound facts are rejected as lineage evidence and
+never establish configured-target readiness. Exact-publication `vcs_read
+status` retains the immutable receipt fact and a fresh optional adapter
 observation in run evidence, projecting only `ready`, `stale` or `unknown`.
 This is external-untrusted evidence, not a promotion gate; malformed,
 unavailable, unconfigured, unbound or descriptor-mismatched lineage never

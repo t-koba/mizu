@@ -121,17 +121,9 @@ def _valid_raw(value, published_oid):
 
 
 def validate(value, published_oid):
-    """Return a bounded stored fact; shape validation does not attest to Git."""
-    if not isinstance(value, dict) or type(value.get("schema")) is not int:
-        return None
-    schema = value["schema"]
-    if schema == SCHEMA:
-        fact = _valid_raw(value, published_oid)
-        if (fact is None or fact["remote"] != "origin"
-                or fact["target_ref"] != "refs/heads/main"):
-            return None
-        return fact
-    if schema != BOUND_SCHEMA or set(value) != _BOUND_FIELDS:
+    """Return a bounded stored schema-2 fact; raw observations are not durable facts."""
+    if (not isinstance(value, dict) or type(value.get("schema")) is not int
+            or value["schema"] != BOUND_SCHEMA or set(value) != _BOUND_FIELDS):
         return None
     raw = {key: value[key] for key in _FIELDS}
     raw["schema"] = SCHEMA
@@ -152,12 +144,29 @@ def validate(value, published_oid):
     return dict(value)
 
 
-def bind(value, published_oid, expected):
-    """Bind one raw adapter fact to the exact configured target descriptor."""
-    target = check_target(expected)
+def _unbound_observation(value, published_oid):
+    """Validate schema-1 only as transient external protocol input."""
     fact = _valid_raw(value, published_oid)
-    if (target is None or fact is None
-            or fact["repository"] != target["repository"]
+    if (fact is None or fact["remote"] != "origin"
+            or fact["target_ref"] != "refs/heads/main"):
+        return None
+    return fact
+
+
+def bind(value, published_oid, expected):
+    """Bind a raw adapter fact to the exact configured target descriptor."""
+    target = check_target(expected)
+    if target is None:
+        return None
+    existing = validate(value, published_oid)
+    if existing is not None:
+        if any(existing[key] != target[field] for key, field in (
+                ("expected_repository", "repository"), ("expected_remote", "remote"),
+                ("expected_target_ref", "target_ref"), ("expected_version", "version"))):
+            return None
+        return existing
+    fact = _valid_raw(value, published_oid)
+    if (fact is None or fact["repository"] != target["repository"]
             or fact["remote"] != target["remote"]
             or fact["target_ref"] != target["target_ref"]):
         return None
@@ -175,11 +184,8 @@ def bind(value, published_oid, expected):
 def observe(value, published_oid, started, ended, expected=None):
     """Require a fresh adapter observation and bind it when a target is set."""
     if expected is None:
-        # Without trusted configuration, accept only the old unbound shape.
-        # A self-asserted schema-2 descriptor must not become trusted if a
-        # matching configuration is added later.
-        fact = (validate(value, published_oid)
-                if isinstance(value, dict) and value.get("schema") == SCHEMA else None)
+        # Keep schema 1 as an external protocol input, never as stored evidence.
+        fact = _unbound_observation(value, published_oid)
     else:
         fact = bind(value, published_oid, expected)
     if fact is None:
@@ -203,11 +209,15 @@ def status(receipt, current, reason, expected=None):
     target = check_target(expected)
     if target is None:
         return project("unknown", "unconfigured")
-    saved = validate(receipt.get("lineage"), receipt["published_sha"])
+    raw_saved = receipt.get("lineage")
+    saved = validate(raw_saved, receipt["published_sha"])
     if saved is None:
-        return project("unknown", "receipt_missing_or_invalid")
-    if saved["schema"] != BOUND_SCHEMA:
-        return project("unknown", "unbound")
+        # Explain old schema-1 data without treating any of its fields as proof.
+        legacy_unbound = (isinstance(raw_saved, dict)
+                          and type(raw_saved.get("schema")) is int
+                          and raw_saved["schema"] == SCHEMA)
+        return project("unknown", "unbound" if legacy_unbound
+                       else "receipt_missing_or_invalid")
     binding = ("expected_repository", "expected_remote", "expected_target_ref",
                "expected_version")
     if any(saved[key] != target[field] for key, field in zip(

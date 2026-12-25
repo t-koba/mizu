@@ -454,10 +454,11 @@ fallback, the empty-workspace poll target and the sync receipt's `upstream` SHA
 come from `[vcs] default_branch` (empty in the kernel, `"main"` in the shipped
 example config). With no default configured the kernel adds no branch, polls no
 branch and reports a null `upstream`; none of these three paths hardcodes a
-forge branch name. The separate legacy schema-1 lineage validator still pins
-`refs/heads/main` as a declared wire-format constant; schema 2 binds to the
-configured `[vcs.lineage_target]`, and that legacy format is outside this
-cutover.
+forge branch name. Schema-1 lineage remains an external adapter protocol
+whose unconfigured observation is restricted to the declared `origin` /
+`refs/heads/main` values; it is validated only transiently. Durable lineage
+facts accept schema 2 bound to the configured `[vcs.lineage_target]`, and
+schema-1 data is not accepted as stored evidence.
 
 | Stage | Kernel work | Moves to userland | Deleted when done |
 |---|---|---|---|

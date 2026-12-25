@@ -2169,26 +2169,27 @@ Normal queue limits and cancellation still apply.
 ### Publication lineage observations
 
 The optional VCS-adapter `lineage` object on a successful `push`/`pr` response
-is captured create-only with the publication receipt when valid. The adapter
-observes the project's operator-owned `project.toml` `[vcs.lineage_target]` when present; the product
-compares the response repository, remote and ref to the expected values
-independently and binds the descriptor identity and version into the new fact
-(schema 2). Missing or invalid facts do not turn a successful push into an
-error. Existing receipts without lineage are never rewritten, and legacy
-unbound receipts are never upgraded retroactively. Neither `publication_id`
-nor `code_digest` incorporates lineage.
+is captured create-only with the publication receipt only when valid and the
+project's operator-owned `project.toml` `[vcs.lineage_target]` is configured.
+The adapter's schema-1 response is an external protocol observation; the
+product compares its repository, remote and ref to the expected values
+independently and binds the descriptor identity and version into the durable
+schema-2 fact. Without a target, or with a missing or invalid observation,
+the successful push is unchanged and no lineage is stored. Existing receipts
+without lineage are never rewritten, and previously stored schema-1 unbound
+facts are never upgraded. Neither `publication_id` nor `code_digest`
+incorporates lineage.
 
 An operator-run publisher may record the same bounded observation with
 `mizu publication record --lineage '<json>'`. The JSON value is capped at
-4096 UTF-8 bytes, parsed as finite JSON, validated with the same shape and
-published-SHA binding as the product path, and stored create-only. When
-the selected project's `project.toml` `[vcs.lineage_target]` is configured the CLI binds the current descriptor
-into the new fact and the observation must match it; without configuration
-the fact stays unbound legacy. With lineage the external receipt carries
-schema 4 with exactly the schema-3 fields plus `lineage`; without it the
-receipt stays schema 3 with no lineage. The publication ID never incorporates
+4096 UTF-8 bytes, parsed as finite JSON, and bound to the published SHA and
+configured target. A configured `project.toml` `[vcs.lineage_target]` is
+required; without it, recording lineage is refused rather than writing an
+unbound fact. With lineage the external receipt carries schema 4 with exactly
+the schema-3 fields plus the bound schema-2 `lineage`; without it the receipt
+stays schema 3 with no lineage. The publication ID never incorporates
 lineage, so the same publication keeps one ID. A conflicting lineage on retry
-is refused, and a receipt without lineage stays `unknown`.
+is refused, and a receipt without valid bound lineage stays `unknown`.
 
 For `vcs_read` `status` addressed by `publication_id`, the adapter receives
 the established status request containing the receipt's branch and published
@@ -2249,9 +2250,9 @@ the same target OID, contradictory saved and current ancestry is `unknown` /
 `ancestry_conflict`, never ready. A changed descriptor makes prior bound
 facts unusable without rewriting them: `unknown` / `descriptor_mismatch`
 (receipt `stale` / `descriptor_mismatch`); first publish a new receipt under
-the new descriptor. Legacy unbound receipts (schema 1, `origin` /
-`refs/heads/main` without a descriptor binding) stay readable history but
-report `unknown` / `unbound` and never become ready retroactively.
+the new descriptor. Previously stored schema-1 unbound facts are rejected as
+lineage evidence and report `unknown` / `unbound`; they are never rebound
+retroactively.
 
 `unknown` also uses `receipt_missing_or_invalid`, `observation_missing`,
 `observation_invalid`, `target_mismatch`, `unconfigured`, `unbound`,
@@ -2264,12 +2265,13 @@ applies to external receipts: schema-2/3 receipts without lineage and
 schema-4 receipts with invalid nested observations stay `unknown`; only
 schema-4 receipts whose bound lineage matches the configured descriptor can
 become ready. New product and external facts bind the configured descriptor
-identity and version when it is present. Without configuration, a retained
-schema-1 fact remains unbound and can never become ready retroactively merely
-by later configuring values that match its response. The publication ID never
-incorporates lineage. These are external-untrusted observations at a point in
-time, not a promotion gate: they neither prevent subsequent remote movement
-nor invoke, gate, or enforce any condition on an external promotion consumer.
+identity and version before storage. A schema-1 adapter response remains a
+transient protocol input; new external recording with `--lineage` requires a
+target, and previously stored unbound facts are never rebound retroactively.
+The publication ID never incorporates lineage. These are external-untrusted
+observations at a point in time, not a promotion gate: they neither prevent
+subsequent remote movement nor invoke, gate, or enforce any condition on an
+external promotion consumer.
 
 ## Retain independently authenticated CI validation
 

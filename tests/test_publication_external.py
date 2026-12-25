@@ -880,9 +880,12 @@ class ExternalLineageTests(Fixture):
     def test_valid_lineage_record_keeps_identity_and_reads_back(self):
         from mizu.fs import canonical, digest
         lineage = self.fact()
-        record = Publication.record_external(self.root, **self.base_args(lineage=lineage))
+        target = self.target()
+        record = Publication.record_external(self.root, **self.base_args(lineage=lineage),
+                                             lineage_target=target)
         self.assertEqual(record["schema"], 4)
-        self.assertEqual(record["lineage"], lineage)
+        self.assertEqual(record["lineage"]["schema"], 2)
+        self.assertEqual(record["lineage"]["expected_version"], target["version"])
         self.assertEqual(set(record), {"schema", "publication_id", "op", "branch",
                                        "published_sha", "code_digest", "approval",
                                        "source_commit", "run", "recorded_at",
@@ -898,8 +901,14 @@ class ExternalLineageTests(Fixture):
         self.assertEqual(record["publication_id"], digest(canonical(identity)))
         self.assertEqual(Publication.read_receipt(self.root, record["publication_id"]), record)
         # An identical retry replays the stored record, including lineage.
-        replay = Publication.record_external(self.root, **self.base_args(lineage=dict(lineage)))
+        replay = Publication.record_external(self.root, **self.base_args(lineage=dict(lineage)),
+                                             lineage_target=target)
         self.assertEqual(replay, record)
+
+    def test_unbound_lineage_is_not_persisted(self):
+        with self.assertRaisesRegex(Denied, "configured lineage target"):
+            Publication.record_external(self.root, **self.base_args(lineage=self.fact()))
+        self.assertEqual(Publication.list_receipts(self.root)["publications"], [])
 
     def test_no_lineage_record_stays_schema3_and_unknown(self):
         record = Publication.record_external(self.root, **self.base_args())
@@ -1044,27 +1053,30 @@ class ExternalLineageTests(Fixture):
                 with self.assertRaises(Denied):
                     Publication.record_external(self.root, **self.base_args(
                         branch="invalid-%d" % idx,
-                        published_sha=SHA, lineage=fact))
+                        published_sha=SHA, lineage=fact), lineage_target=self.target())
         for idx, bad in enumerate(("not-a-dict", ["list"], "string", 123, [])):
             with self.subTest(bad=bad), self.assertRaises(Denied):
                 Publication.record_external(self.root, **self.base_args(
                     branch="badtype-%d" % idx, published_sha=OTHER_SHA, code_digest=OTHER_DIGEST,
-                    lineage=bad))
+                    lineage=bad), lineage_target=self.target())
         # A missing lineage object field is malformed, not an absent fact.
         incomplete = self.fact()
         del incomplete["repository"]
         with self.assertRaises(Denied):
             Publication.record_external(self.root, **self.base_args(
                 branch="incomplete", published_sha=OTHER_SHA, code_digest=OTHER_DIGEST,
-                lineage=incomplete))
+                lineage=incomplete), lineage_target=self.target())
         self.assertEqual(Publication.list_receipts(self.root)["publications"], [])
 
     def test_conflicting_lineage_retry_is_refused(self):
-        first = Publication.record_external(self.root, **self.base_args(lineage=self.fact()))
+        target = self.target()
+        first = Publication.record_external(self.root, **self.base_args(lineage=self.fact()),
+                                            lineage_target=target)
         # A differing observation for the same publication is a conflict.
         with self.assertRaisesRegex(Denied, first["publication_id"]):
             Publication.record_external(self.root, **self.base_args(
-                lineage=self.fact(target_oid="c" * 40, merge_bases=["c" * 40])))
+                lineage=self.fact(target_oid="c" * 40, merge_bases=["c" * 40])),
+                                        lineage_target=target)
         # Adding lineage where none was recorded changes the retry, so it conflicts.
         plain = Publication.record_external(self.root, **self.base_args(
             branch="other", published_sha=OTHER_SHA, code_digest=OTHER_DIGEST))
@@ -1072,7 +1084,7 @@ class ExternalLineageTests(Fixture):
         with self.assertRaisesRegex(Denied, plain["publication_id"]):
             Publication.record_external(self.root, **self.base_args(
                 branch="other", published_sha=OTHER_SHA, code_digest=OTHER_DIGEST,
-                lineage=self.fact(published_sha=OTHER_SHA)))
+                lineage=self.fact(published_sha=OTHER_SHA)), lineage_target=target)
         # Dropping lineage is also a conflict, never a silent downgrade.
         with self.assertRaisesRegex(Denied, first["publication_id"]):
             Publication.record_external(self.root, **self.base_args())
@@ -1082,6 +1094,7 @@ class ExternalLineageTests(Fixture):
     def test_cli_lineage_round_trip_and_refusals(self):
         import json
         fact = self.fact()
+        set_project_target(self, self.target())
         args = parser().parse_args([
             "--config", str(self.file), "publication", "record", "sample",
             "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
@@ -1091,8 +1104,9 @@ class ExternalLineageTests(Fixture):
             "--lineage", json.dumps(fact)])
         record = execute(args)
         self.assertEqual(record["schema"], 4)
-        self.assertEqual(record["lineage"], fact)
-        self.assertEqual(Publication.read_receipt(self.root, record["publication_id"])["lineage"], fact)
+        self.assertEqual(record["lineage"]["schema"], 2)
+        self.assertEqual(Publication.read_receipt(self.root, record["publication_id"])["lineage"],
+                         record["lineage"])
         # Identical CLI retry replays.
         replay = execute(parser().parse_args([
             "--config", str(self.file), "publication", "record", "sample",
@@ -1205,8 +1219,9 @@ class LineageTargetExternalTests(Fixture):
         from unittest.mock import patch
         from mizu import vcs
         from mizu.process import Result
-        record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()))
-        self.assertEqual(record["lineage"]["schema"], 1)
+        record = Publication.record_external(self.root, **self.base_args())
+        self.assertEqual(record["schema"], 3)
+        self.assertNotIn("lineage", record)
         config, role = with_caps(self, "worker", ["vcs_read"])
         config = dataclasses.replace(config, vcs={"command": [sys.executable, "-c", "pass"],
                                                   "timeout_seconds": 5, "max_bytes": 524288})
@@ -1268,24 +1283,14 @@ class LineageTargetExternalTests(Fixture):
                          ("stale", "descriptor_mismatch"))
 
     def test_unbound_legacy_never_readies(self):
-        import dataclasses, json, sys
-        from unittest.mock import patch
-        from mizu import vcs
-        from mizu.process import Result
-        record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()))
-        self.assertEqual(record["lineage"]["schema"], 1)
+        from mizu import lineage as lineage_module
         expected = self.target()
-        config, role = with_caps(self, "worker", ["vcs_read"])
-        config = dataclasses.replace(config, vcs={"command": [sys.executable, "-c", "pass"],
-                                                  "timeout_seconds": 5, "max_bytes": 524288})
-        set_project_target(self, expected)
-        ctx = make_context(self, config, role)
-        def adapter(_argv, **kwargs):
-            return Result(0, json.dumps({"checks": [], "lineage": self.fact()}), "", "exited", 0)
-        with patch.object(vcs, "run", side_effect=adapter):
-            out = ctx.handle("vcs_read", {"op": "status", "publication_id": record["publication_id"]})
-        self.assertEqual((out["result"]["lineage"]["status"], out["result"]["lineage"]["reason"]),
-                         ("unknown", "unbound"))
+        current = lineage_module.bind(self.fact(), SHA, expected)
+        self.assertIsNotNone(current)
+        legacy = {"published_sha": SHA, "lineage": self.fact()}
+        result = lineage_module.status(legacy, current, None, expected)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "unbound"))
+        self.assertIsNone(lineage_module.validate(legacy["lineage"], SHA))
 
     def test_self_asserted_binding_without_config_is_refused(self):
         from mizu import lineage as lineage_module

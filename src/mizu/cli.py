@@ -596,11 +596,11 @@ def _cmd_publication_record(config, project, args):
     receipt can wake the exact snapshot's author with a ``published`` held
     fact. This is best effort and replay does not duplicate a retained fact.
     The command infers no snapshot or author from an unbound receipt. A bounded
-    ``--lineage`` JSON value is validated against the published SHA with the same shape
-    as the product path; when project.toml `[vcs.lineage_target]` is configured the
-    observation is bound to that descriptor and must match it, otherwise it
-    stays unbound legacy; lineage never enters the publication ID and a
-    receipt without lineage stays unknown. Trust: the operator asserts the
+    ``--lineage`` JSON value is validated against the published SHA and bound
+    to the configured project.toml `[vcs.lineage_target]`; without that target
+    the command refuses lineage rather than recording an unbound fact. Lineage
+    never enters the publication ID and a receipt without lineage stays
+    unknown. Trust: the operator asserts the
     published SHA and approval reference; the product never infers them or
     ancestry from a branch head. Failure: ``Denied`` for invalid input or
     a conflicting receipt.
