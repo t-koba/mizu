@@ -619,7 +619,7 @@ class SignalsDaemonAdmissionTests(Fixture):
         from mizu.config import outcome_effects
         role = self.config.roles["reviewer"]
         write_json(self.project.root / "observed" / "reviewer.json", {
-            "wake_generation_digest": digest(b"test-wake"), "outcome": "wait",
+            "schema": 1, "wake_generation_digest": digest(b"test-wake"), "outcome": "wait",
             "finish_effects": outcome_effects(self.config, role).pin("wait"),
         })
 

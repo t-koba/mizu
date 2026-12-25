@@ -21,6 +21,13 @@ class RoleAdmissionOwnerTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIs(getattr(runtime, name), getattr(role_admission, name))
 
+    def test_on_change_observation_requires_the_current_cursor_schema(self):
+        snapshot = {"id": "a" * 64, "code_digest": "b" * 64}
+        unversioned = {"snapshot": snapshot["id"], "code_digest": snapshot["code_digest"]}
+        current = {"schema": 1, **unversioned}
+        self.assertFalse(role_admission._on_change_observed(unversioned, snapshot))
+        self.assertTrue(role_admission._on_change_observed(current, snapshot))
+
     def test_progress_self_admits_refuses_foreign_and_non_continue(self):
         foreign = {'outcome': 'continue', 'finish_effects': OutcomeEffects().pin('continue'), 'progress': _progress('other')}
         with patch.object(role_admission, 'progress_disposition',

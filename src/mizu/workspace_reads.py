@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from . import reviews as _reviews
 from . import vcs as _vcs
 from .errors import Busy, Denied, LimitExceeded
+from .wake_evidence import is_current_observed_cursor
 from .fs import (DIGEST, READ_PAGE_CHARS, digest, page, read_json, relative_parts, safe_read)
 
 MAX_READ_IDENTITIES = 1024
@@ -28,8 +29,9 @@ def op_diff(context: Context, args: dict) -> dict:
 def observed_diff_base(context: Context, *, max_bytes: int) -> str | None:
     """Return this role's observed snapshot ID when it is usable as a diff base.
 
-    Schema: the ``observed/<role>.json`` cursor the engine writes, holding
-    ``snapshot`` and ``code_digest`` (and read-only scheduling evidence). Bounds:
+    Schema: schema 1 of the ``observed/<role>.json`` cursor the engine writes,
+    holding ``snapshot`` and ``code_digest`` (and read-only scheduling evidence).
+    Bounds:
     the cursor is read under the caller-supplied ``max_bytes``, shared with
     the runtime scheduler. Trust: local recorded state, never a
     claim about the tree, so an absent, malformed, digest-mismatched or
@@ -44,7 +46,7 @@ def observed_diff_base(context: Context, *, max_bytes: int) -> str | None:
             {}, max_bytes=max_bytes)
     except (OSError, ValueError, Busy, Denied, LimitExceeded):
         return None
-    if not isinstance(cursor, dict):
+    if not is_current_observed_cursor(cursor):
         return None
     snapshot_id = cursor.get("snapshot")
     code_digest = cursor.get("code_digest")

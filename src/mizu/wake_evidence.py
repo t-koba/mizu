@@ -8,9 +8,17 @@ from .errors import Busy, Denied, LimitExceeded
 from .fs import digest, read_json
 
 
-#: Bound for role cursors: snapshot/code, wake generation, and (for read-only
-#: completion) state digest, outcome and validated compact progress evidence.
+#: Bound for versioned role cursors: snapshot/code, wake generation, and (for
+#: read-only completion) state digest, outcome and validated compact progress.
 OBSERVED_CURSOR_MAX_BYTES = 4096
+OBSERVED_CURSOR_SCHEMA = 1
+
+
+def is_current_observed_cursor(value) -> bool:
+    """Return whether local observation state declares the current schema."""
+    return (isinstance(value, dict)
+            and type(value.get("schema")) is int
+            and value["schema"] == OBSERVED_CURSOR_SCHEMA)
 
 
 def _normalized_wake_generation(value) -> str:
@@ -28,7 +36,7 @@ def _role_cursor(project, role_name) -> dict:
     try:
         cursor = read_json(project.root / "observed" / f"{role_name}.json", {},
                            max_bytes=OBSERVED_CURSOR_MAX_BYTES)
-        return cursor if isinstance(cursor, dict) else {}
+        return cursor if is_current_observed_cursor(cursor) else {}
     except (OSError, ValueError, Busy, Denied, LimitExceeded):
         return {}
 

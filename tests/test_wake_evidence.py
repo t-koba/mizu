@@ -66,10 +66,10 @@ class WakeEvidenceOwnerTests(unittest.TestCase):
     def test_role_cursor_reads_bounded_file_and_closes_on_bad_reads(self):
         project = FakeProject()
         expected = project.root / 'observed' / 'worker.json'
-        with patch('mizu.wake_evidence.read_json', return_value={'a': 1}) as reader:
-            self.assertEqual(wake_evidence._role_cursor(project, 'worker'), {'a': 1})
+        with patch('mizu.wake_evidence.read_json', return_value={'schema': 1, 'a': 1}) as reader:
+            self.assertEqual(wake_evidence._role_cursor(project, 'worker'), {'schema': 1, 'a': 1})
             reader.assert_called_once_with(expected, {}, max_bytes=4096)
-        for value in ([], 'malformed', None, 17):
+        for value in ([], 'malformed', None, 17, {'a': 1}, {'schema': 2, 'a': 1}, {'schema': True, 'a': 1}):
             with self.subTest(value=value), \
                     patch('mizu.wake_evidence.read_json', return_value=value):
                 self.assertEqual(wake_evidence._role_cursor(project, 'worker'), {})

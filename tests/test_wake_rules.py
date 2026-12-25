@@ -203,11 +203,11 @@ class DeadlineTests(support.Fixture):
         self.project.config = self.config
         (self.project.root / "observed").mkdir(exist_ok=True)
         write_json(self.project.root / "observed" / "worker.json",
-                   {"finished_at": "2026-01-01T00:00:00+00:00"})
+                   {"schema": 1, "finished_at": "2026-01-01T00:00:00+00:00"})
         now = 1767226500.0  # 2026-01-01T00:15:00+00:00
         self.assertIsNone(wake_rule_deadline(self.project, "worker", now))
         write_json(self.project.root / "observed" / "worker.json",
-                   {"finished_at": "2026-01-01T00:10:00+00:00"})
+                   {"schema": 1, "finished_at": "2026-01-01T00:10:00+00:00"})
         self.assertEqual(wake_rule_deadline(self.project, "worker", now), now + 600)
 
 

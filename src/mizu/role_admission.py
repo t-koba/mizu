@@ -25,7 +25,7 @@ from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
 from mizu_development import lifecycle
 from mizu_development.work_queue_store import QueueWorkStore
-from .wake_evidence import _operator_woke, _role_cursor
+from .wake_evidence import _operator_woke, _role_cursor, is_current_observed_cursor
 
 if TYPE_CHECKING:
     from .project import Project
@@ -63,7 +63,7 @@ def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
     Review cursors name the reviewed source, not the separate receipt snapshot.
     """
     try:
-        if not isinstance(cursor, dict):
+        if not is_current_observed_cursor(cursor):
             return False
         if exact_snapshot:
             if project is None or config is None or not role_name:

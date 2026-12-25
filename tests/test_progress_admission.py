@@ -404,7 +404,7 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertFalse(should_run(self.project, parked, current_time=dt.datetime.fromisoformat(old_stamp).timestamp() + 120,
                                     role_name="worker", config=config))
         observed = self.project.root / "observed" / "worker.json"
-        write_json(observed, {"code_digest": parked["code_digest"]})
+        write_json(observed, {"schema": 1, "code_digest": parked["code_digest"]})
         calls = []
         def finish(ctx, prompt, profile):
             calls.append(True)

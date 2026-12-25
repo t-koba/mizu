@@ -13,6 +13,7 @@ import time
 
 from . import config, held_fact_events
 from .errors import Denied, LimitExceeded
+from .wake_evidence import is_current_observed_cursor
 from .fs import DIGEST, ID, loads_finite, safe_read, write_json
 from .publication import Publication
 
@@ -117,7 +118,7 @@ def cursor_review(project, config, expected_role: str, cursor, source):
     # true (structural bindings) never depends on current policy here.
     if not isinstance(expected_role, str) or not expected_role:
         raise Denied("Invalid review holder")
-    if not isinstance(cursor, dict) or not isinstance(source, dict):
+    if not is_current_observed_cursor(cursor) or not isinstance(source, dict):
         raise Denied("Invalid review cursor")
     source_id, code_digest = source.get("id"), source.get("code_digest")
     if (not isinstance(source_id, str) or not DIGEST.fullmatch(source_id)

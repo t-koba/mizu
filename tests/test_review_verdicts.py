@@ -286,6 +286,19 @@ class ReviewVerdictTests(PublishFixture):
                     reviews.cursor_review(self.project, self.config, "reviewer", changed, source)
         self.denied()
 
+    def test_unversioned_observed_cursor_is_not_a_review(self):
+        self.review()
+        source = self.project.snapshots.get()
+        cursor = read_json(self.project.root / "observed" / "reviewer.json")
+        cursor.pop("schema")
+        with self.assertRaises(Denied):
+            reviews.cursor_review(self.project, self.config, "reviewer", cursor, source)
+        write_json(self.project.root / "observed" / "reviewer.json", cursor)
+        self.assertEqual(self.publication_state()["cause"], "awaiting_review")
+        self.assertFalse(_on_change_observed(
+            cursor, source, exact_snapshot=True, project=self.project,
+            config=self.config, role_name="reviewer"))
+
     def test_typed_approval_seals_immutable_run_and_snapshot_then_publishes(self):
         source = self.project.snapshots.get()
         result = self.review(summary="Findings are tracked separately; this prose does not authorize.")

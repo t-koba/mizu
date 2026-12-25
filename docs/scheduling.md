@@ -471,9 +471,10 @@ other daemon policies are unaffected.
 ### Read-only completion cursors
 
 After successful completion (excluding a deferred check wait), a read-only
-role atomically replaces its existing `observed/<role>.json` cursor with the
-snapshot/code cursor plus `wake_generation_digest`, `state_digest`, `outcome` and
-`progress`. Reads are bounded to 4096 bytes; malformed/unreadable records
+role atomically replaces its existing `observed/<role>.json` cursor with
+schema 1: the snapshot/code cursor plus `wake_generation_digest`, `state_digest`,
+`outcome` and `progress`. Unversioned or unsupported cursors provide no trusted
+observation. Reads are bounded to 4096 bytes; malformed/unreadable records
 provide no trusted progress. Wake generations and state are stored as fixed-size
 SHA-256 digests. The generation offered at run start is acknowledged,
 not a later wake arriving during execution. Failed/skipped runs do not

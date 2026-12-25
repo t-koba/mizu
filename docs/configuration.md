@@ -3064,9 +3064,16 @@ A successful top-level typed review creates one **unpublished immutable review s
 with `review = {verdict, reviewed_snapshot, role, run}` and parent equal to the
 input snapshot, plus create-only `runs/<run>/review.json` containing
 `{snapshot: <review snapshot>, review: <same fact>}`. The snapshot preserves the
-reader's wake/lifecycle metadata. The observed cursor stores the reviewed input
-in `snapshot` and the immutable receipt ID in `review_receipt`, keeping scheduler
-and diff ancestry on the input while retaining the typed verdict separately.
+reader's wake/lifecycle metadata. The persisted `observed/<role>.json` cursor
+uses schema 1: it stores `schema`, `snapshot`, `code_digest`, `finished_at`,
+`wake_generation_digest`, `state_digest`, `outcome`, `finish_effects` and
+`progress`; a typed review adds the paired `review_receipt` and `review` fields.
+Only read-only roles write these cursors. Every reader requires schema 1, so an
+unversioned or unsupported cursor is treated as absent and cannot supply a diff
+base, scheduling observation or review. No runtime conversion is performed.
+The observed cursor stores the reviewed input in `snapshot` and the immutable
+receipt ID in `review_receipt`, keeping scheduler and diff ancestry on the input
+while retaining the typed verdict separately.
 Exact-snapshot `on_change` suppression validates that receipt and its run record;
 a cursor that only records an observed input without a typed verdict remains
 review-pending. It can be retried by the role's existing schedule or event

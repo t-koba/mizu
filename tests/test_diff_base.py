@@ -25,7 +25,8 @@ class DiffBaseTests(Fixture):
 
     def _observe(self, role, snapshot):
         write_json(self.project.root / "observed" / f"{role}.json",
-                   {"snapshot": snapshot["id"], "code_digest": snapshot["code_digest"]})
+                   {"schema": 1, "snapshot": snapshot["id"],
+                    "code_digest": snapshot["code_digest"]})
 
     def test_explicit_base_spans_intermediate_snapshot(self):
         first, second, third = self._three()
@@ -72,7 +73,12 @@ class DiffBaseTests(Fixture):
         observed.write_text("{not json")
         self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"],
                          second["id"])
-        write_json(observed, {"snapshot": first["id"], "code_digest": second["code_digest"]})
+        # The former unversioned cursor shape is not migrated into schema 1.
+        write_json(observed, {"snapshot": first["id"], "code_digest": first["code_digest"]})
+        self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"],
+                         second["id"])
+        write_json(observed, {"schema": 2, "snapshot": first["id"],
+                              "code_digest": first["code_digest"]})
         self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"],
                          second["id"])
         write_json(observed, {"snapshot": "f" * 64, "code_digest": "f" * 64})

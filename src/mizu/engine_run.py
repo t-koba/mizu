@@ -42,7 +42,9 @@ from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
 from mizu_development.finish import finish_facts, progress_record
-from .wake_evidence import _operator_woke, _role_cursor, _wake_generation_digest
+from .wake_evidence import (
+    OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cursor, _wake_generation_digest,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context, Project
@@ -759,8 +761,8 @@ class EngineRunMixin:
             self._release_finish_checks(state.project, state.role_name, state.context, finished, snapshot)
         if not finished.get("wait_for_check"):
             source = state.context.snapshot if review_snapshot is not None else snapshot
-            observed = {"snapshot": source["id"], "code_digest": source["code_digest"],
-                        "finished_at": now()}
+            observed = {"schema": OBSERVED_CURSOR_SCHEMA, "snapshot": source["id"],
+                        "code_digest": source["code_digest"], "finished_at": now()}
             if review_snapshot is not None:
                 observed["review_receipt"] = review_snapshot["id"]
                 observed["review"] = finished["review"]
