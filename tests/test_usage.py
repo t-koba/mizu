@@ -220,7 +220,7 @@ class CacheAffinityTests(Fixture):
         record = {"execution_attempt": index, "run": "r", "role": role,
                   "engine": engine, "started_at": "2026-09-10T00:00:00+00:00",
                   "ended_at": "2026-09-10T00:01:00+00:00", "status": "returned",
-                  "session": session,
+                  "session": session, "dispatch_ordinal": None, "dispatch_sequence_id": None,
                   "usage": {"input_tokens": input_tokens, "cache_read_tokens": cache_read,
                             "cache_write_tokens": cache_write, "status": status}}
         if extra:
@@ -248,7 +248,7 @@ class CacheAffinityTests(Fixture):
         self.assertIsNone(prompt_input_tokens("pi", 2**63 - 1, 1, 0))
         run_dir = self.write_usage_run("a" * 32)
         write_json(run_dir / "dispatch-attempts.json",
-                   {"schema": 1, "dropped_attempts": 0, "attempts": [
+                   {"schema": 2, "dropped_attempts": 0, "attempts": [
                        self.attempt(0, input_tokens=75, cache_read=25),
                        self.attempt(1, input_tokens=0, cache_read=0),
                        self.attempt(2, input_tokens=10, cache_read=20, cache_write=5),
@@ -287,7 +287,7 @@ class CacheAffinityTests(Fixture):
                               "rotation": None, "unknown_reason": "driver_session_unobserved"}
         leaky = self.attempt(4, extra_session={"session_id": "native-123", "provider_session": "s-1"})
         write_json(run_dir / "dispatch-attempts.json",
-                   {"schema": 1, "dropped_attempts": 0,
+                   {"schema": 2, "dropped_attempts": 0,
                     "attempts": [valid, bad_key, bad_gen, unknown, leaky]})
         facts = summarize(self.project)
         rows = {r["execution_attempt"]: r for r in facts["cache_affinity"]["attempts"]}
@@ -355,7 +355,7 @@ class CacheAffinityTests(Fixture):
                                         "provider_session": "s-1", "native_session_id": "n-1",
                                         "payload": {"secret": 1}})
         write_json(run_dir / "dispatch-attempts.json",
-                   {"schema": 1, "dropped_attempts": 0,
+                   {"schema": 2, "dropped_attempts": 0,
                     "attempts": [known, missing, bad_profile, long_profile, malformed_pair,
                                  long_model, multiple, unknown, truncated, missing_flags,
                                  nonbool_flags, leaky]})
@@ -394,7 +394,8 @@ class CacheAffinityTests(Fixture):
         for n in range(3):
             run_dir = self.write_usage_run(f"affinity-{n}")
             write_json(run_dir / "dispatch-attempts.json",
-                       {"attempts": [self.attempt(0), self.attempt(1)]})
+                       {"schema": 2, "dropped_attempts": 0,
+                        "attempts": [self.attempt(0), self.attempt(1)]})
             os.utime(run_dir, (1000 + n, 1000 + n))
         for runs, affinity_runs, rows, scanned, total, run_truncated in (
                 (2, 1, 1, 1, 2, True), (1, 2, 2, 1, 2, True),
@@ -417,7 +418,7 @@ class CacheAffinityTests(Fixture):
         target = run_dir / "dispatch-attempts.json"
         attempts = [self.attempt(i) for i in range(66)]
         attempts[0]["ignored_payload"] = "x" * 262144
-        write_json(target, {"schema": 1, "dropped_attempts": 0, "attempts": attempts})
+        write_json(target, {"schema": 2, "dropped_attempts": 0, "attempts": attempts})
         size = target.stat().st_size
         self.assertEqual(summarize(self.project)["cache_affinity"]["skipped_records"], 1)
         for count in (2, 66):
@@ -439,7 +440,8 @@ class CacheAffinityTests(Fixture):
             run_dir = self.write_usage_run(f"run-{n}")
             attempts = [self.attempt(i, input_tokens=10, cache_read=1) for i in range(100)]
             attempts.extend([None, {}, {"execution_attempt": True}, {"execution_attempt": -1}])
-            write_json(run_dir / "dispatch-attempts.json", {"attempts": attempts})
+            write_json(run_dir / "dispatch-attempts.json",
+                       {"schema": 2, "dropped_attempts": 0, "attempts": attempts})
             os.utime(run_dir, (1000 + n, 1000 + n))
         broken = self.write_usage_run("broken")
         (broken / "dispatch-attempts.json").write_text("{broken")
@@ -466,7 +468,7 @@ class CacheAffinityTests(Fixture):
             run_dir = self.project.root / "runs" / f"window-{n:032d}"
             mkdir(run_dir)
             write_json(run_dir / "dispatch-attempts.json",
-                       {"schema": 1, "dropped_attempts": 0, "attempts": [self.attempt(0)]})
+                       {"schema": 2, "dropped_attempts": 0, "attempts": [self.attempt(0)]})
             stamp = 2000.0 + n
             os.utime(run_dir, (stamp, stamp))
         affinity = summarize(self.project)["cache_affinity"]
@@ -479,7 +481,7 @@ class CacheAffinityTests(Fixture):
     def test_symlink_and_malformed_skip(self):
         good = self.write_usage_run("c" * 32)
         write_json(good / "dispatch-attempts.json",
-                   {"schema": 1, "dropped_attempts": 0, "attempts": [self.attempt(0)]})
+                   {"schema": 2, "dropped_attempts": 0, "attempts": [self.attempt(0)]})
         broken = self.write_usage_run("d" * 32)
         (broken / "dispatch-attempts.json").write_text("{broken")
         linked = self.write_usage_run("e" * 32)
@@ -494,6 +496,21 @@ class CacheAffinityTests(Fixture):
         self.assertGreaterEqual(affinity["skipped_records"], 3)
         self.assertEqual(facts["totals"]["runs"], 4)
         self.assertTrue(all(r["run"] == "c" * 32 for r in affinity["attempts"]))
+
+    def test_old_dispatch_format_and_missing_sequence_identity_are_skipped(self):
+        run_dir = self.write_usage_run("i" * 32)
+        target = run_dir / "dispatch-attempts.json"
+        write_json(target, {"schema": 1, "dropped_attempts": 0,
+                            "attempts": [self.attempt(0)]})
+        affinity = summarize(self.project)["cache_affinity"]
+        self.assertEqual(affinity["attempts"], [])
+        self.assertEqual(affinity["skipped_records"], 1)
+        write_json(target, {"schema": 2, "dropped_attempts": 0,
+                            "attempts": [{k: v for k, v in self.attempt(0).items()
+                                          if k != "dispatch_sequence_id"}]})
+        affinity = summarize(self.project)["cache_affinity"]
+        self.assertEqual(affinity["attempts"], [])
+        self.assertEqual(affinity["total"], 0)
 
     def test_cli_presence_preserves_existing_output(self):
         self.write_usage_run("h" * 32, usage=None)

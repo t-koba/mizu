@@ -1278,9 +1278,9 @@ def usage_policy(raw: dict) -> Usage:
 MAX_DISPATCH_EVIDENCE_COUNT = min(TOML_INTEGER_MAX, sys.maxsize)
 #: safe_read reserves one byte to detect growth beyond the file budget.
 MAX_DISPATCH_EVIDENCE_BYTES = min(TOML_INTEGER_MAX, sys.maxsize - 1)
-#: Enough to persist an empty schema-1 envelope with a representable drop count.
+#: Enough to persist an empty schema-2 envelope with a representable drop count.
 MIN_DISPATCH_EVIDENCE_BYTES = len(canonical({
-    "schema": 1, "dropped_attempts": TOML_INTEGER_MAX, "attempts": []}))
+    "schema": 2, "dropped_attempts": TOML_INTEGER_MAX, "attempts": []}))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -1131,7 +1131,7 @@ normalization helpers retain the default unless given an explicit sample size.
 ## Dispatch evidence
 
 The optional top-level `[dispatch_evidence]` owns per-run retention and samples
-in schema-1 `dispatch-attempts.json`. Omitted fields preserve these defaults;
+in schema-2 `dispatch-attempts.json`. Omitted fields preserve these defaults;
 unknown keys, non-tables and non-integer values (including booleans) are refused.
 
 ```toml

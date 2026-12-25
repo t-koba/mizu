@@ -25,7 +25,7 @@ def attempt(index=0, **changes):
            "started_at": (origin + dt.timedelta(seconds=index * 2)).isoformat(),
            "ended_at": (origin + dt.timedelta(seconds=index * 2 + 1)).isoformat(),
            "status": "returned", "session": {"key": "a" * 64, "generation": 1},
-           "dispatch_sequence_id": "a" * 32,
+           "dispatch_ordinal": None, "dispatch_sequence_id": "a" * 32,
            "models": [{"provider": "SENTINEL_PROVIDER", "model": "SENTINEL_MODEL"}],
            "models_unknown": False, "models_truncated": False,
            "usage": {"status": "partial", "input_tokens": 100, "cache_read_tokens": 25},
@@ -39,7 +39,7 @@ class SchedulerEvidenceTests(Fixture):
         directory = self.project.root / "runs" / name
         mkdir(directory)
         target = directory / "dispatch-attempts.json"
-        write_json(target, {"schema": 1, "attempts": rows, "dropped_attempts": dropped})
+        write_json(target, {"schema": 2, "attempts": rows, "dropped_attempts": dropped})
         return target
 
     def sequence_state(self, *, key="a" * 64, generation=1, ordinal=1,
@@ -657,15 +657,19 @@ class SchedulerEvidenceTests(Fixture):
         self.assertEqual(view["pairs"]["valid"], 0)
         self.assertEqual(view["pairs"]["excluded"]["unsequenced"], 2)
 
-    def test_missing_identity_never_pairs(self):
+    def test_older_attempt_formats_are_rejected(self):
         rows = [attempt(0, role="worker", dispatch_ordinal=1),
                 attempt(1, role="worker", dispatch_ordinal=2)]
         for row in rows:
             row.pop("dispatch_sequence_id")
-        self.write(rows)
+        path = self.write(rows)
         view = self.view()
-        self.assertEqual(view["pairs"]["valid"], 0)
-        self.assertEqual(view["pairs"]["excluded"]["unsequenced"], 1)
+        self.assertEqual(view["coverage"]["malformed_files"], 1)
+        self.assertEqual(view["attempts"]["observed"], 0)
+        write_json(path, {"schema": 1, "attempts": [attempt(0)], "dropped_attempts": 0})
+        view = self.view()
+        self.assertEqual(view["coverage"]["malformed_files"], 1)
+        self.assertEqual(view["attempts"]["observed"], 0)
 
     def test_ordinal_gaps_duplicates_and_unknowns_fail_closed(self):
         cases = [((1, 3), "ordinal_gap"), ((1, 1), "duplicate_ordinal"),
@@ -749,7 +753,7 @@ class SchedulerEvidenceTests(Fixture):
             '{"schema":1,"schema":1,"attempts":[],"dropped_attempts":0}')
         self.assertEqual(self.view()["coverage"]["malformed_files"], 1)
         for invalid in ({}, {"schema": 1, "attempts": [], "dropped_attempts": -1},
-                        {"schema": 2, "attempts": [], "dropped_attempts": 0}):
+                        {"schema": 3, "attempts": [], "dropped_attempts": 0}):
             write_json(corrupt, invalid)
             self.assertEqual(self.view()["coverage"]["malformed_files"], 1)
 

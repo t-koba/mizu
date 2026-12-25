@@ -17,6 +17,7 @@ from .fs import read_json
 
 _SESSION_KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
 _CACHE_STATUSES = ("known", "partial", "unknown")
+DISPATCH_ATTEMPT_SCHEMA = 2
 #: Fixed safety ceiling for stored runtime usage-key labels; not a sample count.
 MAX_ATTEMPT_USAGE_KEY_CHARS = 256
 _FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "other_tokens")
@@ -193,18 +194,22 @@ def _collect_cache_affinity(candidates, policy: Usage, dispatch: DispatchEvidenc
             if not target.is_file():
                 continue
             record = read_json(target, max_bytes=dispatch.max_bytes)
-            if not isinstance(record, dict):
+            if (not isinstance(record, dict)
+                    or set(record) != {"schema", "dropped_attempts", "attempts"}
+                    or type(record["schema"]) is not int or record["schema"] != DISPATCH_ATTEMPT_SCHEMA
+                    or type(record["dropped_attempts"]) is not int
+                    or not 0 <= record["dropped_attempts"] <= 2**63 - 1
+                    or not isinstance(record["attempts"], list)):
                 skipped += 1
                 continue
-            attempts = record.get("attempts")
-            if not isinstance(attempts, list):
-                skipped += 1
-                continue
+            attempts = record["attempts"]
             # File order is oldest-first; newest attempt first preserves
             # most-recent-first ordering without extra timestamp reads.
             attempt_truncated |= len(attempts) > dispatch.max_attempts
             for attempt in reversed(attempts[-dispatch.max_attempts:]):
-                if not isinstance(attempt, dict):
+                if (not isinstance(attempt, dict)
+                        or "dispatch_ordinal" not in attempt
+                        or "dispatch_sequence_id" not in attempt):
                     continue
                 index = attempt.get("execution_attempt")
                 if type(index) is not int or index < 0:

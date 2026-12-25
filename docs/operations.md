@@ -1790,7 +1790,7 @@ mizu explain demo --role worker   # 複数役割の場合は対象を明示
 ### Local driver-dispatch measurements
 
 `runs/<run>/dispatch-attempts.json` is best-effort measurement evidence (schema
-1), not admission or cache-affinity policy. Each physical driver call made by
+2), not admission or cache-affinity policy. Each physical driver call made by
 `Engine._execute` has a record keyed by that context's `execution_attempt`:
 initial dispatch, selector fallback/retry, wrap-up and missing-finish
 continuation. Consult/delegate children retain their own records and parent-run
@@ -1828,28 +1828,33 @@ prompts use mode `continuation` and do not repeat an earlier rotation reason.
 These are local selections, **not proof of provider conversation/cache residency,
 a cache hit, or a TTL guarantee**. Native provider state can still change.
 
-Matched persistent selections reserve a source-owned `dispatch_ordinal` (exact
-integer 1–2^63−1) and a 32-character lowercase-hex `dispatch_sequence_id` per
-session key/generation, before the provider call can finish. The sequence identity
+Each schema-2 attempt always has both `dispatch_ordinal` and
+`dispatch_sequence_id`: a usable reservation is a positive integer ordinal and
+32-character lowercase-hex identity; failed or uncertain reservation records
+both as null. Schema-1 files and schema-2 attempts missing either field are
+malformed and never contribute to aggregates. No old counter is upgraded.
+Matched persistent selections reserve a source-owned ordinal and identity per
+session key/generation before the provider call can finish. The sequence identity
 is stable across generation rotations but is recreated when explicit reset removes
 the session state, so a reused deterministic session key cannot join old and new
-ordinal streams. Peeks never reserve. Ephemeral/nonpersistent selections do not; a
-persistent selection with uncertain attribution may consume an ordinal while
+ordinal streams. Peeks never reserve. Ephemeral/nonpersistent selections do not;
+a persistent selection with uncertain attribution may consume an ordinal while
 keeping its session identity unknown. Instrumentation failures leave both fields
-null and poison the witness where possible. Legacy attempts without a sequence
-identity remain unsequenced; an old counter is upgraded on its next successful
-reservation. Reservations are never reclaimed after a failed/crashed call or
-missing/evicted run evidence. The session directory owns only `dispatch-order.json`
-(current generation, last ordinal, and sequence identity; at most 256 bytes) and a
-stable `dispatch-order.lock` witness (two preallocated bytes: `00` clean, `0!`
-poisoned). Updates use the portable cross-process lock **nonblocking**, then the
+null and poison the witness where possible. Reservations are never reclaimed
+after a failed/crashed call or missing/evicted run evidence. The session directory
+owns only the exact current `dispatch-order.json` object (`generation`, positive
+`ordinal` and `sequence_id`, at most 256 bytes) and a stable `dispatch-order.lock`
+witness (two preallocated bytes: `00` clean, `0!` poisoned). Missing, corrupt,
+old two-field counters or unsafe state leave order unknown until explicit session
+reset; no individual evidence file should be repaired or deleted to resume
+counting. Updates use the portable cross-process lock **nonblocking**, then the
 normal atomic/fsynced replacement; there are no lock waits or retries. Generation
 rotation updates the healthy counter on its next reservation, not a history of
 counters; explicit session reset removes both files and the next reservation gets
-a new identity. Missing/corrupt/unsafe state or lock failure leaves order unknown.
-A failure poisons the witness where writable, so later calls cannot bridge a lost
+a new identity. Lock failure or a failed reservation leaves order unknown. A
+failure poisons the witness where writable, so later calls cannot bridge a lost
 unnumbered attempt; it stays unknown until explicit session reset, even across
-rotations. Do not repair/delete individual evidence files to resume counting.
+rotations.
 Managed session components and regular, non-hardlinked files are checked without
 claiming portable TOCTOU pinning; the configured data root is trusted. As with
 other synchronous evidence I/O, a stalled OS operation cannot be preempted. This

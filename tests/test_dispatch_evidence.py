@@ -20,6 +20,16 @@ class DispatchEvidenceTests(Fixture):
     def records(self, context):
         return read_json(context.run_dir / "dispatch-attempts.json")["attempts"]
 
+    def test_current_attempt_file_requires_explicit_sequence_fields(self):
+        ctx = self.context()
+        driver = type('Driver', (), {'execute': lambda *args, **kwargs: {}})()
+        evidence.execute(ctx, driver, "work")
+        record = read_json(ctx.run_dir / "dispatch-attempts.json")
+        self.assertEqual(record["schema"], evidence.DISPATCH_ATTEMPT_SCHEMA)
+        attempt = record["attempts"][0]
+        self.assertIn("dispatch_ordinal", attempt)
+        self.assertIn("dispatch_sequence_id", attempt)
+
     def test_each_physical_dispatch_snapshots_valid_admission_marker_or_unknown(self):
         ctx = self.context()
         driver = type('Driver', (), {'execute': lambda *args, **kwargs: {}})()

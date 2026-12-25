@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from . import platform
 from .fs import _same_file, canonical, digest, loads_finite, now, safe_read, unique_object, write_json
-from .usage import attempt_usage
+from .usage import DISPATCH_ATTEMPT_SCHEMA, attempt_usage
 
 #: Fixed safety ceiling for persisted text labels; not a retention budget.
 MAX_TEXT = 256
@@ -416,7 +416,8 @@ def execute(context, driver, prompt, **kwargs):
                   "dispatch_sequence_id": None}
         _facts(context, record)
         if not hasattr(context, "_dispatch_evidence"):
-            context._dispatch_evidence = {"schema": 1, "dropped_attempts": 0, "attempts": []}
+            context._dispatch_evidence = {
+                "schema": DISPATCH_ATTEMPT_SCHEMA, "dropped_attempts": 0, "attempts": []}
         state = context._dispatch_evidence
         state["attempts"].append(record)
         while len(state["attempts"]) > context.config.dispatch_evidence.max_attempts:

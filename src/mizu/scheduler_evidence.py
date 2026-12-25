@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 
 from . import platform
 from .config import MAX_QUEUE_OBSERVATIONS
-from .dispatch_evidence import MAX_ORDINAL, _sequence_id
+from .dispatch_evidence import DISPATCH_ATTEMPT_SCHEMA, MAX_ORDINAL, _sequence_id
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .errors import LimitExceeded, MizuError
 from .fs import canonical, loads_finite, safe_read, unique_object
@@ -51,7 +51,8 @@ def _text(value):
 def _attempt(raw, file_index):
     row = dict(file=file_index, session_base=None, sequence=None, role=None, group=None, engine=None,
                ordinal=None, start=None, end=None, share=None, reason="invalid_record")
-    if not isinstance(raw, dict):
+    if (not isinstance(raw, dict)
+            or "dispatch_ordinal" not in raw or "dispatch_sequence_id" not in raw):
         return row
     row.update(start=_timestamp(raw.get("started_at")), end=_timestamp(raw.get("ended_at")))
     ordinal = raw.get("dispatch_ordinal")
@@ -355,11 +356,18 @@ def summarize(project):
             if expired():
                 break
             record = loads_finite(raw, object_pairs_hook=unique_object)
-            if (not isinstance(record, dict) or type(record.get("schema")) is not int or record["schema"] != 1
-                    or not isinstance(record.get("attempts"), list)
-                    or type(record.get("dropped_attempts")) is not int
-                    or not 0 <= record["dropped_attempts"] <= 2**63 - 1):
-                raise ValueError("Invalid record")
+            if (not isinstance(record, dict)
+                    or set(record) != {"schema", "attempts", "dropped_attempts"}
+                    or type(record["schema"]) is not int
+                    or record["schema"] != DISPATCH_ATTEMPT_SCHEMA
+                    or not isinstance(record["attempts"], list)
+                    or type(record["dropped_attempts"]) is not int
+                    or not 0 <= record["dropped_attempts"] <= 2**63 - 1
+                    or any(not isinstance(row, dict)
+                           or "dispatch_ordinal" not in row
+                           or "dispatch_sequence_id" not in row
+                           for row in record["attempts"])):
+                raise ValueError("Invalid dispatch-attempt record")
             coverage["files_read"] += 1
             coverage["dropped_attempts"] += record["dropped_attempts"]
             attempts = record["attempts"]

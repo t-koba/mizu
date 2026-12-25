@@ -38,7 +38,7 @@ class RunRetentionTests(Fixture):
         diag = run / "diagnostics.txt"
         diag.write_bytes(b"diagnostics")
         dispatch = run / "dispatch-attempts.json"
-        write_json(dispatch, {"schema": 1, "attempts": []})
+        write_json(dispatch, {"schema": 2, "attempts": [], "dropped_attempts": 0})
         _touch(events, days_old)
         _touch(diag, days_old)
         _touch(dispatch, days_old)
