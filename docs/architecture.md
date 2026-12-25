@@ -980,7 +980,14 @@ recording time, and, when asserted, `branch_parent`: the earlier publication on
 the branch this one contains, or null when it starts a new line after a
 rewrite. Its identity is the digest of the operation, branch, code
 digest, published SHA and projection identity, so one publication keeps one ID
-across recordings. Projection-less writes are refused and unprojected schema-1/2 records are refused on read with no in-place conversion (ADR-049 describes the original introduction). Re-record with the genuine projection identity and update every dependent publication ID; never fabricate a projection digest and never rewrite provider correlations.
+across recordings. Projection-less writes and schema-1/2 external receipts are
+refused; no in-place conversion exists (ADR-049 describes the original
+introduction). External receipt schemas 3, 4 and 5 all bind the projection;
+schema 4 adds lineage, and schema 5 binds an exact snapshot with optional
+lineage. An external
+migration must establish the genuine projection identity, write a current
+receipt, and update dependent publication IDs; never fabricate a projection
+digest or rewrite provider correlations.
 A line is what a run on a branch covers: readers follow `branch_parent` from the
 head and stop at a line start or at a receipt that asserts nothing, so a
 rewrite never inherits older results and the earlier form is unknown, not
@@ -1028,8 +1035,8 @@ unavailable, unconfigured, unbound or descriptor-mismatched lineage never
 upgrades readiness.
 
 Source-identity boundary (ADR-049): `code_digest` always names the whole
-immutable capture, never a filtered tree. New schema-3 records of both shapes
-additionally bind the versioned public-source projection
+immutable capture, never a filtered tree. Current publication records bind
+the versioned public-source projection
 (`projection_schema`/`projection_algorithm`/`projection_digest`,
 `mizu-public-source-v1`) derived from captured file metadata with the same
 curated inventory and private-name policy as the distribution packager; the
@@ -1037,7 +1044,9 @@ Editor export writes it to `public_source.json` and the publish request
 carries it explicitly, with the receipt ID binding it. The host adapter
 recomputes that manifest from the Git publication tree and rejects mismatch,
 and never filters Git ignored state while claiming an exact whole-snapshot
-match. Schema-1/2 records stay readable and are never rewritten.
+match. External receipt schemas 1 and 2 are refused and never converted;
+schemas 3, 4 and 5 are the current projection, lineage and snapshot-bound
+variants.
 
 Under one `records.lock` section, the reader replays the durable `queues/work_history` queue (exact `[queues.work_history]` declaration, host-only, `retain_days = 0`), validates every immutable seed and CAS chain
 (including closed states), and returns only

@@ -77,6 +77,17 @@ class ExternalPublicationTests(Fixture):
         # The stored record is what a reader validates and returns.
         self.assertEqual(Publication.read_receipt(self.root, record["publication_id"]), record)
 
+    def test_obsolete_external_receipt_schemas_are_refused(self):
+        record = self.record()
+        path = self.root / "evidence" / "publications" / f"{record['publication_id']}.external.json"
+        for schema in (1, 2):
+            obsolete = {**record, "schema": schema}
+            path.write_bytes(canonical(obsolete))
+            with self.subTest(schema=schema), self.assertRaisesRegex(
+                    Denied, "Invalid external publication receipt"):
+                Publication.read_receipt(self.root, record["publication_id"])
+            self.assertEqual(path.read_bytes(), canonical(obsolete))
+
     def test_failed_first_record_write_leaves_a_lock_without_receipt(self):
         with patch.object(Publication, "_write", side_effect=OSError("receipt write refused")):
             with self.assertRaisesRegex(OSError, "receipt write refused"):

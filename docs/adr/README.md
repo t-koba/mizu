@@ -129,7 +129,9 @@ as if it were the whole capture. The schema-3 publication ID binds both
 identities. Missing or mismatched echoes are refused; echoes are identity
 acknowledgements, not independent proof of adapter verification. An adapter
 unable to validate the whole-capture target must refuse, not claim it did.
-Schema-1/2 records remain read-only legacy history.
+External receipt schemas 3, 4 and 5 are the current projection, lineage and
+snapshot-bound variants. Schemas 1 and 2 are refused on read and require an
+external migration; the product does not convert them.
 
 ## ADR-020 — Reserved role names keep the operator channel unforgeable
 Config load refuses the role names `operator`, `vcs`, and `editor`, so a
@@ -805,10 +807,11 @@ the Git publication tree and compares its digest to the projection, refusing
 unavailable capture material or a mismatch. Its echoes acknowledge identities;
 Mizu does not independently prove the adapter's verification, and an integration
 unable to validate the capture must not claim it did. Every new intent or
-external receipt requires the projection. Schema-1/2 records stay readable as
-read-only legacy history and are never rewritten; the projection digest is
-never stored or compared as a `code_digest`, and derivation never inspects
-ignored private state. A later lineage extension keeps this identity unchanged:
+external receipt requires the projection. External receipt schemas 3, 4 and
+5 are current variants; schemas 1 and 2 are refused and never converted. The
+projection digest is never stored or compared as a `code_digest`, and
+derivation never inspects ignored private state. A later lineage extension
+keeps this identity unchanged:
 product receipts may carry a schema-1 observation, and external receipts with
 one use schema 4; see the publication-lineage operations contract. Lineage is
 not inferred from equal code digests and does not gate an external promotion.
