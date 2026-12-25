@@ -1,6 +1,7 @@
 """Real publisher and request journals, offline adapter double."""
 import dataclasses
 import json
+import time
 from unittest.mock import patch
 
 from support import ci_binding, Fixture
@@ -19,9 +20,19 @@ def by_branch(fact, branch):
 
 
 class PublishGapTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.cache()
+
+    def cache(self, *, failures=None, successes=None):
+        write_json(self.project.root / POLL_STATE_FILE, {
+            "last_poll": time.time(), "last_poll_ok": True,
+            "failures": failures or {}, "successes": successes or {}})
+
     def opening(self, capability="vcs_request", branch="main", sha="a" * 40):
         role = dataclasses.replace(self.config.roles["worker"], capabilities=(capability, "finish"))
-        settings = adapter_settings(runs(sha), ci_branch=branch)
+        settings = adapter_settings(runs(sha), ci_branch=branch,
+                                    poll_enabled=True, poll_interval_seconds=300)
         self.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": role},
                                           vcs=settings,
                                           drivers={**self.config.drivers,
@@ -70,9 +81,9 @@ class PublishGapTests(Fixture):
         head = self.publish("d", 5)
         other = self.publish("e", 6, "other")
         self.dispatch(other)
-        write_json(self.project.root / POLL_STATE_FILE, {"successes": {
+        self.cache(successes={
             "main": [{"sha": "b" * 40, "check": "ci", "run": "observed"}],
-            "other": [{"sha": "d" * 40, "check": "ci", "run": "unrelated"}]}})
+            "other": [{"sha": "d" * 40, "check": "ci", "run": "unrelated"}]})
         fact = json.loads(prompt_for(self.opening()))["publish_gap"]
         self.assertEqual(fact["trust"], "recorded-local-untrusted")
         main = by_branch(fact, "main")
@@ -93,7 +104,7 @@ class PublishGapTests(Fixture):
             row = {"sha": "b" * 40, "check": check}
             if run:
                 row["run"] = run
-            write_json(self.project.root / POLL_STATE_FILE, {group: {"main": [row]}})
+            self.cache(**{group: {"main": [row]}})
             fact = json.loads(prompt_delta_for(self.opening()))["publish_gap"]
             main = by_branch(fact, "main")
             # An observed check never decides a workflow result.
@@ -138,8 +149,8 @@ class PublishGapTests(Fixture):
         path.unlink()
         self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
         self.assertFalse(path.exists())
-        write_json(self.project.root / POLL_STATE_FILE, {"failures": {"main": [
-            {"sha": "b" * 40, "check": "job", "run": "42"}]}})
+        self.cache(failures={"main": [
+            {"sha": "b" * 40, "check": "job", "run": "42"}]})
         fact = by_branch(publish_gap_fact(self.opening()), "main")
         self.assertEqual((fact["gap"], fact["observed_checks"], fact["workflows"]),
                          (0, [{"check": "job", "result": "failure", "run_id": "42"}], []))
