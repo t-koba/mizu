@@ -83,10 +83,16 @@ class ExternalPublicationTests(Fixture):
         for schema in (1, 2):
             obsolete = {**record, "schema": schema}
             path.write_bytes(canonical(obsolete))
-            with self.subTest(schema=schema), self.assertRaisesRegex(
-                    Denied, "Invalid external publication receipt"):
+            expected = (f"Unsupported external publication receipt schema {schema}; "
+                        "expected one of 3, 4, 5")
+            with self.subTest(schema=schema), self.assertRaisesRegex(Denied, expected):
                 Publication.read_receipt(self.root, record["publication_id"])
             self.assertEqual(path.read_bytes(), canonical(obsolete))
+        malformed = {**record, "schema": "3"}
+        path.write_bytes(canonical(malformed))
+        with self.assertRaisesRegex(Denied, "Invalid external publication receipt"):
+            Publication.read_receipt(self.root, record["publication_id"])
+        self.assertEqual(path.read_bytes(), canonical(malformed))
 
     def test_failed_first_record_write_leaves_a_lock_without_receipt(self):
         with patch.object(Publication, "_write", side_effect=OSError("receipt write refused")):
@@ -1324,6 +1330,20 @@ class LineageTargetExternalTests(Fixture):
         obsolete = {**record, "lineage": self.fact()}
         path.write_bytes(canonical(obsolete))
         with self.assertRaisesRegex(Denied, r"lineage schema version 1; expected 2"):
+            Publication.read_receipt(self.root, product.id)
+        self.assertEqual(path.read_bytes(), canonical(obsolete))
+
+    def test_obsolete_product_receipt_schema_is_refused_without_rewrite(self):
+        product = Publication(self.root, "e" * 40, "f" * 64, "product", "push",
+                              projection=public_source_identity({}))
+        intent, _ = product.prepare("approval-ref", "run-ref")
+        product.mark_dispatch()
+        record = product.complete(intent, SHA)
+        path = self.root / "evidence" / "publications" / f"{product.id}.receipt.json"
+        obsolete = {**record, "schema": 1}
+        path.write_bytes(canonical(obsolete))
+        with self.assertRaisesRegex(
+                Denied, r"Unsupported publication receipt schema 1; expected 3"):
             Publication.read_receipt(self.root, product.id)
         self.assertEqual(path.read_bytes(), canonical(obsolete))
 

@@ -1547,8 +1547,10 @@ identity and the key index, so IDs do not change; readers fail closed on an
 uncompleted receipt, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
-receipts (schema 1) and external receipts (schema 2) offline. Preserve the
-operation and evidence, including whether publication actually completed.
+receipts (schema 1) and external receipts (schema 2) offline. Runtime readers
+accept only the current product schema 3 and external schemas 3/4/5; unsupported
+integer versions report their found and expected forms, never convert on read.
+Preserve the operation and evidence, including whether publication actually completed.
 Add `projection_schema`, `projection_algorithm` and `projection_digest` from
 the approved export verified against the published tree (for an intent alone,
 the intended export). Stop if the projection cannot be established.

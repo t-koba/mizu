@@ -2801,8 +2801,11 @@ twice and are never collapsed. A receipt carries `branch_parent`: the
 earlier publication on the branch it contains, or null when it starts a new
 line after a rewrite. The walk follows only asserted containment, so a run on
 an earlier line never covers a rewritten branch and a receipt without the
-assertion is unknown rather than assumed to continue. No snapshot binding or
-remote ancestry proof is involved, so an unbound receipt is no less exact.
+assertion is unknown rather than assumed to continue. A current schema-3/4
+receipt without `snapshot_id` remains an exact recorded branch/SHA fact, but
+makes no claim that a particular local snapshot was published; retired schema-1/2
+receipt forms are refused. Schema 5 adds that exact snapshot binding. No remote
+ancestry proof is involved.
 Before the first run, a complete history counts every publication. A run on one
 branch does not close another branch’s gap. Validated request `workflows` carry `{workflow, run_id, result}` where
 `result` is the request record's own sealed terminal conclusion

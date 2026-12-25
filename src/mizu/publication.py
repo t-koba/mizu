@@ -492,8 +492,12 @@ def _external_record(record, publication_id: str) -> dict:
         EXTERNAL_LINEAGE_SCHEMA: EXTERNAL_LINEAGE_FIELDS,
         EXTERNAL_SNAPSHOT_SCHEMA: EXTERNAL_PROJECTION_FIELDS | {"snapshot_id"},
     }
-    if type(schema) is not int or schema not in fields:
+    if type(schema) is not int:
         raise Denied(f"Invalid external publication receipt: {publication_id}")
+    if schema not in fields:
+        supported = ", ".join(str(version) for version in sorted(fields))
+        raise Denied(
+            f"Unsupported external publication receipt schema {schema}; expected one of {supported}")
     expected = fields[schema]
     if schema == EXTERNAL_SNAPSHOT_SCHEMA and "lineage" in record:
         expected = expected | {"lineage"}
@@ -540,9 +544,12 @@ def _check_product_binding(record, publication_id, *, receipt=False):
     """Validate a product intent, or a self-bound receipt if intent is absent."""
     from .vcs import PUBLISH_OPS, check_branch
     schema = record.get("schema")
-    if type(schema) is not int or schema != PROJECTION_SCHEMA:
-        label = "receipt" if receipt else "intent"
+    label = "receipt" if receipt else "intent"
+    if type(schema) is not int:
         raise Denied(f"Invalid publication {label}: {publication_id}")
+    if schema != PROJECTION_SCHEMA:
+        raise Denied(
+            f"Unsupported publication {label} schema {schema}; expected {PROJECTION_SCHEMA}")
     fields = {"source_commit", "code_digest", "branch", "op", "schema",
               "publication_id", "approval", "run", *PROJECTION_KEYS}
     identity_keys = ("source_commit", "code_digest", "branch", "op", *PROJECTION_KEYS)
@@ -576,13 +583,18 @@ def _check_product_binding(record, publication_id, *, receipt=False):
 
 
 def _check_product_receipt(intent, receipt):
+    schema = receipt.get("schema")
+    publication_id = intent["publication_id"]
+    if type(schema) is not int:
+        raise Denied(f"Invalid publication receipt: {publication_id}")
+    if schema != PROJECTION_SCHEMA:
+        raise Denied(f"Unsupported publication receipt schema {schema}; expected {PROJECTION_SCHEMA}")
     published_sha = receipt.get("published_sha")
-    if (type(receipt.get("schema")) is not int
-            or not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
+    if (not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
             or {k: v for k, v in receipt.items()
                 if k not in ("lineage", "snapshot_id", "branch_parent")}
             != {**intent, "published_sha": published_sha}):
-        raise Denied(f"Invalid publication receipt: {intent['publication_id']}")
+        raise Denied(f"Invalid publication receipt: {publication_id}")
     _check_stored_lineage_version(receipt)
     if "snapshot_id" in receipt:
         _check_snapshot_id(receipt["snapshot_id"])
