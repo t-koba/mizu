@@ -217,8 +217,8 @@ class CiRequests:
         owner = record.get("batch_id", identity)
         write_json(directory / f"{record['publication_id']}.{owner}", None, exclusive=True)
 
-    def _migrate_active_index(self):
-        """Enroll retained live outcomes once before relying on active hints."""
+    def _ensure_active_index(self):
+        """Validate the current marker or enroll current live outcomes once."""
         with lock(self.lock):
             active_dir = self._active_dir()
             marker = self.root / SEEK_DIR / ACTIVE_INDEX_FILE
@@ -232,24 +232,27 @@ class CiRequests:
                     record = loads_finite(safe_read(
                         self.root, f"{SEEK_DIR}/{ACTIVE_INDEX_FILE}", 64))
                 except (ValueError, UnicodeError, RecursionError) as exc:
-                    raise Denied("Invalid CI active-index migration marker") from exc
+                    raise Denied("Invalid CI active-index marker") from exc
             if record is not missing:
                 if (not isinstance(record, dict) or set(record) != {"version"}
-                        or type(record["version"]) is not int
-                        or record["version"] != ACTIVE_INDEX_VERSION):
-                    raise Denied("Invalid CI active-index migration marker")
+                        or type(record["version"]) is not int):
+                    raise Denied("Invalid CI active-index marker")
+                if record["version"] != ACTIVE_INDEX_VERSION:
+                    raise Denied(
+                        f"Unsupported CI active-index version {record['version']}; "
+                        f"expected {ACTIVE_INDEX_VERSION}")
                 return
 
             rows, incomplete = self._rows(strict=True)
             if incomplete:
-                raise Denied("CI request inventory is incomplete for active-index migration")
+                raise Denied("CI request inventory is incomplete for active-index initialization")
             pending = {}
             for row in rows:
                 identity = row["request_id"]
                 marker_record = self._read(identity, "dispatch")
                 summary = _unresolved_summary(marker_record, identity) if marker_record else None
                 if summary is None:
-                    raise Denied("Invalid CI dispatch during active-index migration")
+                    raise Denied("Invalid CI dispatch during active-index initialization")
                 outcome_path = self._path(identity, "request")
                 try:
                     outcome_path.lstat()
@@ -258,7 +261,7 @@ class CiRequests:
                 outcome = self._read(identity, "request")
                 resolved = _validated_outcome(outcome, marker_record, summary)
                 if resolved is None:
-                    raise Denied("Invalid retained CI outcome during active-index migration")
+                    raise Denied("Invalid retained CI outcome during active-index initialization")
                 if (resolved["state"] != "resolved" or not resolved["runs"]
                         or "terminal" in outcome):
                     continue
@@ -282,7 +285,7 @@ class CiRequests:
             write_json(marker, {"version": ACTIVE_INDEX_VERSION}, exclusive=True)
 
     def active(self):
-        self._migrate_active_index()
+        self._ensure_active_index()
         try:
             entries = os.scandir(self._active_dir())
         except FileNotFoundError:

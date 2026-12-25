@@ -128,6 +128,23 @@ class CiRequestTests(PublicationFixture):
             args["attempt"] = attempt
         return ctx.handle("vcs_request", args)
 
+    def test_active_index_marker_refuses_noncurrent_formats_without_rewrite(self):
+        ledger = CiRequests(self.project.root)
+        marker = ledger.root / ci_requests.SEEK_DIR / ci_requests.ACTIVE_INDEX_FILE
+        mkdir(marker.parent)
+        cases = (
+            ({"version": 0}, "Unsupported CI active-index version 0; expected 1"),
+            ({"version": "1"}, "Invalid CI active-index marker"),
+            ({"version": 1, "extra": True}, "Invalid CI active-index marker"),
+        )
+        for record, message in cases:
+            with self.subTest(record=record):
+                write_json(marker, record)
+                before = marker.read_bytes()
+                with self.assertRaisesRegex(Denied, message):
+                    list(ledger.active())
+                self.assertEqual(marker.read_bytes(), before)
+
     def test_request_runs_at_the_published_commit_and_records_it(self):
         ctx = self.context(runs())
         out = self.request(ctx)

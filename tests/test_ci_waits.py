@@ -3671,7 +3671,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                                                    policy=tight_policy)
         self.assertEqual(diagnostics["ci_request_state"]["state"], "unresolved")
 
-    def test_incomplete_active_index_migration_does_not_block_exact_wait(self):
+    def test_incomplete_active_index_initialization_does_not_block_exact_wait(self):
         from mizu_development.ci_requests import CiRequests
         from mizu.config import CiRequestEvidence
 

@@ -13,12 +13,14 @@ receipt, SHA, workflow name and attempt number. Spend protection spans sets:
 changing siblings never authorizes another dispatch of that attempt. The
 ledger records one immutable `*.dispatch.json` marker per workflow before the
 adapter starts and one `*.request.json` for each validated dispatch outcome.
-Before relying on active-run hints, the poller performs a bounded one-time
-migration of retained live run outcomes into that index. It records completion
-only after validating the complete configured inventory and enrolling every
-missing hint; interrupted migrations retry idempotently, while incomplete or
-invalid inventories fail closed. The hint schedules observation but never
-proves request or run state; exact ledger records remain authoritative. New
+Before relying on active-run hints, a missing marker triggers bounded
+initialization from current retained run outcomes. It records completion only
+after validating the complete configured inventory and enrolling every missing
+hint; interrupted initialization retries idempotently, while incomplete or
+invalid inventories fail closed. The current marker and hint-file formats are
+specified in [the CI request contract](configuration.md#vcs-ci-requests-exact-publication).
+A hint schedules observation but never proves request or run state; exact
+ledger records remain authoritative. New
 outcomes enroll when written, and terminal or no-dispatch outcomes leave the
 active index. Provider fields are immutable; the status poll can add a bound
 terminal conclusion once, without another dispatch. Only explicit `success` is

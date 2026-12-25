@@ -3763,13 +3763,20 @@ never change. The name remains for retry until the batch is settled and any
 applicable snapshot-author fact is durable. Replay uses the same evidence,
 without dispatch. Unexpected fields are invalid.
 
-Projects with a missing `seek/active-index.json` marker enroll retained outcomes
-through a bounded strict ledger scan. If `name_processing_limit` or
-`record_limit` makes that inventory incomplete, migration leaves the marker
-absent and reports the uncertainty; it never treats the active set as empty. CI
-polling still checks independently validated exact work-item wait targets and
-reports the migration error alongside any results. Increase the relevant bound
-if the retained inventory must be fully enrolled.
+`seek/active-index.json` is the exact current JSON object `{"version":1}`.
+Each active hint is a `seek/active/<publication_id>.<batch_id>` file containing
+JSON `null`; both filename components are lowercase 64-hex IDs. These names
+schedule bounded observation only and never prove request or run state. An
+unsupported integer marker version is refused with found/expected versions;
+malformed or extended markers are invalid, not converted. When the marker is
+absent, Mizu initializes it from a bounded strict scan of current retained
+request, dispatch and outcome records, enrolling each live outcome before
+writing the marker. If `name_processing_limit` or `record_limit` makes that
+inventory incomplete, initialization leaves the marker absent and reports the
+uncertainty; it never treats the active set as empty. CI polling still checks
+independently validated exact work-item wait targets and reports the
+initialization error alongside any results. Increase the relevant bound if the
+retained inventory must be fully enrolled.
 For exact ID mapping and offline preparation
 see [CI evidence before installation](operations.md#ci-evidence-before-installation).
 
