@@ -234,6 +234,40 @@ class CiHeadStateTests(Fixture):
             "main", LATER, may_be_incomplete=True))
         self.assertEqual(seen, ["main", "release"])
 
+    def test_unrepresented_statuses_keep_head_observation_incomplete(self):
+        from mizu_development.ci_polling import poll_ci
+
+        self.receipt(SHA)
+        self.inject_ref(SHA)
+        config = self.config
+        cases = (
+            ([{"check": "unit", "state": "pending", "sha": SHA}], []),
+            ([{"check": "unit", "state": "success", "sha": SHA},
+              {"check": "integration", "state": "pending", "sha": SHA}],
+             [{"check": "unit", "result": "success"}]),
+        )
+        for checks, projected in cases:
+            with self.subTest(checks=checks):
+                def reader(settings, op, params):
+                    return {"branch": "main", "sha": SHA, "complete": True,
+                            "checks": checks}
+
+                state = {}
+                result = poll_ci(config, self.project, state, now=1000.0,
+                                 interval=1.0, branches=["main"], reader=reader)
+                self.assertTrue(result["ok"])
+                self.assertEqual(state["head_coverage"], {})
+                write_json(self.project.root / "vcs-poll.json", {
+                    "last_poll": state["last_poll"], "last_poll_ok": True,
+                    "failures": state.get("failures", {}),
+                    "successes": state.get("successes", {}),
+                    "ci_check_summaries": state.get("ci_check_summaries", {}),
+                    "head_coverage": state["head_coverage"]})
+                with patch("mizu.head_state_observation.time.time", return_value=1000.5):
+                    row, = self.facts(config)
+                self.assertEqual(row, driver._row(
+                    "main", SHA, checks=projected, may_be_incomplete=True))
+
     def test_fresh_global_poll_does_not_refresh_an_expired_head_binding(self):
         self.receipt(SHA)
         self.inject_ref(SHA)

@@ -304,6 +304,11 @@ class CiStatusTests(Fixture):
             {"branch": "other", "sha": SHA_A, "complete": True, "checks": []},
             {"branch": "main", "sha": SHA_A, "complete": True,
              "checks": [{"check": "unit", "state": "success", "sha": SHA_B}]},
+            {"branch": "main", "sha": SHA_A, "complete": True,
+             "checks": [{"check": "unit", "state": "pending", "sha": SHA_A}]},
+            {"branch": "main", "sha": SHA_A, "complete": True,
+             "checks": [{"check": "unit", "state": "success", "sha": SHA_A},
+                        {"check": "integration", "state": "pending", "sha": SHA_A}]},
         )
         config = dataclasses.replace(self.config, vcs={**adapter_settings(
             status_code({"branch": "main", "sha": SHA_A, "complete": True,

@@ -3542,7 +3542,9 @@ response metadata `sha`, `complete`, `truncated`, `scan_stopped` and `cursor`.
 It records an exact branch/revision binding only when the response names a valid
 SHA, explicitly declares `complete=true` for the full available status view,
 has no truncation, stopped scan or cursor, and every returned check row names
-that SHA. An absent/false completeness marker cannot establish an empty result.
+that SHA, and all check states must be `success` or `failure`, the states
+currently represented in head observations. An absent/false completeness
+marker or any pending/opaque state cannot establish a complete projection.
 The queried branch binds the branch dimension; a returned branch echo, when
 present, must match it.
 Other validated rows still contribute positive cached facts, but a response

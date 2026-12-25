@@ -155,7 +155,7 @@ def _status_tick(checks, max_checks) -> tuple[list, list, list]:
 
 
 def _exact_head_coverage(data, branch, checks, polled_at):
-    """Bind a complete status view only to the branch and SHA it identifies."""
+    """Bind a projection-complete status view to the branch and SHA it identifies."""
     if (not isinstance(data, dict) or data.get("branch", branch) != branch
             or data.get("complete") is not True
             or data.get("truncated", False) is not False
@@ -164,7 +164,8 @@ def _exact_head_coverage(data, branch, checks, polled_at):
         return None
     sha = data.get("sha")
     if (not isinstance(sha, str) or not _vcs._SHA.fullmatch(sha)
-            or any(row.get("sha") != sha for row in checks)):
+            or any(row.get("sha") != sha for row in checks)
+            or any(row.get("state") not in ("success", "failure") for row in checks)):
         return None
     return {"sha": sha, "polled_at": float(polled_at)}
 
