@@ -52,12 +52,12 @@ class CiChangesTests(CiWaitFixture):
 
     @contextlib.contextmanager
     def traversal_spies(self):
-        """Watch both candidate passes and enrollment without changing behavior."""
-        with patch.object(ci_waits, "_items", wraps=ci_waits._items) as items, \
+        """Watch the wait-set scan, candidate pass, and enrollment."""
+        with patch.object(ci_waits, "_poll_items", wraps=ci_waits._poll_items) as scan, \
                 patch.object(ci_waits, "_Enrollment", wraps=ci_waits._Enrollment) as enrollment, \
                 patch.object(ci_waits, "_poll_candidates",
                              wraps=ci_waits._poll_candidates) as candidates:
-            yield items, enrollment, candidates
+            yield scan, enrollment, candidates
 
     def make_wait(self, i, branch="published"):
         publication = Publication(self.project.root, f"{i:040x}", "c" * 64,
@@ -363,12 +363,12 @@ class CiChangesTests(CiWaitFixture):
         self.assertEqual(self.tick()["polled"], 0)
         fingerprint = self.state["ci_wait_invalidation"]
         self.assertRegex(fingerprint, "^[0-9a-f]{64}$")
-        with self.traversal_spies() as (items, enrollment, candidates):
+        with self.traversal_spies() as (scan, enrollment, candidates):
             result = self.tick()
         self.assertEqual((result["event"], result["polled"], result["observed"],
                           result["errors"]), ("ci_wait_poll", 0, 0, []))
         self.assertTrue(result["ok"])
-        for spy in (items, enrollment, candidates):
+        for spy in (scan, enrollment, candidates):
             spy.assert_not_called()
         self.assertEqual(self.calls("status"), [])
         self.assertEqual(len(self.calls("changes")), 1)  # page fetched before the skip
@@ -383,10 +383,10 @@ class CiChangesTests(CiWaitFixture):
             for spy in spies:
                 spy.assert_not_called()
         self.block("new", wait=self.make_wait(1))
-        with self.traversal_spies() as (items, enrollment, candidates):
+        with self.traversal_spies() as (scan, enrollment, candidates):
             result = self.tick()
         self.assertEqual(result["polled"], 1)
-        items.assert_called()
+        scan.assert_called()
         enrollment.assert_called_once()
         candidates.assert_called()
         # Writing the new observation advanced the retry generation: one more
@@ -413,10 +413,10 @@ class CiChangesTests(CiWaitFixture):
             for spy in spies:
                 spy.assert_not_called()
         self.descendant("next")
-        with self.traversal_spies() as (items, enrollment, candidates):
+        with self.traversal_spies() as (scan, enrollment, candidates):
             result = self.tick()
         self.assertTrue(result["ok"])
-        items.assert_called()
+        scan.assert_called()
         enrollment.assert_called_once()
         candidates.assert_called()
         with self.traversal_spies() as spies:
@@ -434,11 +434,11 @@ class CiChangesTests(CiWaitFixture):
                 spy.assert_not_called()
         fingerprint = self.state["ci_wait_invalidation"]
         self.make_wait(1, "other")  # a receipt, but no waiter targets it
-        with self.traversal_spies() as (items, enrollment, candidates):
+        with self.traversal_spies() as (scan, enrollment, candidates):
             result = self.tick()
         self.assertTrue(result["ok"])
         self.assertEqual(result["polled"], 0)
-        items.assert_called()
+        scan.assert_called()
         enrollment.assert_called_once()
         candidates.assert_called()
         self.assertNotEqual(fingerprint, self.state["ci_wait_invalidation"])
@@ -459,9 +459,9 @@ class CiChangesTests(CiWaitFixture):
         self.assertTrue(ci_waits.terminal_evidence(self.store, item))
         self.assertNotEqual(before, ci_waits._Enrollment.retry_generation(self.store))
         self.subjects = []
-        with self.traversal_spies() as (items, enrollment, _):
+        with self.traversal_spies() as (scan, enrollment, _):
             self.tick()
-        items.assert_called()
+        scan.assert_called()
         enrollment.assert_called_once()
         with self.traversal_spies() as spies:
             self.assertEqual(self.tick()["polled"], 0)
@@ -481,10 +481,10 @@ class CiChangesTests(CiWaitFixture):
             with self.subTest(invalid=invalid):
                 path.write_text(invalid)
                 self.assertIsNone(ci_waits._Enrollment.retry_generation(self.store))
-                with self.traversal_spies() as (items, enrollment, _):
+                with self.traversal_spies() as (scan, enrollment, _):
                     result = self.tick()
                 self.assertTrue(result["ok"])
-                items.assert_called()
+                scan.assert_called()
                 enrollment.assert_called_once()
                 self.assertRegex(ci_waits._Enrollment.retry_generation(self.store),
                                  "^[0-9a-f]{32}$")
@@ -502,10 +502,10 @@ class CiChangesTests(CiWaitFixture):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
                                                           "change_stream_enabled": False})
         for _ in range(2):
-            with self.traversal_spies() as (items, enrollment, candidates):
+            with self.traversal_spies() as (scan, enrollment, candidates):
                 result = self.tick()
             self.assertEqual(result["polled"], 1)  # cadence rotation, no stream
-            items.assert_called()
+            scan.assert_called()
             candidates.assert_called()
             enrollment.assert_not_called()
         self.assertEqual(self.state["ci_wait_invalidation"], fingerprint)
