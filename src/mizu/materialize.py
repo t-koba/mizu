@@ -136,6 +136,9 @@ _EVIDENCE_UUID = re.compile(r"[0-9a-f]{32}\Z")
 _STARTED_MAX = 65536
 #: Longest allowed output path spelling (exact workspace-relative path).
 _OUTPUT_MAX = 4096
+_MATERIALIZE_FIELDS = {"run", "role", "kind", "evidence_id", "evidence", "spec",
+                      "digest", "cache", "trust", "result"}
+_RESULT_FIELDS = {"content", "digest", "cache", "output", "trust"}
 
 def _loads(raw: str | bytes):
     return loads_finite(raw, object_pairs_hook=unique_object)
@@ -186,13 +189,14 @@ def load_source(settings: dict, project_root: Path, run: str, evidence_id: str,
 
     Reads `runs/<run>/started.json` and `runs/<run>/materialize/<id>.json`
     with existing safe bounded reads under the current project only.
-    Requires same-project/same-role binding (started.json run/role), the
+    Requires the exact current top-level and normalized result field sets,
+    same-project/same-role binding (receipt and started.json run/role), the
     exact evidence id/path, `external-untrusted` trust, and a digest that
     recomputes over `fs.canonical(result.content)` and matches both the
-    top-level and result digests. Old receipts without top-level
-    run/role/kind stay valid through their started.json binding; new
-    receipts must bind when those fields are present. The retained adapter
-    `result` must carry a policy-checked `output` that equals the top-level
+    top-level and result digests. The receipt's `cache` must match the
+    normalized result. Older or extended receipt shapes are refused; started.json
+    never fills missing receipt fields. The retained adapter `result` must carry
+    a policy-checked `output` that equals the top-level
     string `output` in the same retained JSON spec exactly; absent, empty,
     mismatched, or path-unsafe outputs fail closed. Returns `{output,
     content, digest, cache, source_run, source_evidence}`; the bytes written
@@ -222,27 +226,26 @@ def load_source(settings: dict, project_root: Path, run: str, evidence_id: str,
         record = _loads(record_raw)
     except (ValueError, RecursionError, UnicodeError) as exc:
         raise Denied("Corrupt retained materialize evidence") from exc
-    if not isinstance(record, dict):
-        raise Denied("Corrupt retained materialize evidence")
-    if record.get("evidence_id") != evidence_id:
+    if not isinstance(record, dict) or set(record) != _MATERIALIZE_FIELDS:
+        raise Denied("Invalid materialize evidence fields; expected the current receipt format")
+    if record["evidence_id"] != evidence_id:
         raise Denied("Materialize evidence identity mismatch")
-    if record.get("evidence") != f"materialize/{evidence_id}.json":
+    if record["evidence"] != f"materialize/{evidence_id}.json":
         raise Denied("Materialize evidence path mismatch")
-    kind = record.get("kind", "materialize")
-    if kind != "materialize":
+    if record["kind"] != "materialize":
         raise Denied("Materialize evidence kind mismatch")
-    if record.get("trust") != "external-untrusted":
+    if record["trust"] != "external-untrusted":
         raise Denied("Materialize evidence trust mismatch")
-    if "run" in record and record["run"] != run:
+    if record["run"] != run:
         raise Denied("Materialize evidence run mismatch")
-    if "role" in record and record["role"] != role_name:
+    if record["role"] != role_name:
         raise Denied("Materialize evidence role mismatch")
-    result = record.get("result")
-    if not isinstance(result, dict):
-        raise Denied("Materialize evidence has no digest-bound content")
-    content = result.get("content")
-    result_digest = result.get("digest")
-    top_digest = record.get("digest")
+    result = record["result"]
+    if not isinstance(result, dict) or set(result) != _RESULT_FIELDS:
+        raise Denied("Invalid materialize result fields; expected the current result format")
+    content = result["content"]
+    result_digest = result["digest"]
+    top_digest = record["digest"]
     if not isinstance(content, str) or _utf8_size(content) > maximum:
         raise Denied("Materialize evidence content exceeds the byte limit")
     if (not isinstance(result_digest, str) or not DIGEST.fullmatch(result_digest)
@@ -251,11 +254,9 @@ def load_source(settings: dict, project_root: Path, run: str, evidence_id: str,
     expected = digest(canonical(content))
     if result_digest != expected or top_digest != expected:
         raise Denied("Materialize evidence digest mismatch")
-    if result.get("trust", "external-untrusted") != "external-untrusted":
+    if result["trust"] != "external-untrusted":
         raise Denied("Materialize evidence trust mismatch")
-    result_output = result.get("output", "")
-    if result_output is None:
-        result_output = ""
+    result_output = result["output"]
     if not isinstance(result_output, str) or not result_output:
         raise Denied("Materialize receipt carries no adapter output")
     if len(result_output) > _OUTPUT_MAX:
@@ -273,9 +274,9 @@ def load_source(settings: dict, project_root: Path, run: str, evidence_id: str,
     output = parse_output(spec)
     if result_output != output:
         raise Denied("Materialize output mismatch")
-    cache = result.get("cache", record.get("cache", ""))
-    if cache is None:
-        cache = ""
+    cache = result["cache"]
+    if cache != record["cache"]:
+        raise Denied("Materialize cache mismatch")
     if not isinstance(cache, str) or len(cache) > CACHE_ID_MAX:
         raise Denied("Invalid materialize cache identifier")
     if "\x00" in cache or "\n" in cache:

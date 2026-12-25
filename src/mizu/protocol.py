@@ -502,7 +502,8 @@ DEFINITIONS = {
     "materialize": ("Prepare offline inputs through the trusted host adapter or write receipt-bound "
                     "bytes into your workspace. Invoke with spec to obtain a receipt without a "
                     "workspace write; use apply with the exact run and evidence_id from your role "
-                    "to write it. "
+                    "to write it. Apply requires the exact current receipt shape; unsupported or "
+                    "extended shapes are refused and never reconstructed from started.json. "
                     "Apply requires a writable workspace and a safe destination matching both the "
                     "receipt output and the spec output. Apply takes no caller-supplied path or "
                     "bytes. No adapter paths are mounted and the sandbox does not use the network.",

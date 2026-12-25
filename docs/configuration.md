@@ -3891,12 +3891,15 @@ non-finite numbers (including numeric overflow) and over-deep nesting under
 the shared `MAX_JSON_DEPTH` bound. Validation reads
 `runs/<run>/started.json` (capped at 64 KiB) and
 `runs/<run>/materialize/<uuid>.json` (capped at `file_bytes`) with the
-existing safe bounded reads under the current project, requires the same
-project and role, the exact evidence id/path/kind/trust, and a digest that
-recomputes over `fs.canonical(content)` and matches both top-level and
-result digests. Old receipts without top-level `run`/`role` stay valid
-through their `started.json` binding, but old receipts without an adapter
-`result.output` are refused. The output path must equal the retained
+existing safe bounded reads under the current project. A current receipt has
+exact top-level fields `run`, `role`, `kind`, `evidence_id`, `evidence`, `spec`,
+`digest`, `cache`, `trust`, and `result`; the result has exactly `content`,
+`digest`, `cache`, `output`, and `trust`. Receipt and `started.json` run/role
+bindings must both match. The start record never fills missing receipt fields;
+older or extended receipt/result shapes and cache/trust mismatches are refused,
+not migrated. The digest recomputes over `fs.canonical(content)` and matches
+both top-level and result digests. A missing or empty adapter `result.output`
+is refused. The output path must equal the retained
 spec/result `output` exactly, must pass the existing relative-path safety
 (no absolute paths, traversal, or backslashes), must not be excluded, must
 already have its parent directory (no parent creation), and is written

@@ -200,8 +200,8 @@ class MaterializeApplyTests(Fixture):
         return ctx
 
     def _seed(self, ctx, spec_obj_or_str, content, *, old_style=False, evidence_id=None,
-              run_id=None, role_name=None, cache="", kind_present=True,
-              output="__mirror__", result_output_present=True):
+              run_id=None, role_name=None, cache="", output="__mirror__",
+              result_output_present=True):
         import uuid
         from mizu.fs import canonical, digest, write_json
         run = run_id or ctx.run_dir.name
@@ -230,8 +230,6 @@ class MaterializeApplyTests(Fixture):
             record["run"] = run
             record["role"] = role
             record["kind"] = "materialize"
-        elif not kind_present:
-            pass
         # Bind the source run to its own started metadata, including when it
         # predates the current writer invocation.
         target_run_dir = ctx.run_dir if run == ctx.run_dir.name else (ctx.project.root / "runs" / run)
@@ -263,12 +261,33 @@ class MaterializeApplyTests(Fixture):
         self.assertEqual(audit["path"], "locks/app.lock")
         self.assertEqual(audit["digest"], dg)
 
-    def test_apply_accepts_old_receipt_without_run_role(self):
+    def test_apply_refuses_old_receipt_without_explicit_run_role_and_kind(self):
         ctx = self._grant(self.context("worker"))
-        run, eid, dg, _ = self._seed(ctx, {"output": "old.txt"}, "old-bytes", old_style=True)
-        out = ctx.handle("materialize", {"apply": {"run": run, "evidence_id": eid}})
-        self.assertEqual(out["path"], "old.txt")
-        self.assertEqual((ctx.workspace / "old.txt").read_bytes(), b"old-bytes")
+        run, eid, _, _ = self._seed(ctx, {"output": "old.txt"}, "old-bytes", old_style=True)
+        with self.assertRaisesRegex(Denied, "current receipt format"):
+            ctx.handle("materialize", {"apply": {"run": run, "evidence_id": eid}})
+        self.assertFalse((ctx.workspace / "old.txt").exists())
+
+    def test_apply_refuses_obsolete_result_fields_and_cache_mismatch(self):
+        from mizu.fs import read_json, write_json
+        ctx = self._grant(self.context("worker"))
+        target = ctx.workspace / "keep.txt"
+        target.write_bytes(b"original")
+        for change in ("missing_result_trust", "missing_result_cache", "mismatched_cache"):
+            with self.subTest(change=change):
+                run, eid, _, _ = self._seed(ctx, {"output": "keep.txt"}, "replacement")
+                path = ctx.project.root / "runs" / run / "materialize" / f"{eid}.json"
+                record = read_json(path)
+                if change == "missing_result_trust":
+                    record["result"].pop("trust")
+                elif change == "missing_result_cache":
+                    record["result"].pop("cache")
+                else:
+                    record["cache"] = "different-cache"
+                write_json(path, record)
+                with self.assertRaises(Denied):
+                    ctx.handle("materialize", {"apply": {"run": run, "evidence_id": eid}})
+                self.assertEqual(target.read_bytes(), b"original")
 
     def test_apply_reads_retained_receipt_from_prior_same_role_run(self):
         import uuid
@@ -450,7 +469,7 @@ class MaterializeApplyTests(Fixture):
         self.assertEqual((ctx.workspace / "allowed.txt").read_bytes(), b"stay")
         self.assertFalse((ctx.workspace / "other.txt").exists())
 
-    def test_apply_missing_adapter_output_refused_including_old_receipts(self):
+    def test_apply_missing_adapter_output_refused(self):
         ctx = self._grant(self.context("worker"))
         # New receipt with no adapter output.
         run, eid, _, _ = self._seed(ctx, {"output": "a.txt"}, "x",
@@ -462,12 +481,6 @@ class MaterializeApplyTests(Fixture):
         run, eid, _, _ = self._seed(ctx, {"output": "a.txt"}, "x", output="")
         with self.assertRaises(Denied):
             ctx.handle("materialize", {"apply": {"run": run, "evidence_id": eid}})
-        # Legacy receipt predating result.output (no run/role/kind either).
-        run, eid, _, _ = self._seed(ctx, {"output": "a.txt"}, "x", old_style=True,
-                                    result_output_present=False)
-        with self.assertRaises(Denied):
-            ctx.handle("materialize", {"apply": {"run": run, "evidence_id": eid}})
-        self.assertFalse((ctx.workspace / "a.txt").exists())
 
     def test_apply_output_mismatch_refused_and_leaves_file(self):
         ctx = self._grant(self.context("worker"))
