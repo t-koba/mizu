@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Mapping
 import hashlib
 import json
 import time
@@ -10,12 +11,42 @@ from mizu_development.ci_observation import (
     MAX_CI_WAKE_BRANCHES, _valid_ci_summary_fact, effective_ci_wake_branches,
     wake_ci_observation,
 )
+from mizu.errors import ConfigError, Denied
 from mizu.kernel.queue_query import query_queue
 
 
 #: An unchanged red is re-emitted after this interval once current recipients
 #: have received the prior queue event. Configuration may choose 60–86400 s.
 DEFAULT_CI_REWAKE_SECONDS = 1800
+CI_WAKE_SUMMARY = "Selected CI failure facts changed or are due for re-wake"
+CI_WAKE_FIELD_TYPES = {"driver": "string", "kind": "string", "summary": "string",
+                       "observed_at": "instant", "digest": "digest", "snapshot": "string"}
+
+
+def _ci_wake_event_body(fact_digest, snapshot_id, observed_at) -> dict:
+    """The one bounded queue body emitted for selected red CI facts."""
+    return {"driver": "ci_wake", "kind": "failure", "summary": CI_WAKE_SUMMARY,
+            "observed_at": observed_at, "digest": fact_digest, "snapshot": snapshot_id}
+
+
+def validate_queue_schema(queue) -> None:
+    """Require the configured queue to represent the producer's bounded event."""
+    fields = getattr(queue, "fields", None)
+    if not isinstance(fields, Mapping) or not fields:
+        raise ConfigError("vcs.ci_wake_queue schema must declare the producer event fields")
+    expected_values = {"driver": "ci_wake", "kind": "failure"}
+    for name, type_name in CI_WAKE_FIELD_TYPES.items():
+        spec = fields.get(name)
+        if spec is None or spec.type != type_name:
+            raise ConfigError("vcs.ci_wake_queue schema must declare the producer event fields")
+        expected = expected_values.get(name)
+        if expected is not None and spec.values and expected not in spec.values:
+            raise ConfigError("vcs.ci_wake_queue schema cannot accept the producer's event values")
+    try:
+        queue.validate_body(_ci_wake_event_body(
+            "0" * 64, "0" * 64, "1970-01-01T00:00:00+00:00"))
+    except Denied as exc:
+        raise ConfigError("vcs.ci_wake_queue schema cannot accept the producer's bounded event") from exc
 
 
 def _ci_rewake_seconds(project_config) -> float:
@@ -113,9 +144,10 @@ def publish_ci_wake_observation(project, project_config, snapshot_id, now=None):
     """Publish one compact host-authored queue event for changed or due red CI.
 
     The declared queue owns readers, delivery, and event wakes. A changed
-    failure set or published head replaces its prior event immediately; an
-    unchanged red is re-emitted only after the configured interval and after
-    every declared role reader has received the prior event.
+    selected failure identity (including a changed CI branch head) replaces
+    its prior event immediately; project-snapshot metadata alone does not
+    re-wake. An unchanged red is re-emitted only after the configured interval
+    and after every declared role reader has received the prior event.
     """
     try:
         settings = getattr(project_config, "vcs", None) or {}
@@ -162,8 +194,7 @@ def publish_ci_wake_observation(project, project_config, snapshot_id, now=None):
         same = (isinstance(latest_body, dict)
                 and latest_body.get("driver") == "ci_wake"
                 and latest_body.get("kind") == "failure"
-                and latest_body.get("digest") == fact_digest
-                and latest_body.get("snapshot") == snapshot_id)
+                and latest_body.get("digest") == fact_digest)
         if same:
             try:
                 prior = dt.datetime.fromisoformat(latest_at).timestamp()
@@ -174,9 +205,9 @@ def publish_ci_wake_observation(project, project_config, snapshot_id, now=None):
                 return None
             if any(store.due(queue_name, principal) for principal in readers):
                 return None
-        body = {"driver": "ci_wake", "kind": "failure",
-                "summary": "Selected CI failure facts changed or are due for re-wake",
-                "observed_at": stamp, "digest": fact_digest, "snapshot": snapshot_id}
+        # Snapshot identity is audit metadata, not failure identity: a writer's
+        # own publication must not replay unchanged CI facts to itself.
+        body = _ci_wake_event_body(fact_digest, snapshot_id, stamp)
         identity = hashlib.sha256(json.dumps(
             [latest_id or "", body, stamp], ensure_ascii=False,
             separators=(",", ":")).encode("utf-8")).hexdigest()[:32]

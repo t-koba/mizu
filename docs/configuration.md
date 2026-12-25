@@ -1454,18 +1454,21 @@ author replacement, and explicitly grant each recipient both `read` and
 `wake`; readers must include the `queues` prompt section, and non-daemon roles
 must subscribe to `queue` in `event_wakes`. This queue declaration is the
 recipient policy; there is no separate role-level CI wake switch. Its schema
-must accept the compact event fields in
+must declare and accept the compact event fields in
 `examples/development/observation_queues.toml`; an incompatible declaration
-refuses the append and has no direct-wake fallback. The generated config uses
+is a configuration error, and any runtime append failure has no direct-wake
+fallback. The generated config uses
 `ci_wake_observations`, with seven-day retention and unread-message expiry;
 each cache-change event replaces the preceding projection so polls do not
 accumulate messages. The poller publishes after the cache is persisted. The
 event carries a digest of bounded selected failure rows and the published
 snapshot id, not per-check payloads. The prompt offers aggregate facts only
-when that digest still matches the current selected failure rows in cache. Unchanged red is re-emitted at
-`ci_rewake_seconds` (default `1800`, range 60–86,400) after every declared
-reader delivered the prior event; a changed failure/head replaces it
-immediately. An explicit empty route disables cached-CI event admission.
+when that digest still matches the current selected failure rows in cache.
+Unchanged red is re-emitted at `ci_rewake_seconds` (default `1800`, range
+60–86,400) after every declared reader delivered the prior event; changed
+selected failure facts, including a changed CI branch head, replace it
+immediately. A project-snapshot change alone does not re-wake. An explicit
+empty route disables cached-CI event admission.
 When polling is enabled with an adapter and a selected CI branch, omitting the
 `ci_wake_queue` key is a load error; set the queue name or set it explicitly to
 `""` to disable cached-CI wakes. Receipt-pinned CI wait settlement remains

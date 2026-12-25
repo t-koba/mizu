@@ -134,9 +134,9 @@ def _red_config(fixture):
     return config
 
 
-def _emit_ci_wake(fixture, config, now=None):
+def _emit_ci_wake(fixture, config, now=None, *, snapshot_id=None):
     return ci_wake.publish_ci_wake_observation(
-        fixture.project, config, fixture.project.snapshots.current_id(), now)
+        fixture.project, config, snapshot_id or fixture.project.snapshots.current_id(), now)
 
 
 def _subscribe_role(fixture, config, name):
@@ -213,6 +213,13 @@ class CiWakeQueueTests(Fixture):
         self.assertEqual(pending["count"], 1)
         first_digest = pending["messages"][0]["body"]["digest"]
         self.assertIsNone(_emit_ci_wake(self, self.config, now + 10))
+        # Snapshot metadata can change when the reader itself publishes; it
+        # must not turn unchanged CI failure facts into a new wake.
+        self.assertIsNone(_emit_ci_wake(
+            self, self.config, now + 15, snapshot_id="b" * 64))
+        pending = store.pending(self.queue, "role:worker", now=instant(now + 15))
+        self.assertEqual(pending["count"], 1)
+        self.assertEqual(pending["messages"][0]["id"], first["id"])
 
         write_json(self.project.root / "vcs-poll.json", {"failures": {"mizu": [
             {"sha": RED_SHA, "check": "Offline checks", "run": "attempt-2"}]}})
@@ -225,31 +232,49 @@ class CiWakeQueueTests(Fixture):
         self.assertIsNone(_emit_ci_wake(self, self.config, now + 1820))
         consumed = store.read(self.queue, "role:worker", unit="test-reader", now=instant(now + 1821))
         self.assertEqual(len(consumed["messages"]), 1)
-        rewake = _emit_ci_wake(self, self.config, now + 1821)
+        rewake = _emit_ci_wake(
+            self, self.config, now + 1821, snapshot_id="c" * 64)
         self.assertIsInstance(rewake, dict)
-        self.assertEqual(store.pending(self.queue, "role:worker", now=instant(now + 1821))["count"], 1)
+        pending = store.pending(self.queue, "role:worker", now=instant(now + 1821))
+        self.assertEqual(pending["count"], 1)
+        self.assertEqual(pending["messages"][0]["body"]["snapshot"], "c" * 64)
 
-    def test_incompatible_queue_schema_refuses_event_without_direct_fallback(self):
+    def test_incompatible_queue_schema_is_rejected_during_config_load(self):
         original = self.file.read_text()
         start = original.index("[queues.ci_wake_observations.schema]")
         end = original.index("\n[queues.ci_observations]", start)
         schema = original[start:end]
-        self.assertIn('digest = {type = "digest", required = true}', schema)
-        changed = original[:start] + schema.replace(
-            'digest = {type = "digest", required = true}\n', "") + original[end:]
-        self.file.write_text(changed)
-        try:
-            loaded = load(self.file)
-            config = dataclasses.replace(loaded,
-                                         vcs={**loaded.vcs, "ci_branch": "mizu"})
-            self.project.config = config
-            self.project._kernel_queues = None
-            result = _emit_ci_wake(self, config, time.time())
-            self.assertIsNone(result)
-            self.assertEqual(self.project.kernel_queues.pending(
-                self.queue, "role:worker")["count"], 0)
-        finally:
-            self.file.write_text(original)
+        variants = (
+            schema.replace('digest = {type = "digest", required = true}\n', ""),
+            schema.replace('kind = {type = "string", max = 80, required = true}',
+                           'kind = {type = "string", max = 80, required = true, values = ["success"]}'),
+            schema.replace('snapshot = {type = "string", max = 64, required = true}',
+                           'snapshot = {type = "string", max = 32, required = true}'),
+            schema.replace('digest = {type = "digest", required = true}',
+                           'digest = {type = "string", max = 64, required = true}'),
+            schema + '\nextra = {type = "string", required = true}',
+            "",
+        )
+        for incompatible in variants:
+            with self.subTest(schema=incompatible[-80:]):
+                self.file.write_text(original[:start] + incompatible + original[end:])
+                with self.assertRaisesRegex(ConfigError, "vcs.ci_wake_queue schema"):
+                    load(self.file)
+        self.file.write_text(original)
+
+    def test_runtime_queue_schema_failure_has_no_direct_wake_fallback(self):
+        queue = self.config.queues[self.queue]
+        fields = dict(queue.fields)
+        fields.pop("digest")
+        queues = dict(self.config.queues)
+        queues[self.queue] = dataclasses.replace(queue, fields=fields)
+        config = dataclasses.replace(self.config, queues=queues)
+        self.project.config = config
+        self.project._kernel_queues = None
+        result = _emit_ci_wake(self, config, time.time())
+        self.assertIsNone(result)
+        self.assertEqual(self.project.kernel_queues.pending(
+            self.queue, "role:worker")["count"], 0)
 
     def test_poll_persists_cache_before_publishing_queue_event(self):
         from mizu.daemon_runtime import poll_project_vcs

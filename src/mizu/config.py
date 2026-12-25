@@ -2360,6 +2360,8 @@ def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
             if (set(queue.write) != {"host"} or not _queue_allows(queue.read, "host")
                     or not queue.wake):
                 raise ConfigError("vcs.ci_wake_queue must be host-only writable, host-readable and declare role wake readers")
+            from mizu_development.ci_wake import validate_queue_schema as _validate_ci_wake_queue_schema
+            _validate_ci_wake_queue_schema(queue)
             if not ({"host", "author"} & set(queue.replace)):
                 raise ConfigError("vcs.ci_wake_queue must allow the host to replace its prior event")
             from .prompt_sections import included as _prompt_sections_included

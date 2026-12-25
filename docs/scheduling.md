@@ -1137,11 +1137,12 @@ non-daemon reader must include queue prompt context and subscribe to the
 seven-day retention and unread-message expiry. An empty route disables this
 notification path, and red cache presence alone never wakes a role. The poller
 persists the cache before publishing a compact digest/snapshot event. Changed
-failure/head facts replace the prior event; unchanged red is re-emitted at
-`ci_rewake_seconds` only after every declared reader has delivered the previous
-event. The prompt includes cached aggregates only when the event digest still
-matches the selected failure rows; a cache race omits them until the replacement
-queue event arrives. Receipt-pinned wait settlement remains separate.
+selected failure facts (including a changed CI branch head) replace the prior
+event; a project-snapshot change alone does not replay unchanged facts.
+Unchanged red is re-emitted at `ci_rewake_seconds` only after every declared
+reader has delivered the previous event. The prompt includes cached aggregates
+only when the event digest still matches the selected failure rows; a cache
+race omits them until the replacement queue event arrives. Receipt-pinned wait settlement remains separate.
 
 
 Independently of holder notification, the existing `ci_waits.poll` producer

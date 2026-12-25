@@ -304,6 +304,28 @@ class Queue:
     def pending_ack(self, actor: str) -> str | None:
         return self.ack_queue if self.until_ack and actor.startswith("role:") else None
 
+    def validate_body(self, body: Any) -> dict:
+        """Normalize one body against this queue's declared schema."""
+        if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):
+            raise Denied("body must be a JSON object")
+        try:
+            if len(canonical(body)) > MAX_BODY_BYTES:
+                raise Denied("body exceeds its size bound")
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise Denied("body must be a JSON object") from exc
+        if not self.fields:
+            return dict(body)
+        unknown = set(body) - set(self.fields)
+        if unknown:
+            raise Denied(f"Undeclared fields in body: {', '.join(sorted(unknown))}")
+        values = {}
+        for name, field in self.fields.items():
+            if name in body:
+                values[name] = field.validate(body[name])
+            elif field.required:
+                raise Denied(f"field {name} is required")
+        return values
+
     def reference_ids(self, body: Mapping, *, publications=False) -> Iterator[str]:
         # Historical events need not satisfy unrelated current schema fields.
         for ref in self.publication_refs if publications else self.snapshot_refs:
@@ -1397,25 +1419,7 @@ class QueueStore:
             return target
 
     def _body(self, declaration: Queue, body: Any) -> dict:
-        if not isinstance(body, Mapping) or any(not isinstance(key, str) for key in body):
-            raise Denied("body must be a JSON object")
-        try:
-            if len(canonical(body)) > MAX_BODY_BYTES:
-                raise Denied("body exceeds its size bound")
-        except (TypeError, ValueError, RecursionError) as exc:
-            raise Denied("body must be a JSON object") from exc
-        if not declaration.fields:
-            return dict(body)
-        unknown = set(body) - set(declaration.fields)
-        if unknown:
-            raise Denied(f"Undeclared fields in body: {', '.join(sorted(unknown))}")
-        values = {}
-        for name, field in declaration.fields.items():
-            if name in body:
-                values[name] = field.validate(body[name])
-            elif field.required:
-                raise Denied(f"field {name} is required")
-        return values
+        return declaration.validate_body(body)
 
     def _refs(self, refs: Any) -> tuple[str, ...]:
         if refs is None:
