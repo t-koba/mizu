@@ -234,8 +234,8 @@ effects. Correct `next_step` and retry `finish` in the same unit. Other outcomes
 and read-only roles need not supply it; any supplied field must be valid. The
 field requests a handoff only under a configured continuation outcome and the
 normal admission gates; it cannot override pause, authority or daemon-spacing
-policy. It is retained in immutable finish/run and snapshot records; legacy
-snapshots without it remain readable, but their prose is never parsed for a
+policy. It is retained in immutable finish/run and snapshot records when declared.
+A snapshot with no declared handoff omits the field; prose is never parsed for a
 step.
 
 Readiness requires a configured `continue`/`bounded` outcome, a valid typed
