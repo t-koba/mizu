@@ -896,15 +896,8 @@ place: changing progress changes the snapshot ID. Rebuild dependent identities,
 references and proofs before switching trees. If the evidence or bindings
 cannot be established, keep the project stopped.
 
-Previously, schemas 1 and 2 lacked a ready signature; 3 added it, 4 and 5
-added resolution tokens and high water, and 6 and 7 recorded `wait_conversion`.
-Schema 8 added finish facts to a schema 2–5 base; 9 added `deadline_wait_delivery`.
-Schema 10 added an observer history-queue cursor; schema 11 bound it to the
-current snapshot identity and code digest. Schema 12 uses the content-addressed
-snapshot ID from the bounded publication pointer instead of loading the manifest
-per probe. Schemas 10 and 11 cursors are obsolete and must be rebuilt offline
-from trusted evidence; never reuse their event digests as a schema 12 baseline.
-Only the following `progress` shapes remain valid:
+Only the following `progress` shapes remain valid; all other schema values
+and fields are refused, never converted by the running product:
 
 - `observed/<role>.json` (read-only completion): schema 12, with exactly
   `schema`, `role`, `signals`, `selected`, `has_progress`, `no_progress_count`,
