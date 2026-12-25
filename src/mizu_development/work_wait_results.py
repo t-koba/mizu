@@ -592,12 +592,13 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str,
 def _append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
                         receipt_lookup: Callable[[str], Mapping],
                         source_record_lookup: Callable[[str], dict] | None,
-                        clock: Callable[[], str]) -> dict:
-    """Return a verified result or tombstone for the exact native wait event."""
+                        clock: Callable[[], str]) -> tuple[dict, bool]:
+    """Return the verified result and whether this call appended it."""
     result, payload = _verify_observation(wait_event, observation, holder, source_record_lookup, receipt_lookup)
     kind = result["body"]["kind"]
     identifier = result["id"]
     row = _read_exact(store, QUEUE, identifier, missing_ok=True)
+    appended = False
     if row is None:
         stamp = clock() if kind == "proposal_merged" else payload["observed_at"]
         _timestamp(stamp)
@@ -609,6 +610,7 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
             if row is None:
                 raise
         else:
+            appended = True
             # The append may return an operation receipt if removal won the race.
             row = _read_exact(store, QUEUE, identifier)
     if "removed" in row:
@@ -624,13 +626,13 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
             expected["body_digest"] = digest(canonical(result["body"]))
         if any(binding[key] != value for key, value in expected.items()):
             raise ValueError("removed result tombstone differs from the exact wait binding")
-        return row
+        return row, appended
     _host_message(row)
     validate_result(row, wait_event, holder=holder)
     if (row["deliver_at"] is not None or row["body"]["kind"] != kind
             or row["body"]["detail"] != result["body"]["detail"]):
         raise ValueError("stored result differs from the exact observation")
-    return row
+    return row, appended
 
 
 def _native_history_event(project, item_id: str, record: dict) -> dict:
@@ -710,16 +712,16 @@ def mirror_native_observation(project, observation: dict, *, source_store: Share
             if superseded:
                 _verify_observation(event, observation, _HOLDER, read_source, receipt_lookup)
             else:
-                row = _append_observation(result_store, event, observation, holder=_HOLDER,
-                                          receipt_lookup=receipt_lookup, source_record_lookup=read_source,
-                                          clock=clock)
+                row, _ = _append_observation(result_store, event, observation, holder=_HOLDER,
+                                             receipt_lookup=receipt_lookup, source_record_lookup=read_source,
+                                             clock=clock)
     source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,) if superseded else manifest)
     return row
 
 
 def _append_publication_notice(project, item: dict, observation: dict, *,
                                receipt_lookup: Callable[[str], Mapping],
-                               clock: Callable[[], str]) -> dict | None:
+                               clock: Callable[[], str]) -> tuple[dict, bool] | None:
     """Append a receipt-derived notice only while its exact history wait is current."""
     from mizu.smoke_refs import record_lock
 
@@ -762,6 +764,7 @@ def _direct_publication_notices(project, *, role, limit, receipt_lookup, clock, 
         return []
 
     rows = []
+    produced = 0
     try:
         for item in items:
             if item.get("holder") != _ROLE or (item.get("wait") or {}).get("kind") != "publication_ci":
@@ -770,16 +773,21 @@ def _direct_publication_notices(project, *, role, limit, receipt_lookup, clock, 
                 observation = ci_waits.publication_notice(work_store, item, receipt_keys=receipt_keys)
                 if observation is None:
                     continue
-                row = _append_publication_notice(
+                result = _append_publication_notice(
                     project, item, observation, receipt_lookup=receipt_lookup, clock=clock)
+                if result is None:
+                    continue
+                row, appended = result
             except (MizuError, OSError, ValueError, TypeError, RecursionError):
                 if on_error is not None:
                     on_error()
                 continue
-            if isinstance(row, dict) and "removed" not in row:
+            if appended:
+                produced += 1
+            if appended and isinstance(row, dict) and "removed" not in row:
                 rows.append(row)
-                if len(rows) >= limit:
-                    break
+            if produced >= limit:
+                break
     except (MizuError, OSError, ValueError, TypeError, RecursionError):
         if on_error is not None:
             on_error()

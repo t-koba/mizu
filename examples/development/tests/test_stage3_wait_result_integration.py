@@ -202,6 +202,31 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                                            event_trigger=True, prepare=False)
         self.assertEqual(after_ack["skip"]["skipped"], "no-event")
 
+    def test_pending_publication_notices_do_not_consume_the_production_limit(self):
+        snapshot = self.project.snapshots.get()
+        wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
+                "checks": self.wait["checks"]}
+        for index in range(4):
+            self.block(f"notice-limit-{index}", wait=wait)
+        Publication.record_external(
+            self.project.root, branch="published", published_sha=SHA, approval="test",
+            code_digest=snapshot["code_digest"], snapshot_id=snapshot["id"],
+            snapshots=self.project.snapshots, projection=public_source_identity(snapshot["files"]),
+        )
+        ordered = list(self.store.receipt_wait_items(wait_kinds=("publication_ci",)))
+        self.assertEqual(len(ordered), 4)
+
+        first_rows = mirror_pending(self.project, limit=3, clock=lambda: STAMP)
+        self.assertEqual([row["body"]["work_item"] for row in first_rows],
+                         [item["id"] for item in ordered[:3]])
+        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 3)
+
+        later_row, = mirror_pending(self.project, limit=2, clock=lambda: STAMP)
+        self.assertEqual(later_row["body"]["work_item"], ordered[3]["id"])
+        detail = validate_result(later_row, replay_wait_event(self.project, later_row), holder=WORKER)
+        self.assertEqual(detail["kind"], "publication_recorded")
+        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 4)
+
     def test_worker_runtime_wakes_on_receipt_notice_with_ready_work(self):
         snapshot = self.project.snapshots.get()
         wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
