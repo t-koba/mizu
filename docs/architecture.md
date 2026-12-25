@@ -997,13 +997,13 @@ to continue after the last row and a `scan_stopped` flag so a caller can tell an
 absent receipt from one the scan never reached. An unreadable,
 oversized or invalid record is skipped, never returned unvalidated, and it
 never denies the valid records beside it. A narrow page reads the writer-owned
-key index as a complete inventory instead: its schema-4 entries carry the
+key index as a complete inventory instead: its schema-6 entries carry the
 ordering instant and exact filter fields of validated receipts, one bounded
 fixed-path read supplies the page order, filters and match count, and only that
 page's receipts are revalidated from bytes and checked against the metadata,
 so continuations and exact filters reach receipts beyond a stopped scan. A
 wider request is capped by both budgets and returns a shorter page with a real
-cursor. Strict listings and stale, incomplete or mismatched schema-3
+cursor. Strict listings and stale, incomplete or mismatched schema-6
 inventories use the bounded scan. An unsupported index or receipts without
 an index require [offline preparation](operations.md#publication-key-index).
 The same validation path lets an exact-SHA CI wait pin a `publication_id` to

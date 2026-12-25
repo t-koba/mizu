@@ -277,7 +277,7 @@ def _host_commands(sub) -> None:
 
 
 def _record_commands(sub) -> None:
-    p = sub.add_parser("publication", help="Record or list durable publication receipts")
+    p = sub.add_parser("publication", help="Record, list or rebuild durable publication evidence")
     publication = p.add_subparsers(dest="publication_command", required=True)
     record = publication.add_parser("record", help="Record an operator-run publication receipt; create-only and idempotent")
     record.add_argument("project", help="Managed project name")
@@ -311,6 +311,11 @@ def _record_commands(sub) -> None:
                           help="Git repository holding the published commits (ancestry is read there)")
     complete.add_argument("--apply", action="store_true",
                           help="Write the completed receipts and rebuild the key inventory under the publication lock")
+    rebuild = publication.add_parser(
+        "rebuild-index", help="Rebuild publication indexes from complete live receipts while the project is stopped")
+    rebuild.add_argument("project", help="Managed project name")
+    rebuild.add_argument("--apply", action="store_true",
+                         help="Replace derived key and branch-history indexes after a validated dry run")
     p = sub.add_parser("work-items", help="Inspect work items or open one blocked item as the operator",
                        usage="mizu work-items PROJECT [inventory options]\n"
                              "       mizu work-items open PROJECT ID --expected-rev N --reason TEXT")
@@ -673,6 +678,20 @@ def _cmd_publication_list(config, project, args):
         policy=config.publication_evidence)
 
 
+def _cmd_publication_rebuild_index(config, project, args):
+    """Rebuild derived publication indexes from the complete live receipt set.
+
+    A dry run validates the bounded source inventory and reports receipt and
+    branch counts. ``--apply`` replaces only the derived index, head view and
+    branch archives; receipts, CI requests and seek proofs are untouched.
+    Archived rows that cannot be reproduced from live receipts refuse the
+    operation. Run only with project processes stopped and a verified backup.
+    """
+    from .publication import Publication
+    return Publication.rebuild_key_index(
+        project.root, config.publication_evidence, apply=args.apply)
+
+
 def _cmd_publication_complete_lines(config, project, args):
     """Assert each retained receipt's branch line from commit ancestry, once.
 
@@ -968,6 +987,9 @@ def _execute(config, args):
         if args.publication_command == "complete-lines":
             project = Project(config, args.project)
             return _cmd_publication_complete_lines(config, project, args)
+        if args.publication_command == "rebuild-index":
+            project = Project(config, args.project)
+            return _cmd_publication_rebuild_index(config, project, args)
         project = Project(config, args.project)
         return _cmd_publication_record(config, project, args)
     if args.command == "publisher-record":

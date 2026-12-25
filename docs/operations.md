@@ -1591,7 +1591,7 @@ and stale, incomplete or mismatched current inventories use the bounded scan;
 
 #### Publication key index
 
-`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 5`,
+`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 6`,
 `stamp` (publication directory mtime in nanoseconds and size, or null for an
 absent directory), `entries`, `keys` (`branch`, `code_digest`, `publication_ids`)
 and boolean `incomplete`. Each entry requires `publication_id`, `kind`, `sha256`
@@ -1638,13 +1638,27 @@ registration for a retired ID is refused; reinstatement removes the witness
 before exposing a live receipt. A missing seek without a matching witness is
 unknown, as are invalid proofs and unresolved journals.
 
-For missing or unsupported inventory files on a receipt tree, stop all writers
-and back up the evidence. Before restart, externally prepare and atomically install
-the complete schema-5 index from validated immutable receipts. Preserve
-archived rows and retirement witnesses; derive the heads from the verified
-archives and installed live index. Verify hashes, metadata, key membership and stamps
-against the final tree; keep pending creation and CI proofs intact. Mizu does not
-convert old formats. It installs empty inventories before the first receipt.
+Before starting a project upgraded from schema 5, stop all project processes
+and take a verified backup. Review the bounded rebuild, then apply it while the
+project remains stopped:
+
+```sh
+mizu publication rebuild-index demo
+mizu publication rebuild-index demo --apply
+```
+
+The command rebuilds schema-6 receipt and branch indexes only from validated
+live receipts, checks the old indexed inventory and every archived row against
+those receipts, and writes the current full summaries and rolling digests. It
+does not rewrite receipts, CI requests, seek proofs or work-item references.
+Normal readers do not accept schema 5. The explicit rebuild refuses incomplete
+or mismatched receipts, pending publication creation, any retirement witness,
+or an archived row whose full receipt is unavailable; these cases require
+restoring the source evidence from backup rather than guessing. Branch-parent
+assertions on surviving receipts remain exact, while a missing predecessor
+remains an unknown line boundary in `publish_gap`. Verify the new inventory
+before starting the project. Empty stores create their current inventories on
+the first receipt write.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write keeps the incoming and newest per-branch receipts, retained

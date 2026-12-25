@@ -3099,7 +3099,7 @@ recorded evidence, not permission to publish or the status of a dispatch:
 Keyed receipt resolution for exact-snapshot waits reads a writer-owned index
 in `evidence/publication-keys`, not a receipt-directory scan. The index records
 a content digest for every receipt, a stamp of the publications directory and
-an `incomplete` flag. Only schema 4 is accepted. With no index, a bounded
+an `incomplete` flag. Only schema 6 is accepted. With no index, a bounded
 name probe must establish that no receipts exist; otherwise see
 [offline preparation](operations.md#publication-key-index). A stamp or content
 mismatch, a corrupt index or an incomplete rebuild raises `Denied`, never
@@ -3112,7 +3112,7 @@ enumerates receipt names when the index exists.
 Every receipt write compares the index with the directory as observed before
 the writer's own file was written (for an identical replay, before the replay
 read). A changed stamp, an extra or missing receipt-like name, or an unusable
-or incomplete schema-4 index forces a bounded rebuild from directory names; only an
+or incomplete schema-6 index forces a bounded rebuild from directory names; only an
 unchanged view is appended to, and the written stamp is observed after the
 write. Neither check can be satisfied by refreshing the old index stamp, so an
 out-of-band name change can never be hidden. A rebuild keeps the valid receipts
@@ -3249,14 +3249,14 @@ instead of deleting them. There is no age or count lifetime rule. These settings
 do not change CI-request evidence budgets, dispatch or provider reads.
 
 A requested page is capped by both budgets and reads the writer-owned key index in
-`evidence/publication-keys` as a complete receipt inventory. Its schema-5
+`evidence/publication-keys` as a complete receipt inventory. Its schema-6
 entries carry each validated receipt's ordering instant and exact filter
 fields, so one bounded fixed-path read supplies the order, filters and match
 count while only that page's receipts are revalidated from bytes and checked
 against the same metadata; continuations therefore reach every indexed receipt
 even when a directory scan would stop early, with a wider request yielding a
 budget-capped page and a real continuation cursor. Strict listings and stale,
-incomplete or mismatched current inventories use the bounded scan with its
+incomplete or mismatched schema-6 inventories use the bounded scan with its
 `scan_stopped` semantics.
 
 The top-level `[publication]` section owns the local Git HEAD command timeout:

@@ -106,7 +106,8 @@ class ReceiptKeyLookupTests(Fixture):
         old["schema"] = 3
         for entry in old["entries"]:
             self.assertIsNone(entry.pop("snapshot_id"))
-        for value in (old, {"schema": 2}, {"schema": 4}, {"schema": 6}, {"schema": 5.0}, {}, None):
+        for value in (old, {"schema": 2}, {"schema": 4}, {"schema": 5},
+                      {"schema": 7}, {"schema": 5.0}, {}, None):
             if value is None:
                 self.index_path.unlink()
             else:
@@ -205,7 +206,7 @@ class ReceiptKeyLookupTests(Fixture):
         self.assertEqual(entry["sha256"], digest(original))
         # Only a fresh writer rebuild clears the denial.
         path.write_bytes(original)
-        self.index_path.write_bytes(canonical({"schema": 5}))
+        self.index_path.write_bytes(canonical({"schema": 6}))
         builds, rebuilds = self.counted_rebuilds()
         with builds:
             self.record(code_digest="f" * 64)

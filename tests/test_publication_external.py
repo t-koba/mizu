@@ -424,7 +424,7 @@ class ExternalPublicationTests(Fixture):
         incomplete = dict(value, incomplete=True)
         value["entries"][-1]["published_sha"] = "%040x" % 9
         mismatched = value
-        variants = (canonical({"schema": 5}), canonical(stale), canonical(incomplete),
+        variants = (canonical({"schema": 6}), canonical(stale), canonical(incomplete),
                     canonical(mismatched))
         for bad in variants:
             with self.subTest(index=bad[:40]):
