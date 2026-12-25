@@ -106,21 +106,40 @@ class ReceiptKeyLookupTests(Fixture):
         old["schema"] = 3
         for entry in old["entries"]:
             self.assertIsNone(entry.pop("snapshot_id"))
-        for value in (old, {"schema": 2}, {"schema": 4}, {"schema": 5},
-                      {"schema": 7}, {"schema": 5.0}, {}, None):
-            if value is None:
-                self.index_path.unlink()
-            else:
-                self.index_path.write_bytes(canonical(value))
+        operations = (self.lookup, lambda: Publication.list_receipts(self.root),
+                      lambda: Publication.list_receipts(self.root, strict=True),
+                      self.record, lambda: self.record(code_digest=OTHER_DIGEST))
+
+        for value, schema in [(old, 3), *(
+                ({"schema": schema}, schema) for schema in (2, 4, 5, 7))]:
+            self.index_path.write_bytes(canonical(value))
             with self.subTest(index=value), patch("mizu.publication_retention.collect",
                     side_effect=AssertionError("collection started")):
-                for operation in (self.lookup, lambda: Publication.list_receipts(self.root),
-                                  lambda: Publication.list_receipts(self.root, strict=True),
-                                  self.record, lambda: self.record(code_digest=OTHER_DIGEST)):
-                    with self.assertRaisesRegex(publication.ObsoletePublicationKeyIndex,
-                                                "receipt-key-index.json"):
+                for operation in operations:
+                    with self.assertRaisesRegex(
+                            publication.ObsoletePublicationKeyIndex,
+                            f"schema {schema}; expected {publication.KEY_INDEX_SCHEMA}"):
                         operation()
-                self.assertEqual(self.index() if self.index_path.exists() else None, value)
+                self.assertEqual(self.index(), value)
+
+        for value in ({"schema": 5.0}, {}):
+            self.index_path.write_bytes(canonical(value))
+            with self.subTest(index=value), patch("mizu.publication_retention.collect",
+                    side_effect=AssertionError("collection started")):
+                for operation in operations:
+                    with self.assertRaisesRegex(Denied, "Invalid publication key index"):
+                        operation()
+                self.assertEqual(self.index(), value)
+
+        self.index_path.unlink()
+        with patch("mizu.publication_retention.collect",
+                   side_effect=AssertionError("collection started")):
+            for operation in operations:
+                with self.assertRaisesRegex(
+                        publication.ObsoletePublicationKeyIndex,
+                        "Missing publication key index: receipt-key-index.json"):
+                    operation()
+        self.assertFalse(self.index_path.exists())
 
     def test_interrupted_first_append_has_a_current_inventory_and_pending_proof(self):
         write = Publication._write_key_index
