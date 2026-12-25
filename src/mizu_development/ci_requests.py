@@ -911,11 +911,9 @@ class CiRequests:
         so the day comes from the marker in every state. Each item
         names the request, its workflows, the provider runs it produced and
         whether the request is ``resolved``, ``not_dispatched`` or
-        ``unresolved``. Only no-spend permits a later explicit attempt.
-        ``possibly_duplicate_spend`` records whether earlier exact attempts
-        may have spent runs when this attempt began; later reconciliation
-        never rewrites that historical flag. An unreadable result
-        remains unresolved, not a reason to hide the request. The rows
+        ``unresolved``. Only validated no-dispatch outcomes for every prior
+        numbered attempt permit a retry. An unreadable result remains
+        unresolved, not a reason to hide the request. The rows
         are chronological and the page holds at most ``limit`` requests.
         Bounds: at most 100 attempts per page; policy bounds retained name
         candidates and candidate-record validation (defaults 10000/1000).
@@ -945,8 +943,7 @@ class CiRequests:
             day["covered_items"] += len(row["covered"])
             day["items"].append({key: row[key] for key in
                                  ("request_id", "publication_id", "sha", "workflows",
-                                  "runs", "covered", "state", "attempt", "reason_code",
-                                  "possibly_duplicate_spend")})
+                                  "runs", "covered", "state", "attempt", "reason_code")})
         return {"days": days, "total": len(rows), "truncated": len(rows) > len(page),
                 "scan_stopped": scan_stopped}
 
@@ -1289,12 +1286,11 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     """Bind the final outcome to an already validated singleton marker."""
     if (not isinstance(record, dict) or record.get("covered") != marker["covered"]
             or any((key in record) != (key in marker) or record.get(key) != marker.get(key)
-                   for key in _CORRELATION)
-            or record.get("possibly_duplicate_spend", False) is not row["possibly_duplicate_spend"]):
+                   for key in _CORRELATION)):
         return None
     common = {"request_id", "publication_id", "sha", "workflows", "requested_at"}
     not_dispatched = record.get("outcome") == "not_dispatched"
-    fields = common | {"attempt", "covered", "possibly_duplicate_spend", "runs"} | _CORRELATION
+    fields = common | {"attempt", "covered", "runs"} | _CORRELATION
     if "terminal" in record:
         fields.add("terminal")
         terminal = record["terminal"]
@@ -1352,15 +1348,12 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at",
               "attempt", "covered"}
     if (not isinstance(record, dict) or not fields <= set(record)
-            or set(record) - (fields | {"possibly_duplicate_spend"} | _CORRELATION)):
+            or set(record) - (fields | _CORRELATION)):
         return None
     if record["request_id"] != identity:
         return None
     attempt = record["attempt"]
     if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
-        return None
-    duplicate = record.get("possibly_duplicate_spend", False)
-    if type(duplicate) is not bool or (duplicate and attempt == 1):
         return None
     dispatched = record["dispatched_at"]
     if not isinstance(dispatched, str) or len(dispatched) > 64:
@@ -1423,4 +1416,4 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
             "request_id": identity, "publication_id": record["publication_id"],
             "sha": record["sha"], "workflows": list(workflows), "runs": [],
             "covered": items, "attempt": attempt, "state": "unresolved",
-            "reason_code": None, "possibly_duplicate_spend": duplicate}
+            "reason_code": None}

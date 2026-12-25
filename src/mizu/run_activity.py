@@ -82,13 +82,12 @@ def activity_summary(context) -> dict:
 
 
 def record_ci_request(context, request_id, date, workflows, covered, *, state="unresolved",
-                      attempt=1, reason_code=None, possibly_duplicate_spend=False, existing_only=False):
+                      attempt=1, reason_code=None, existing_only=False):
     """Record/update a per-run attempt; settlements only update existing entries."""
     with context.mutex:
         entry = {"request_id": request_id, "date": date,
                  "workflows": list(workflows), "covered": list(covered),
-                 "attempt": attempt, "reason_code": reason_code, "state": state,
-                 "possibly_duplicate_spend": possibly_duplicate_spend}
+                 "attempt": attempt, "reason_code": reason_code, "state": state}
         for existing in context.ci_requests:
             if existing["request_id"] == request_id:
                 # Preserve the date fixed when the request was dispatched.

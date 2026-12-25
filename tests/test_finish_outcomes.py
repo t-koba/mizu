@@ -593,8 +593,7 @@ class BareWaitExternalInflightTests(Fixture):
             "workflows": [workflow], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": covered or [],
             "runs": [{"workflow": workflow, "run_id": run_id, "head_sha": sha,
-                      "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
+                      "url": "https://ci.invalid/1"}]})
         return identity
 
     def _dispatch_batch_with_runs(self, publication_id, sha, covered, runs):
@@ -619,8 +618,7 @@ class BareWaitExternalInflightTests(Fixture):
             outcome.update(requested_at="2026-10-20T00:01:00+00:00", attempt=1,
                            runs=[{"workflow": workflow, "run_id": runs[workflow],
                                   "head_sha": sha,
-                                  "url": f"https://ci.invalid/{workflow}"}],
-                           possibly_duplicate_spend=False)
+                                  "url": f"https://ci.invalid/{workflow}"}])
             store.record_outcome(marker["request_id"], outcome)
         return batch
 
@@ -633,8 +631,7 @@ class BareWaitExternalInflightTests(Fixture):
             **ci_binding(identity, publication_id), "sha": sha,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [], "outcome": "not_dispatched",
-            "reason_code": "pre_dispatch_refusal", "runs": [],
-            "possibly_duplicate_spend": False})
+            "reason_code": "pre_dispatch_refusal", "runs": []})
         return identity
 
     def _hold_ci(self, publication_id, key="held-ci", *, request_id=None, item=None, checks=None):
@@ -811,8 +808,7 @@ class BareWaitExternalInflightTests(Fixture):
                                       "head_sha": sha, "url": "https://ci.invalid/a"}])
             else:
                 outcome.update(outcome="not_dispatched", reason_code="pre_dispatch_refusal", runs=[])
-            outcome.update(requested_at="2026-10-20T00:01:00+00:00", attempt=1,
-                           possibly_duplicate_spend=False)
+            outcome.update(requested_at="2026-10-20T00:01:00+00:00", attempt=1)
             ledger.record_outcome(marker["request_id"], outcome)
         waiter = self._hold_ci(pub, request_id=batch_id, item=item, checks=["unit-a"])
         batch, = ledger.exact_batches(pub, sha)

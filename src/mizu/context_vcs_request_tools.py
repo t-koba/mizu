@@ -128,7 +128,6 @@ class ContextVcsRequestToolsMixin:
                 state=("unresolved" if record is None else
                        "resolved" if record["runs"] else "not_dispatched"),
                 attempt=attempt, reason_code=None if record is None else record.get("reason_code"),
-                possibly_duplicate_spend=marker.get("possibly_duplicate_spend", False),
                 existing_only=existing_only)
 
         def dispatch_activity(markers):
@@ -240,8 +239,6 @@ class ContextVcsRequestToolsMixin:
                                   if key in record}}
             if record is not None:
                 times.append(record["requested_at"])
-            if markers[identity].get("possibly_duplicate_spend"):
-                row = {**row, "possibly_duplicate_spend": True}
             outcomes.append(row)
         # Coverage is recorded identically on every sibling; only a validated
         # run can apply it, and the wait still names the full requested check set.
@@ -252,8 +249,6 @@ class ContextVcsRequestToolsMixin:
                   "runs": runs, "covered": source["covered"]}
         if times:
             result["requested_at"] = max(times)
-        if any(row.get("possibly_duplicate_spend") for row in outcomes):
-            result["possibly_duplicate_spend"] = True
         if all(row["outcome"] == "not_dispatched" for row in outcomes):
             result["outcome"] = "not_dispatched"
             if len(outcomes) == 1:

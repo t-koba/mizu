@@ -378,8 +378,7 @@ class CiStatusTests(Fixture):
             **ci_binding(identity, publication), "sha": sha, "workflows": [workflow],
             "requested_at": "2026-10-20T00:01:00+00:00", "attempt": 1, "covered": [],
             "runs": [{"workflow": workflow, "run_id": workflow, "head_sha": sha,
-                      "url": "https://ci.invalid/unit"}],
-            "possibly_duplicate_spend": False})
+                      "url": "https://ci.invalid/unit"}]})
         return identity
 
     def _ordered_publications(self, *shas, branch="main"):

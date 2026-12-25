@@ -3735,8 +3735,10 @@ identity fail closed and are re-dispatched rather than translated.
 Reconciliation queries the publication and ledger request ID named by the
 record. Tool results and ledger references use current durable IDs.
 
-Preserve any historical `possibly_duplicate_spend` flag (default
-false). The pre-call journal is `seek/<publication_id>.reserve.json`.
+The current records do not accept the retired `possibly_duplicate_spend` field.
+A retry is admitted only when every earlier numbered attempt has a validated
+`not_dispatched` outcome; missing, unreadable or invalid history blocks it.
+The pre-call journal is `seek/<publication_id>.reserve.json`.
 An unresolved attempt has no terminal record. `<request_id>.request.json`
 repeats the marker fields with `requested_at` instead of `dispatched_at`
 and either one validated run in `runs` with no `outcome` field, or

@@ -572,8 +572,7 @@ class CiWaitTests(CiWaitFixture):
             **ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
             "requested_at": "2026-10-20T00:01:00+00:00", "attempt": 1, "covered": [],
             "runs": [{"workflow": workflow, "run_id": workflow, "head_sha": SHA,
-                      "url": "https://ci.invalid/unit"}],
-            "possibly_duplicate_spend": False})
+                      "url": "https://ci.invalid/unit"}]})
         run = {"run_id": workflow, "sha": SHA, "status": "completed",
                "conclusion": "failure"}
         result, _ = self.poll(rows=[], reader=Mock(return_value={"checks": [],
@@ -615,8 +614,7 @@ class CiWaitTests(CiWaitFixture):
             "requested_at": "2026-10-20T00:01:00+00:00", "attempt": 1,
             "covered": [covered],
             "runs": [{"workflow": workflow, "run_id": workflow, "head_sha": SHA,
-                      "url": "https://ci.invalid/unit"}],
-            "possibly_duplicate_spend": False})
+                      "url": "https://ci.invalid/unit"}]})
         item = self.store.transition(
             seed["id"], expected_rev=seed["rev"], status="blocked", actor="worker",
             wait={**self.wait, "checks": ["unit"], "request_id": identity})
@@ -3627,8 +3625,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                     "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
                     "attempt": resolved_attempt, "covered": [],
                     "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha,
-                              "url": "https://ci.invalid/1"}],
-                    "possibly_duplicate_spend": False})
+                              "url": "https://ci.invalid/1"}]})
                 if corrupt_sha:
                     path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"
                     bad = dict(m2)
@@ -3694,8 +3691,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                 "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
                 "attempt": attempt, "covered": [],
                 "runs": [{"workflow": "unit", "run_id": f"other-{attempt}",
-                          "head_sha": other_sha, "url": "https://ci.invalid/other"}],
-                "possibly_duplicate_spend": False})
+                          "head_sha": other_sha, "url": "https://ci.invalid/other"}]})
         self.assertFalse((ledger.root / ci_requests.SEEK_DIR /
                           ci_requests.ACTIVE_INDEX_FILE).exists())
         self.config = dataclasses.replace(self.config, ci_requests=policy,

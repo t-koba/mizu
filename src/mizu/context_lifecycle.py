@@ -92,12 +92,10 @@ class ContextLifecycleMixin:
         return _run_activity.activity_summary(self)
 
     def record_ci_request(self, request_id, date, workflows, covered, *, state="unresolved",
-                          attempt=1, reason_code=None, possibly_duplicate_spend=False,
-                          existing_only=False):
+                          attempt=1, reason_code=None, existing_only=False):
         return _run_activity.record_ci_request(
             self, request_id, date, workflows, covered, state=state,
-            attempt=attempt, reason_code=reason_code,
-            possibly_duplicate_spend=possibly_duplicate_spend, existing_only=existing_only)
+            attempt=attempt, reason_code=reason_code, existing_only=existing_only)
 
     def ci_request_summary(self) -> dict:
         return _run_activity.ci_request_summary(self)

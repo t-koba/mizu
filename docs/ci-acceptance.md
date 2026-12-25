@@ -89,11 +89,10 @@ workflow was never requested. Invalid evidence cannot authorize retry.
 Exact reads use the receipt proof, not a ledger scan; prepare
 [CI evidence offline](operations.md#ci-evidence-before-installation).
 
-`possibly_duplicate_spend` records risk at dispatch time, not permission to
-retry. Only validated no-spend outcomes for every earlier exact attempt clear
-known risk, regardless of historical flags. Missing, unreadable, invalid or
-oversized history retains risk. Later reconciliation never changes the risk
-recorded at dispatch.
+Only validated `not_dispatched` outcomes for every earlier exact numbered
+attempt permit a retry. Missing, unreadable, invalid or incomplete history
+blocks it. Current records carry no duplicate-spend compatibility flag; older
+record forms must be rewritten externally before installation.
 Daily and per-run activity records expose workflow attempts as `unresolved`,
 `not_dispatched` or `resolved`, dated by the original UTC dispatch day. A replay
 or observation is not a new dispatch. Uncertainty never satisfies acceptance

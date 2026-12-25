@@ -889,7 +889,7 @@ can observe unresolved workflows without dispatching; read-only listings and
 status polling cannot settle them. Invalid outcome evidence stays unresolved,
 and an invalid marker is not listed. Pagination and scan bounds are reported
 as `total`, `truncated` and `scan_stopped`. See [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independent-of-acceptance)
-for exact identity, legacy evidence and `possibly_duplicate_spend`.
+for exact identity, current durable fields and retry conditions.
 
 Runner wall time is separate from this local count view. `vcs_read` with
 `ci_costs` derives an explicitly partial observed subtotal for a page of
@@ -917,11 +917,11 @@ exact schema, bounds, repository attestation and failure behavior. CI scheduling
 policy is unchanged.
 
 A run's `ci_requests` lists the workflow attempts it began, with their IDs,
-workflow names, UTC dispatch day, attempt number, covered items, state, bounded
-reason code and `possibly_duplicate_spend` flag. Entries are named before the
-adapter starts, then updated as terminal outcomes are recorded. The list holds
-at most 16 entries and reports the total. An exact replay or observation-only
-reconciliation adds no new dispatch entry.
+workflow names, UTC dispatch day, attempt number, covered items, state and
+bounded reason code. Entries are named before the adapter starts, then updated
+as terminal outcomes are recorded. The list holds at most 16 entries and
+reports the total. An exact replay or observation-only reconciliation adds no
+new dispatch entry.
 
 A CI request may cover work items. `vcs_request` takes an optional `covered`
 list of at most 16 entries, each naming a work item, the revision it is

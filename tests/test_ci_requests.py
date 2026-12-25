@@ -621,7 +621,11 @@ class CiRequestTests(PublicationFixture):
                 invoke.assert_not_called()
         marker_path.write_text(json.dumps(marker))
         outcome_path = store._path(identity, "request")
-        for raw in ('{', json.dumps({"outcome": "unknown"})):
+        retired_outcome = {key: value for key, value in marker.items() if key != "dispatched_at"}
+        retired_outcome.update(requested_at="2026-10-20T00:01:00+00:00",
+                               outcome="not_dispatched", reason_code="provider_rejected",
+                               runs=[], possibly_duplicate_spend=False)
+        for raw in ('{', json.dumps({"outcome": "unknown"}), json.dumps(retired_outcome)):
             outcome_path.write_text(raw)
             with patch("mizu.kernel.invoke") as invoke:
                 with self.assertRaises(Denied):
@@ -642,8 +646,6 @@ class CiRequestTests(PublicationFixture):
             marker = {**ci_binding(identity, publication),
                       "sha": SHA, "workflows": ["ci"],
                       "dispatched_at": "2026-10-20T00:00:00+00:00", "covered": [], "attempt": attempt}
-            if attempt == 2:
-                marker["possibly_duplicate_spend"] = True
             store.mark_dispatch(identity, marker)
             record = {key: value for key, value in marker.items() if key != "dispatched_at"}
             record.update(outcome="not_dispatched", reason_code="provider_rejected",
@@ -656,7 +658,7 @@ class CiRequestTests(PublicationFixture):
         result = self.request(self.context(payload), attempt=3)
         self.assertEqual(result["outcome"], "not_dispatched")
         for proof in (result, store.dispatched(third), store.outcome(third)):
-            self.assertFalse(proof.get("possibly_duplicate_spend", False))
+            self.assertNotIn("possibly_duplicate_spend", proof)
         # Corrupt and missing histories refuse attempt 4.
         fourth = request_id(publication, SHA, ["ci"], 4)
         store._path(first, "request").write_text("{not json")
@@ -679,15 +681,14 @@ class CiRequestTests(PublicationFixture):
         invoke.assert_not_called()
         self.assertIsNone(store.dispatched(fourth))
 
-    def test_incomplete_or_unreadable_prior_history_never_clears_risk(self):
+    def test_incomplete_or_unreadable_prior_history_blocks_retry(self):
         store, first_id, _ = self.pending_marker()
-        _, second_id, second = self.pending_marker(attempt=2, possibly_duplicate_spend=True)
+        _, second_id, second = self.pending_marker(attempt=2)
         no_spend = {key: value for key, value in second.items() if key != "dispatched_at"}
         no_spend.update(outcome="not_dispatched", reason_code="provider_rejected",
                         runs=[], requested_at="2026-10-21T00:00:00+00:00")
         store.record_outcome(second_id, no_spend)
         first_no_spend = {**no_spend, "request_id": first_id, "attempt": 1}
-        first_no_spend.pop("possibly_duplicate_spend")
         for problem in ("unreadable", "invalid", "missing"):
             with self.subTest(problem=problem):
                 path = store._path(first_id, "request")
@@ -700,12 +701,10 @@ class CiRequestTests(PublicationFixture):
                 self.assertTrue(store.prior_spend_possible(
                     self.receipt["publication_id"], SHA, "ci", 3))
 
-    def test_risky_dispatch_failure_is_visible_in_activity_before_outcome(self):
+    def test_unresolved_first_attempt_blocks_later_spend_without_activity(self):
         # An unresolved first attempt blocks the third before any dispatch, so
-        # no new marker, activity or adapter call is created. Risk metadata
-        # never authorizes spend.
+        # no new marker, activity or adapter call is created.
         store, first_id, first = self.pending_marker()
-        # Also recover risk if an older writer already lost the predecessor's flag.
         _, second_id, marker = self.pending_marker(attempt=2)
         record = {key: value for key, value in marker.items() if key != "dispatched_at"}
         record.update(outcome="not_dispatched", reason_code="provider_rejected",
@@ -1745,8 +1744,7 @@ class CiRequestTests(PublicationFixture):
             store.mark_dispatch(identity, {
                 **ci_binding(identity, publication), "sha": SHA,
                 "workflows": ["ci"], "dispatched_at": f"{day}T00:00:00+00:00",
-                "attempt": attempt, "covered": [],
-                "possibly_duplicate_spend": attempt == 2})
+                "attempt": attempt, "covered": []})
         index = read_json(store._seek_path(publication))
         self.assertEqual(index["publication_id"], publication)
         self.assertEqual(index["entries"], [
@@ -1945,10 +1943,10 @@ class CiRequestTests(PublicationFixture):
             **ci_binding(first, publication), "sha": SHA,
             "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         index = read_json(store._seek_path(publication))
-        second = request_id(publication, SHA, ["ci"], 2)
+        second = request_id(publication, SHA, ["lint"])
         marker = {**ci_binding(second, publication), "sha": SHA,
-                  "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00", "covered": [],
-                  "attempt": 2, "possibly_duplicate_spend": True}
+                  "workflows": ["lint"], "dispatched_at": "2026-10-21T00:00:00+00:00", "covered": [],
+                  "attempt": 1}
         original = ci_requests.write_json
 
         def fail_index(path, value, **kwargs):
@@ -2588,7 +2586,7 @@ class ExactRequestStateTests(PublicationFixture):
             **ci_binding(identity, self.receipt["publication_id"]), "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [], "outcome": "not_dispatched",
-            "reason_code": "pre_dispatch_refusal", "runs": [], "possibly_duplicate_spend": False})
+            "reason_code": "pre_dispatch_refusal", "runs": []})
         state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
         self.assertEqual(state, {"state": "not_dispatched", "request_ids": [identity], "truncated": False})
 
@@ -2599,8 +2597,7 @@ class ExactRequestStateTests(PublicationFixture):
             **ci_binding(identity, self.receipt["publication_id"]), "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [],
-            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}]})
         state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
         self.assertEqual(state, {"state": "resolved", "request_ids": [identity], "truncated": False})
 
@@ -2628,7 +2625,7 @@ class ExactRequestStateTests(PublicationFixture):
             **ci_binding(identity, self.receipt["publication_id"]), "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [], "outcome": "not_dispatched",
-            "reason_code": "pre_dispatch_refusal", "runs": [], "possibly_duplicate_spend": False})
+            "reason_code": "pre_dispatch_refusal", "runs": []})
         # Corrupt the outcome so validation fails but the marker still proves an attempt.
         path = self.project.root / "evidence" / "ci-requests" / f"{identity}.request.json"
         bad = json.loads(path.read_text())
@@ -2747,8 +2744,7 @@ class ExactRequestStateTests(PublicationFixture):
             **ci_binding(second, pub), "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 2, "covered": [],
-            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}]})
         state = self.store.exact_request_state(pub, SHA)
         # Unresolved pending work is never hidden by a sibling resolved entry.
         self.assertEqual(state["state"], "unresolved")
@@ -2765,8 +2761,7 @@ class ExactRequestStateTests(PublicationFixture):
             **ci_binding(first, pub), "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [],
-            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}]})
         # Corrupt the sibling marker so its SHA cannot be established; it could hide a match.
         path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"
         bad = dict(self._marker(second, pub, SHA, attempt=2))
@@ -2785,8 +2780,7 @@ class ExactRequestStateTests(PublicationFixture):
             **ci_binding(identity, pub), "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [],
-            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}]})
         # Stale the index date: the indexed entry no longer matches its marker.
         import json as _json
         seek_path = self.project.root / "evidence" / "ci-requests" / "seek" / f"{pub}.json"
