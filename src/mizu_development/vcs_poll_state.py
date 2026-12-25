@@ -65,6 +65,10 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
                 "ci_wait_invalidation"):
         if key in shared:
             state[key] = shared[key]
+    if isinstance(shared.get("wait_result_generation"), str):
+        state["wait_result_generation"] = shared["wait_result_generation"]
+    if type(shared.get("wait_result_retry")) is bool:
+        state["wait_result_retry"] = shared["wait_result_retry"]
     if isinstance(shared.get("proposal_refs"), dict):
         state["proposal_refs"] = shared["proposal_refs"]
     if isinstance(shared.get("proposal_complete_messages"), dict):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import stat
 from collections.abc import Callable, Mapping
 from functools import partial
 
@@ -17,7 +18,7 @@ from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
-from mizu.publication import Publication, SHA
+from mizu.publication import KEY_INDEX_DIR, KEY_INDEX_FILE, Publication, SHA
 
 QUEUE = "work_wait_results"
 ACK_QUEUE = "work_wait_result_acks"
@@ -640,11 +641,11 @@ def _native_history_event(project, item_id: str, record: dict) -> dict:
     return {**row, "record": record}
 
 
-def _append_current_observations(project, item: dict, builders: tuple[Callable, ...], *,
+def _append_current_observations(project, item: dict, observations: tuple[dict, ...], *,
                                 receipt_lookup: Callable[[str], Mapping],
                                 clock: Callable[[], str], limit: int,
                                 on_error: Callable[[], None] | None) -> list[dict]:
-    """Build and append results only while their exact native wait is current."""
+    """Append pre-read observations only while their exact native wait is current."""
     from mizu.smoke_refs import record_lock
 
     work_store = project.work_items
@@ -668,11 +669,8 @@ def _append_current_observations(project, item: dict, builders: tuple[Callable, 
                     or current.get("holder") != _ROLE or current.get("wait") is None
                     or digest(canonical(current["wait"])) != binding["wait_digest"]):
                 return rows
-            for build in builders:
+            for observation in observations:
                 try:
-                    observation = build(record)
-                    if observation is None:
-                        continue
                     row, appended = _append_observation(
                         project.kernel_queues, event, observation, holder=_HOLDER,
                         receipt_lookup=receipt_lookup, clock=clock)
@@ -748,9 +746,21 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
             builders.append(lambda record: _proposal_observation(store, record))
         if not builders:
             continue
+        observations = []
+        for build in builders:
+            try:
+                observation = build(item)
+            except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                if on_error is not None:
+                    on_error()
+                continue
+            if observation is not None:
+                observations.append(observation)
+        if not observations:
+            continue
         try:
             rows.extend(_append_current_observations(
-                project, item, tuple(builders), receipt_lookup=receipt_lookup,
+                project, item, tuple(observations), receipt_lookup=receipt_lookup,
                 clock=clock, limit=limit - len(rows), on_error=on_error))
         except (MizuError, OSError, ValueError, TypeError, RecursionError):
             if on_error is not None:
@@ -759,6 +769,42 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
         if len(rows) >= limit:
             break
     return rows
+
+
+def _source_path_stamp(path, *, directory: bool):
+    """Return a conservative change hint for an append-only evidence path."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if directory != stat.S_ISDIR(info.st_mode) or (not directory and not stat.S_ISREG(info.st_mode)):
+        raise OSError("wait-result evidence path has the wrong type")
+    return [info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns]
+
+
+def input_generation(project) -> str | None:
+    """Cheap change hint for durable wait inputs; ``None`` disables skipping.
+
+    Work-history sequence is authoritative for changed waits. The remaining
+    paths contain append-only source evidence or explicit host wake hints, so
+    their filesystem identities are only cache invalidation hints; any unsafe
+    or unreadable path makes the caller scan rather than trust a cache hit.
+    """
+    try:
+        root = project.root
+        work = project.work_items
+        paths = ((work.root / "evidence" / "ci-waits", True),
+                 (work.root / "shared-records" / "proposal-wait", True),
+                 (root / "waits", True),
+                 (root / "evidence" / "publications", True),
+                 (root / "evidence" / KEY_INDEX_DIR / KEY_INDEX_FILE, False))
+        stamp = [work.change_head()]
+        stamp.extend(_source_path_stamp(path, directory=directory)
+                     for path, directory in paths)
+        return digest(canonical(stamp))
+    except (MizuError, OSError, ValueError, TypeError, RecursionError):
+        return None
 
 
 def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callable[[], str] = now,

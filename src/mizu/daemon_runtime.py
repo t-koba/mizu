@@ -91,25 +91,32 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                                        interval=interval)
             if proposals is not None:
                 events.append(proposals)
-            # Host-only result production is retried on every poll, including
-            # ticks with no new provider response. The result queue is the
-            # worker's only receipt-backed wait delivery route.
-            mirror_failures = 0
+            # Result production only revisits waiters when durable inputs changed
+            # or a prior append/limited batch needs retry. The source generation
+            # is a skip hint, never evidence used to authorize a result.
+            generation = work_wait_results.input_generation(project)
+            retry = state.get("wait_result_retry") is True
+            if generation is None or retry or generation != state.get("wait_result_generation"):
+                mirror_failures = 0
 
-            def note_mirror_failure():
-                nonlocal mirror_failures
-                mirror_failures += 1
+                def note_mirror_failure():
+                    nonlocal mirror_failures
+                    mirror_failures += 1
 
-            try:
-                mirrored = work_wait_results.mirror_pending(
-                    project, limit=config.limits.wait_events_limit,
-                    on_error=note_mirror_failure)
-            except (MizuError, OSError, ValueError, TypeError, RecursionError):
-                note_mirror_failure()
-                mirrored = []
-            if mirror_failures or mirrored:
-                events.append({"event": "wait_result_mirror", "ok": mirror_failures == 0,
-                               "mirrored": len(mirrored), "failed": mirror_failures})
+                try:
+                    mirrored = work_wait_results.mirror_pending(
+                        project, limit=config.limits.wait_events_limit,
+                        on_error=note_mirror_failure)
+                except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                    note_mirror_failure()
+                    mirrored = []
+                state["wait_result_retry"] = bool(
+                    mirror_failures or len(mirrored) >= config.limits.wait_events_limit)
+                if not state["wait_result_retry"]:
+                    state["wait_result_generation"] = generation
+                if mirror_failures or mirrored:
+                    events.append({"event": "wait_result_mirror", "ok": mirror_failures == 0,
+                                   "mirrored": len(mirrored), "failed": mirror_failures})
             cache_persisted = False
             try:
                 write_json(project.root / POLL_STATE_FILE,
@@ -120,6 +127,8 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                             "proposal_cursor": state.get("proposal_cursor"),
                             "proposal_refs": state.get("proposal_refs", {}),
                             "proposal_complete_messages": state.get("proposal_complete_messages", {}),
+                            "wait_result_generation": state.get("wait_result_generation"),
+                            "wait_result_retry": state.get("wait_result_retry", False),
                             "last_ci_wait_poll": state.get("last_ci_wait_poll"),
                             "ci_wait_cursor": state.get("ci_wait_cursor"),
                             "ci_changes_cursor": state.get("ci_changes_cursor"),

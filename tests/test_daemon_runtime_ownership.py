@@ -78,6 +78,56 @@ class DaemonRuntimeOwnershipTests(Fixture):
         self.assertEqual(mirror.call_args.kwargs["limit"], self.config.limits.wait_events_limit)
         self.assertTrue(callable(mirror.call_args.kwargs["on_error"]))
 
+    def test_wait_result_production_skips_unchanged_inputs(self):
+        state = {}
+        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "poll_upstream", return_value=None),
+              patch.object(daemon_runtime, "poll_ci", return_value=None),
+              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
+              patch.object(daemon_runtime, "poll_proposals", return_value=None),
+              patch.object(daemon_runtime.work_wait_results, "mirror_pending", return_value=[]) as mirror):
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1000.0, interval=15.0)
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1015.0, interval=15.0)
+        mirror.assert_called_once()
+
+    def test_wait_result_evidence_change_reenables_production(self):
+        state = {}
+        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "poll_upstream", return_value=None),
+              patch.object(daemon_runtime, "poll_ci", return_value=None),
+              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
+              patch.object(daemon_runtime, "poll_proposals", return_value=None),
+              patch.object(daemon_runtime.work_wait_results, "mirror_pending", return_value=[]) as mirror):
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1000.0, interval=15.0)
+            source = self.project.work_items.root / "evidence" / "ci-waits"
+            source.mkdir(parents=True)
+            (source / "new-result.json").write_text("{}")
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1015.0, interval=15.0)
+        self.assertEqual(mirror.call_count, 2)
+
+    def test_wait_result_append_failure_remains_retryable(self):
+        state = {}
+        def fail(project, *, limit, on_error):
+            on_error()
+            return []
+        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "poll_upstream", return_value=None),
+              patch.object(daemon_runtime, "poll_ci", return_value=None),
+              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
+              patch.object(daemon_runtime, "poll_proposals", return_value=None),
+              patch.object(daemon_runtime.work_wait_results, "mirror_pending",
+                           side_effect=[fail, []]) as mirror):
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1000.0, interval=15.0)
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1015.0, interval=15.0)
+        self.assertEqual(mirror.call_count, 2)
+        self.assertFalse(state["wait_result_retry"])
+
     def test_poll_reports_wait_result_mirror_failures(self):
         def fail_mirror(project, *, limit, on_error):
             on_error()
