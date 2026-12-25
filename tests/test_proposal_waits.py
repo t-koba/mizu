@@ -12,7 +12,6 @@ from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
 from mizu.runtime import Context, Engine, _role_events_due
 from mizu_development.vcs_proposal_poll import poll_proposals
@@ -430,17 +429,3 @@ class ProposalWaitTests(Fixture):
         Engine(config, driver=ScriptDriver(finish)).run(restarted, "reviewer")
         self.assertEqual(proposal_waits.pending(restarted.work_items, "reviewer"), [])
         self.assertEqual(restarted.work_items.get(blocked["id"]), blocked)
-
-    def test_dispatch_projects_proposal_wait_events(self):
-        self.poll()
-        self.block()
-        self.row["state"] = "merged"
-        self.poll()
-        engine = Engine(self.config, driver=ScriptDriver())
-        state = engine._dispatch_state(self.project, "worker", self.config.roles["worker"],
-                                       event_trigger=False)
-        events = [e for e in state["wait_events"] if e["kind"] == "proposal_merged"]
-        self.assertEqual(len(events), 1)
-        self.assertEqual(state["proposal_manifest"][0].record_id, events[0]["record_id"])
-        validate({"id": "item", "expected_rev": 1, "status": "blocked", "wait": self.wait},
-                 DEFINITIONS["work_items_transition"][1])

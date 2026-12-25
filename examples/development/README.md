@@ -35,7 +35,8 @@ nothing here specially.
   required work transition with evidence referencing the exact wait/result;
   delivery and acknowledgement alone do not change status.
 
-  The separate example `work` queue is not lifecycle authority; its
+  The separate example `work` queue carries stage-3 work messages: items,
+  transitions, waits, completions, but is not lifecycle authority; its
   `generic_write = false` prevents `queue_write` from replacing native work
   tools. The native `queues/work_history` queue retains bounded authoritative
   revisions. The work catalog remains an indexed advisory view; readiness and
