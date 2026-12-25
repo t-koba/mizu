@@ -2478,13 +2478,18 @@ so disappeared entries do not accumulate or suppress a later reappearance.
 Repeats observe the current feed, not a frozen snapshot across calls.
 
 Cursor state lives under `<project>/feed-updates/<role-digest>/`, one atomic,
-checksummed versioned file per configured feed. Version 2 contains scope
-metadata, at most 1,000 completed identities and at most 1,000 partial-delivery
-identities, never feed content. Reads are bounded to 135,024 bytes (two bounded
-SHA-256 sets plus envelope), refuse links and validate canonical encoding,
-checksum, scope, digest format, uniqueness and disjoint sets. Existing version 1
-completed cursors are accepted with empty partial progress and migrate on the
-next successful state write. Network observations run one feed at a time
+checksummed file per configured feed. Each current file is canonical JSON with
+exact fields `version` (2), `role` (the authenticated role name), `feed` (the
+configured-feed digest), `identities` (the last completed set of identity
+digests), `delivered` (partial progress for new identities), and `checksum`
+(SHA-256 of the canonical object containing the other five fields). The two
+identity lists contain distinct, disjoint 64-hex digests, at most 1,000 each;
+they contain no feed content. Reads are bounded to 135,024 bytes, refuse links,
+and validate canonical encoding, checksum, scope, digest format, uniqueness and
+disjoint sets. Any non-v2 cursor is refused as `corrupt_state` and left
+unchanged. Mizu does not migrate old cursors; stop the daemon and use an
+external migration to write the current exact version-2 form before reuse.
+Network observations run one feed at a time
 without holding cursor locks; only one worker result plus bounded response/status data
 is retained. A project-level lock serializes cleanup and each feed's comparison
 against the latest cursor, response sizing and state replacement (not the whole
