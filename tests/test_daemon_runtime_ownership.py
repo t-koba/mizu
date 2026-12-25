@@ -1,6 +1,7 @@
 """Daemon runtime ownership: re-export seams and delegation behavior."""
 import ast
 import dataclasses
+import json
 import threading
 import time
 from contextlib import nullcontext
@@ -70,12 +71,15 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "poll_ci", return_value=None),
               patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
               patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_pending", return_value=[]) as mirror):
+              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+                           return_value={"rows": [], "ready": True, "done": True,
+                                         "next_cursor": None}) as mirror):
             events = daemon_runtime.poll_project_vcs(self.config, self.project, {}, now=1000.0, interval=15.0)
         self.assertEqual(events, [marker])
         mirror.assert_called_once()
         self.assertEqual(mirror.call_args.args, (self.project,))
         self.assertEqual(mirror.call_args.kwargs["limit"], self.config.limits.wait_events_limit)
+        self.assertIsNone(mirror.call_args.kwargs["cursor"])
         self.assertTrue(callable(mirror.call_args.kwargs["on_error"]))
 
     def test_wait_result_production_skips_unchanged_inputs(self):
@@ -85,7 +89,9 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "poll_ci", return_value=None),
               patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
               patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_pending", return_value=[]) as mirror):
+              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+                           return_value={"rows": [], "ready": True, "done": True,
+                                         "next_cursor": None}) as mirror):
             daemon_runtime.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
             daemon_runtime.poll_project_vcs(self.config, self.project, state,
@@ -99,7 +105,9 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "poll_ci", return_value=None),
               patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
               patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_pending", return_value=[]) as mirror):
+              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+                           return_value={"rows": [], "ready": True, "done": True,
+                                         "next_cursor": None}) as mirror):
             daemon_runtime.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
             source = self.project.work_items.root / "evidence" / "ci-waits"
@@ -111,16 +119,17 @@ class DaemonRuntimeOwnershipTests(Fixture):
 
     def test_wait_result_append_failure_remains_retryable(self):
         state = {}
-        def fail(project, *, limit, on_error):
+        def fail(project, *, cursor, limit, on_error):
             on_error()
-            return []
+            return {"rows": [], "ready": True, "done": False, "next_cursor": cursor}
         with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
               patch.object(daemon_runtime, "poll_upstream", return_value=None),
               patch.object(daemon_runtime, "poll_ci", return_value=None),
               patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
               patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_pending",
-                           side_effect=[fail, []]) as mirror):
+              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+                           side_effect=[fail, {"rows": [], "ready": True, "done": True,
+                                              "next_cursor": None}]) as mirror):
             daemon_runtime.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
             daemon_runtime.poll_project_vcs(self.config, self.project, state,
@@ -128,17 +137,41 @@ class DaemonRuntimeOwnershipTests(Fixture):
         self.assertEqual(mirror.call_count, 2)
         self.assertFalse(state["wait_result_retry"])
 
+    def test_wait_result_scan_resumes_bounded_pages(self):
+        state = {}
+        pages = [{"rows": [], "ready": True, "done": False, "next_cursor": "cursor-1"},
+                 {"rows": [], "ready": True, "done": True, "next_cursor": None}]
+        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "poll_upstream", return_value=None),
+              patch.object(daemon_runtime, "poll_ci", return_value=None),
+              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
+              patch.object(daemon_runtime, "poll_proposals", return_value=None),
+              patch.object(daemon_runtime.work_wait_results, "mirror_page", side_effect=pages) as mirror):
+            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+                                            now=1000.0, interval=15.0)
+            persisted = json.loads((self.project.root / "vcs-poll.json").read_text())
+            resumed = {}
+            daemon_runtime.refresh_poll_state(resumed, persisted, refresh_ci=False)
+            self.assertEqual(resumed["wait_result_scan_cursor"], "cursor-1")
+            daemon_runtime.poll_project_vcs(self.config, self.project, resumed,
+                                            now=1015.0, interval=15.0)
+            daemon_runtime.poll_project_vcs(self.config, self.project, resumed,
+                                            now=1030.0, interval=15.0)
+        self.assertEqual(mirror.call_count, 2)
+        self.assertEqual([call.kwargs["cursor"] for call in mirror.call_args_list], [None, "cursor-1"])
+        self.assertFalse(resumed["wait_result_retry"])
+
     def test_poll_reports_wait_result_mirror_failures(self):
-        def fail_mirror(project, *, limit, on_error):
+        def fail_mirror(project, *, cursor, limit, on_error):
             on_error()
-            return []
+            return {"rows": [], "ready": True, "done": False, "next_cursor": cursor}
 
         with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
               patch.object(daemon_runtime, "poll_upstream", return_value=None),
               patch.object(daemon_runtime, "poll_ci", return_value=None),
               patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
               patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_pending", side_effect=fail_mirror)):
+              patch.object(daemon_runtime.work_wait_results, "mirror_page", side_effect=fail_mirror)):
             events = daemon_runtime.poll_project_vcs(
                 self.config, self.project, {}, now=1000.0, interval=15.0)
         self.assertEqual(events, [{"event": "wait_result_mirror", "ok": False,

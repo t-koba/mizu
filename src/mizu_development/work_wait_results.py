@@ -6,7 +6,7 @@ import stat
 from collections.abc import Callable, Mapping
 from functools import partial
 
-from mizu_development import work_records
+from mizu_development import lifecycle, work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu import vcs
 from mizu_development import vcs_responses
@@ -674,6 +674,10 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                     row, appended = _append_observation(
                         project.kernel_queues, event, observation, holder=_HOLDER,
                         receipt_lookup=receipt_lookup, clock=clock)
+                    if (observation.get("kind") == "proposal_merged" and isinstance(row, dict)
+                            and row.get("queue") == QUEUE):
+                        from mizu_development import proposal_waits
+                        proposal_waits.retire_worker_source(work_store, item)
                 except (MizuError, OSError, ValueError, TypeError, RecursionError):
                     if on_error is not None:
                         on_error()
@@ -712,35 +716,46 @@ def _direct_wait_items(store):
                   key=lambda item: (item["updated_at"], item["id"]))
 
 
-def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_error):
+def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_error, items=None):
     from mizu_development import proposal_waits
 
     if role != _ROLE:
         raise ValueError("receipt-backed queue results are currently routed to the worker")
     store = project.work_items
-    try:
-        items = _direct_wait_items(store)
-    except (MizuError, OSError, ValueError, TypeError, RecursionError):
-        if on_error is not None:
-            on_error()
-        return []
-    try:
-        receipt_keys = ci_waits._receipt_keys(store)
-    except (MizuError, OSError, ValueError, TypeError, RecursionError):
-        if on_error is not None:
-            on_error()
-        receipt_keys = None
+    if items is None:
+        try:
+            items = _direct_wait_items(store)
+        except (MizuError, OSError, ValueError, TypeError, RecursionError):
+            if on_error is not None:
+                on_error()
+            return []
+    receipt_keys = None
+    receipt_keys_read = False
+
+    def read_receipt_keys():
+        nonlocal receipt_keys, receipt_keys_read
+        if receipt_keys_read:
+            return receipt_keys
+        receipt_keys_read = True
+        try:
+            receipt_keys = ci_waits._receipt_keys(store)
+        except (MizuError, OSError, ValueError, TypeError, RecursionError):
+            if on_error is not None:
+                on_error()
+        return receipt_keys
+
     rows = []
     for item in items:
         if item.get("holder") != _ROLE:
             continue
         wait_kind = (item.get("wait") or {}).get("kind")
         builders = []
-        if wait_kind == "publication_ci" and receipt_keys is not None:
-            builders.append(lambda record, keys=receipt_keys: ci_waits.publication_notice(
+        keys = read_receipt_keys() if wait_kind in ci_waits.KINDS else None
+        if wait_kind == "publication_ci" and keys is not None:
+            builders.append(lambda record, keys=keys: ci_waits.publication_notice(
                 store, record, receipt_keys=keys))
-        if wait_kind in ci_waits.KINDS and receipt_keys is not None:
-            builders.append(lambda record, keys=receipt_keys: ci_waits._evidence(
+        if wait_kind in ci_waits.KINDS and keys is not None:
+            builders.append(lambda record, keys=keys: ci_waits._evidence(
                 store, record, sync=False, receipt_keys=keys))
         elif wait_kind == proposal_waits.KIND:
             builders.append(lambda record: _proposal_observation(store, record))
@@ -769,6 +784,42 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
         if len(rows) >= limit:
             break
     return rows
+
+
+def mirror_page(project, *, cursor=None, role: str = _ROLE, limit: int = 10,
+                clock: Callable[[], str] = now,
+                on_error: Callable[[], None] | None = None) -> dict:
+    """Produce from one bounded current-wait page and return its resume point.
+
+    A full result batch keeps this page's cursor so existing deterministic
+    results can be skipped on retry before later candidates advance. Index
+    pages are bound to one exact work-history head; a changed input generation
+    must reopen at the first page.
+    """
+    from . import work_current_view
+
+    page = work_current_view.receipt_wait_page(project.work_items, cursor=cursor, limit=limit)
+    if not page["ready"]:
+        return {"rows": [], "next_cursor": page["next_cursor"], "ready": False, "done": False}
+    items = []
+    for indexed in page["items"]:
+        item = project.work_items.current(indexed["item"])
+        wait = item.get("wait") or {}
+        if (item.get("status") in lifecycle.HOLDING
+                and item.get("rev") == indexed["rev"]
+                and item.get("holder") == indexed["holder"]
+                and wait.get("kind") == indexed["kind"]
+                and digest(canonical(wait)) == indexed["wait_digest"]):
+            items.append(item)
+    receipt_lookup = partial(Publication.read_receipt, project.root)
+    rows = _mirror_direct_waits(project, role=role, limit=limit,
+                                receipt_lookup=receipt_lookup, clock=clock,
+                                on_error=on_error, items=items)
+    # If the append budget filled, revisit this page next tick: a wait can have
+    # more than one independent direct observation, and later rows may remain.
+    next_cursor = cursor if len(rows) >= limit else page["next_cursor"]
+    return {"rows": rows, "next_cursor": next_cursor, "ready": True,
+            "done": next_cursor is None and len(rows) < limit}
 
 
 def _source_path_stamp(path, *, directory: bool):

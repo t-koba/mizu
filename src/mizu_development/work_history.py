@@ -370,11 +370,12 @@ class WorkItems:
         return get(self.root, receipt_id)
 
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
-                    verify_snapshots: bool = True, superseded_ci=None):
+                    verify_snapshots: bool = True, superseded_waits=None):
         if history_revisions is _HISTORY_UNSET:
             history_revisions = self._history_revisions(item_id)
         chain_hash = hashlib.sha256()
-        for current in self._validated_revisions(item_id, history_revisions, verify_snapshots, superseded_ci):
+        for current in self._validated_revisions(item_id, history_revisions, verify_snapshots,
+                                                 superseded_waits):
             chain_hash.update(canonical(current) + b"\n")
             yield current
         chain_sha256 = chain_hash.hexdigest()
@@ -383,7 +384,7 @@ class WorkItems:
         if retirement is not None:
             retirement.update(chain_sha256=chain_sha256, record=terminal, head=head)
 
-    def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_ci):
+    def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_waits):
         current = self._seed(item_id)
         yield current
         for ordinal in sorted(history_revisions or ()):
@@ -395,10 +396,10 @@ class WorkItems:
             lifecycle.validate_transition(
                 self, current, record, verify_snapshots=verify_snapshots,
                 allow_missing_proof=True)
-            if (superseded_ci is not None and current["status"] in lifecycle.HOLDING
-                    and (current.get("wait") or {}).get("kind") == "ci"):
-                superseded_ci.append({key: current[key] for key in
-                                      ("id", "rev", "status", "holder", "updated_at", "wait")})
+            if (superseded_waits is not None and current["status"] in lifecycle.HOLDING
+                    and (current.get("wait") or {}).get("kind") in ("ci", "proposal_merged")):
+                superseded_waits.append({key: current[key] for key in
+                                         ("id", "rev", "status", "holder", "updated_at", "wait")})
             current = record
             yield current
 
@@ -408,12 +409,12 @@ class WorkItems:
                                   verify_current_delivery=verify_current_delivery)[0]
 
     def _current_hold(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
-                      verify_current_delivery: bool = False, blocked_waiter=None, superseded_ci=None) -> tuple:
+                      verify_current_delivery: bool = False, blocked_waiter=None, superseded_waits=None) -> tuple:
         since = None
         current = None
         retirement = {}
         for current in self._iter_chain(item_id, history_revisions=history_revisions, retirement=retirement,
-                                        verify_snapshots=verify_snapshots, superseded_ci=superseded_ci):
+                                        verify_snapshots=verify_snapshots, superseded_waits=superseded_waits):
             if blocked_waiter is not None:
                 if current["status"] == "open":
                     blocked_waiter.clear()

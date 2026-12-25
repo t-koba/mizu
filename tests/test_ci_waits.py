@@ -1400,7 +1400,7 @@ class CiWaitTests(CiWaitFixture):
         reader.assert_not_called()
         for failure in (Denied("malformed ledger"), OSError("unreadable ledger")):
             with self.subTest(failure=failure):
-                with patch.object(ci_waits, "_poll_items", side_effect=failure):
+                with patch.object(self.store, "current_items", side_effect=failure):
                     with self.assertRaises(type(failure)):
                         ci_waits.pending(self.store, "reviewer")
                 with patch.object(self.store, "receipt_wait_items", side_effect=failure):

@@ -11,6 +11,7 @@ from mizu_development.ci_observation import (
     _clean_ci_failures, _clean_ci_head_coverage)
 from mizu_development.ci_polling import _merge_ci_success_maps
 from mizu_development.vcs_proposal_poll import _valid_proposal_cursor
+from mizu_development import work_bounds
 
 
 def _wall(value):
@@ -65,10 +66,20 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
                 "ci_wait_invalidation"):
         if key in shared:
             state[key] = shared[key]
-    if isinstance(shared.get("wait_result_generation"), str):
-        state["wait_result_generation"] = shared["wait_result_generation"]
-    if type(shared.get("wait_result_retry")) is bool:
-        state["wait_result_retry"] = shared["wait_result_retry"]
+    for key in ("wait_result_generation", "wait_result_scan_generation"):
+        if key in shared:
+            value = shared[key]
+            state[key] = (value if value is None or
+                          (isinstance(value, str) and len(value) == 64
+                           and all(char in "0123456789abcdef" for char in value)) else None)
+    if "wait_result_scan_cursor" in shared:
+        value = shared["wait_result_scan_cursor"]
+        state["wait_result_scan_cursor"] = (
+            value if value is None or
+            (isinstance(value, str) and len(value) <= work_bounds.MAX_CURSOR_CHARS) else None)
+    if "wait_result_retry" in shared:
+        state["wait_result_retry"] = (
+            shared["wait_result_retry"] if type(shared["wait_result_retry"]) is bool else True)
     if isinstance(shared.get("proposal_refs"), dict):
         state["proposal_refs"] = shared["proposal_refs"]
     if isinstance(shared.get("proposal_complete_messages"), dict):

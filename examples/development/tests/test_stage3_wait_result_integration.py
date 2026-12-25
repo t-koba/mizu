@@ -15,7 +15,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     from test_host_records import DECLARATION as PUBLISHER_DECLARATION
     from mizu_development.work_history import history_id
     from mizu_development.work_wait_results import (
-        ACK_QUEUE, QUEUE, mirror_pending, process_ack,
+        ACK_QUEUE, QUEUE, mirror_page, mirror_pending, process_ack,
         read_current_results, replay_wait_event, validate_resolution_result, validate_result,
     )
 
@@ -237,12 +237,30 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         ordered = list(self.store.receipt_wait_items(wait_kinds=("publication_ci",)))
         self.assertEqual(len(ordered), 4)
 
-        first_rows = mirror_pending(self.project, limit=3, clock=lambda: STAMP)
-        self.assertEqual([row["body"]["work_item"] for row in first_rows],
+        cursor = None
+        first_rows = []
+        for _ in range(10):
+            previous = cursor
+            page = mirror_page(self.project, limit=3, cursor=cursor, clock=lambda: STAMP)
+            if page["ready"]:
+                first_rows.extend(page["rows"])
+            cursor = page["next_cursor"]
+            if page["done"] or (len(first_rows) >= 3 and cursor != previous):
+                break
+        self.assertEqual([row["body"]["work_item"] for row in first_rows[:3]],
                          [item["id"] for item in ordered[:3]])
         self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 3)
 
-        later_row, = mirror_pending(self.project, limit=2, clock=lambda: STAMP)
+        later_rows = []
+        for _ in range(10):
+            previous = cursor
+            page = mirror_page(self.project, limit=3, cursor=cursor, clock=lambda: STAMP)
+            if page["ready"]:
+                later_rows.extend(page["rows"])
+            cursor = page["next_cursor"]
+            if later_rows or page["done"] or cursor == previous:
+                break
+        later_row, = later_rows
         self.assertEqual(later_row["body"]["work_item"], ordered[3]["id"])
         detail = validate_result(later_row, replay_wait_event(self.project, later_row), holder=WORKER)
         self.assertEqual(detail["kind"], "publication_recorded")
@@ -443,6 +461,15 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         poll(1030)
         poll(1060)  # changed endpoints cannot replace the wait's exact merge fact
         poll(1090)  # a later complete inventory omits the proposal entirely
+        errors = []
+        with patch("mizu_development.work_wait_results._append_observation",
+                   side_effect=OSError("result queue unavailable")):
+            self.assertEqual(mirror_pending(
+                self.project, limit=10, on_error=lambda: errors.append("failed"),
+                clock=lambda: STAMP), [])
+        self.assertEqual(errors, ["failed"])
+        self.assertIsNotNone(proposal_waits.evidence(self.store, item))
+
         result_row, = mirror_pending(self.project, limit=10, clock=lambda: STAMP)
         self.assertEqual(result_row["body"]["kind"], "proposal_merged")
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
@@ -462,11 +489,58 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                     "evidence": {"result_id": result_row["id"],
                                  "observed_at": result_row["body"]["observed_at"], "detail": detail}},
             resolution_at=LATER)
-        source, _ = proposal_waits.evidence(self.store, item)
-        self.assertEqual(source["payload"]["state"], "merged")
-        self.assertEqual(source["payload"]["wait"], expected_wait)
+        self.assertIsNone(proposal_waits.evidence(self.store, item))
         self.assertEqual(proposal_waits.delivery(self.store, "worker"), ([], ()))
         self.assertEqual(item["wait"], expected_wait)
+
+    def test_superseded_worker_source_cleanup_failure_is_retryable(self):
+        from mizu.errors import Denied
+
+        row = {"id": "forge:owner/repo#3", "state": "open", "draft": False,
+               "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
+               "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
+        reader = Mock(side_effect=[{"proposals": [row], "complete": True},
+                                   {"proposals": [{**row, "state": "merged"}], "complete": True}])
+        poll_proposals(self.config, self.project, self.state, now=1000, interval=15, reader=reader)
+        item = self.block(wait={"kind": "proposal_merged", "publication_id": self.receipt["publication_id"],
+                                "proposal_id": row["id"]})
+        poll_proposals(self.config, self.project, self.state, now=1030, interval=15, reader=reader)
+        retire = proposal_waits.retire_worker_source
+        attempts = 0
+
+        def fail_once(store, candidate):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError("injected source cleanup failure")
+            return retire(store, candidate)
+
+        with patch.object(proposal_waits, "retire_worker_source", side_effect=fail_once):
+            with self.assertRaises(OSError):
+                self.store.transition(item["id"], expected_rev=item["rev"], status="open",
+                                      actor="worker", reason="proposal wait superseded")
+            self.assertEqual(self.store.current(item["id"])["status"], "open")
+            self.assertIsNotNone(proposal_waits.evidence(self.store, item))
+            with self.assertRaises(Denied):
+                self.store.transition(item["id"], expected_rev=item["rev"], status="open",
+                                      actor="worker", reason="proposal wait superseded")
+        self.assertIsNone(proposal_waits.evidence(self.store, item))
+
+    def test_superseded_worker_proposal_source_is_retired(self):
+        row = {"id": "forge:owner/repo#3", "state": "open", "draft": False,
+               "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
+               "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
+        reader = Mock(side_effect=[{"proposals": [row], "complete": True},
+                                   {"proposals": [{**row, "state": "merged"}], "complete": True}])
+        poll_proposals(self.config, self.project, self.state, now=1000, interval=15, reader=reader)
+        item = self.block(wait={"kind": "proposal_merged", "publication_id": self.receipt["publication_id"],
+                                "proposal_id": row["id"]})
+        poll_proposals(self.config, self.project, self.state, now=1030, interval=15, reader=reader)
+        self.assertIsNotNone(proposal_waits.evidence(self.store, item))
+
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open",
+                              actor="worker", reason="proposal wait superseded")
+        self.assertIsNone(proposal_waits.evidence(self.store, item))
 
 
 if __name__ == "__main__":

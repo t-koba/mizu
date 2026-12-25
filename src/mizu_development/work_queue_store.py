@@ -391,7 +391,17 @@ class QueueWorkStore(WorkItems):
 
     def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):
         """Build against locked exact history, validate and append one successor."""
-        from mizu_development.ci_waits import retire_waiter
+        from mizu_development import proposal_waits
+        from mizu_development.ci_waits import retire_waiter as retire_ci_waiter
+        def retire_waiter(item, *, replay=False):
+            kind = (item.get("wait") or {}).get("kind")
+            if kind == "ci":
+                retire_ci_waiter(self, item, replay=replay)
+            elif kind == proposal_waits.KIND:
+                # Surface cleanup failure: the retained history names this
+                # exact source for retry on the next CAS attempt.
+                proposal_waits.retire_worker_source(self, item)
+
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
         # Only the target peek may query CI. Locked liveness checks its identity.
@@ -401,14 +411,14 @@ class QueueWorkStore(WorkItems):
         with guard, record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
-            superseded_ci = []
+            superseded_waits = []
             replay = False
             if expected_rev == MAX_REVISIONS:
                 if retirement is None:
                     raise Denied("Transition requires explicit retirement")
                 request = retirement(expected_rev)
                 state = {}
-                for current in self._iter_chain(item_id, retirement=state, superseded_ci=superseded_ci):
+                for current in self._iter_chain(item_id, retirement=state, superseded_waits=superseded_waits):
                     pass
                 message, record = lifecycle.retire(current, request, state)
                 replay = state["record"] is not None
@@ -419,10 +429,10 @@ class QueueWorkStore(WorkItems):
                 blocked_waiter = {}
                 current, _, _ = self._current_hold(
                     item_id, blocked_waiter=blocked_waiter,
-                    superseded_ci=superseded_ci)
+                    superseded_waits=superseded_waits)
                 if current["rev"] != expected_rev:
-                    for waiter in superseded_ci:
-                        retire_waiter(self, waiter, replay=True)
+                    for waiter in superseded_waits:
+                        retire_waiter(waiter, replay=True)
                     raise Denied("Work item changed; re-read before transitioning")
                 message = build(current)
                 record = reduce_message(message, lambda: current, item_id, expected_rev + 1)
@@ -433,9 +443,9 @@ class QueueWorkStore(WorkItems):
                 if record["wait"] is not None:
                     require_pairs(self.root, record["wait"].get("smoke_refs", []))
                 self._commit_transition(current, record, commit, message=message)
-            retire_waiter(self, current, replay=replay)
-            for waiter in superseded_ci:
-                retire_waiter(self, waiter, replay=True)
+            retire_waiter(current, replay=replay)
+            for waiter in superseded_waits:
+                retire_waiter(waiter, replay=True)
             return record
 
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,

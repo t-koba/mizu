@@ -239,6 +239,29 @@ def merge_record(store, item):
     return shared.get(record_id)
 
 
+def retire_worker_source(store, item):
+    """Retire one worker-only source after result append or exact supersession.
+
+    The caller owns ``records.lock`` and has established that this immutable
+    wait revision no longer needs its source. Non-worker deliveries retain the
+    shared envelope and receipt under their existing acknowledgement contract.
+    """
+    if (item.get("holder") != "worker" or item.get("status") not in lifecycle.HOLDING
+            or (item.get("wait") or {}).get("kind") != KIND):
+        return False
+    shared = shared_store(store)
+    record_id = _record_id(item)
+    if shared._read(shared.record_name(record_id), RECORD_BYTES) is None:
+        if shared._read(shared._receipt_name("worker", record_id), RECEIPT_BYTES) is not None:
+            raise Denied("Proposal receipt has no record")
+        return False
+    envelope, computed = shared.get(record_id)
+    if envelope != _envelope(item):
+        raise Denied("Proposal source differs from its exact wait")
+    shared._retire(record_id, writer="host.vcs", role="worker", expected_digest=computed)
+    return True
+
+
 def _event(role, envelope, computed):
     return {**envelope["payload"], "record_id": envelope["id"],
             "record_digest": computed,

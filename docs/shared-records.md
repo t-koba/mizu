@@ -202,8 +202,8 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 | Family | Authority and authenticated writer | Delivery and acknowledgement | Bounds and retention |
 |---|---|---|---|
 | Receipt-pinned CI wait source evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
-| Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; one per-tick production limit applies across candidate waits and queue indexes bind the exact wait event and item. |
-| Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | Immutable source envelopes remain in the SharedRecords audit store; later complete polls cannot erase a terminal fact before result append. |
+| Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; candidate pages and result appends are bounded per tick, and a history-head-bound cursor resumes work without repeating unchanged scans. |
+| Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | A worker-only envelope is retained through result retries, then retired after the result is durable or its exact wait is superseded; non-worker evidence follows its existing SharedRecords receipt lifecycle. |
 | Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | SharedRecords source acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
@@ -344,18 +344,28 @@ holders. Worker wait results use the native `work_wait_results` queue instead:
 outcome, while `proposal_waits.observe` retains exact per-wait source evidence
 from a complete host enumeration. The worker producer validates that envelope
 internally and does not deliver or acknowledge it as a SharedRecords record.
-The worker's `engine_dispatch` route omits SharedRecords CI/proposal delivery.
+It retires that worker-only envelope only after the exact queue result is
+verified as durable; a work transition also retires the source for each exact
+superseded worker wait. Non-worker source records and their receipts stay on
+their existing delivery lifecycle. The worker's `engine_dispatch` route omits
+SharedRecords CI/proposal delivery.
 
-`daemon_runtime.poll_project_vcs` retries `work_wait_results.mirror_pending` on
-every tick. The history-backed current-wait index locates candidates but is not
-authority: before a result append, the producer replays the exact `work_history`
-message, checks the wait revision, holder and digest against the current item,
-then validates the source evidence and exact publication receipt. CI evidence
-includes exact checks, completed-run inventory for a missing check and any
-validated snapshot ancestry; publisher outcomes are re-read from their exact
-host record; proposal results require a retained complete host observation
-whose endpoints still match the pinned wait. Invalid, incomplete or ambiguous evidence
-produces no result. A wait that is no longer current is not retargeted.
+`daemon_runtime.poll_project_vcs` derives a non-authorizing input generation
+from the current work-history head and metadata for the durable evidence paths.
+On change, it scans at most `wait_events_limit` indexed waiters per tick and
+persists a cursor bound to that exact history head; catch-up, full result batches
+and failures resume safely. Once a pass completes, unchanged ticks skip wait
+production. The history-backed current-wait index locates candidates but is not
+authority: each page resolves its bounded candidates against current history,
+source observations are screened before taking the item record lock, and before
+a result append the producer replays the exact `work_history` message, checks
+the wait revision, holder and digest against the current item, then validates
+the source evidence and exact publication receipt. CI evidence includes exact
+checks, completed-run inventory for a missing check and any validated snapshot
+ancestry; publisher outcomes are re-read from their exact host record; proposal
+results require a retained complete host observation whose endpoints still
+match the pinned wait. Invalid, incomplete or ambiguous evidence produces no
+result. A wait that is no longer current is not retargeted.
 
 For each current observation, the host appends a deterministic
 `work_wait_results` message with `kind` (`ci`, `publication_recorded`,
@@ -365,8 +375,10 @@ and bounded serialized `detail`. The message ID and ref bind the exact source
 and wait. Existing queue results are verified and do not consume the per-tick
 production limit, so an unacknowledged message cannot starve a later waiter.
 The bounded `wait_result_mirror` event reports appended and failed counts
-without exposing source payloads. This result path neither acknowledges source
-records nor assigns work or changes item state.
+without exposing source payloads. The result path does not acknowledge source
+records; after a worker proposal result is durably appended it retires only that
+exact worker source envelope.
+It neither assigns work nor changes item state.
 
 The declared result queue is host-write/host-remove, worker-read/wake,
 `until_ack = true`, and has no age expiry. The queue refs bind the exact native
