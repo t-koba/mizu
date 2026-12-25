@@ -10,6 +10,7 @@ import uuid
 
 from support import Fixture, ScriptDriver, set_project_target
 from mizu import vcs
+from mizu_development import vcs_approval
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest, lock, mkdir, write_json
 from mizu.project import git_env
@@ -119,6 +120,19 @@ class VcsPublishTests(PublishFixture):
         with self.assertRaisesRegex(Denied, "recorded human approval"):
             ctx.handle("vcs_publish", {"op": "push", "branch": "main"})
         self.assertEqual(list((ctx.run_dir / "vcs-publish").glob("*.json")), [])
+
+    def test_future_or_superseded_operator_message_cannot_approve(self):
+        store = self.project.kernel_queues
+        queue = "proposals"
+        store.queues[queue] = dataclasses.replace(store.queues[queue], replace=("author",))
+        digest = current_digest(self)
+        original = approve(self, "main", digest)
+        store.append(queue, {"title": "Withdrawn", "body": "Do not publish"},
+                     "operator", replaces=original["id"])
+        store.append(queue, {"title": "GO main", "body": f"digest: {digest}"},
+                     "operator", deliver_at="2099-01-01T00:00:00+00:00")
+        with self.assertRaisesRegex(Denied, "recorded human approval"):
+            vcs_approval.require_go_approval(self.project, "main", digest, queue=queue)
 
     def test_stale_digest_refused(self):
         config, role = with_caps(self, "worker", ["vcs_publish"])
@@ -486,7 +500,7 @@ class PublicationReceiptTests(PublishFixture):
             store.prepare(approval["id"], ctx.run_dir.name)
         before = store.path("intent").read_bytes()
         # The current gate supplies a different valid GO for the same pins.
-        with patch.object(vcs, "require_go_approval", return_value={"approval": "other-go"}), patch.object(vcs, "run") as adapter:
+        with patch.object(vcs_approval, "require_go_approval", return_value={"approval": "other-go"}), patch.object(vcs, "run") as adapter:
             with self.assertRaisesRegex(Denied, "approval mismatch"):
                 ctx.handle("vcs_publish", args)
         adapter.assert_not_called()
@@ -496,7 +510,7 @@ class PublicationReceiptTests(PublishFixture):
         # Completed replay is evidence-only, even with a later approval.
         with patch.object(vcs, "run", side_effect=self.reply):
             original = ctx.handle("vcs_publish", args)
-        with patch.object(vcs, "require_go_approval", return_value={"approval": "other-go"}), patch.object(vcs, "run") as adapter:
+        with patch.object(vcs_approval, "require_go_approval", return_value={"approval": "other-go"}), patch.object(vcs, "run") as adapter:
             replay = make_context(self, ctx.config, ctx.role).handle("vcs_publish", args)
         adapter.assert_not_called()
         self.assertEqual(replay["approval"], original["approval"])

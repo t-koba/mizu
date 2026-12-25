@@ -9,6 +9,8 @@ behaviour, grant or default changes.
 """
 from __future__ import annotations
 
+from mizu_development import vcs_approval
+
 from . import vcs as _vcs
 from .errors import Denied
 
@@ -81,7 +83,7 @@ class ContextVcsDisposeMixin:
             if captured.get("skipped"):
                 raise Denied("Proposal disposition requires a representable snapshot")
             code_digest = captured["code_digest"]
-            approval = _vcs.require_go_approval(
+            approval = vcs_approval.require_go_approval(
                 self.project, args["branch"], code_digest,
                 endpoints={"target": args.get("target"), "id": args.get("id"),
                            "sha": args.get("sha"), "base": args.get("base")},

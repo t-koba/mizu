@@ -176,7 +176,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
         before_local, observe = context._mutation_evidence.return_value
         context.project.snapshots.capture_files.return_value = {"code_digest": DIGEST}
         data = {**dispose.echo(state="merged"), "trust": "external-untrusted"}
-        with patch(f"{OWNER}._vcs.require_go_approval", return_value=APPROVAL) as require, \
+        with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL) as require, \
                 patch(f"{OWNER}._vcs.dispose_via", return_value=data) as dispose_via:
             result = HANDLER(context, MERGE_ARGS)
         context.close_exec.assert_called_once_with()
@@ -207,7 +207,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
     def test_merge_requires_a_representable_snapshot(self):
         context = _context()
         context.project.snapshots.capture_files.return_value = {"skipped": ["unsafe"]}
-        with patch(f"{OWNER}._vcs.require_go_approval") as require, \
+        with patch(f"{OWNER}.vcs_approval.require_go_approval") as require, \
                 patch(f"{OWNER}._vcs.dispose_via") as dispose_via:
             with self.assertRaises(Denied) as refused:
                 HANDLER(context, MERGE_ARGS)

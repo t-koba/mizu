@@ -8,6 +8,8 @@ behaviour, grant or default changes.
 """
 from __future__ import annotations
 
+from mizu_development import vcs_approval
+
 from . import held_fact_events, reviews
 from . import vcs as _vcs
 from .errors import Denied, MizuError
@@ -63,8 +65,8 @@ class ContextVcsPublishMixin:
             projection = public_source_identity(captured.get("files", {}))
         except ValueError as exc:
             raise Denied(f"Publication requires a projectable snapshot: {exc}") from exc
-        approval = _vcs.require_go_approval(self.project, args["branch"], code_digest,
-                                            queue=self.config.vcs.get("approval_queue"))
+        approval = vcs_approval.require_go_approval(
+            self.project, args["branch"], code_digest, queue=self.config.vcs.get("approval_queue"))
         review_approvals = reviews.require_approvals(self, code_digest)
         try:
             source = source_commit(

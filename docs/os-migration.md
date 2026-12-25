@@ -127,6 +127,11 @@ Wait grammar, registration, validation and readiness (transferred):
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.
 
+- Human publication and merge approvals: `mizu_development.vcs_approval`
+  interprets the operator's `GO <branch>` message, exact tree digest and
+  merge endpoints. The queue provides a bounded, non-consuming lookup of
+  current messages. The action handlers still require approval before dispatch.
+
 - CI request policy: durable workflow-attempt markers, validated outcomes,
   per-publication seek proofs, reservations, active indexes, the activity
   token, bounded scans and exact receipt lookup moved to
@@ -467,7 +472,7 @@ schema-1 data is not accepted as stored evidence.
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
 | 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; retired stored waits are converted offline; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; bounded additive wake rules evaluate recorded queue thresholds/ages, elapsed time and event kinds | Rule conditions and outcome effects per role; which queues and event kinds wake each role | `idle_seconds` re-evaluation, readiness cadence, fixed wake order and progress outcome lists. The cached-CI re-wake interval remains declared producer policy; native daemon, interval/calendar, event-batch and event-poll settings remain explicit service scheduling/recovery policy. |
-| 5. Drivers | Driver observations appended to configured queues; generic queue messages supply admission | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; cached-CI change/re-wake events through a declared `ci_wake_queue`; the default branch as `[vcs] default_branch`; preserve the active exact `work_wait_results` route across remaining driver cutovers | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing, fixed CI admission facts |
+| 5. Drivers | Driver observations appended to configured queues; generic queue messages supply admission | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; cached-CI change/re-wake events through a declared `ci_wake_queue`; the default branch as `[vcs] default_branch`; preserve the active exact `work_wait_results` route across remaining driver cutovers | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, fixed CI admission facts |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, continuations, `workspace == "write"` behavioural branches |
 | 7. Text and periphery | Unit openings and tool descriptions state facts only | Behavioural guidance in role policy files | instructional prompt text, installer source testing, smoke retention and `smoke_refs` in record schemas |
 

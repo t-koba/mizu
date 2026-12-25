@@ -3210,6 +3210,28 @@ class QueueStore:
             return message, "skip" if independent else "delayed"
         return message, "due"
 
+    def find_current(self, queue: str, matches: Callable[[Mapping], bool], *, limit: int) -> dict | None:
+        """Host policy lookup, not a role read. No delivery or recovery writes.
+
+        Inspect the newest `limit` sequence positions under the queue lock.
+        Only due, retained, unreplaced messages reach the pure predicate.
+        Refuse pending mutations instead of acting on an intermediate view.
+        """
+        declaration = self._decl(queue)
+        if type(limit) is not int or not 1 <= limit <= PAGE_MAX:
+            raise Denied(f"limit must be from 1 to {PAGE_MAX}")
+        with self._locked(no_recovery=True):
+            stamp = _instant(clock(), "now")
+            head = self._head(queue)
+            for seq in range(head, max(0, head - limit), -1):
+                message, state = self._classify(declaration, seq, stamp,
+                                                independent=True, skip_replaced=True)
+                if message is not None and state == "due":
+                    self._validate_retained_message(message)
+                    if matches(message):
+                        return message
+        return None
+
     def read(self, queue: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
              unit=None, now=None) -> dict:
         """Return one page of messages, recording delivery for the rows returned.

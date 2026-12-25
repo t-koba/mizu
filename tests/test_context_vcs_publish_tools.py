@@ -51,7 +51,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         receipt = {"publication_id": "pub-1", "published_sha": SHA, "approval": "message-1"}
         data = {"published_sha": SHA, "lineage": {"pushed": True}}
         before_local, observe = context._mutation_evidence.return_value
-        with patch(f"{OWNER}._vcs.require_go_approval", return_value=APPROVAL) as require_approval, \
+        with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL) as require_approval, \
                 patch(f"{OWNER}.reviews.require_approvals", return_value=({"role": "reviewer"},)) as reviews, \
                 patch(f"{OWNER}.source_commit", return_value=SOURCE) as commit, \
                 patch(f"{OWNER}._vcs.publish_via", return_value=data) as publish_via, \
@@ -105,7 +105,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         context = _fake_context()
         receipt = {"publication_id": "pub-1", "published_sha": SHA}
         before_local, observe = context._mutation_evidence.return_value
-        with patch(f"{OWNER}._vcs.require_go_approval", return_value=APPROVAL), \
+        with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL), \
                 patch(f"{OWNER}.reviews.require_approvals", return_value=()), \
                 patch(f"{OWNER}.source_commit", return_value=SOURCE), \
                 patch(f"{OWNER}._vcs.publish_via") as publish_via, \
@@ -132,7 +132,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
 
     def test_missing_approval_refuses_before_reviews_or_adapter(self):
         context = _fake_context()
-        context.project.kernel_queues._head.return_value = 0
+        context.project.kernel_queues.find_current.return_value = None
         with patch(f"{OWNER}.reviews.require_approvals") as reviews, \
                 patch(f"{OWNER}.source_commit") as commit, \
                 patch(f"{OWNER}._vcs.publish_via") as publish_via:
@@ -167,7 +167,7 @@ class ContextVcsPublishWakeTests(Fixture):
         self.addCleanup(evidence.stop)
 
     def publish(self, *, durable=False):
-        with patch(f"{OWNER}._vcs.require_go_approval", return_value=APPROVAL), \
+        with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL), \
                 patch(f"{OWNER}.reviews.require_approvals", return_value=()), \
                 patch(f"{OWNER}.source_commit", return_value=SOURCE), \
                 patch(f"{OWNER}._vcs.publish_via",
