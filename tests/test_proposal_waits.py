@@ -113,27 +113,27 @@ class ProposalWaitTests(Fixture):
     def test_partial_enumeration_never_binds_or_releases(self):
         self.assertTrue(self.poll(complete=False, cursor="page-two")["ok"])
         with self.assertRaises(Denied):
-            self.block()
+            self.block(actor="reviewer")
         # A terminal page with an input cursor is still not a complete enumeration.
         self.assertTrue(self.poll(complete=True)["ok"])
         with self.assertRaises(Denied):
-            self.block()
+            self.block(actor="reviewer")
         self.assertTrue(self.poll()["ok"])
-        blocked = self.block()
+        blocked = self.block(actor="reviewer")
         self.row["state"] = "merged"
         self.assertTrue(self.poll(complete=False, cursor="next")["ok"])
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
         self.assertEqual(self.store.get(blocked["id"]), blocked)
         self.assertTrue(self.poll()["ok"])
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
 
     def test_only_exact_merge_in_complete_enumeration_delivers(self):
         self.poll()
-        blocked = self.block()
+        blocked = self.block(actor="reviewer")
         for state in ("open", "closed"):
             self.row["state"] = state
             self.assertTrue(self.poll()["ok"])
-            self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
+            self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
         self.row["state"] = "merged"
         for part, field, value in (("head", "sha", "e" * 40), ("base", "ref", "moved"),
                                    ("base", "sha", "e" * 40)):
@@ -141,35 +141,35 @@ class ProposalWaitTests(Fixture):
                        "head": dict(self.row["head"]), "base": dict(self.row["base"])}
             changed[part][field] = value
             self.assertTrue(self.poll([changed])["ok"])
-            self.assertEqual(proposal_waits.pending(self.store, "worker"), [], (part, field))
+            self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [], (part, field))
         self.assertTrue(self.poll([])["ok"])
         self.assertTrue(self.poll([{**self.row, "id": "forge:owner/repo#2"}])["ok"])
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
         self.assertTrue(self.poll()["ok"])
-        events = proposal_waits.pending(self.store, "worker")
+        events = proposal_waits.pending(self.store, "reviewer")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["work_item"], blocked["id"])
         self.assertEqual(events[0]["state"], "merged")
         self.assertEqual(events[0]["wait"], blocked["wait"])
         self.assertEqual(events[0]["trust"], "external-untrusted")
-        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), events)
         self.assertEqual(self.store.get(blocked["id"]), blocked)
-        self.assertTrue(_role_events_due(self.project, "worker"))
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
 
     def test_observation_and_ack_never_transition_work_item(self):
         self.poll()
-        blocked = self.block()
+        blocked = self.block(actor="reviewer")
         self.row["state"] = "merged"
         with patch("mizu_development.proposal_waits.observe"):
             self.assertTrue(self.poll()["ok"])
-        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
         self.assertTrue(self.poll()["ok"])
-        ready = open_pages.page_ready(self.store, role_name="worker")
+        ready = open_pages.page_ready(self.store, role_name="reviewer")
         self.assertEqual(ready["total"], 1)
         live = ready["items"][0]["wait_liveness"]
         self.assertEqual((live["state"], live["outcome"]), ("terminal", "merged"))
         self.assertIsNone(wait_resolutions.observe(self.store, blocked))
-        ctx = self.context()
+        ctx = self.context("reviewer")
         self.assertEqual(live["evidence"],
                          {"record_digest": ctx.proposal_wait_manifest[0].record_digest})
         delivery_settlement.register(ctx)
@@ -178,7 +178,7 @@ class ProposalWaitTests(Fixture):
         self.assertEqual(families, {"ci", "proposal"})
         original = ctx.wait_events
         self.poll()
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), original)
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), original)
         token = original[0]["ack_token"]
         proposal_waits.complete(ctx, {"outcome": "wait"})
         with self.assertRaises(Denied):
@@ -189,17 +189,17 @@ class ProposalWaitTests(Fixture):
         ctx.handle("finish", finish)
         proposal_waits.complete(ctx, finish)
         proposal_waits.complete(ctx, finish)
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
-        self.assertEqual(without_blocked_age(open_pages.page_ready(self.store, role_name="worker")),
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
+        self.assertEqual(without_blocked_age(open_pages.page_ready(self.store, role_name="reviewer")),
                          without_blocked_age(ready))
         self.assertEqual(self.store.get(blocked["id"]), blocked)
 
     def test_same_unit_reopen_acknowledges_frozen_record_only(self):
         self.poll()
-        blocked = self.block()
+        blocked = self.block(actor="reviewer")
         self.row["state"] = "merged"
         self.poll()
-        ctx = self.context()
+        ctx = self.context("reviewer")
         event, = ctx.wait_events
         entry, = ctx.proposal_wait_manifest
         shared = proposal_waits.shared_store(self.store)
@@ -207,7 +207,7 @@ class ProposalWaitTests(Fixture):
         original, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
 
         opened = self.store.transition(
-            blocked["id"], expected_rev=blocked["rev"], status="open", actor="worker",
+            blocked["id"], expected_rev=blocked["rev"], status="open", actor="reviewer",
             reason="receipt_route_terminal: continue after proposal merge")
         retained, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
         self.assertEqual(retained, original)
@@ -222,59 +222,59 @@ class ProposalWaitTests(Fixture):
         delivery_settlement.finalized(ctx)
         ctx.closed = True
         delivery_settlement.closed(ctx)
-        self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
+        self.assertTrue(shared.received("reviewer", entry.record_id, entry.record_digest))
         self.assertEqual(self.store.get(blocked["id"]), opened)
 
         current = self.store.transition(
-            opened["id"], expected_rev=opened["rev"], status="blocked", actor="worker", wait=self.wait)
+            opened["id"], expected_rev=opened["rev"], status="blocked", actor="reviewer", wait=self.wait)
         self.poll()
-        fresh = self.context()
+        fresh = self.context("reviewer")
         fresh_event, = fresh.wait_events
         self.assertEqual(fresh_event["rev"], current["rev"])
         self.assertNotEqual(fresh_event["record_id"], event["record_id"])
         self.assertNotEqual(fresh_event["ack_token"], event["ack_token"])
         with self.assertRaises(Denied):
             proposal_waits.validate_selection(fresh, [event["ack_token"]])
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), [fresh_event])
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [fresh_event])
 
     def test_unsafe_or_corrupt_evidence_fails_closed(self):
         self.poll()
-        blocked = self.block()
+        blocked = self.block(actor="reviewer")
         self.row["state"] = "merged"
         self.poll()
-        self.context()
+        self.context("reviewer")
         shared = proposal_waits.shared_store(self.store)
         record_id = proposal_waits._record_id(blocked)
         envelope, _ = shared.get(record_id)
         path = self.project.root / shared.record_name(record_id)
-        for changes in ({"holder": "reviewer"}, {"rev": blocked["rev"] + 1},
+        for changes in ({"holder": "worker"}, {"rev": blocked["rev"] + 1},
                         {"wait": {**blocked["wait"], "proposal_id": "forge:owner/repo#2"}},
                         {"state": "open"}):
             with self.subTest(changes=changes):
                 write_json(path, {**envelope, "payload": {**envelope["payload"], **changes}})
-                page = open_pages.page_ready(self.store, role_name="worker")
+                page = open_pages.page_ready(self.store, role_name="reviewer")
                 self.assertEqual(page["total"], 0)
                 self.assertEqual(page["unknown_blocked"], 1)
                 with self.assertRaises(Denied):
-                    proposal_waits.pending(self.store, "worker")
+                    proposal_waits.pending(self.store, "reviewer")
         path.write_text("not JSON")
         self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
         with self.assertRaises(Denied):
-            proposal_waits.pending(self.store, "worker")
+            proposal_waits.pending(self.store, "reviewer")
         write_json(path, envelope)
         target = self.project.root / "unrelated.json"
         write_json(target, {})
         path.unlink()
         path.symlink_to(target)
         with self.assertRaises(Denied):
-            proposal_waits.pending(self.store, "worker")
+            proposal_waits.pending(self.store, "reviewer")
         path.unlink()
         write_json(path, envelope)
-        receipt = self.project.root / shared._receipt_name("worker", record_id)
+        receipt = self.project.root / shared._receipt_name("reviewer", record_id)
         receipt.parent.mkdir(parents=True, exist_ok=True)
         receipt.symlink_to(target)
         with self.assertRaises(Denied):
-            proposal_waits.pending(self.store, "worker")
+            proposal_waits.pending(self.store, "reviewer")
 
     def test_missing_receipt_does_not_mask_unpinned_stored_endpoint(self):
         self.poll()
@@ -324,13 +324,13 @@ class ProposalWaitTests(Fixture):
 
     def test_changed_complete_facts_refuse_stale_registration(self):
         self.assertTrue(self.poll()["ok"])
-        blocked = self.block()
+        blocked = self.block(actor="reviewer")
         changed = {**self.row, "head": {**self.row["head"], "sha": "e" * 40}}
         self.assertTrue(self.poll([changed])["ok"])
         with self.assertRaises(Denied):
-            self.block()
+            self.block(actor="reviewer")
         self.assertEqual(self.store.get(blocked["id"]), blocked)
-        self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
 
     def test_foreign_ambiguous_or_tampered_observation_denied(self):
         self.assertTrue(self.poll()["ok"])
@@ -368,35 +368,35 @@ class ProposalWaitTests(Fixture):
 
     def test_bounded_finishes_and_partial_ack_replay(self):
         self.poll()
-        items = sorted([self.block() for _ in range(3)],
+        items = sorted([self.block(actor="reviewer") for _ in range(3)],
                        key=lambda i: (i["updated_at"], i["id"]))
         self.row["state"] = "merged"
         self.poll()
-        before = proposal_waits.pending(self.store, "worker", limit=2)
+        before = proposal_waits.pending(self.store, "reviewer", limit=2)
         self.assertEqual([e["work_item"] for e in before], [i["id"] for i in items[:2]])
-        ctx = self.context(limit=2)
+        ctx = self.context("reviewer", limit=2)
         self.assertEqual(ctx.wait_events, before)
         token = ctx.wait_events[0]["ack_token"]
         for flags in ({"outcome": "bounded", "bound": "requests"}, {"wait_for_check": "queued-check"}):
             proposal_waits.complete(ctx, {"ack_events": [token], **flags})
-            self.assertEqual(proposal_waits.pending(self.store, "worker", limit=2), before)
+            self.assertEqual(proposal_waits.pending(self.store, "reviewer", limit=2), before)
         ctx.bound_hit = "requests"
         proposal_waits.complete(ctx, {"ack_events": [token]})
-        self.assertEqual(proposal_waits.pending(self.store, "worker", limit=2), before)
+        self.assertEqual(proposal_waits.pending(self.store, "reviewer", limit=2), before)
         ctx.bound_hit = None
         with self.assertRaises(Denied):
             proposal_waits.validate_selection(ctx, [token, token])
-        ctx.role = self.config.roles["reviewer"]
+        ctx.role = self.config.roles["worker"]
         with self.assertRaises(Denied):
             proposal_waits.validate_selection(ctx, [token])
-        ctx.role = self.config.roles["worker"]
+        ctx.role = self.config.roles["reviewer"]
         proposal_waits.complete(ctx, {"ack_events": [token]})
         self.assertEqual([e["work_item"] for e in proposal_waits.pending(
-            self.store, "worker", limit=2)], [i["id"] for i in items[1:]])
+            self.store, "reviewer", limit=2)], [i["id"] for i in items[1:]])
         self.poll()
         restarted = Project(self.config, "sample")
-        self.assertEqual(proposal_waits.pending(restarted.work_items, "worker", limit=2),
-                         proposal_waits.pending(self.store, "worker", limit=2))
+        self.assertEqual(proposal_waits.pending(restarted.work_items, "reviewer", limit=2),
+                         proposal_waits.pending(self.store, "reviewer", limit=2))
 
     def test_engine_delivery_restart_and_explicit_ack(self):
         self.poll()

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable, Mapping
-from dataclasses import asdict
 from functools import partial
 
 from mizu_development import work_records
@@ -19,7 +18,6 @@ from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
 from mizu.publication import Publication, SHA
-from mizu.shared_records import Delivery, SharedRecords, _token
 
 QUEUE = "work_wait_results"
 ACK_QUEUE = "work_wait_result_acks"
@@ -458,12 +456,8 @@ def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait
         raise ValueError("wait result was not available by the resolution event time")
 
 
-def _source_author(kind: str) -> tuple[str, str]:
-    return ("proposal.wait", "host.vcs") if kind == "proposal_merged" else ("ci.wait", "host.ci")
-
-
-def _source(observation: dict, binding: dict, wait: dict, lookup: Callable | None) -> dict:
-    payload = {k: v for k, v in observation.items() if k not in ("record_id", "record_digest", "ack_token")}
+def _source(observation: dict, binding: dict, wait: dict) -> dict:
+    payload = observation
     subject = {"work_item": binding["work_item"], "rev": binding["wait_rev"], "holder": _ROLE}
     kind = payload["kind"]
     proposal = kind == "proposal_merged"
@@ -489,24 +483,19 @@ def _source(observation: dict, binding: dict, wait: dict, lookup: Callable | Non
             or not isinstance(payload.get("outcome"), dict)):
         raise ValueError("publisher outcome does not bind its exact publication wait")
 
-    if lookup is None:
-        if kind != "publication_recorded" or set(observation) != set(payload):
-            raise ValueError("only source-free receipt-derived publication notices may omit a source record")
+    ci_kinds = {"ci", "publication_recorded", "publication_outcome"}
+    if kind in ci_kinds:
         ci_waits._validate_record(subject, payload)
+        if kind == "ci" and (not isinstance(payload.get("evidence_digest"), str)
+                              or not _DIGEST.fullmatch(payload["evidence_digest"])):
+            raise ValueError("CI result has no validated source evidence digest")
         return payload
+    if kind == "proposal_merged":
+        from mizu_development import proposal_waits
 
-    record_id, record_digest = observation.get("record_id"), observation.get("record_digest")
-    if observation.get("ack_token") != _token(_ROLE, record_id, record_digest):
-        raise ValueError("invalid observation acknowledgement token")
-    envelope = lookup(record_id)
-    family, writer = _source_author(kind)
-    if (not isinstance(envelope, dict) or envelope.get("id") != record_id
-            or (envelope.get("kind"), envelope.get("writer")) != (family, writer)
-            or canonical(envelope.get("subject")) != canonical(subject)
-            or canonical(envelope.get("payload")) != canonical(payload)
-            or digest(canonical(envelope)) != record_digest):
-        raise ValueError("observation does not match its immutable source record")
-    return payload
+        proposal_waits._validate(subject, payload)
+        return payload
+    raise ValueError("unsupported direct wait observation")
 
 
 def _verify_snapshot(payload: dict, wait: dict, receipt: Mapping) -> None:
@@ -576,13 +565,13 @@ def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
 
 
 def _verify_observation(wait_event: dict, observation: dict, holder: str,
-                        source_record_lookup: Callable | None, receipt_lookup: Callable) -> tuple[dict, dict]:
+                        receipt_lookup: Callable) -> tuple[dict, dict]:
     binding, wait = _wait_binding(wait_event, holder)
     kind = observation.get("kind") if isinstance(observation, dict) else None
     if kind not in _RESULT_KINDS[wait["kind"]]:
         raise ValueError("observation kind does not match the work wait kind")
     result = _result_args({"kind": kind, **binding}, observation)
-    payload = _source(observation, binding, wait, source_record_lookup)
+    payload = _source(observation, binding, wait)
     _verify_receipt(payload, wait, receipt_lookup)
     if kind != "proposal_merged":
         _timestamp(payload.get("observed_at"))
@@ -591,10 +580,9 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str,
 
 def _append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
                         receipt_lookup: Callable[[str], Mapping],
-                        source_record_lookup: Callable[[str], dict] | None,
                         clock: Callable[[], str]) -> tuple[dict, bool]:
     """Return the verified result and whether this call appended it."""
-    result, payload = _verify_observation(wait_event, observation, holder, source_record_lookup, receipt_lookup)
+    result, payload = _verify_observation(wait_event, observation, holder, receipt_lookup)
     kind = result["body"]["kind"]
     identifier = result["id"]
     row = _read_exact(store, QUEUE, identifier, missing_ok=True)
@@ -652,158 +640,134 @@ def _native_history_event(project, item_id: str, record: dict) -> dict:
     return {**row, "record": record}
 
 
-def mirror_native_observation(project, observation: dict, *, source_store: SharedRecords,
-                              manifest: tuple[Delivery, ...], receipt_lookup: Callable[[str], Mapping],
-                              clock: Callable[[], str] = now) -> dict | None:
-    """Mirror one receipt-backed source against the authoritative work history.
-
-    The project record and queue locks serialize the current-wait check with
-    result append. A source for a validated historical wait is acknowledged
-    without a result once that wait has been superseded.
-    """
-    if not isinstance(observation, dict):
-        raise ValueError("expected a receipt-backed wait observation")
-    allowed = source_store._manifest(_ROLE, manifest)
-    token = observation.get("ack_token")
-    entry = allowed.get(token) if isinstance(token, str) else None
-    if (entry is None or entry.record_id != observation.get("record_id")
-            or entry.record_digest != observation.get("record_digest")):
-        raise ValueError("observation is not in the frozen shared record manifest")
-
-    def read_source(record_id):
-        return source_store.get(record_id, expected_digest=entry.record_digest)[0]
-
-    item_id, revision = observation.get("work_item"), observation.get("rev")
-    if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
-        raise ValueError("observation has no exact work-item id")
-    if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
-        raise ValueError("observation has no exact work revision")
-
-    from mizu.smoke_refs import record_lock
-
-    work_store = project.work_items
-    result_store = project.kernel_queues
-    row = None
-    superseded = False
-    with record_lock(project.root):
-        with work_store.committing([item_id]):
-            records = list(work_store.history(item_id))
-            matches = [record for record in records if record.get("rev") == revision]
-            if len(matches) != 1:
-                raise ValueError("observation wait revision is not present in validated work history")
-            event = _native_history_event(project, item_id, matches[0])
-            binding, _ = _wait_binding(event, _HOLDER)
-            if observation.get("kind") == "publication_outcome":
-                from mizu.host_records import publication_result
-
-                validated = publication_result(work_store, matches[0], sync=False)
-                projected = {key: value for key, value in observation.items()
-                             if key not in ("record_id", "record_digest", "ack_token")}
-                if validated is None or canonical(validated) != canonical(projected):
-                    raise ValueError("publisher outcome differs from its exact retained source")
-            current = work_store._head_record(item_id, verify_snapshots=True)
-            superseded = (current.get("rev") != revision or current.get("status") not in ("blocked", "doing")
-                          or current.get("holder") != _ROLE
-                          or current.get("wait") is None
-                          or digest(canonical(current["wait"])) != binding["wait_digest"]
-                          or observation.get("wait_digest", binding["wait_digest"]) != binding["wait_digest"]
-                          or (observation.get("kind") == "proposal_merged"
-                              and canonical(observation.get("wait")) != canonical(current.get("wait"))))
-            if superseded:
-                _verify_observation(event, observation, _HOLDER, read_source, receipt_lookup)
-            else:
-                row, _ = _append_observation(result_store, event, observation, holder=_HOLDER,
-                                             receipt_lookup=receipt_lookup, source_record_lookup=read_source,
-                                             clock=clock)
-    source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,) if superseded else manifest)
-    return row
-
-
-def _append_publication_notice(project, item: dict, observation: dict, *,
-                               receipt_lookup: Callable[[str], Mapping],
-                               clock: Callable[[], str]) -> tuple[dict, bool] | None:
-    """Append a receipt-derived notice only while its exact history wait is current."""
+def _append_current_observations(project, item: dict, builders: tuple[Callable, ...], *,
+                                receipt_lookup: Callable[[str], Mapping],
+                                clock: Callable[[], str], limit: int,
+                                on_error: Callable[[], None] | None) -> list[dict]:
+    """Build and append results only while their exact native wait is current."""
     from mizu.smoke_refs import record_lock
 
     work_store = project.work_items
     item_id, revision = item.get("id"), item.get("rev")
     if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
-        raise ValueError("publication notice has no exact work-item id")
+        raise ValueError("wait result has no exact work-item id")
     if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
-        raise ValueError("publication notice has no exact work revision")
+        raise ValueError("wait result has no exact work revision")
+    rows = []
     with record_lock(project.root):
         with work_store.committing([item_id]):
             records = list(work_store.history(item_id))
             matches = [record for record in records if record.get("rev") == revision]
             if len(matches) != 1:
-                raise ValueError("publication notice wait is not present in validated history")
-            event = _native_history_event(project, item_id, matches[0])
+                raise ValueError("wait revision is not present in validated work history")
+            record = matches[0]
+            event = _native_history_event(project, item_id, record)
             binding, _ = _wait_binding(event, _HOLDER)
             current = work_store._head_record(item_id, verify_snapshots=True)
             if (current.get("rev") != revision or current.get("status") not in ("blocked", "doing")
                     or current.get("holder") != _ROLE or current.get("wait") is None
                     or digest(canonical(current["wait"])) != binding["wait_digest"]):
-                return None
-            return _append_observation(
-                project.kernel_queues, event, observation, holder=_HOLDER,
-                receipt_lookup=receipt_lookup, source_record_lookup=None, clock=clock)
+                return rows
+            for build in builders:
+                try:
+                    observation = build(record)
+                    if observation is None:
+                        continue
+                    row, appended = _append_observation(
+                        project.kernel_queues, event, observation, holder=_HOLDER,
+                        receipt_lookup=receipt_lookup, clock=clock)
+                except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                    if on_error is not None:
+                        on_error()
+                    continue
+                if appended and isinstance(row, dict) and "removed" not in row:
+                    rows.append(row)
+                    if len(rows) >= limit:
+                        break
+    return rows
 
 
-def _direct_publication_notices(project, *, role, limit, receipt_lookup, clock, on_error):
-    """Produce publication notices directly from current history and exact receipts."""
+def _proposal_observation(store, item: dict) -> dict | None:
+    from mizu_development import proposal_waits
+
+    wait = item["wait"]
+    proposal_waits.normalize(store, wait, stored=True)
+    _, state, endpoints = proposal_waits.observation(
+        store, wait["proposal_id"], actor=_HOLDER)
+    if state != "merged" or any(endpoints[key] != wait[key] for key in ("head", "base")):
+        return None
+    return {"kind": "proposal_merged", "trust": "external-untrusted",
+            "work_item": item["id"], "rev": item["rev"], "holder": _ROLE,
+            "wait": wait, "state": "merged"}
+
+
+def _direct_wait_items(store):
+    from mizu_development import proposal_waits
+
+    kinds = (*ci_waits.KINDS, proposal_waits.KIND)
+    indexed = store.receipt_wait_items(wait_kinds=kinds)
+    if indexed is not None:
+        return indexed
+    return sorted((*ci_waits._items(store), *proposal_waits._items(store)),
+                  key=lambda item: (item["updated_at"], item["id"]))
+
+
+def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_error):
+    from mizu_development import proposal_waits
+
     if role != _ROLE:
         raise ValueError("receipt-backed queue results are currently routed to the worker")
-    work_store = project.work_items
+    store = project.work_items
     try:
-        indexed = work_store.receipt_wait_items(wait_kinds=("publication_ci",))
-        items = ci_waits._items(work_store) if indexed is None else indexed
-        receipt_keys = ci_waits._receipt_keys(work_store)
+        items = _direct_wait_items(store)
     except (MizuError, OSError, ValueError, TypeError, RecursionError):
         if on_error is not None:
             on_error()
         return []
-
-    rows = []
-    produced = 0
     try:
-        for item in items:
-            if item.get("holder") != _ROLE or (item.get("wait") or {}).get("kind") != "publication_ci":
-                continue
-            try:
-                observation = ci_waits.publication_notice(work_store, item, receipt_keys=receipt_keys)
-                if observation is None:
-                    continue
-                result = _append_publication_notice(
-                    project, item, observation, receipt_lookup=receipt_lookup, clock=clock)
-                if result is None:
-                    continue
-                row, appended = result
-            except (MizuError, OSError, ValueError, TypeError, RecursionError):
-                if on_error is not None:
-                    on_error()
-                continue
-            if appended:
-                produced += 1
-            if appended and isinstance(row, dict) and "removed" not in row:
-                rows.append(row)
-            if produced >= limit:
-                break
+        receipt_keys = ci_waits._receipt_keys(store)
     except (MizuError, OSError, ValueError, TypeError, RecursionError):
         if on_error is not None:
             on_error()
+        receipt_keys = None
+    rows = []
+    for item in items:
+        if item.get("holder") != _ROLE:
+            continue
+        wait_kind = (item.get("wait") or {}).get("kind")
+        builders = []
+        if wait_kind == "publication_ci" and receipt_keys is not None:
+            builders.append(lambda record, keys=receipt_keys: ci_waits.publication_notice(
+                store, record, receipt_keys=keys))
+        if wait_kind in ci_waits.KINDS and receipt_keys is not None:
+            builders.append(lambda record, keys=receipt_keys: ci_waits._evidence(
+                store, record, sync=False, receipt_keys=keys))
+        elif wait_kind == proposal_waits.KIND:
+            builders.append(lambda record: _proposal_observation(store, record))
+        if not builders:
+            continue
+        try:
+            rows.extend(_append_current_observations(
+                project, item, tuple(builders), receipt_lookup=receipt_lookup,
+                clock=clock, limit=limit - len(rows), on_error=on_error))
+        except (MizuError, OSError, ValueError, TypeError, RecursionError):
+            if on_error is not None:
+                on_error()
+            continue
+        if len(rows) >= limit:
+            break
     return rows
 
 
 def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callable[[], str] = now,
                    on_error: Callable[[], None] | None = None) -> list[dict]:
-    """Produce receipt-backed publication notices and mirror other wait results.
+    """Produce worker wait results directly from native history and host evidence.
 
-    Non-terminal publication notices are built directly from current work
-    history and publication receipts. Terminal CI, publisher-outcome and
-    proposal observations remain in SharedRecords until their direct producer
-    slices are established; those records are receipted only after an exact
-    queue result (or validated supersession). The result queue is the holder's
-    only delivery channel, and a failed source remains pending for retry.
+    The current work-history index only locates candidates. Each append replays
+    the exact history row, rechecks that the revision/wait is still current,
+    then validates its CI/publication receipt or complete proposal observation.
+    SharedRecords remains available to other holder routes, not as a worker
+    result source or projection side channel.
     """
     if role != _ROLE:
         raise ValueError("receipt-backed queue results are currently routed to the worker")
@@ -812,36 +776,8 @@ def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callab
     if on_error is not None and not callable(on_error):
         raise ValueError("mirror error reporter must be callable")
     receipt_lookup = partial(Publication.read_receipt, project.root)
-
-    from mizu_development import proposal_waits
-
-    rows = _direct_publication_notices(
-        project, role=role, limit=limit, receipt_lookup=receipt_lookup,
-        clock=clock, on_error=on_error)
-    for producer, source in ((ci_waits, ci_waits.shared_store(project.work_items)),
-                             (proposal_waits, proposal_waits.shared_store(project.work_items))):
-        try:
-            if producer is ci_waits:
-                observations, manifest = producer.delivery(
-                    project.work_items, role, limit=limit, persist_notices=False)
-            else:
-                observations, manifest = producer.delivery(project.work_items, role, limit=limit)
-        except (MizuError, OSError, ValueError, TypeError, RecursionError):
-            if on_error is not None:
-                on_error()
-            continue
-        for observation in observations:
-            try:
-                row = mirror_native_observation(
-                    project, observation, source_store=source, manifest=manifest,
-                    receipt_lookup=receipt_lookup, clock=clock)
-            except (MizuError, OSError, ValueError, TypeError, RecursionError):
-                if on_error is not None:
-                    on_error()
-                continue
-            if isinstance(row, dict) and "removed" not in row:
-                rows.append(row)
-    return rows
+    return _mirror_direct_waits(project, role=role, limit=limit,
+                                receipt_lookup=receipt_lookup, clock=clock, on_error=on_error)
 
 
 def replay_wait_event(project, result: dict) -> dict:

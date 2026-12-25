@@ -610,19 +610,24 @@ request retirement is the explicit, refusal-only path above.
 ## work_wait_results
 
 This declared queue is the worker route for receipt-backed CI, publication and
-proposal wait results. The host mirrors validated source observations here;
-SharedRecords retains the producer evidence but its legacy CI/proposal delivery
-manifests are not exposed as a worker route. Every result is bound to one exact
-native `work_history` wait revision, its `role:worker` holder and canonical wait
-digest. Its sole ref is that wait-event message ID, never just the work-item ID.
+proposal wait results. The host builds results directly from validated CI
+wait evidence, an exact publication receipt or publisher outcome, and a complete
+pinned proposal observation. Every result is bound to one exact native
+`work_history` wait revision, its `role:worker` holder and canonical wait digest.
+Its sole ref is that wait-event message ID, never just the work-item ID.
+SharedRecords remains available to configured non-worker holder routes; it is
+not a worker producer, fallback or delivery side channel.
 
-The host mirror retries on VCS poll ticks. It verifies the frozen source record
-and exact publication/CI receipt, declared publisher outcome, or complete pinned
-proposal observation against native work history before appending. The source
-observation is acknowledged only after the exact queue result is present, or
-after validated history proves that its wait was superseded. A failed handoff
-leaves the source available for retry; deterministic result IDs make an append
-retry exact. This path does not assign work or mutate item state.
+The host retries production on VCS poll ticks. The current wait index only
+locates candidates: before append, the producer replays the exact native
+history event and confirms the same revision, holder and wait digest are still
+current. CI evidence is validated against the exact requested checks, complete
+run inventory where needed, and pinned publication receipt; publisher outcomes
+are revalidated from their exact host record; proposal results require the
+complete host observation with exact pinned endpoints. Invalid or incomplete
+evidence produces no result, and a stale wait is never retargeted. Deterministic
+result IDs make retries exact without a second source acknowledgement. This
+path does not assign work or mutate item state.
 
 A result body binds `work_item`, `wait_event`, `wait_rev`, `holder`,
 `wait_digest`, `source_digest`, `observed_at` and bounded canonical `detail`.
@@ -715,10 +720,11 @@ host author and both digests in the exact ack; it needs neither the result
 body nor another replay lookup. It removes only the ack and returns
 `recovered`. An absent ack, missing result, or missing, legacy or mismatched
 binding fails closed. Native result acknowledgements, source-observation
-acknowledgements and work resolution remain separate. The daemon mirrors source
-observations into this queue; runtime settlement validates a worker's exact
-acknowledgement and removes the result and bound receipt. Acknowledging a result
-never resolves its work item.
+acknowledgements and work resolution remain separate. The daemon produces
+worker results directly from current native history and validated source
+evidence; runtime settlement validates a worker's exact acknowledgement and
+removes the result and bound receipt. Acknowledging a result never resolves its
+work item.
 
 ## work_catalog
 

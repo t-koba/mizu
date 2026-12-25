@@ -85,14 +85,14 @@ A `publication_ci` waiter looks up only its exact candidate ID and digest. A
 declared host publisher outcome is retained as a source record with
 `kind: publication_outcome`, `trust: host-record`, the bounded `outcome` payload
 and exact source identity. Conflicting or malformed evidence is rejected; an
-outcome conflicting with retained terminal CI evidence cannot be delivered. The
-host mirror validates the outcome against the exact current native wait before
-writing a `publication_outcome` result to `work_wait_results`. The SharedRecords
-receipt records that projection, not a worker acknowledgement. The exact queue
-acknowledgement is validated separately at settlement. There is no inference
-from silence, elapsed time, another snapshot or branch head. When the
-publication-wait declaration enables wake, the source write updates the
-existing `waits` platform-watch hint; admission and the queue mirror recheck
+outcome conflicting with retained terminal CI evidence cannot be delivered.
+The worker queue producer validates the outcome against the exact current
+native wait before writing a `publication_outcome` result to
+`work_wait_results`. A configured non-worker SharedRecords route has its own
+explicit receipt; the worker acknowledges only the exact queue result. There
+is no inference from silence, elapsed time, another snapshot or branch head.
+When the publication-wait declaration enables wake, the source write updates
+the existing `waits` platform-watch hint; admission and the queue mirror recheck
 exact eligibility. Only the current holder is eligible for the queue result.
 `wake = false` suppresses outcome routing and the platform hint without deleting
 the permanent source record.
@@ -114,19 +114,18 @@ notice.
 The worker's queue producer validates that notice directly against the exact
 native `work_history` event and publication receipt, then appends the
 `publication_recorded` result to `work_wait_results`. This route does not create
-a new SharedRecords source record. Existing source notices, identified by
-`ci-wait:{item}:{rev}:publication-delivered-v1`, are still validated and drained
-by the mirror; they are distinct from terminal `ci.wait` identities and
-snapshot-relation aliases. Worker acknowledgement is the separate
-`work_wait_result_acks` receipt described below.
+a SharedRecords source record. Worker delivery uses only the deterministic
+queue result and exact wait event; SharedRecords manifests are not a fallback.
+Worker acknowledgement is the separate `work_wait_result_acks` receipt
+described below.
 
-Direct notice enumeration uses the current receipt-wait index, with the
-authoritative current-view fallback when that index is incomplete. The
-terminal/outcome source selectors retain their bounded oldest-first ordering by
-blocked-item `updated_at`, item ID and stable envelope identity. The fixed
-`evidence/publications` path remains watched; a new receipt changes the daemon
-fingerprint and causes admission to recheck exact eligibility. Publication
-alone never closes a wait.
+Direct result production uses the current receipt-wait index as a candidate
+locator and replays the native event before append. The unified per-tick
+production limit counts only newly appended queue results, not existing
+unacknowledged results, so an earlier notice cannot starve later waiters. The
+fixed `evidence/publications` path remains watched; a new receipt changes the
+daemon fingerprint and causes admission to recheck exact eligibility.
+Publication alone never closes a wait.
 
 ## Resumed descendant CI proofs
 
@@ -202,8 +201,8 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 
 | Family | Authority and authenticated writer | Delivery and acknowledgement | Bounds and retention |
 |---|---|---|---|
-| Receipt-pinned CI wait source evidence | `ci_waits` owns receipt validation and `host.ci` writes exact `ci.wait` records in SharedRecords. | The worker-facing path is the native work-history-bound queue route below; SharedRecords source receipts are written by the host only after projection or verified supersession. | Wait evidence is create-only and capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
-| Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; CI/proposal producers establish source observations. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; source polling is bounded per producer and queue indexes bind the wait event and item. |
+| Receipt-pinned CI wait source evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
+| Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; one per-tick production limit applies across candidate waits and queue indexes bind the exact wait event and item. |
 | Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | SharedRecords source acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
@@ -338,47 +337,35 @@ the configured typed route; work results never transition an item.
 
 ### CI-wait source records and worker queue route
 
-`ci_waits` writes immutable `ci.wait` source records in SharedRecords. This is a
-host-owned source-specific route, not a model-writable SharedRecords interface;
-the obsolete `ci_wait_shared_records` configuration key is rejected. Terminal
-records use `ci-wait:<item>:<blocked-rev>` for ordinary CI evidence,
-`ci-wait:<item>:<blocked-rev>:snapshot-relation-v1` for snapshot-bound exact or
-strict-descendant evidence, and `ci-wait:<item>:<blocked-rev>:snapshot-proof-v2`
-when a strict-descendant relation also carries a durable verified
-`ancestry_distance`. Each exact record binds the blocked item, revision and
-holder, and preserves the blocked revision's `updated_at` event time. Its
-payload is the validated external-untrusted terminal observation, with exact
-publication/check and ancestry facts where applicable. Publication notices use
-the separate identity described above.
+SharedRecords remains a host-owned delivery route for configured non-worker
+holders. Worker wait results use the native `work_wait_results` queue instead:
+`ci_waits` supplies its already validated terminal evidence or exact publisher
+outcome, and proposal waits use the complete host observation retained in the
+declared VCS observation queue. Worker production does not create, freeze or
+acknowledge a SharedRecords source record. The worker's `engine_dispatch` route
+omits SharedRecords CI/proposal delivery entirely.
 
-`daemon_runtime.poll_project_vcs` polls CI and proposals, then retries
-`work_wait_results.mirror_pending` on every tick. The mirror builds publication
-notices directly from the current wait and publication receipt. For other
-worker results it uses bounded CI/proposal source selectors, validates each
-observation against its exact source record and fully validated native
-`work_history` event, and checks pinned checks, publication receipts or complete
-proposal-run inventories in the source-specific producer. It drains any
-pre-existing SharedRecords publication notices without creating new ones;
-`engine_dispatch` does not expose source manifests as a worker route.
+`daemon_runtime.poll_project_vcs` retries `work_wait_results.mirror_pending` on
+every tick. The history-backed current-wait index locates candidates but is not
+authority: before a result append, the producer replays the exact `work_history`
+message, checks the wait revision, holder and digest against the current item,
+then validates the source evidence and exact publication receipt. CI evidence
+includes exact checks, completed-run inventory for a missing check and any
+validated snapshot ancestry; publisher outcomes are re-read from their exact
+host record; proposal results require a complete host enumeration and endpoints
+that still match the pinned wait. Invalid, incomplete or ambiguous evidence
+produces no result. A wait that is no longer current is not retargeted.
 
-For a current wait, the host appends one deterministic `work_wait_results`
-message with `kind` (`ci`, `publication_recorded`, `publication_outcome`, or
-`proposal_merged`), `work_item`, exact `wait_event` reference, `wait_rev`,
-`holder`, `wait_digest`, `source_digest`, `observed_at` and bounded serialized
-`detail`. The message ID and ref are stable for the exact source/wait binding.
-A SharedRecords source record is acknowledged only after the exact queue
-message is present and validated. Direct publication notices need no separate
-source receipt; their retries validate the same receipt and deterministic queue
-result. If a source append or acknowledgement fails, its source stays pending
-or the retry verifies the existing result before acknowledging again. A
-bounded `wait_result_mirror` poll event reports mirrored and failed counts
-without exposing source payloads; failed observations stay pending for the next
-tick. If validated history proves that a source wait was superseded, the host
-acknowledges that source without creating a result. No invalid, incomplete or
-ambiguous evidence becomes a queue result. Each producer's `wait_events_limit`
-is an independent bounded page per polling tick; CI and proposal limits are
-not one combined scan, and the queue's until-ack delivery state does not hide
-later source events.
+For each current observation, the host appends a deterministic
+`work_wait_results` message with `kind` (`ci`, `publication_recorded`,
+`publication_outcome`, or `proposal_merged`), `work_item`, exact `wait_event`
+reference, `wait_rev`, `holder`, `wait_digest`, `source_digest`, `observed_at`
+and bounded serialized `detail`. The message ID and ref bind the exact source
+and wait. Existing queue results are verified and do not consume the per-tick
+production limit, so an unacknowledged message cannot starve a later waiter.
+The bounded `wait_result_mirror` event reports appended and failed counts
+without exposing source payloads. This result path neither acknowledges source
+records nor assigns work or changes item state.
 
 The declared result queue is host-write/host-remove, worker-read/wake,
 `until_ack = true`, and has no age expiry. The queue refs bind the exact native
@@ -397,7 +384,8 @@ the result and ack messages. Removal is retry-safe: interruption replays the
 exact remaining body or its bound tombstone. An unselected or unsuccessfully
 handled result remains pending and redelivers. Acknowledgement only retires the
 queue result; it never changes work status or proves that a wait was resolved.
-The SharedRecords source receipt marks projection, not worker handling.
+Other roles' SharedRecords source receipts remain separate from this worker
+queue settlement.
 
 [Explicit message acknowledgements](kernel.md#explicit-message-acknowledgements)
 cover queue result tokens; SharedRecords direct-delivery manifests continue to

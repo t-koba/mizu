@@ -2,10 +2,11 @@
 
 Registration requires an exact publication receipt and a host-recorded complete
 enumeration observation in the configured queue; stored waits keep only their
-receipt-pinned endpoints. Only a complete poll can write the immutable,
-per-revision shared merge evidence, and only the current holder can receive its
-exact-receipted delivery. Observations and acknowledgements never transition a
-work item: the holder decides what the merge means.
+receipt-pinned endpoints. Worker wait results are produced directly from that
+complete observation and exact native work history. Configured non-worker
+holders use immutable per-revision SharedRecords evidence. Observations and
+acknowledgements never transition a work item: the holder decides what the merge
+means.
 """
 from __future__ import annotations
 
@@ -186,11 +187,11 @@ def _envelope(item):
 
 
 def observe(project, rows):
-    """Host poll only: write immutable merge evidence for complete enumerations.
+    """Persist non-worker merge evidence from a complete host enumeration.
 
-    Serialized with registration and delivery under the work-item record lock.
-    One event per matching blocked revision; exact replay is a no-op and no
-    adapter call, raw text or separate evidence directory is involved.
+    The worker producer reads the exact complete observation directly from its
+    declared VCS queue and binds it to native history in ``work_wait_results``.
+    Other holders use one immutable record per matching blocked revision here.
     """
     if not isinstance(rows, list) or len(rows) > vcs_responses.MAX_PROPOSALS:
         raise Denied("Invalid complete proposal enumeration")
@@ -203,6 +204,11 @@ def observe(project, rows):
         indexed = store.receipt_wait_items(wait_kinds=(KIND,))
         items = _items(store) if indexed is None else indexed
         for item in items:
+            # The worker receives proposal wait outcomes only through the
+            # native work-history-bound result queue. Other holders keep the
+            # configured SharedRecords route.
+            if item.get("holder") == "worker":
+                continue
             wait = item["wait"]
             row = by_id.get(wait["proposal_id"])
             if (row is not None and row["state"] == "merged"
@@ -212,10 +218,11 @@ def observe(project, rows):
 
 
 def evidence(store, item):
-    """Read the complete host-observed merge route, before receipt filtering.
+    """Read non-worker shared merge evidence before receipt filtering.
 
     Only the complete-enumeration poll writes this envelope. Callers hold the
     item lock; neither proposal facts nor an acknowledgement proves a merge.
+    Worker results use the native queue producer instead.
     """
     observed = merge_record(store, item)
     if observed is None:

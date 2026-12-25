@@ -14,17 +14,15 @@ nothing here specially.
   results), and the advisory work-catalog queues. Queue roles and fields are
   deployment policy; the kernel assigns no meaning to these names.
 
-  After CI and proposal polling, `daemon_runtime` produces publication notices
-  directly from the current native-history wait and exact publication receipt,
-  then mirrors other eligible source observations into `work_wait_results`.
-  `work_wait_results.py` validates each result's wait, holder, revision and
-  digest, plus the publication receipt, declared publisher outcome, CI evidence
-  or proposal evidence, before writing a deterministic, wait-referencing
-  result. SharedRecords sources are acknowledged only after the exact queue
-  result is present; direct publication notices need no separate source record.
-  Interrupted handoffs therefore retry without losing evidence. The worker
-  receives receipt-backed results only through this declared queue;
-  `engine_dispatch` omits the legacy CI/proposal delivery path for the worker.
+  After CI and proposal polling, `daemon_runtime` produces worker results
+  directly from the exact current native-history wait and validated host
+  evidence: publication receipts, terminal CI evidence, declared publisher
+  outcomes, or complete pinned proposal observations. It rechecks the wait
+  revision, holder and digest before appending a deterministic, wait-referencing
+  result; an already-pending result is an exact no-op and stale waits are not
+  retargeted. SharedRecords remains the configured route for other holders, but
+  is not the worker's producer or delivery side channel. The worker receives
+  receipt-backed results only through this declared queue.
 
   `work_wait_results` is host-written, worker-readable and `until_ack`. A
   handled message's exact ack token belongs in `finish.ack_events`; otherwise
