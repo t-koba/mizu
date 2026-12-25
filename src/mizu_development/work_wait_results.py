@@ -462,7 +462,7 @@ def _source_author(kind: str) -> tuple[str, str]:
     return ("proposal.wait", "host.vcs") if kind == "proposal_merged" else ("ci.wait", "host.ci")
 
 
-def _source(observation: dict, binding: dict, wait: dict, lookup: Callable) -> dict:
+def _source(observation: dict, binding: dict, wait: dict, lookup: Callable | None) -> dict:
     payload = {k: v for k, v in observation.items() if k not in ("record_id", "record_digest", "ack_token")}
     subject = {"work_item": binding["work_item"], "rev": binding["wait_rev"], "holder": _ROLE}
     kind = payload["kind"]
@@ -488,6 +488,12 @@ def _source(observation: dict, binding: dict, wait: dict, lookup: Callable) -> d
             or not _DIGEST.fullmatch(payload["source_digest"])
             or not isinstance(payload.get("outcome"), dict)):
         raise ValueError("publisher outcome does not bind its exact publication wait")
+
+    if lookup is None:
+        if kind != "publication_recorded" or set(observation) != set(payload):
+            raise ValueError("only source-free receipt-derived publication notices may omit a source record")
+        ci_waits._validate_record(subject, payload)
+        return payload
 
     record_id, record_digest = observation.get("record_id"), observation.get("record_digest")
     if observation.get("ack_token") != _token(_ROLE, record_id, record_digest):
@@ -569,8 +575,8 @@ def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
         raise ValueError("invalid terminal CI checks or conclusion")
 
 
-def _verify_observation(wait_event: dict, observation: dict, holder: str, source_record_lookup: Callable,
-                        receipt_lookup: Callable) -> tuple[dict, dict]:
+def _verify_observation(wait_event: dict, observation: dict, holder: str,
+                        source_record_lookup: Callable | None, receipt_lookup: Callable) -> tuple[dict, dict]:
     binding, wait = _wait_binding(wait_event, holder)
     kind = observation.get("kind") if isinstance(observation, dict) else None
     if kind not in _RESULT_KINDS[wait["kind"]]:
@@ -584,7 +590,8 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str, source
 
 
 def _append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
-                        receipt_lookup: Callable[[str], Mapping], source_record_lookup: Callable[[str], dict],
+                        receipt_lookup: Callable[[str], Mapping],
+                        source_record_lookup: Callable[[str], dict] | None,
                         clock: Callable[[], str]) -> dict:
     """Return a verified result or tombstone for the exact native wait event."""
     result, payload = _verify_observation(wait_event, observation, holder, source_record_lookup, receipt_lookup)
@@ -710,29 +717,107 @@ def mirror_native_observation(project, observation: dict, *, source_store: Share
     return row
 
 
+def _append_publication_notice(project, item: dict, observation: dict, *,
+                               receipt_lookup: Callable[[str], Mapping],
+                               clock: Callable[[], str]) -> dict | None:
+    """Append a receipt-derived notice only while its exact history wait is current."""
+    from mizu.smoke_refs import record_lock
+
+    work_store = project.work_items
+    item_id, revision = item.get("id"), item.get("rev")
+    if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
+        raise ValueError("publication notice has no exact work-item id")
+    if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
+        raise ValueError("publication notice has no exact work revision")
+    with record_lock(project.root):
+        with work_store.committing([item_id]):
+            records = list(work_store.history(item_id))
+            matches = [record for record in records if record.get("rev") == revision]
+            if len(matches) != 1:
+                raise ValueError("publication notice wait is not present in validated history")
+            event = _native_history_event(project, item_id, matches[0])
+            binding, _ = _wait_binding(event, _HOLDER)
+            current = work_store._head_record(item_id, verify_snapshots=True)
+            if (current.get("rev") != revision or current.get("status") not in ("blocked", "doing")
+                    or current.get("holder") != _ROLE or current.get("wait") is None
+                    or digest(canonical(current["wait"])) != binding["wait_digest"]):
+                return None
+            return _append_observation(
+                project.kernel_queues, event, observation, holder=_HOLDER,
+                receipt_lookup=receipt_lookup, source_record_lookup=None, clock=clock)
+
+
+def _direct_publication_notices(project, *, role, limit, receipt_lookup, clock, on_error):
+    """Produce publication notices directly from current history and exact receipts."""
+    if role != _ROLE:
+        raise ValueError("receipt-backed queue results are currently routed to the worker")
+    work_store = project.work_items
+    try:
+        indexed = work_store.receipt_wait_items(wait_kinds=("publication_ci",))
+        items = ci_waits._items(work_store) if indexed is None else indexed
+        receipt_keys = ci_waits._receipt_keys(work_store)
+    except (MizuError, OSError, ValueError, TypeError, RecursionError):
+        if on_error is not None:
+            on_error()
+        return []
+
+    rows = []
+    try:
+        for item in items:
+            if item.get("holder") != _ROLE or (item.get("wait") or {}).get("kind") != "publication_ci":
+                continue
+            try:
+                observation = ci_waits.publication_notice(work_store, item, receipt_keys=receipt_keys)
+                if observation is None:
+                    continue
+                row = _append_publication_notice(
+                    project, item, observation, receipt_lookup=receipt_lookup, clock=clock)
+            except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                if on_error is not None:
+                    on_error()
+                continue
+            if isinstance(row, dict) and "removed" not in row:
+                rows.append(row)
+                if len(rows) >= limit:
+                    break
+    except (MizuError, OSError, ValueError, TypeError, RecursionError):
+        if on_error is not None:
+            on_error()
+    return rows
+
+
 def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callable[[], str] = now,
                    on_error: Callable[[], None] | None = None) -> list[dict]:
-    """Move frozen CI, publisher-outcome and proposal observations to the result queue.
+    """Produce receipt-backed publication notices and mirror other wait results.
 
-    SharedRecords remains the immutable source-observation ledger during this
-    cutover; it is receipted only after the exact current work wait has a
-    verified queue result (or replay proves that wait superseded). The declared
-    queue is the holder's only delivery channel. A failure leaves that source
-    pending for the next poll and cannot hide another observation.
+    Non-terminal publication notices are built directly from current work
+    history and publication receipts. Terminal CI, publisher-outcome and
+    proposal observations remain in SharedRecords until their direct producer
+    slices are established; those records are receipted only after an exact
+    queue result (or validated supersession). The result queue is the holder's
+    only delivery channel, and a failed source remains pending for retry.
     """
     if role != _ROLE:
         raise ValueError("receipt-backed queue results are currently routed to the worker")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("invalid receipt-backed queue result limit")
     if on_error is not None and not callable(on_error):
         raise ValueError("mirror error reporter must be callable")
     receipt_lookup = partial(Publication.read_receipt, project.root)
 
     from mizu_development import proposal_waits
 
-    rows = []
+    rows = _direct_publication_notices(
+        project, role=role, limit=limit, receipt_lookup=receipt_lookup,
+        clock=clock, on_error=on_error)
     for producer, source in ((ci_waits, ci_waits.shared_store(project.work_items)),
                              (proposal_waits, proposal_waits.shared_store(project.work_items))):
         try:
-            observations, manifest = producer.delivery(project.work_items, role, limit=limit)
+            if producer is ci_waits:
+                observations, manifest = producer.delivery(
+                    project.work_items, role, limit=limit, persist_notices=False)
+            else:
+                observations, manifest = producer.delivery(project.work_items, role, limit=limit)
         except (MizuError, OSError, ValueError, TypeError, RecursionError):
             if on_error is not None:
                 on_error()

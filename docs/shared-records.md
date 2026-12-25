@@ -99,35 +99,34 @@ the permanent source record.
 
 ## Non-terminal publication notices
 
-A `publication_ci` source observation is pinned to one retained snapshot ID and
-exact whole-capture digest, not a publication ID. When the writer-owned receipt
-index resolves that exact `(branch, digest)` key to one validated publication
-receipt, `ci_waits.publication_notice` creates a bounded immutable
-`publication_recorded` source event for the pinned wait. It carries the
-publication ID, branch, published SHA, snapshot and digest, work-item ID,
-revision, wait digest and immutable observation time (the receipt's
-`recorded_at` when present, otherwise the blocked revision's `updated_at`). It
-carries no CI verdict; only terminal CI evidence can report check success or
-failure. A declared publisher outcome, a missing, ambiguous
-or corrupt receipt, a changed wait/revision/holder or a mismatched key produces
-no notice.
+A `publication_ci` wait is pinned to one retained snapshot ID and exact
+whole-capture digest, not a publication ID. When the writer-owned receipt index
+resolves that exact `(branch, digest)` key to one validated publication receipt,
+`ci_waits.publication_notice` builds a bounded `publication_recorded` notice for
+the current wait. It carries the publication ID, branch, published SHA, snapshot
+and digest, work-item ID, revision, wait digest and immutable observation time
+(the receipt's `recorded_at` when present, otherwise the blocked revision's
+`updated_at`). It carries no CI verdict; only terminal CI evidence can report
+check success or failure. A declared publisher outcome, a missing, ambiguous or
+corrupt receipt, a changed wait/revision/holder or a mismatched key produces no
+notice.
 
-The source record uses the `ci.wait` kind and a separate identity
-`ci-wait:{item}:{rev}:publication-delivered-v1`, never the terminal `ci.wait`
-identity or terminal snapshot-relation alias. Legacy alias handling remains
-limited to terminal events. The host's queue mirror validates the immutable
-source and exact native work-history revision before projecting it. The source
-record's role-bound SharedRecords receipt records that successful projection;
-it is not proof that the worker read or handled the queue result. Worker
-acknowledgement is the separate `work_wait_result_acks` receipt described below.
+The worker's queue producer validates that notice directly against the exact
+native `work_history` event and publication receipt, then appends the
+`publication_recorded` result to `work_wait_results`. This route does not create
+a new SharedRecords source record. Existing source notices, identified by
+`ci-wait:{item}:{rev}:publication-delivered-v1`, are still validated and drained
+by the mirror; they are distinct from terminal `ci.wait` identities and
+snapshot-relation aliases. Worker acknowledgement is the separate
+`work_wait_result_acks` receipt described below.
 
-Publication notices and terminal/outcome observations are selected separately
-for the source mirror, with a notice first for the same waiter. Source selection
-is oldest-first by the blocked item's `updated_at`, then item ID, with stable
-envelope identity breaking remaining ties, before the existing source-page and
-serialized-frame bounds. The fixed `evidence/publications` path remains watched;
-a new receipt changes the daemon fingerprint and causes admission to recheck
-exact eligibility. Publication alone never closes a wait.
+Direct notice enumeration uses the current receipt-wait index, with the
+authoritative current-view fallback when that index is incomplete. The
+terminal/outcome source selectors retain their bounded oldest-first ordering by
+blocked-item `updated_at`, item ID and stable envelope identity. The fixed
+`evidence/publications` path remains watched; a new receipt changes the daemon
+fingerprint and causes admission to recheck exact eligibility. Publication
+alone never closes a wait.
 
 ## Resumed descendant CI proofs
 
@@ -353,31 +352,33 @@ publication/check and ancestry facts where applicable. Publication notices use
 the separate identity described above.
 
 `daemon_runtime.poll_project_vcs` polls CI and proposals, then retries
-`work_wait_results.mirror_pending` on every tick. The mirror calls the existing
-bounded CI/proposal source selectors, validates each observation against its
-exact source record and fully validated native `work_history` event, and checks
-its publication receipt, pinned checks or complete proposal-run inventory in
-the source-specific producer. The legacy `ci_waits.delivery` and
-`proposal_waits.delivery` helpers are used only to select/freeze source
-observations for the host mirror; `engine_dispatch` does not expose those
-manifests as a worker route.
+`work_wait_results.mirror_pending` on every tick. The mirror builds publication
+notices directly from the current wait and publication receipt. For other
+worker results it uses bounded CI/proposal source selectors, validates each
+observation against its exact source record and fully validated native
+`work_history` event, and checks pinned checks, publication receipts or complete
+proposal-run inventories in the source-specific producer. It drains any
+pre-existing SharedRecords publication notices without creating new ones;
+`engine_dispatch` does not expose source manifests as a worker route.
 
 For a current wait, the host appends one deterministic `work_wait_results`
 message with `kind` (`ci`, `publication_recorded`, `publication_outcome`, or
 `proposal_merged`), `work_item`, exact `wait_event` reference, `wait_rev`,
 `holder`, `wait_digest`, `source_digest`, `observed_at` and bounded serialized
 `detail`. The message ID and ref are stable for the exact source/wait binding.
-The source record is acknowledged only after the exact queue message is present
-and validated. If the append or source acknowledgement fails, the source stays
-pending or the retry verifies the existing result before acknowledging again.
-A bounded `wait_result_mirror` poll event reports mirrored and failed counts
+A SharedRecords source record is acknowledged only after the exact queue
+message is present and validated. Direct publication notices need no separate
+source receipt; their retries validate the same receipt and deterministic queue
+result. If a source append or acknowledgement fails, its source stays pending
+or the retry verifies the existing result before acknowledging again. A
+bounded `wait_result_mirror` poll event reports mirrored and failed counts
 without exposing source payloads; failed observations stay pending for the next
-tick. If validated history proves that the source wait was superseded, the host
+tick. If validated history proves that a source wait was superseded, the host
 acknowledges that source without creating a result. No invalid, incomplete or
 ambiguous evidence becomes a queue result. Each producer's `wait_events_limit`
-is an independent bounded source page per polling tick; CI and proposal limits
-are not one combined scan, and the queue's until-ack delivery state does not
-hide later source events.
+is an independent bounded page per polling tick; CI and proposal limits are
+not one combined scan, and the queue's until-ack delivery state does not hide
+later source events.
 
 The declared result queue is host-write/host-remove, worker-read/wake,
 `until_ack = true`, and has no age expiry. The queue refs bind the exact native

@@ -950,7 +950,7 @@ def _delivery_order(row):
     return (updated, item_id, variant, envelope["id"])
 
 
-def _notice_observation(store, item, *, receipt_keys=None):
+def _notice_observation(store, item, *, receipt_keys=None, persist=True):
     if item["wait"]["kind"] == "ci":
         notice = _cancel_observation(shared_store(store), item)
         if notice is not None and _read(store, item) is None:
@@ -959,7 +959,8 @@ def _notice_observation(store, item, *, receipt_keys=None):
     event = publication_notice(store, item, receipt_keys=receipt_keys)
     if event is None:
         return None
-    return _observed(store, item, event)
+    observed = _observed(store, item, event)
+    return observed if persist or observed[1] is not None else None
 
 
 def _cancellation(item, row):
@@ -986,9 +987,10 @@ def _cancel_observation(shared, item):
     return envelope, computed
 
 
-def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
-    """Yield current notice then terminal envelopes, independently validated."""
-    builders = (lambda: _notice_observation(store, item, receipt_keys=receipt_keys),
+def _delivery_candidates(store, item, *, sync=False, receipt_keys=None, persist_notices=True):
+    """Yield current notices and terminal envelopes, independently validated."""
+    builders = (lambda: _notice_observation(
+        store, item, receipt_keys=receipt_keys, persist=persist_notices),
                 lambda: terminal_evidence(store, item, sync=sync))
     for build in builders:
         try:
@@ -1129,7 +1131,7 @@ def _shared_ack_corrupt(store, item):
     return False
 
 
-def _shared_page(store, role, *, limit=10, persist):
+def _shared_page(store, role, *, limit=10, persist, persist_notices=True):
     identifier(role)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise Denied("Invalid CI wait delivery limit")
@@ -1141,7 +1143,8 @@ def _shared_page(store, role, *, limit=10, persist):
             continue
         try:
             for envelope, computed in _delivery_candidates(
-                    store, item, sync=persist, receipt_keys=receipt_keys):
+                    store, item, sync=persist, receipt_keys=receipt_keys,
+                    persist_notices=persist_notices):
                 if computed is not None and shared.received(role, envelope["id"], computed):
                     continue
                 selected.append((item["updated_at"], item["id"], envelope))
@@ -1173,10 +1176,11 @@ def _shared_page(store, role, *, limit=10, persist):
     return events, manifest
 
 
-def delivery(store, role, *, limit=10):
-    """Freeze only current holder deliveries; no model-supplied manifest."""
+def delivery(store, role, *, limit=10, persist_notices=True):
+    """Freeze deliveries and optionally drain old notices without creating new ones."""
     with lock(store.root / "locks" / "records.lock"):
-        return _shared_page(store, role, limit=limit, persist=True)
+        return _shared_page(store, role, limit=limit, persist=True,
+                            persist_notices=persist_notices)
 
 
 def validate_selection(context, tokens):

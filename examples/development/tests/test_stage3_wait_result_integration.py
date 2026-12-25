@@ -217,6 +217,9 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         row, = mirror_pending(self.project, limit=10, clock=lambda: STAMP)
         detail = validate_result(row, replay_wait_event(self.project, row), holder=WORKER)
         self.assertEqual(detail["kind"], "publication_recorded")
+        shared = ci_waits.shared_store(self.store)
+        notice_id = ci_waits._delivery_id(item["id"], item["rev"]) + ":publication-delivered-v1"
+        self.assertIsNone(shared._read(shared.record_name(notice_id), ci_waits.RECORD_BYTES))
 
         worker = replace(self.config.roles["worker"],
                          capabilities=("queues", "work_items_read", "finish"),
