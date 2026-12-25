@@ -1637,6 +1637,8 @@ plus `checksum`, SHA-256 of that entry's canonical JSON without `checksum`.
 These witnesses belong to archived publications, not the live index.
 
 Schema 6 is the only supported publication-index and branch-head format.
+Unsupported integer schemas are refused with their found and expected versions;
+missing or non-integer schema values are malformed, not treated as a version.
 Mizu does not convert schema-5 indexes or earlier key-only branch archives, and
 there is no in-product index-upgrade command. Before starting a project with
 older publication data, stop all project processes and use an external

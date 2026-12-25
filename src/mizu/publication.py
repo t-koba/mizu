@@ -183,6 +183,8 @@ KEY_INDEX_FILE = "receipt-key-index.json"
 KEY_INDEX_LOCK = "receipt-key-index.lock"
 KEY_INDEX_SCHEMA = 6
 BRANCH_HEADS_FILE = "branch-heads.json"
+_BRANCH_HEAD_FIELDS = {"schema", "stamp", "index_stat", "entries", "histories",
+                       "incomplete", "live_digest", "checksum"}
 KEY_INDEX_BYTES = 1 << 20
 
 
@@ -1203,7 +1205,9 @@ class Publication:
 
     @staticmethod
     def _read_inventory(path, store, policy):
-        """Both inventory files share a schema generation and read bound."""
+        """Read one current publication inventory with a shared schema bound."""
+        label = ("publication branch heads" if path.name == BRANCH_HEADS_FILE
+                 else "publication key index")
         try:
             path.lstat()
         except FileNotFoundError:
@@ -1214,23 +1218,24 @@ class Publication:
                         if count > policy.name_processing_limit:
                             raise Denied("publication_evidence.name_processing_limit exceeded")
                         if MALFORMED_RECEIPT_NAME.search(entry.name):
-                            raise ObsoletePublicationKeyIndex(
-                                f"Missing publication key index: {path.name}")
+                            raise ObsoletePublicationKeyIndex(f"Missing {label}: {path.name}")
             except FileNotFoundError:
                 pass
             return None
         try:
             raw = safe_read(path.parent, path.name, KEY_INDEX_BYTES)
         except LimitExceeded as exc:
-            raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity") from exc
+            raise Denied(f"{label} exceeds KEY_INDEX_BYTES capacity") from exc
         try:
             value = loads_finite(raw)
         except (ValueError, UnicodeError, RecursionError) as exc:
-            raise Denied("Invalid publication key index") from exc
-        if (not isinstance(value, dict) or type(value.get("schema")) is not int
-                or value["schema"] != KEY_INDEX_SCHEMA):
+            raise Denied(f"Invalid {label}") from exc
+        if not isinstance(value, dict) or type(value.get("schema")) is not int:
+            raise Denied(f"Invalid {label}")
+        if value["schema"] != KEY_INDEX_SCHEMA:
             raise ObsoletePublicationKeyIndex(
-                f"Unsupported publication key index schema: {path.name}")
+                f"Unsupported {label} schema {value['schema']}; "
+                f"expected {KEY_INDEX_SCHEMA}")
         return value
 
     @classmethod
@@ -1369,41 +1374,56 @@ class Publication:
                 "incomplete": incomplete}
 
     @classmethod
+    def _validated_branch_heads(cls, value):
+        """Return one exact, checksummed current branch-head view."""
+        if not isinstance(value, dict) or set(value) != _BRANCH_HEAD_FIELDS:
+            raise Denied("Invalid publication branch heads")
+        schema = value["schema"]
+        if type(schema) is not int:
+            raise Denied("Invalid publication branch heads")
+        if schema != KEY_INDEX_SCHEMA:
+            raise Denied(
+                f"Unsupported publication branch heads schema {schema}; "
+                f"expected {KEY_INDEX_SCHEMA}")
+        checksum = value["checksum"]
+        heads = {key: val for key, val in value.items() if key != "checksum"}
+        if (not isinstance(checksum, str) or not DIGEST.fullmatch(checksum)
+                or checksum != digest(canonical(heads))):
+            raise Denied("Mismatched publication branch heads")
+        stamp, index_stat = heads["stamp"], heads["index_stat"]
+        entries, histories = heads["entries"], heads["histories"]
+        if ((stamp is not None and (not isinstance(stamp, list) or len(stamp) != 2
+                                    or any(type(part) is not int for part in stamp)))
+                or not isinstance(index_stat, list) or len(index_stat) != 4
+                or any(type(part) is not int for part in index_stat)
+                or type(heads["incomplete"]) is not bool
+                or not isinstance(heads["live_digest"], str)
+                or not DIGEST.fullmatch(heads["live_digest"])
+                or not isinstance(entries, list)
+                or any(not isinstance(entry, dict) or set(entry) != _KEY_ENTRY_FIELDS
+                       for entry in entries)
+                or not isinstance(histories, dict)):
+            raise Denied("Invalid publication branch heads")
+        cls._validate_entries(entries)
+        branches = [entry["branch"] for entry in entries]
+        if len(set(branches)) != len(branches) or set(histories) != set(branches):
+            raise Denied("Invalid publication branch heads")
+        for info in histories.values():
+            _history_stat(info)
+        return heads
+
+    @classmethod
     def _previous_heads(cls, directory):
         """Authenticate the binding of the live index to archive generations."""
         try:
             (directory / BRANCH_HEADS_FILE).lstat()
             raw = safe_read(directory, BRANCH_HEADS_FILE, KEY_INDEX_BYTES)
-            view = loads_finite(raw)
-            if not isinstance(view, dict):
-                raise ValueError("Invalid publication branch heads")
-            checksum = view.get("checksum")
-            heads = {key: val for key, val in view.items() if key != "checksum"}
-            if (not isinstance(checksum, str)
-                    or checksum != digest(canonical(heads))):
-                raise ValueError("Mismatched publication branch heads")
-            if heads.get("schema") != KEY_INDEX_SCHEMA:
-                raise ValueError("Unsupported publication branch heads")
-            histories = heads.get("histories")
-            entries = heads.get("entries")
-            if (not isinstance(histories, dict) or not isinstance(entries, list)):
-                raise ValueError("Invalid publication branch heads")
-            parsed = {}
-            for item in entries:
-                if not isinstance(item, dict) or "branch" not in item:
-                    raise ValueError("Invalid publication branch head")
-                if item["branch"] in parsed:
-                    raise ValueError("Duplicate publication branch head")
-                parsed[item["branch"]] = item
-            for info in histories.values():
-                _history_stat(info)
-            cls._validate_entries(entries)
-            if set(histories) != set(parsed):
-                raise ValueError("Invalid publication branch heads")
-            return histories, parsed, heads["live_digest"]
+            heads = cls._validated_branch_heads(loads_finite(raw))
+            parsed = {entry["branch"]: entry for entry in heads["entries"]}
+            return heads["histories"], parsed, heads["live_digest"]
         except FileNotFoundError:
             return {}, {}, None
-        except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             raise Denied("Invalid publication branch heads") from exc
 
     @classmethod
@@ -2104,24 +2124,13 @@ class Publication:
         view = cls._read_inventory(directory / BRANCH_HEADS_FILE, store, policy)
         if view is None:
             return {}, False
-        checksum = view.pop("checksum", None)
-        if (set(view) != {"schema", "stamp", "index_stat", "entries", "histories",
-                          "incomplete", "live_digest"}
-                or checksum != digest(canonical(view)) or view["incomplete"] is not False
+        view = cls._validated_branch_heads(view)
+        if (view["incomplete"] is not False
                 or view["stamp"] != _directory_stamp(store.root)
                 or view["index_stat"] != _index_stat(path)):
             raise Denied("Incomplete or changed publication heads")
-        if (not isinstance(view["entries"], list)
-                or any(not isinstance(entry, dict) or set(entry) != _KEY_ENTRY_FIELDS
-                       for entry in view["entries"])):
-            raise Denied("Invalid publication branch head")
-        cls._validate_entries(view["entries"])
         heads = {entry["branch"]: entry for entry in view["entries"]}
-        if len(heads) != len(view["entries"]):
-            raise Denied("Duplicate publication branch head")
         histories = view["histories"]
-        if not isinstance(histories, dict) or set(histories) != set(heads):
-            raise Denied("Invalid publication branch history")
         for branch, info in histories.items():
             stat_value, _, _ = _history_stat(info)
             hist_path = directory / "branches" / _history_file_name(branch)

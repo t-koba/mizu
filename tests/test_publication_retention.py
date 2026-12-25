@@ -1396,9 +1396,53 @@ class IndexFormatTests(RetentionFixture):
         heads["checksum"] = digest(canonical(heads))
         heads_path.write_bytes(canonical(heads))
         before = self.index_path.read_bytes()
-        with self.assertRaises(ObsoletePublicationKeyIndex):
+        with self.assertRaisesRegex(ObsoletePublicationKeyIndex,
+                                    "schema 5; expected 6"):
             Publication.list_receipts(self.root, strict=True, policy=self.policy)
         self.assertEqual(self.index_path.read_bytes(), before)
+
+    def test_malformed_index_schema_is_not_an_unsupported_version(self):
+        self.record(1, branch_parent=None)
+        index = self.index()
+        index["schema"] = "6"
+        self.index_path.write_bytes(canonical(index))
+        before = self.index_path.read_bytes()
+        with self.assertRaisesRegex(Denied, "Invalid publication key index"):
+            Publication.list_receipts(self.root, strict=True, policy=self.policy)
+        self.assertEqual(self.index_path.read_bytes(), before)
+
+    def test_branch_heads_reject_unsupported_schema_before_new_receipt(self):
+        self.record(1, branch_parent=None)
+        heads_path = self.index_path.parent / "branch-heads.json"
+        heads = json.loads(heads_path.read_bytes())
+        heads.pop("checksum")
+        heads["schema"] = 5
+        heads["checksum"] = digest(canonical(heads))
+        heads_path.write_bytes(canonical(heads))
+        before = heads_path.read_bytes()
+        with self.assertRaisesRegex(ObsoletePublicationKeyIndex,
+                                    "branch heads schema 5; expected 6"):
+            Publication.branch_pages(self.root, self.policy)
+        with self.assertRaisesRegex(Denied, "schema 5; expected 6"):
+            self.record(2)
+        self.assertEqual(self.ids(), {_publication_id(1)})
+        self.assertEqual(heads_path.read_bytes(), before)
+
+    def test_branch_heads_reject_unknown_fields_before_new_receipt(self):
+        self.record(1, branch_parent=None)
+        heads_path = self.index_path.parent / "branch-heads.json"
+        heads = json.loads(heads_path.read_bytes())
+        heads.pop("checksum")
+        heads["unrecognized"] = "value"
+        heads["checksum"] = digest(canonical(heads))
+        heads_path.write_bytes(canonical(heads))
+        before = heads_path.read_bytes()
+        with self.assertRaisesRegex(Denied, "Invalid publication branch heads"):
+            Publication.branch_pages(self.root, self.policy)
+        with self.assertRaisesRegex(Denied, "Invalid publication branch heads"):
+            self.record(2)
+        self.assertEqual(self.ids(), {_publication_id(1)})
+        self.assertEqual(heads_path.read_bytes(), before)
 
 
 class ConfiguredPolicyTests(RetentionFixture):
