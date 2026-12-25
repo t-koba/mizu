@@ -28,12 +28,25 @@ from mizu.publication import Publication, SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from mizu.vcs import _reject_terminal_controls
 from mizu_development.vcs_responses import MAX_CHECKS, parse_status_checks, parse_status_runs
-from mizu.vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
+from mizu.vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS,
+                                  _vcs_poll_number)
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
 
 KINDS = ("ci", "publication_ci")
 MAX_CHECK_SET_BYTES = 2048
+MAX_CI_WAIT_TARGETS = 16
+
+
+def ci_wait_max_targets(config) -> int:
+    """Configured exact branch/SHA wait targets per daemon tick (default 16)."""
+    try:
+        settings = config.vcs
+    except AttributeError:
+        return MAX_CI_WAIT_TARGETS
+    return _vcs_poll_number(settings, "poll_max_ci_wait_targets", MAX_CI_WAIT_TARGETS)
+
+
 _RETRY_GENERATION_FILE = "generation.json"
 
 
@@ -1796,8 +1809,7 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
 
 
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
-    from mizu.vcs_poll_policy import (upstream_fetch_due,
-                                  vcs_poll_max_ci_wait_targets)
+    from mizu.vcs_poll_policy import upstream_fetch_due
     from mizu_development.vcs_responses import read_via_driver
     if not config.vcs.get("poll_enabled") or not config.vcs.get("command") \
             or not config.vcs.get("wait_driver"):
@@ -1805,7 +1817,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
     if not upstream_fetch_due(state.get("last_ci_wait_poll"), now, interval):
         return None
     state["last_ci_wait_poll"] = now
-    limit = vcs_poll_max_ci_wait_targets(config)
+    limit = ci_wait_max_targets(config)
     stored_cursor = state.get("ci_wait_cursor")
     if stored_cursor is None:
         cursor = ()

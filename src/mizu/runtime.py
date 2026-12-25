@@ -103,8 +103,8 @@ from .role_state_ops import _reject_constant  # preserve the established runtime
 from .vcs_poll_policy import (POLL_CALL_TIMEOUT_CAP,
                               POLL_FETCH_TIMEOUT_CAP, _vcs_poll_number,
                               vcs_poll_enabled, vcs_poll_fetch_timeout,
-                              vcs_poll_interval, vcs_poll_max_branches,
-                              vcs_poll_proposals_enabled, vcs_poll_status_timeout)
+                              vcs_poll_interval, vcs_poll_proposals_enabled,
+                              vcs_poll_status_timeout)
 from mizu_development.ci_polling import (_merge_ci_success_maps, _merge_ci_success_rows,
                                                   _prune_ci_branch_map, _live_ci_branches)
 from mizu_development.vcs_proposal_poll import _valid_proposal_cursor, poll_proposals

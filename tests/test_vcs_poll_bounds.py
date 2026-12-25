@@ -6,12 +6,13 @@ from support import Fixture, with_vcs_wait_driver
 from mizu import vcs
 from mizu.config import load
 from mizu.errors import Busy, ConfigError
-from mizu.vcs_poll_policy import (vcs_poll_max_ci_wait_targets,
-                                  vcs_poll_proposals_enabled)
 from mizu.fs import lock
-from mizu_development.ci_polling import poll_ci
-from mizu.vcs_poll_policy import (MAX_CI_BRANCHES, capped_vcs_settings,
-                                  vcs_poll_enabled, vcs_poll_interval)
+from mizu_development.ci_polling import (MAX_CI_BRANCHES, ci_poll_max_branches,
+                                         poll_ci)
+from mizu_development.ci_waits import (MAX_CI_WAIT_TARGETS,
+                                       ci_wait_max_targets)
+from mizu.vcs_poll_policy import (capped_vcs_settings, vcs_poll_enabled,
+                                  vcs_poll_interval, vcs_poll_proposals_enabled)
 
 
 def replace_vcs_settings(text, updates):
@@ -89,6 +90,7 @@ class PollBoundsTests(Fixture):
     def test_branch_fanout_bounded(self):
         import dataclasses
         self.assertEqual(MAX_CI_BRANCHES, 4)
+        self.assertEqual(ci_poll_max_branches(object()), 4)
         cfg = dataclasses.replace(self.config, vcs={**self.config.vcs,
             "command": ["true"], "poll_enabled": True})
         event = poll_ci(cfg, self.project, {}, now=0.0, interval=15.0,
@@ -98,23 +100,24 @@ class PollBoundsTests(Fixture):
         self.assertIn("Too many", event["error"])
 
     def test_ci_wait_target_budget_defaults_validation_and_independence(self):
+        self.assertEqual(MAX_CI_WAIT_TARGETS, 16)
         self.assertEqual(self.config.vcs["poll_max_ci_wait_targets"], 16)
-        self.assertEqual(vcs_poll_max_ci_wait_targets(self.config), 16)
+        self.assertEqual(ci_wait_max_targets(self.config), 16)
         original = self.file.read_text()
         for value in ('1', '16', '64', '0', '-1', '65', 'true', '1.5', '"2"'):
             with self.subTest(value=value):
                 self.file.write_text(original.replace('poll_max_ci_wait_targets = 16', f'poll_max_ci_wait_targets = {value}'))
                 if value in ('1', '16', '64'):
                     config = load(self.file)
-                    self.assertEqual(vcs_poll_max_ci_wait_targets(config), int(value))
+                    self.assertEqual(ci_wait_max_targets(config), int(value))
                     self.assertEqual(config.vcs["poll_max_branches"], 4)
                 else:
                     with self.assertRaisesRegex(ConfigError, 'vcs.poll_max_ci_wait_targets'):
                         load(self.file)
         for value in (None, 0, -1, 'bad'):
             config = dataclasses.replace(self.config, vcs={"poll_max_ci_wait_targets": value})
-            self.assertEqual(vcs_poll_max_ci_wait_targets(config), 16)
-        self.assertEqual(vcs_poll_max_ci_wait_targets(object()), 16)
+            self.assertEqual(ci_wait_max_targets(config), 16)
+        self.assertEqual(ci_wait_max_targets(object()), 16)
 
     def test_poll_bounds_follow_operator_config(self):
         self.assertEqual(self.config.vcs["poll_max_branches"], 4)
@@ -122,6 +125,7 @@ class PollBoundsTests(Fixture):
         self.assertEqual(self.config.vcs["poll_status_timeout_seconds"], 15)
         cfg = dataclasses.replace(self.config, vcs={**self.config.vcs,
             "command": ["true"], "poll_enabled": True, "poll_max_branches": 2})
+        self.assertEqual(ci_poll_max_branches(cfg), 2)
         def reader(settings, op, params):
             return {"checks": [], "trust": "external-untrusted"}
         ok = poll_ci(cfg, self.project, {}, now=0.0, interval=15.0,

@@ -18,10 +18,22 @@ from mizu_development.ci_wake import effective_ci_wake_branches
 from mizu.errors import Denied, MizuError
 from mizu.fs import now as now_iso
 from mizu.publication import Publication
-from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
-                              vcs_default_branch, vcs_poll_max_branches,
+from mizu.vcs_poll_policy import (_vcs_poll_number, capped_vcs_settings,
+                              upstream_fetch_due, vcs_default_branch,
                               vcs_poll_status_timeout)
 from mizu_development import vcs_responses
+
+MAX_CI_BRANCHES = 4
+
+
+def ci_poll_max_branches(config) -> int:
+    """Configured CI branches per daemon tick (default 4)."""
+    try:
+        settings = config.vcs
+    except AttributeError:
+        return MAX_CI_BRANCHES
+    return _vcs_poll_number(settings, "poll_max_branches", MAX_CI_BRANCHES)
+
 
 #: Distinguishes an absent line assertion from an asserted line start (None).
 _ABSENT = object()
@@ -117,7 +129,7 @@ def _live_ci_branches(config, project):
     # Preserve the fresh-workspace fallback used by CI target selection only
     # when an operator has configured a default branch; otherwise add nothing.
     default_branch = vcs_default_branch(config)
-    if default_branch and len(live) <= vcs_poll_max_branches(config):
+    if default_branch and len(live) <= ci_poll_max_branches(config):
         live.add(default_branch)
     return live
 
@@ -267,7 +279,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
     if not upstream_fetch_due(state.get("last_poll"), now, interval):
         return None
     state["last_poll"] = now
-    max_branches = vcs_poll_max_branches(config)
+    max_branches = ci_poll_max_branches(config)
     wake_branches = set(effective_ci_wake_branches(config))
     cache_branches, max_checks = ci_cache_limits(config)
     def _default_reader(settings, op, params):
