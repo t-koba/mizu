@@ -4,21 +4,20 @@ A request record is identified by publication, SHA, workflow set and
 attempt; the role that made it is not part of that identity, and the
 records live under the shared ci-requests evidence root. This module keeps
 a bounded per-role list of identities registered before provider dispatch,
-so an opening
-can report a concluded run once - naming the publication it ran on, its
+so an opening can report a concluded run once - naming the publication it ran on, its
 workflow and how far the branch moved since - and then remove it.
 
 The list is a courtesy record, never authority: an entry that is missing,
 damaged or overflowed hides a conclusion and settles nothing, and the
-oldest entry is dropped first. Every writer runs inside the requester's
-own single-writer unit, so the record needs no separate lock.
+oldest entry is dropped first. A different role may reconcile a refusal, so
+registration, refusal cleanup and opening settlement share the request lock.
 """
 from __future__ import annotations
 
 import re
 
-from mizu.errors import MizuError
-from mizu.fs import read_json, write_json
+from mizu.errors import Denied, MizuError
+from mizu.fs import lock, read_json, write_json
 
 CONCLUSIONS_VERSION = 1
 #: Most identities one role keeps pending; the oldest is dropped first.
@@ -58,7 +57,7 @@ def read_pending(project, role_name) -> list:
 def _write(project, role_name, pending) -> None:
     path = _path(project, role_name)
     if path is None:
-        return
+        raise Denied("Invalid CI conclusion requester")
     if not pending:
         try:
             path.unlink()
@@ -81,16 +80,38 @@ def note_pending(project, role_name, identities) -> bool:
         return False
 
 
+def register_pending(project, requester, markers, *, recover_from):
+    """Register under the reservation lock; recovery retains existing owners."""
+    identities = {marker["request_id"]: None for marker in markers}
+    for name in recover_from:
+        for identity in read_pending(project, name):
+            if identity in identities:
+                if identities[identity] is not None:
+                    raise Denied("CI conclusion requester is ambiguous")
+                identities[identity] = name
+    new = [identity for identity, owner in identities.items() if owner is None]
+    if new and not note_pending(project, requester, new):
+        raise Denied("Cannot persist CI conclusion requester before dispatch")
+
+
 def consume_pending(project, role_name, identities) -> None:
-    """Remove delivered identities; an emptied record is deleted."""
+    """Remove delivered identities from the opening recipient's record."""
+    consume_for_roles(project, (role_name,), identities)
+
+
+def consume_for_roles(project, roles, identities) -> None:
+    """Serialize removal with registration and concurrent handoffs."""
     try:
-        delivered = {identity for identity in identities if isinstance(identity, str)}
-        if not delivered:
+        removed = {identity for identity in identities if isinstance(identity, str)}
+        if not removed:
             return
-        entries = read_pending(project, role_name)
-        kept = [entry for entry in entries if entry not in delivered]
-        if kept != entries:
-            _write(project, role_name, kept)
+        from mizu_development.ci_requests import CiRequests
+        with lock(CiRequests(project.root).lock):
+            for role_name in roles:
+                entries = read_pending(project, role_name)
+                kept = [entry for entry in entries if entry not in removed]
+                if kept != entries:
+                    _write(project, role_name, kept)
     except Exception:
         return
 

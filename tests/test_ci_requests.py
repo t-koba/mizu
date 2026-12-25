@@ -183,7 +183,7 @@ class CiRequestTests(PublicationFixture):
             before_invoke()
             raise AssertionError("provider invocation must not follow registration failure")
 
-        with patch("mizu.context_vcs_request_tools.note_pending", return_value=False), \
+        with patch("mizu_development.ci_conclusions.note_pending", return_value=False), \
              patch("mizu.context_vcs_request_tools.host_drivers.invoke", side_effect=invoke) as driver:
             with self.assertRaisesRegex(Denied, "persist CI conclusion requester"):
                 self.request(ctx)
