@@ -94,7 +94,7 @@ class RecoveryProbeTests(SelectionFixture):
         self.assertEqual(self.store.path.stat().st_size, size)
         return size
 
-    def test_schema_and_legacy_migration(self):
+    def test_schema_validation_rejects_v1_state(self):
         spec = specification()
         for fields in ({'probe_seconds': 0, 'scope': 'group'}, {'probe_seconds': 31536001, 'scope': 'group'},
                        {'probe_seconds': 10}, {'probe_seconds': 10, 'scope': 'profile', 'until': 'error.retry_at'},
@@ -104,10 +104,10 @@ class RecoveryProbeTests(SelectionFixture):
                 validate_selectors({'dynamic': spec}, self.config.profiles, self.file.parent)
         self.role, self.spec = self.setup_selection()
         self.store = State(self.config)
-        legacy = {'version': 1, 'observations': {}, 'history': {},
-                  'blocks': {'group:shared': {'created_at': 1000, 'until': 1200, 'run': 'legacy'}}}
-        write_json(self.store.path, legacy)
-        with self.assertRaisesRegex(ConfigError, 'Unreadable or corrupt selection state'):
+        old_state = {'version': 1, 'observations': {}, 'history': {},
+                     'blocks': {'group:shared': {'created_at': 1000, 'until': 1200, 'run': 'legacy'}}}
+        write_json(self.store.path, old_state)
+        with self.assertRaisesRegex(ConfigError, 'Unsupported selection state version 1; expected 2'):
             self.store.read()
 
     def test_selection_state_rejects_unknown_schema_versions(self):
@@ -118,7 +118,7 @@ class RecoveryProbeTests(SelectionFixture):
         self.assertEqual(store.read()['version'], 2)
         current['version'] = 3
         write_json(store.path, current)
-        with self.assertRaisesRegex(ConfigError, 'Unreadable or corrupt selection state'):
+        with self.assertRaisesRegex(ConfigError, 'Unsupported selection state version 3; expected 2'):
             store.read()
 
     def test_contribution_and_event_revisions_are_positive(self):
