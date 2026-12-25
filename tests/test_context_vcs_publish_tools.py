@@ -93,8 +93,8 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         before_local.assert_called_once_with()
         publication.mark_dispatch.assert_called_once_with()
         publication.complete.assert_called_once_with(
-            "intent", SHA, {"pushed": True}, snapshot_id=None,
-            snapshots=context.project.snapshots, branch_parent=ANY,
+            "intent", SHA, {"pushed": True}, lineage_target=context.project.lineage_target,
+            snapshot_id=None, snapshots=context.project.snapshots, branch_parent=ANY,
             policy=context.config.publication_evidence)
         expected = {**receipt, "published": True, "review": [{"role": "reviewer"}],
                     "receipt": RECEIPT_PATH, "trust": "external-untrusted", "result": data}
