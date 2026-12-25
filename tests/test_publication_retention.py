@@ -917,6 +917,8 @@ class CollectionTests(RetentionFixture):
             self.assertEqual(len(index["entries"]), 1)
         finally:
             module.KEY_INDEX_BYTES = original
+        archive, = (self.index_path.parent / "branches").glob("*.jsonl")
+        self.assertNotIn(b"\r", archive.read_bytes())
         pages, _ = Publication.branch_pages(
             self.root, PublicationEvidence(name_processing_limit=100, record_limit=100))
         page = pages[BRANCH]

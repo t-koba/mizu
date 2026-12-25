@@ -1456,6 +1456,7 @@ class Publication:
         mkdir(path.parent)
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_BINARY", 0)
         try:
             fd = os.open(path, flags, 0o600)
         except OSError as exc:
