@@ -173,6 +173,7 @@ class SessionRowDetailsTests(Fixture):
         initial = self.run_observed()
         self.assert_fresh_references(initial)
         cursor = read_prompt_state(self.path.parent)
+        self.assertEqual(cursor['schema'], 1)
         self.assertIn('row_details', cursor)
         self.assertIn('broker_grant', cursor)
         ctx, prompt, mode = self.peek()
@@ -241,11 +242,18 @@ class SessionRowDetailsTests(Fixture):
         bad_grant['broker_grant']['session'] = '0' * 64
         bad_sections = copy.deepcopy(cursor)
         bad_sections['sections'] = 'insights'
-        for invalid in (None, {}, [], {**cursor, 'row_details': []}, bad_digest, over_rows,
+        unversioned = dict(cursor)
+        del unversioned['schema']
+        unknown_version = dict(cursor, schema=2)
+        for invalid in (None, {}, [], unversioned, unknown_version, {**cursor, 'row_details': []}, bad_digest, over_rows,
                         bad_key, bad_inbox, bad_grant, bad_sections):
             with self.subTest(invalid=invalid):
                 write_json(self.path.parent / 'prompt_state.json', invalid)
-                self.assert_fresh_references(self.peek()[1])
+                if invalid is unversioned or invalid is unknown_version:
+                    self.assertIsNone(read_prompt_state(self.path.parent))
+                prompt = self.peek()[1]
+                self.assert_fresh_references(prompt)
+                self.assertNotIn('grant_transition', prompt)
         (self.path.parent / 'prompt_state.json').unlink()
         self.assert_fresh_references(self.peek()[1])
         (self.path.parent / 'prompt_state.json').write_text('{')

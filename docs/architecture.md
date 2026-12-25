@@ -1229,11 +1229,17 @@ creation-time/generation-mismatched cursors never mark details unchanged. Finger
 written only after a settled dispatch whose observed selection proves the
 persistent session/generation, alongside (without replacing) grant evidence.
 No new cursor store, compaction detection or adapter guarantee is introduced.
-The session's existing `prompt_state.json` cursor may also carry a tail-only
-`broker_grant` (`session` fingerprint, protocol-bounded tool names, exact `bound`,
-`wrap_up` boolean). It is replaced after settled publication, not appended;
-legacy cursors still work. The fingerprint binds the observed driver's persistent
-session ID, creation time and generation without exposing the ID in prompts.
+The session's `prompt_state.json` cursor is exact schema 1: required
+`schema`, `snapshot`, `generation`, `created_at`, and `note_snapshot`, with only
+`broker_grant`, `row_details` and `sections` optional. It is replaced after
+settled publication, not appended. Unversioned, unsupported or malformed
+cursors are treated as absent rather than migrated: the continuing session
+makes no prior-note, grant-transition or row-compaction claim, and rows retain
+full details until a current cursor is written. A present `broker_grant` is a
+tail-only record (`session` fingerprint, protocol-bounded tool names, exact
+`bound`, `wrap_up` boolean). The fingerprint binds the observed driver's
+persistent session ID, creation time and generation without exposing the ID in
+prompts.
 Unobserved/mismatched driver selection supplies no grant evidence. On the same
 resumed session only, a validated prior settled-session cursor is compared
 with the current broker tool surface. A changed surface

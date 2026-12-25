@@ -1,4 +1,5 @@
 """Current engine configuration, authority digest and session identity."""
+import datetime as dt
 import math
 import time
 from dataclasses import asdict
@@ -6,7 +7,7 @@ from pathlib import Path
 
 from .errors import ConfigError, Denied, LimitExceeded
 from .config import role_policy_text
-from .fs import canonical, digest, mkdir, read_json, write_json
+from .fs import DIGEST, canonical, digest, mkdir, read_json, write_json
 
 
 MAX_RESOURCE_BYTES = 64 * 1024 * 1024
@@ -621,19 +622,47 @@ def rotate_session(path, run_dir, reason):
     return record
 
 
-# Managed cursor format envelope: at most 100 work rows and two 32-check
-# pages of ID/digest pairs, plus the protocol-bounded broker grant and metadata.
+# Versioned managed cursor: bounded row pages, grant and session metadata.
 PROMPT_STATE_BYTES = 65536
+PROMPT_STATE_SCHEMA = 1
+_PROMPT_STATE_REQUIRED = frozenset({
+    "schema", "snapshot", "generation", "created_at", "note_snapshot"})
+_PROMPT_STATE_OPTIONAL = frozenset({"broker_grant", "row_details", "sections"})
 
 
 def read_prompt_state(directory):
-    """Last dispatched snapshot cursor for a session directory."""
-    from .fs import read_json
+    """Read schema 1 only; unsupported state is absent, not migrated.
+
+    Required fields are ``schema``, ``snapshot``, ``generation``, ``created_at``
+    and ``note_snapshot``. Only ``broker_grant``, ``row_details`` and ``sections``
+    may be absent or present as optional current evidence.
+    """
     try:
         record = read_json(directory / "prompt_state.json", None, max_bytes=PROMPT_STATE_BYTES)
     except (OSError, ValueError, Denied, LimitExceeded):
         return None
-    if not isinstance(record, dict):
+    if (not isinstance(record, dict) or not _PROMPT_STATE_REQUIRED <= set(record)
+            or set(record) - (_PROMPT_STATE_REQUIRED | _PROMPT_STATE_OPTIONAL)
+            or type(record.get("schema")) is not int or record["schema"] != PROMPT_STATE_SCHEMA
+            or not isinstance(record["snapshot"], str) or not DIGEST.fullmatch(record["snapshot"])
+            or type(record["generation"]) is not int
+            or not 0 <= record["generation"] <= 2 ** 31
+            or not isinstance(record["created_at"], str) or len(record["created_at"]) > 64
+            or not isinstance(record["note_snapshot"], (str, type(None)))
+            or (record["note_snapshot"] is not None
+                and not DIGEST.fullmatch(record["note_snapshot"]))
+            or ("broker_grant" in record and not isinstance(record["broker_grant"], dict))
+            or ("row_details" in record and not isinstance(record["row_details"], dict))):
+        return None
+    try:
+        if dt.datetime.fromisoformat(record["created_at"]).tzinfo is None:
+            return None
+    except ValueError:
+        return None
+    sections = record.get("sections")
+    if sections is not None and (not isinstance(sections, list)
+                                 or any(not isinstance(section, str) for section in sections)
+                                 or sections != sorted(set(sections))):
         return None
     return record
 
@@ -648,18 +677,19 @@ def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
     observed another conversation's snapshot passes None and clears the binding.
     ``broker_grant`` is
     replaced with this cursor only when a settled driver selection proved the
-    session and bounded broker tool surface; cursors without it remain valid.
-    ``row_details`` is captured before dispatch and supplied only for an
-    observed settled session. Neither record grants authority. ``sections``
-    records delivered optional sections when supplied. Failure: an invalid
-    generation or the atomic JSON write propagates to the caller.
+    session and bounded broker tool surface; its omission is valid schema-1
+    state and supplies no transition evidence. ``row_details`` is captured
+    before dispatch and supplied only for an observed settled session. Neither
+    record grants authority. ``sections`` records delivered optional sections
+    when supplied. Failure: an invalid generation or the atomic JSON write
+    propagates to the caller.
     """
     from .fs import now, write_json
     if type(generation) is not int:
         raise ConfigError('Invalid session generation')
     write_json(directory / "prompt_state.json",
-               {"snapshot": snapshot, "generation": generation, "created_at": now(),
-                "note_snapshot": note_snapshot,
+               {"schema": PROMPT_STATE_SCHEMA, "snapshot": snapshot,
+                "generation": generation, "created_at": now(), "note_snapshot": note_snapshot,
                 **({"broker_grant": broker_grant} if broker_grant is not None else {}),
                 **({"row_details": row_details} if row_details is not None else {}),
                 **({"sections": sorted(set(sections))} if sections is not None else {})})

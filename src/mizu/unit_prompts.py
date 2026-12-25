@@ -242,13 +242,16 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
 def session_grant_transition(context: Context, last, saved, directory) -> dict:
     """Explain only an evidenced broker-grant change on this same session.
 
-    Legacy/malformed/unknown records cannot justify a grant claim. A prior unit's per-run bound explains a wrap-up-only
-    reduction; otherwise the exact changed tool lists are stated without
-    guessing why they changed.
+    Unversioned/malformed/unknown records cannot justify a grant claim. A prior
+    unit's per-run bound explains a wrap-up-only reduction; otherwise the exact
+    changed tool lists are stated without guessing why they changed.
     """
+    from .engine_config import PROMPT_STATE_SCHEMA
     from .protocol import DEFINITIONS
     try:
-        if (not isinstance(last, dict) or not isinstance(last.get("snapshot"), str)
+        if (not isinstance(last, dict) or type(last.get("schema")) is not int
+                or last["schema"] != PROMPT_STATE_SCHEMA
+                or not isinstance(last.get("snapshot"), str)
                 or not DIGEST.fullmatch(last["snapshot"])):
             return {}
         prior = last["broker_grant"]
@@ -284,14 +287,15 @@ def session_row_details(context: Context, last, saved, directory) -> dict | None
     """Validate the entire bounded cursor before omitting any row details.
 
     Only observed session identity/generation is used, never an inferred
-    adapter compaction signal. Invalid/legacy cursors resend full details.
+    adapter compaction signal. Unsupported or unversioned cursors resend full details.
     """
     try:
-        from .engine_config import session_generation
-        required = {"snapshot", "created_at"}
+        from .engine_config import PROMPT_STATE_SCHEMA, session_generation
+        required = {"schema", "snapshot", "created_at"}
         allowed = required | {"broker_grant", "row_details", "sections", "generation",
                               "note_snapshot"}
         if (not isinstance(last, dict) or not required <= set(last) or not set(last) <= allowed
+                or type(last["schema"]) is not int or last["schema"] != PROMPT_STATE_SCHEMA
                 or not isinstance(last["snapshot"], str) or not DIGEST.fullmatch(last["snapshot"])
                 or ("note_snapshot" in last and last["note_snapshot"] is not None
                     and (not isinstance(last["note_snapshot"], str)
