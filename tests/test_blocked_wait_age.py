@@ -141,6 +141,16 @@ class BlockedWaitAgeTests(Fixture):
                 self.assertIs(ready["wait_satisfied"], False)
             self.assertEqual(self.store.get(item["id"]), item)
 
+    def test_replay_rejects_a_transition_without_blocked_start(self):
+        with clock(0):
+            item = self.block()
+        with clock(1):
+            item = self.change(item, "doing")
+        old_form = {key: value for key, value in item.items() if key != "blocked_since"}
+        corrupt_history_record(self.project, item["id"], item["rev"], record=old_form)
+        with self.assertRaisesRegex(Denied, "missing required blocked_since"):
+            self.store.get(item["id"])
+
     def test_replay_rejects_a_reset_blocked_start(self):
         with clock(0):
             item = self.block()

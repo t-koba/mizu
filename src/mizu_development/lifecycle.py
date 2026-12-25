@@ -205,6 +205,8 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
     from mizu_development.work_history import MAX_REVISIONS, _timestamp
     from .wait_resolutions import validate_resolution
 
+    if "blocked_since" not in record:
+        raise Denied("Work-item transition is missing required blocked_since")
     fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "source_refs", "description", "wait_resolution", "reopen"}
     if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
         raise Denied("Invalid work-item transition fields")
