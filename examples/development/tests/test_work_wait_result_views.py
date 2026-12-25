@@ -7,17 +7,20 @@ import tomllib
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
     from support import select_work_config
     from mizu_development import work_view
-    from mizu_development.work_wait_result_views import observe_wait_results
-    from mizu_development.work_wait_results import ACK_QUEUE, QUEUE, build_result
+    from mizu_development.work_wait_result_views import observe_project_wait_results
+    from mizu_development.work_wait_results import ACK_QUEUE, QUEUE, build_result, query_ack_receipt, query_current_candidates
+    from mizu_development.work_history import history_id
     from mizu_development.work_records import ConversionError
     from mizu.fs import canonical, digest
     from mizu.kernel import QueueStore, parse_queues
+    from mizu.kernel.queues import allows
     from mizu.kernel.queue_query import query_queue
     from mizu.message_acks import Source
 
@@ -25,7 +28,6 @@ QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8")
 SCHEMA = QUEUES["work"]["schema"]
 DECLARATIONS = parse_queues(QUEUES)
 WORKER = "role:worker"
-UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 OPERATOR = "operator"
 WAITER = "wi_" + "f" * 32
 OTHER = "wi_" + "0" * 32
@@ -44,40 +46,51 @@ class _Case(unittest.TestCase):
         self.store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
         self.reads = []
         self.rows = []
+        self.set_record(None)
+
+    def set_record(self, record):
+        self.record = record
+
+        def get(selected):
+            if self.record is None or selected != self.record["id"]:
+                raise KeyError(selected)
+            return self.record
+
+        self.project = SimpleNamespace(kernel_queues=self.store,
+                                       work_items=SimpleNamespace(get=get))
 
     def setUp(self):
         self.reset_store()
 
     def append(self, *args, **kwargs):
-        if (len(args) >= 2 and args[0] == "work" and isinstance(args[1], dict)
-                and args[1].get("kind") == "transition"):
-            body = dict(args[1])
-            body.setdefault("delivery_schema", 1)
-            body.setdefault("delivery", "null\n")
-            args = (args[0], body, *args[2:])
         row = self.store.append(*args, **kwargs)
         if (isinstance(row, dict) and isinstance(row.get("queue"), str)
                 and type(row.get("seq")) is int):
             self.rows.append((row["queue"], row["seq"]))
         return row
 
-    def query(self, request, *, actor=OPERATOR):
-        self.reads.append((request["queue"], request["query"].get("scope")))
-        return query_queue(self.store, request["queue"], actor,
-                           query=request["query"], cursor=request.get("cursor"))
+    def queue_query(self, store, queue, actor, *, query, cursor=None):
+        self.reads.append((queue, query.get("scope")))
+        return query_queue(store, queue, actor, query=query, cursor=cursor)
 
-    def waiting(self, item, wait, *, status="blocked", holder=WORKER, rev=2):
-        seed = self.append("work", {"item": item, "title": "Example", "kind": "item",
-                                     "rev": 1, "status": "open"}, WORKER)
-        transition = self.append("work", {"item": item, "title": "Example", "kind": "transition",
-                                          "rev": rev, "status": status,
-                                          **({"holder": holder} if holder is not None else {})},
-                                 WORKER, refs=[seed["id"]])
-        # For rev>2 tests the caller builds its own chain; this helper covers rev 2.
-        return self.append("work", {"item": item, "title": "Example", "kind": "wait",
-                                     "rev": rev, "status": status,
-                                     "body": json.dumps(wait)},
-                           WORKER, refs=[transition["id"]])
+    def view(self, waiter=WAITER, *, query=None):
+        with patch("mizu_development.work_wait_result_views.query_queue",
+                   side_effect=query or self.queue_query):
+            return observe_project_wait_results(self.project, waiter)
+
+    def query_as(self, actor=OPERATOR):
+        def query(request):
+            return query_queue(self.store, request["queue"], actor,
+                               query=request["query"], cursor=request.get("cursor"))
+        return query
+
+    def waiting(self, item, wait, *, status="blocked", holder="worker", rev=2):
+        record = {"id": item, "rev": rev, "status": status, "holder": holder, "wait": wait}
+        row = self.append("work_history", {"item": item, "ordinal": rev,
+                                            "record": canonical(record).decode()},
+                          "host", id=history_id(item, rev))
+        self.set_record(record)
+        return {**row, "record": record}
 
     def result(self, event, kind="ci", detail=None):
         return self.append(QUEUE, actor="host",
@@ -101,12 +114,10 @@ class _Case(unittest.TestCase):
         return row
 
     def delivered_snapshot(self):
-        return {
-            (queue, seq, principal): self.store.delivered(queue, seq, principal)
-            for queue, seq in self.rows
-            for principal in (OPERATOR, WORKER)
-            if not (queue == ACK_QUEUE and principal == WORKER)
-        }
+        return {(queue, seq, principal): self.store.delivered(queue, seq, principal)
+                for queue, seq in self.rows
+                for principal in (OPERATOR, WORKER)
+                if allows(DECLARATIONS[queue].read, principal)}
 
 
 class GrantTests(unittest.TestCase):
@@ -136,9 +147,7 @@ class ValidTests(_Case):
         event = self.waiting(WAITER, ci_wait())
         row = self.result(event)
         before = self.delivered_snapshot()
-        with patch.object(self.store, "message", wraps=self.store.message) as read:
-            out = observe_wait_results(self.query, WAITER, SCHEMA)
-        self.assertEqual(read.call_count, 0)
+        out = self.view()
         self.assertEqual(out["wait_event"], event["id"])
         self.assertEqual(out["wait_kind"], "ci")
         self.assertEqual(out["holder"], WORKER)
@@ -157,9 +166,8 @@ class ValidTests(_Case):
         self.assertEqual(cand["acknowledgement"], {"status": "no_live_receipt_observed"})
         self.assertEqual(self.delivered_snapshot(), before)
         scopes = [scope for queue, scope in self.reads]
-        self.assertIn({"field": "body.item", "value": WAITER}, scopes)
         self.assertIn({"field": "body.wait_event", "value": event["id"]}, scopes)
-        self.assertTrue(all(queue in ("work", QUEUE, ACK_QUEUE, "work_lineage") for queue, _ in self.reads))
+        self.assertTrue(all(queue in (QUEUE, ACK_QUEUE) for queue, _ in self.reads))
         result_scopes = [s for q, s in self.reads if q == QUEUE]
         self.assertEqual(result_scopes, [{"field": "body.wait_event", "value": event["id"]}] * len(result_scopes))
         ack_scopes = [s for q, s in self.reads if q == ACK_QUEUE]
@@ -167,16 +175,13 @@ class ValidTests(_Case):
         self.assertTrue(ack_scopes)
 
     def test_live_receipt_is_reported_and_proved(self):
-        from mizu_development.work_wait_results import query_current_candidates
         event = self.waiting(WAITER, ci_wait())
         row = self.result(event)
-        pairs = query_current_candidates(self.query, event, holder=WORKER)
+        pairs = query_current_candidates(self.query_as(WORKER), event, holder=WORKER)
         self.assertEqual(len(pairs), 1)
         ack_row = self.ack(pairs[0][0])
         before = self.delivered_snapshot()
-        with patch.object(self.store, "message", wraps=self.store.message) as read:
-            out = observe_wait_results(self.query, WAITER, SCHEMA)
-        self.assertEqual(read.call_count, 0)
+        out = self.view()
         self.assertTrue(out["acknowledgement_proved"])
         self.assertEqual(len(out["candidates"]), 1)
         cand = out["candidates"][0]
@@ -186,7 +191,6 @@ class ValidTests(_Case):
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_mixed_acknowledgements_are_not_proved(self):
-        from mizu_development.work_wait_results import query_current_candidates
         event = self.waiting(WAITER, publication_ci_wait())
         first = self.append(QUEUE, actor="host",
                             **build_result("publication_recorded", event, holder=WORKER,
@@ -196,21 +200,22 @@ class ValidTests(_Case):
                              **build_result("ci", event, holder=WORKER,
                                             observed_at="2026-01-02T00:00:00+00:00",
                                             detail={"n": 2}))
-        pairs = query_current_candidates(self.query, event, holder=WORKER)
+        pairs = query_current_candidates(self.query_as(WORKER), event, holder=WORKER)
         by_id = {candidate["id"]: candidate for candidate, _ in pairs}
         self.ack(by_id[second["id"]])
-        out = observe_wait_results(self.query, WAITER, SCHEMA)
+        out = self.view()
         self.assertFalse(out["acknowledgement_proved"])
         by_kind = {c["kind"]: c for c in out["candidates"]}
         self.assertEqual(by_kind["ci"]["acknowledgement"]["status"], "live_receipt")
         self.assertEqual(by_kind["ci"]["acknowledgement"]["principal"], WORKER)
         self.assertEqual(by_kind["publication_recorded"]["acknowledgement"],
                          {"status": "no_live_receipt_observed"})
+        self.assertEqual({c["id"] for c in out["candidates"]}, {first["id"], second["id"]})
 
     def test_empty_candidates_is_valid(self):
         self.waiting(WAITER, ci_wait())
         before = self.delivered_snapshot()
-        out = observe_wait_results(self.query, WAITER, SCHEMA)
+        out = self.view()
         self.assertEqual(out["candidates"], [])
         # Empty coverage cannot prove acknowledgement; false proves nothing.
         self.assertFalse(out["acknowledgement_proved"])
@@ -220,20 +225,17 @@ class ValidTests(_Case):
     def test_multiple_kinds_are_all_listed(self):
         event = self.waiting(WAITER, publication_ci_wait())
         first = self.append(QUEUE, actor="host",
-                                  **build_result("publication_recorded", event, holder=WORKER,
-                                                 observed_at="2026-01-01T00:00:00+00:00",
-                                                 detail={"n": 1}))
+                            **build_result("publication_recorded", event, holder=WORKER,
+                                           observed_at="2026-01-01T00:00:00+00:00",
+                                           detail={"n": 1}))
         second = self.append(QUEUE, actor="host",
-                                   **build_result("ci", event, holder=WORKER,
-                                                  observed_at="2026-01-02T00:00:00+00:00",
-                                                  detail={"n": 2}))
-        out = observe_wait_results(self.query, WAITER, SCHEMA)
+                             **build_result("ci", event, holder=WORKER,
+                                            observed_at="2026-01-02T00:00:00+00:00",
+                                            detail={"n": 2}))
+        out = self.view()
         self.assertEqual([c["kind"] for c in out["candidates"]], ["ci", "publication_recorded"])
         self.assertEqual([c["id"] for c in out["candidates"]], [second["id"], first["id"]])
         by_kind = {c["kind"]: c for c in out["candidates"]}
-        self.assertEqual(set(by_kind), {"ci", "publication_recorded"})
-        self.assertEqual(by_kind["ci"]["id"], second["id"])
-        self.assertEqual(by_kind["publication_recorded"]["id"], first["id"])
         self.assertEqual(by_kind["ci"]["detail"], {"n": 2})
         for cand in out["candidates"]:
             self.assertEqual(cand["acknowledgement"], {"status": "no_live_receipt_observed"})
@@ -246,14 +248,8 @@ class ValidTests(_Case):
     def test_stale_wait_event_results_are_not_returned(self):
         event = self.waiting(WAITER, ci_wait())
         stale = self.result(event)
-        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
-                                                "rev": 3, "status": "doing", "holder": WORKER},
-                                       WORKER, refs=[event["id"]])
-        current = self.append("work", {"item": WAITER, "title": "Example", "kind": "wait",
-                                             "rev": 3, "status": "doing",
-                                             "body": json.dumps(ci_wait())},
-                                    WORKER, refs=[transition["id"]])
-        out = observe_wait_results(self.query, WAITER, SCHEMA)
+        current = self.waiting(WAITER, ci_wait(), rev=3, status="doing")
+        out = self.view()
         self.assertEqual(out["wait_event"], current["id"])
         self.assertEqual(out["candidates"], [])
         # The stale row exists but is outside the exact current scope.
@@ -263,13 +259,12 @@ class ValidTests(_Case):
 class WaiterTests(_Case):
     def test_thread_absent_is_refused(self):
         with self.assertRaisesRegex(ConversionError, "thread absent"):
-            observe_wait_results(self.query, WAITER, SCHEMA)
+            self.view()
 
     def test_nonblocked_waiter_is_refused(self):
-        self.append("work", {"item": WAITER, "title": "Example", "kind": "item",
-                                   "rev": 1, "status": "open"}, WORKER)
+        self.waiting(WAITER, ci_wait(), status="open")
         with self.assertRaisesRegex(ConversionError, "blocked/doing"):
-            observe_wait_results(self.query, WAITER, SCHEMA)
+            self.view()
 
     def test_unsupported_wait_kinds_are_refused(self):
         for wait in ({"kind": "code_change", "digest": "a" * 64},
@@ -277,53 +272,46 @@ class WaiterTests(_Case):
             self.reset_store()
             self.waiting(WAITER, wait)
             with self.subTest(wait=wait["kind"]), self.assertRaisesRegex(ConversionError, "ci/publication_ci/proposal_merged"):
-                observe_wait_results(self.query, WAITER, SCHEMA)
+                self.view()
 
     def test_unheld_waiter_is_refused(self):
-        event = self.waiting(WAITER, ci_wait())
-        thread = work_view.project_thread(self.query, WAITER, SCHEMA)
-        assert thread is not None
-        tampered = {"item": {**thread["item"], "holder": "role:other"},
-                    "events": thread["events"]}
-        with patch.object(work_view, "project_thread", return_value=tampered):
-            with self.assertRaisesRegex(ConversionError, "held worker holder"):
-                observe_wait_results(self.query, WAITER, SCHEMA)
-        # The stored thread itself remains held and readable.
-        out = observe_wait_results(self.query, WAITER, SCHEMA)
+        self.waiting(WAITER, ci_wait())
+        original = self.record
+        self.set_record({**original, "holder": "reviewer"})
+        with self.assertRaisesRegex(ConversionError, "held worker holder"):
+            self.view()
+        self.set_record(original)
+        out = self.view()
         self.assertEqual(out["holder"], WORKER)
 
     def test_tail_without_wait_is_refused(self):
-        seed = self.append("work", {"item": WAITER, "title": "Example", "kind": "item",
-                                          "rev": 1, "status": "open"}, WORKER)
-        self.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
-                                   "rev": 2, "status": "doing", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        self.waiting(WAITER, None)
         with self.assertRaisesRegex(ConversionError, "ci/publication_ci/proposal_merged|current wait event"):
-            observe_wait_results(self.query, WAITER, SCHEMA)
+            self.view()
 
 
 class QueryFailureTests(_Case):
     SENTINEL = "synthetic_private_path_marker"
 
     def test_waiter_query_failure_hides_exception_detail(self):
-        def fail(_request):
-            raise OSError(self.SENTINEL)
-
+        self.waiting(WAITER, ci_wait())
+        self.project.work_items = SimpleNamespace(get=Mock(side_effect=OSError(self.SENTINEL)))
         with self.assertRaises(ConversionError) as raised:
-            observe_wait_results(fail, WAITER, SCHEMA)
-        self.assertEqual(str(raised.exception), "wait-results waiter query unavailable")
+            self.view()
+        self.assertEqual(str(raised.exception), "wait-results native history unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
 
     def test_result_query_failure_hides_exception_detail(self):
-        self.event = self.waiting(WAITER, ci_wait())
-        self.result(self.event)
+        event = self.waiting(WAITER, ci_wait())
+        self.result(event)
 
-        def fail(request):
-            if request["queue"] == QUEUE:
+        def fail(store, queue, actor, *, query, cursor=None):
+            if queue == QUEUE:
                 raise OSError(self.SENTINEL)
-            return self.query(request)
+            return self.queue_query(store, queue, actor, query=query, cursor=cursor)
 
         with self.assertRaises(ConversionError) as raised:
-            observe_wait_results(fail, WAITER, SCHEMA)
+            self.view(query=fail)
         self.assertEqual(str(raised.exception), "wait result query unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
 
@@ -331,36 +319,34 @@ class QueryFailureTests(_Case):
         event = self.waiting(WAITER, ci_wait())
         self.result(event)
 
-        def fail(request):
-            if request["queue"] == ACK_QUEUE:
+        def fail(store, queue, actor, *, query, cursor=None):
+            if queue == ACK_QUEUE:
                 raise OSError(self.SENTINEL)
-            return self.query(request)
+            return self.queue_query(store, queue, actor, query=query, cursor=cursor)
 
         with self.assertRaises(ConversionError) as raised:
-            observe_wait_results(fail, WAITER, SCHEMA)
+            self.view(query=fail)
         self.assertEqual(str(raised.exception), "wait result acknowledgement query unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
 
     def test_common_query_exception_types_are_sanitized(self):
         failures = (ValueError, TypeError, RecursionError, ConversionError)
-        paths = (("work", "wait-results waiter query unavailable"),
-                 (QUEUE, "wait result query unavailable"),
+        paths = ((QUEUE, "wait result query unavailable"),
                  (ACK_QUEUE, "wait result acknowledgement query unavailable"))
         for exception_type in failures:
             for failed_queue, expected in paths:
                 with self.subTest(exception=exception_type.__name__, queue=failed_queue):
                     self.reset_store()
-                    if failed_queue != "work":
-                        event = self.waiting(WAITER, ci_wait())
-                        self.result(event)
+                    event = self.waiting(WAITER, ci_wait())
+                    self.result(event)
 
-                    def fail(request):
-                        if request["queue"] == failed_queue:
+                    def fail(store, queue, actor, *, query, cursor=None):
+                        if queue == failed_queue:
                             raise exception_type(self.SENTINEL)
-                        return self.query(request)
+                        return self.queue_query(store, queue, actor, query=query, cursor=cursor)
 
                     with self.assertRaises(ConversionError) as raised:
-                        observe_wait_results(fail, WAITER, SCHEMA)
+                        self.view(query=fail)
                     self.assertEqual(str(raised.exception), expected)
                     self.assertNotIn(self.SENTINEL, str(raised.exception))
 
@@ -378,10 +364,9 @@ class PageTests(_Case):
         for changes in cases:
             before = self.delivered_snapshot()
 
-            def changed(request):
-                page = query_queue(self.store, request["queue"], OPERATOR,
-                                   query=request["query"], cursor=request.get("cursor"))
-                if request["queue"] != QUEUE:
+            def changed(store, queue, actor, *, query, cursor=None):
+                page = query_queue(store, queue, actor, query=query, cursor=cursor)
+                if queue != QUEUE:
                     return page
                 if "view_at" in changes:
                     return {**page, "view_at": changes["view_at"]}
@@ -412,7 +397,7 @@ class PageTests(_Case):
 
             with self.subTest(changes=changes):
                 with self.assertRaises(ConversionError):
-                    observe_wait_results(changed, WAITER, SCHEMA)
+                    self.view(query=changed)
                 self.assertEqual(self.delivered_snapshot(), before)
 
     def test_duplicate_kind_is_refused(self):
@@ -422,52 +407,55 @@ class PageTests(_Case):
                                    detail={"extra": True}))
         before = self.delivered_snapshot()
         with self.assertRaisesRegex(ConversionError, "duplicate live wait result kind"):
-            observe_wait_results(self.query, WAITER, SCHEMA)
+            self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_inconsistent_view_is_refused(self):
         self.reset_store()
-        event = self.waiting(WAITER, {"kind": "publication_ci", "snapshot_relation": "exact"})
+        event = self.waiting(WAITER, publication_ci_wait())
         self.append(QUEUE, actor="host",
-                          **build_result("publication_recorded", event, holder=WORKER,
-                                         observed_at="2026-01-01T00:00:00+00:00",
-                                         detail={"n": 1}))
+                    **build_result("publication_recorded", event, holder=WORKER,
+                                   observed_at="2026-01-01T00:00:00+00:00",
+                                   detail={"n": 1}))
         self.append(QUEUE, actor="host",
-                          **build_result("ci", event, holder=WORKER,
-                                         observed_at="2026-01-02T00:00:00+00:00",
-                                         detail={"n": 2}))
+                    **build_result("ci", event, holder=WORKER,
+                                   observed_at="2026-01-02T00:00:00+00:00",
+                                   detail={"n": 2}))
         calls = []
-        def flip(request):
-            page = self.query(request)
-            if request["queue"] == QUEUE and request.get("cursor") is not None:
-                calls.append(request)
+
+        def flip(store, queue, actor, *, query, cursor=None):
+            page = query_queue(store, queue, actor, query=query, cursor=cursor)
+            if queue == QUEUE and cursor is not None:
+                calls.append((queue, cursor))
                 return {**page, "view_at": "2999-01-01T00:00:00+00:00"}
             return page
+
         with patch("mizu_development.work_wait_results._PAGE_SIZE", 1):
             with self.assertRaisesRegex(ConversionError, "inconsistent"):
-                observe_wait_results(flip, WAITER, SCHEMA)
+                self.view(query=flip)
         self.assertTrue(calls)
 
     def test_page_bound_is_enforced(self):
         with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
             with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
-                observe_wait_results(self.query, WAITER, SCHEMA)
+                self.view()
 
     def test_no_delivery_side_effects(self):
         before = self.delivered_snapshot()
-        with patch.object(self.store, "message", wraps=self.store.message) as read:
-            observe_wait_results(self.query, WAITER, SCHEMA)
-            self.assertEqual(read.call_count, 0)
+        with patch.object(self.store, "append", wraps=self.store.append) as appended, \
+                patch.object(self.store, "remove", wraps=self.store.remove) as removed:
+            self.view()
+            self.assertEqual(appended.call_count, 0)
+            self.assertEqual(removed.call_count, 0)
         self.assertEqual(self.delivered_snapshot(), before)
 
 
 class AckTests(_Case):
     def setUp(self):
         super().setUp()
-        from mizu_development.work_wait_results import query_current_candidates
         self.event = self.waiting(WAITER, ci_wait())
         self.row = self.result(self.event)
-        pairs = query_current_candidates(self.query, self.event, holder=WORKER)
+        pairs = query_current_candidates(self.query_as(WORKER), self.event, holder=WORKER)
         self.assertEqual(len(pairs), 1)
         self.candidate = pairs[0][0]
         self.reads.clear()
@@ -477,7 +465,7 @@ class AckTests(_Case):
         before = self.delivered_snapshot()
         self.store.remove(ack_row["id"], "host")
         with self.assertRaisesRegex(ConversionError, "removed wait result acknowledgement"):
-            observe_wait_results(self.query, WAITER, SCHEMA)
+            self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_malformed_ack_pages_are_refused_without_delivery(self):
@@ -490,10 +478,9 @@ class AckTests(_Case):
         for changes in cases:
             before = self.delivered_snapshot()
 
-            def changed(request):
-                page = query_queue(self.store, request["queue"], OPERATOR,
-                                   query=request["query"], cursor=request.get("cursor"))
-                if request["queue"] != ACK_QUEUE:
+            def changed(store, queue, actor, *, query, cursor=None):
+                page = query_queue(store, queue, actor, query=query, cursor=cursor)
+                if queue != ACK_QUEUE:
                     return page
                 if "view_at" in changes:
                     return {**page, "view_at": changes["view_at"]}
@@ -545,10 +532,8 @@ class AckTests(_Case):
                 return page
 
             with self.subTest(changes=changes):
-                with patch.object(self.store, "message", wraps=self.store.message) as read:
-                    with self.assertRaises(ConversionError):
-                        observe_wait_results(changed, WAITER, SCHEMA)
-                    self.assertEqual(read.call_count, 0)
+                with self.assertRaises(ConversionError):
+                    self.view(query=changed)
                 self.assertEqual(self.delivered_snapshot(), before)
 
     def test_forged_live_ack_is_refused(self):
@@ -558,54 +543,50 @@ class AckTests(_Case):
         self.append(ACK_QUEUE, forged, "host", id="f" * 32, refs=[self.row["id"]])
         before = self.delivered_snapshot()
         with self.assertRaises(ConversionError):
-            observe_wait_results(self.query, WAITER, SCHEMA)
+            self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_duplicate_live_ack_is_refused(self):
         self.ack(self.candidate)
 
-        def duplicated(request):
-            page = self.query(request)
-            if request["queue"] == ACK_QUEUE:
+        def duplicated(store, queue, actor, *, query, cursor=None):
+            page = self.queue_query(store, queue, actor, query=query, cursor=cursor)
+            if queue == ACK_QUEUE:
                 return {**page, "rows": page["rows"] + page["rows"]}
             return page
 
         with self.assertRaisesRegex(ConversionError, "duplicate|order or identity"):
-            observe_wait_results(duplicated, WAITER, SCHEMA)
+            self.view(query=duplicated)
 
     def test_unexhausted_ack_query_is_refused(self):
         self.ack(self.candidate)
         with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
-            # The result query already exceeds the bound; isolate the ack bound
-            # through the shared helper on the exact candidate.
-            from mizu_development.work_wait_results import query_ack_receipt
             with self.assertRaisesRegex(ValueError, "exceeds 0 pages"):
-                query_ack_receipt(self.query, self.candidate)
+                query_ack_receipt(self.query_as(OPERATOR), self.candidate)
         before = self.delivered_snapshot()
         with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
             with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
-                observe_wait_results(self.query, WAITER, SCHEMA)
+                self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_inconsistent_ack_view_is_refused(self):
         self.ack(self.candidate)
-        # Forge a second live row for the same candidate so the ack query paginates.
         forged = {"source_queue": QUEUE, "source_id": self.row["id"],
                   "source_digest": "c" * 64, "source_refs_digest": "d" * 64,
                   "ack_token": "e" * 64, "principal": WORKER}
         self.append(ACK_QUEUE, forged, "host", id="e" * 32, refs=[self.row["id"]])
         calls = []
 
-        def flip(request):
-            page = self.query(request)
-            if request["queue"] == ACK_QUEUE and request.get("cursor") is not None:
-                calls.append(request)
+        def flip(store, queue, actor, *, query, cursor=None):
+            page = query_queue(store, queue, actor, query=query, cursor=cursor)
+            if queue == ACK_QUEUE and cursor is not None:
+                calls.append((queue, cursor))
                 return {**page, "view_at": "2999-01-01T00:00:00+00:00"}
             return page
 
         with patch("mizu_development.work_wait_results._PAGE_SIZE", 1):
             with self.assertRaisesRegex(ConversionError, "inconsistent"):
-                observe_wait_results(flip, WAITER, SCHEMA)
+                self.view(query=flip)
         self.assertTrue(calls)
 
     def test_ack_query_scope_and_no_side_effects(self):
@@ -614,18 +595,17 @@ class AckTests(_Case):
         with patch.object(self.store, "message", wraps=self.store.message) as read, \
                 patch.object(self.store, "append", wraps=self.store.append) as appended, \
                 patch.object(self.store, "remove", wraps=self.store.remove) as removed:
-            out = observe_wait_results(self.query, WAITER, SCHEMA)
-            self.assertEqual(read.call_count, 0)
+            out = self.view()
             self.assertEqual(appended.call_count, 0)
             self.assertEqual(removed.call_count, 0)
+            self.assertTrue(all(call.args[1] == "host" for call in read.call_args_list))
         self.assertTrue(out["acknowledgement_proved"])
         self.assertEqual(self.delivered_snapshot(), before)
         ack_queries = [req for req in self.reads if req[0] == ACK_QUEUE]
         self.assertTrue(ack_queries)
         for queue, scope in ack_queries:
             self.assertEqual(scope, {"field": "body.source_id", "value": self.row["id"]})
-        # Only exact body.source_id scopes on the ack queue; never message_read.
-        self.assertTrue(all(queue in ("work", QUEUE, ACK_QUEUE, "work_lineage") for queue, _ in self.reads))
+        self.assertTrue(all(queue in (QUEUE, ACK_QUEUE) for queue, _ in self.reads))
 
 
 class CliTests(unittest.TestCase):
@@ -643,11 +623,14 @@ class CliTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertEqual(work_view.main(["sample", "--item", WAITER, "--wait-results", *extra]), 1)
 
-    def run_cli(self, store, extra, *, item=WAITER):
+    def run_cli(self, store, extra, *, item=WAITER, record=None):
         fake_project = type("FakeProject", (), {})()
         fake_project.config = type("Config", (), {"queues": DECLARATIONS})()
         fake_project.settings = {}
         fake_project.kernel_queues = store
+        fake_project.work_items = type("FakeWorkItems", (), {
+            "get": lambda _self, selected: (record if record is not None and selected == record["id"]
+                                              else (_ for _ in ()).throw(KeyError(selected)))})()
         fake_project.snapshots = type("Snapshots", (), {"binding": staticmethod(lambda key: (_ for _ in ()).throw(AssertionError("unused")))})()
         with patch("mizu.project.Project", return_value=fake_project), \
              patch("mizu.config.load", return_value=object()), \
@@ -657,34 +640,30 @@ class CliTests(unittest.TestCase):
                 code = work_view.main(["sample", "--item", item, *extra])
             return code, (json.loads(buf.getvalue()) if code == 0 else None)
 
-    def waiting(self, store, wait):
-        seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item",
-                                     "rev": 1, "status": "open"}, WORKER)
-        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
-                                           "rev": 2, "status": "blocked", **UNBOUND_DELIVERY,
-                                           "holder": WORKER},
-                                  WORKER, refs=[seed["id"]])
-        event = store.append("work", {"item": WAITER, "title": "Example", "kind": "wait",
-                                      "rev": 2, "status": "blocked", "body": json.dumps(wait)},
-                             WORKER, refs=[transition["id"]])
-        return event, (seed, transition, event)
+    def native_waiting(self, store, wait, *, item=WAITER):
+        record = {"id": item, "rev": 2, "status": "blocked", "holder": "worker",
+                  "wait": wait}
+        row = store.append("work_history", {
+            "item": item, "ordinal": 2, "record": canonical(record).decode()},
+            "host", id=history_id(item, 2))
+        return {**row, "record": record}, [row], record
 
     @staticmethod
     def delivered_snapshot(store, rows):
         return {(row["queue"], row["seq"], principal):
                 store.delivered(row["queue"], row["seq"], principal)
                 for row in rows for principal in (OPERATOR, WORKER)
-                if not (row["queue"] == ACK_QUEUE and principal == WORKER)}
+                if allows(DECLARATIONS[row["queue"]].read, principal)}
 
     def test_cli_reports_candidates_without_writing(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
-        event, work_rows = self.waiting(store, ci_wait())
+        event, work_rows, record = self.native_waiting(store, ci_wait())
         row = store.append(QUEUE, actor="host",
                            **build_result("ci", event, holder=WORKER,
                                           observed_at="2026-01-01T00:00:00+00:00",
                                           detail={"seen": True}))
         before = self.delivered_snapshot(store, [*work_rows, row])
-        code, output = self.run_cli(store, ["--wait-results"])
+        code, output = self.run_cli(store, ["--wait-results"], record=record)
         self.assertEqual(code, 0)
         self.assertEqual(output["project"], "sample")
         results = output["wait_results"]
@@ -705,7 +684,7 @@ class CliTests(unittest.TestCase):
         from mizu.fs import canonical as _canonical, digest as _digest
         from mizu.message_acks import Source as _Source
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
-        event, work_rows = self.waiting(store, ci_wait())
+        event, work_rows, record = self.native_waiting(store, ci_wait())
         row = store.append(QUEUE, actor="host",
                            **build_result("ci", event, holder=WORKER,
                                           observed_at="2026-01-01T00:00:00+00:00",
@@ -716,7 +695,7 @@ class CliTests(unittest.TestCase):
         self.assertTrue(binding.append(store, "worker", token))
         ack_row = store.message(token[:32], OPERATOR)
         before = self.delivered_snapshot(store, [*work_rows, row, ack_row])
-        code, output = self.run_cli(store, ["--wait-results"])
+        code, output = self.run_cli(store, ["--wait-results"], record=record)
         self.assertEqual(code, 0)
         results = output["wait_results"]
         self.assertTrue(results["acknowledgement_proved"])
@@ -728,13 +707,13 @@ class CliTests(unittest.TestCase):
 
     def test_cli_empty_and_refusal(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
-        event, work_rows = self.waiting(store, ci_wait())
+        event, work_rows, record = self.native_waiting(store, ci_wait())
         before = self.delivered_snapshot(store, work_rows)
-        code, output = self.run_cli(store, ["--wait-results"])
+        code, output = self.run_cli(store, ["--wait-results"], record=record)
         self.assertEqual(code, 0)
         self.assertEqual(output["wait_results"]["candidates"], [])
         self.assertEqual(self.delivered_snapshot(store, work_rows), before)
-        code, output = self.run_cli(store, ["--wait-results"], item=OTHER)
+        code, output = self.run_cli(store, ["--wait-results"], item=OTHER, record=record)
         self.assertEqual(code, 1)
         self.assertIsNone(output)
 

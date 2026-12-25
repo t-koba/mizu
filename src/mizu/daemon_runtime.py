@@ -22,7 +22,7 @@ from .config import (
     role_daemon_spacing_seconds,
     role_event_poll_seconds,
 )
-from mizu_development import ci_waits
+from mizu_development import ci_waits, work_wait_results
 from .errors import Busy, ConfigError, Denied, MizuError
 from .fs import lock, now, read_json, write_json
 from .project import Project
@@ -91,6 +91,25 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                                        interval=interval)
             if proposals is not None:
                 events.append(proposals)
+            # Host-only result production is retried on every poll, including
+            # ticks with no new provider response. The result queue is the
+            # worker's only receipt-backed wait delivery route.
+            mirror_failures = 0
+
+            def note_mirror_failure():
+                nonlocal mirror_failures
+                mirror_failures += 1
+
+            try:
+                mirrored = work_wait_results.mirror_pending(
+                    project, limit=config.limits.wait_events_limit,
+                    on_error=note_mirror_failure)
+            except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                note_mirror_failure()
+                mirrored = []
+            if mirror_failures or mirrored:
+                events.append({"event": "wait_result_mirror", "ok": mirror_failures == 0,
+                               "mirrored": len(mirrored), "failed": mirror_failures})
             cache_persisted = False
             try:
                 write_json(project.root / POLL_STATE_FILE,

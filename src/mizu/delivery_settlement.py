@@ -439,16 +439,59 @@ def _pending_messages(row):
             and 'unresolved' in row['effects'].get('messages', {}).values())
 
 
-def _append_messages(store, row):
+def _wait_result_lookup(project, store, source):
+    from mizu_development import work_wait_results
+
+    try:
+        result = store.message(source.id, 'host')
+    except Denied:
+        return lambda _: None
+    if 'removed' in result:
+        return lambda _: None
+    event = work_wait_results.replay_wait_event(project, result)
+    event_id = result['body']['wait_event']
+    return lambda selected: event if selected == event_id else None
+
+
+def _append_messages(store, row, *, project=None):
     effects = row['effects']['messages']
     entries = message_acks.manifest(row['role'], row['manifests']['messages'])
     changed = False
     try:
         for token in row['selected']['messages']:
-            if effects[token] == 'unresolved':
-                applied = entries[token].append(store, row['role'], token)
-                effects[token] = 'succeeded' if applied else 'source-unavailable'
+            if effects[token] != 'unresolved':
+                continue
+            source = entries[token]
+            if source.queue == 'work_wait_results':
+                if project is None:
+                    raise Denied('Work wait result acknowledgement replay needs the project')
+                from mizu_development import work_wait_results
+
+                ack_id = token[:32]
+                lookup = _wait_result_lookup(project, store, source)
+                settled = work_wait_results.process_ack(
+                    store, ack_id, wait_event_lookup=lookup, source=source)
+                if settled is None:
+                    applied = source.append(store, row['role'], token)
+                    if applied:
+                        lookup = _wait_result_lookup(project, store, source)
+                        settled = work_wait_results.process_ack(
+                            store, ack_id, wait_event_lookup=lookup, source=source)
+                    else:
+                        settled = work_wait_results.process_ack(
+                            store, ack_id, wait_event_lookup=lookup, source=source)
+                        if settled is None:
+                            effects[token] = 'source-unavailable'
+                            changed = True
+                            continue
+                if settled is None:
+                    raise Denied('Work wait result acknowledgement did not settle')
+                effects[token] = 'succeeded'
                 changed = True
+                continue
+            applied = source.append(store, row['role'], token)
+            effects[token] = 'succeeded' if applied else 'source-unavailable'
+            changed = True
     finally:
         if changed:
             _write(store.root, row)
@@ -460,7 +503,7 @@ def terminal(row):
                     for state in effects.values()))
 
 
-def cleanup(root, run, *, queues=None):
+def cleanup(root, run, *, queues=None, project=None):
     """Exact idempotent replay after the durable terminal boundary only."""
     path = _path(root, run)
     with lock(root / "locks" / "records.lock"):
@@ -475,7 +518,7 @@ def cleanup(root, run, *, queues=None):
             # Confirm the closed success boundary before making an append
             # visible. A partially applied batch retries exact operation IDs.
             sync_dir(path.parent)
-            _append_messages(queues, row)
+            _append_messages(queues, row, project=project)
         if terminal(row):
             # Recover an ambiguous terminal write before releasing any pin,
             # then release pins before removing the sole recovery record. A
@@ -502,7 +545,8 @@ def closed(context):
         row['closed'] = True
         _write(context.project.root, row)
         if _pending_messages(row):
-            cleanup(context.project.root, row['run'], queues=context.project.kernel_queues)
+            cleanup(context.project.root, row['run'], queues=context.project.kernel_queues,
+                    project=context.project)
         else:
             cleanup(context.project.root, row['run'])
 
@@ -609,7 +653,7 @@ def backup_preflight(root, scan):
                 if shared_records._bytes(receipt, shared_records.RECEIPT_BYTES) != receipt_raw:
                     raise Denied("Backup refused: noncanonical settlement success receipt")
 
-def recover(root, settled, temporary, *, queues=None):
+def recover(root, settled, temporary, *, queues=None, project=None):
     """Under maintenance exclusions, replay closed message appends and terminal cleanup, and abandon temps.
 
     atomic_write renames, never links, its temporary. A leftover .new- file is
@@ -618,7 +662,7 @@ def recover(root, settled, temporary, *, queues=None):
     """
     with reuse_owned_locks((root / "locks" / "records.lock",)):
         for run in settled:
-            cleanup(root, run, queues=queues)
+            cleanup(root, run, queues=queues, project=project)
     for name in temporary:
         (root / DIRECTORY / name).unlink()
     if temporary:

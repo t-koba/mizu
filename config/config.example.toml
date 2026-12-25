@@ -227,6 +227,45 @@ source_refs_digest = {type = "digest", required = true}
 ack_token = {type = "digest", required = true}
 principal = {type = "principal", required = true}
 
+[queues.work_wait_results] # exact receipt-backed wait results for the holder
+write = ["host"]
+read = ["role:worker", "host", "operator"]
+wake = ["role:worker"]
+retain_days = 0
+until_ack = true
+ack_queue = "work_wait_result_acks"
+removal_binding = true
+remove = ["host", "operator"]
+replace = []
+query_indexes = ["kind", "work_item", "wait_event"]
+query_live_indexes = ["wait_event"]
+[queues.work_wait_results.schema]
+kind = {type = "string", values = ["ci", "publication_recorded", "publication_outcome", "proposal_merged"], required = true}
+work_item = {type = "string", max = 35, required = true}
+wait_event = {type = "id", required = true}
+wait_rev = {type = "integer", min = 1, max = 256, required = true}
+holder = {type = "principal", required = true}
+wait_digest = {type = "digest", required = true}
+source_digest = {type = "digest", required = true}
+observed_at = {type = "instant", required = true}
+detail = {type = "string", max = 131072, required = true}
+
+[queues.work_wait_result_acks]
+write = ["host"]
+read = ["host", "operator"]
+remove = ["host", "operator"]
+replace = []
+retain_days = 0
+removal_binding = true
+query_indexes = ["source_id", "ack_token"]
+[queues.work_wait_result_acks.schema]
+source_queue = {type = "string", values = ["work_wait_results"], required = true}
+source_id = {type = "id", required = true}
+source_digest = {type = "digest", required = true}
+source_refs_digest = {type = "digest", required = true}
+ack_token = {type = "digest", required = true}
+principal = {type = "principal", required = true}
+
 [queues.notices]         # operator and host facts for the roles
 write = ["operator", "host"]
 read = ["role:*", "operator"]

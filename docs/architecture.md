@@ -86,11 +86,12 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `protocol.py`, `tool_schema.py` | Shared schema constructors, ordered tool composition and strict parameter validation; `mizu_development.work_protocol` supplies work schemas, manuals, grant mappings and configured narrowings | Tool implementation semantics |
 | `sandbox.py`, `process.py` | Bounded execution, termination, cleanup | Experiment usefulness |
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
-| `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
+| `shared_records.py` | Bounded canonical host source records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy or lifecycle |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
 | `mizu_development/work_history.py` | Durable `queues/work_history` replay and reader validation, ledger-indexed reads and bounded by-ID history (writes owned by `mizu_development/work_queue_store.py`) | Work-item scheduling and policy |
-| `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` waits, exact-target poll budget, evidence interpretation, and holder delivery | CI polling or publication itself (status observation uses `vcs_responses`) |
-| `mizu_development/proposal_waits.py` | Exact `proposal_merged` waits: receipt-pinned registration, complete-observation merge evidence, delivery to the holder | Proposal polling (host) or deciding what a merge means |
+| `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` wait evidence and bounded host source observations | CI polling or publication itself (status observation uses `vcs_responses`) |
+| `mizu_development/proposal_waits.py` | Exact `proposal_merged` wait evidence and bounded host source observations from complete merge inventories | Proposal polling (host) or deciding what a merge means |
+| `mizu_development/work_wait_results.py` | Validates CI, publisher-outcome and proposal source observations against exact native work history, mirrors them into the until-ack result queue, and validates worker acknowledgements | Polling provider status, assigning work, or changing item state |
 | `mizu_development/work_changes.py` | Bounded coalesced change-feed page over the item index, with cursor, envelope and byte limits | Which records changed, or when a consumer should poll |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
 | `mizu_development/work_order.py` | Writer's bounded atomic current plan with CAS, explicit schema-1 migration, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
@@ -110,11 +111,14 @@ otherwise a loopback TCP socket carrying the same per-run token — connecting
 each extension to its work unit. Files are the inter-process handoff.
 JSON is the machine format; Markdown is the human policy/report format.
 
-[Shared records](shared-records.md) are a bounded immutable store with
-manifest-scoped reads and exact receipts for CI waits and host publisher
-outcomes. Questions (with answers in the same threads), notices, proposals and
-work are declared queues; their routing, wake rules and meaning are configuration
-and role policy, not a runtime authority marker or adapter.
+[Shared records](shared-records.md) retain validated host source evidence for CI,
+proposal and publisher observations. The development runtime mirrors eligible
+receipt-backed wait results into the declared `work_wait_results` queue; the
+worker acknowledges those queue messages through the exact `finish.ack_events`
+settlement path. Questions (with answers in the same threads), notices, proposals,
+work and receipt-backed wait results are declared queues; their routing, wake
+rules and meaning are configuration and role policy, not a runtime authority
+marker or adapter.
 
 ## Work-unit transaction
 

@@ -2489,13 +2489,10 @@ def main(argv: list[str] | None = None) -> int:
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
         elif args.wait_results:
-            from mizu_development.work_wait_result_views import observe_wait_results
+            from mizu_development.work_wait_result_views import observe_project_wait_results
 
             output = {"project": args.project,
-                      "wait_results": observe_wait_results(
-                          queue_query, args.item, schema,
-                          snapshot_lookup=snapshot_lookup,
-                          message_lookup=message_lookup)}
+                      "wait_results": observe_project_wait_results(fact_project(), args.item)}
         elif args.global_delivery_audit and args.audit_limit is not None:
             window = global_delivery_audit_window_page(
                 fact_project().kernel_queues, schema, cursor=args.audit_cursor, limit=args.audit_limit,

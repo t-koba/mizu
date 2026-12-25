@@ -257,69 +257,6 @@ class CiWaitTests(CiWaitFixture):
         event, = self.delivery_context().wait_events
         self.assertEqual((event["kind"], event["conclusion"]), ("ci", "failure"))
 
-    def test_terminal_readiness_survives_ack_without_repeated_event_admission(self):
-        self.config.roles["worker"] = dataclasses.replace(
-            self.config.roles["worker"], on_change=True)
-        snapshot = self._idle_writer_snapshot()
-        engine = Engine(self.config, driver=ScriptDriver())
-        blocked = self.block()
-        pending = open_pages.page_ready(self.store, role_name="worker")
-        self.assertEqual(pending["total"], 0)
-        self.poll(self.rows(state="pending"))
-        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], pending["signature"])
-        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        self.poll(self.rows(state="failure"))
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-
-        # Readiness validates local source evidence, never polls, syncs or writes.
-        before = sorted(p.relative_to(self.project.root)
-                        for p in self.project.root.rglob("*") if p.is_file())
-        with (patch("mizu_development.ci_waits.poll", side_effect=AssertionError("no polling")),
-              patch("mizu_development.ci_waits.sync_dir", side_effect=AssertionError("no sync")),
-              patch("mizu_development.ci_waits.write_json", side_effect=AssertionError("no writes"))):
-            terminal = open_pages.page_ready(self.store, role_name="worker")
-        after_read = sorted(p.relative_to(self.project.root)
-                            for p in self.project.root.rglob("*") if p.is_file())
-        self.assertEqual(before, after_read)
-        self.assertNotEqual(terminal["signature"], pending["signature"])
-        row = terminal["items"][0]
-        self.assertEqual((row["id"], row["rev"], row["holder"]),
-                         (blocked["id"], blocked["rev"], "worker"))
-        live = row["wait_liveness"]
-        self.assertEqual((live["state"], live["outcome"]), ("terminal", "failure"))
-        self.assertEqual(set(live["evidence"]), {"record_digest"})
-        self.assertLess(len(canonical(live)), 512)
-        with patch("mizu_development.ci_waits.terminal_evidence", side_effect=AssertionError("other holder")):
-            self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
-        observation = self.delivery_context()
-        self.assertEqual(live["evidence"],
-                         {"record_digest": observation.wait_events[0]["record_digest"]})
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [observation.wait_events[0]])
-
-        def acknowledge_and_handoff(ctx, *_):
-            self.assertEqual(ctx.wait_events[0]["work_item"], blocked["id"])
-            self.assertEqual(ctx.wait_events[0]["conclusion"], "failure")
-            self.assertEqual(ctx.handle("finish", {
-                "outcome": "continue", "summary": "CI reassessed",
-                "next_step": "Repair the exact failed check",
-                "state": "Now: CI terminal.\nNext: Repair the exact failed check",
-                "ack_events": [event["ack_token"] for event in ctx.wait_events],
-            }), {"sealed": True})
-
-        engine.driver = ScriptDriver(acknowledge_and_handoff)
-        result = engine.run(self.project, "worker")
-        self.assertEqual(result["status"], "completed")
-        context = engine.driver.calls[-1][0]
-        self.assertTrue(context.finish_ready_work)
-        self.assertEqual(context.finish_ready_inventory["items"][0]["id"], blocked["id"])
-        projected = json.loads(engine.driver.calls[-1][1])["ready_work"]["items"][0]
-        self.assertEqual(projected["wait_liveness"]["outcome"], "failure")
-        self.assertFalse(projected["wait_satisfied"])  # Terminal input is not completion.
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
-        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"],
-                         "no-event")
-
     def test_ready_refuses_invalid_or_unavailable_terminal_source(self):
         from mizu.fs import write_json as write_evidence
         blocked = self.block()
@@ -748,22 +685,23 @@ class CiWaitTests(CiWaitFixture):
         self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertEqual(self.store.get(item["id"]), item)
 
-    def test_dispatch_view_preserves_ci_delivery_and_rechecks_waiter(self):
-        item = self.block()
+    def test_nonworker_dispatch_preserves_shared_ci_delivery_and_rechecks_waiter(self):
+        item = self.block(actor="reviewer")
         self.poll()
-        role = dataclasses.replace(self.config.roles["worker"], on_change=False)
+        role = dataclasses.replace(self.config.roles["reviewer"], on_change=False,
+                                   event_wakes=("wait",))
         engine = Engine(self.config, driver=ScriptDriver())
 
         def dispatch():
-            return engine._dispatch_state(self.project, "worker", role, event_trigger=True)
+            return engine._dispatch_state(self.project, "reviewer", role, event_trigger=True)
 
         expected = dispatch()
         self.assertEqual(dispatch(), expected)
         self.assertEqual(expected["_dispatch"].admission, "wait")
         self.assertEqual([event["work_item"] for event in expected["wait_events"]], [item["id"]])
         opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open",
-                                       actor="worker", reason="receipt_route_terminal: process CI")
-        self.store.transition(item["id"], expected_rev=opened["rev"], status="doing", actor="worker")
+                                       actor="reviewer", reason="receipt_route_terminal: process CI")
+        self.store.transition(item["id"], expected_rev=opened["rev"], status="doing", actor="reviewer")
         current = dispatch()
         self.assertEqual(current["skip"]["skipped"], "no-event")
         self.assertEqual(dispatch(), current)
@@ -1446,27 +1384,27 @@ class CiWaitTests(CiWaitFixture):
             self.assertEqual(ci_waits.pending(self.store, "worker"), [])
 
     def test_missing_receipt_blocks_delivery_but_not_frozen_ack(self):
-        self.block()
+        self.block(actor="reviewer")
         self.poll()
-        context = self.delivery_context()
+        context = self.delivery_context("reviewer")
         self.publication.path("receipt").unlink()
         forget_ledger(self.project.root)  # The wait's receipt is validated on rebuild.
         # No new terminal result is delivered without its exact publication
         # receipt, but the already-frozen envelope remains acknowledgeable.
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
+        self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
         self.acknowledge_delivery(context)
         entry, = context.ci_wait_manifest
         self.assertTrue(ci_waits.shared_store(self.store).received(
-            "worker", entry.record_id, entry.record_digest))
+            "reviewer", entry.record_id, entry.record_digest))
         result, reader = self.poll()
         self.assertFalse(result["ok"])
         self.assertEqual(result["errors"], ["denied"])
         reader.assert_not_called()
         for failure in (Denied("malformed ledger"), OSError("unreadable ledger")):
             with self.subTest(failure=failure):
-                with patch.object(self.store, "current_items", side_effect=failure):
+                with patch.object(ci_waits, "_poll_items", side_effect=failure):
                     with self.assertRaises(type(failure)):
-                        ci_waits.pending(self.store, "worker")
+                        ci_waits.pending(self.store, "reviewer")
                 with patch.object(self.store, "receipt_wait_items", side_effect=failure):
                     result, reader = self.poll()
                 self.assertFalse(result["ok"])
@@ -3442,42 +3380,6 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         with patch.dict(self.config.roles, reviewer=dataclasses.replace(reviewer, workspace="write",
                                                                         interval_seconds=60)):
             self.assert_readiness(items, True)
-
-    def test_exact_absence_wakes_parked_holder_without_terminal_delivery_or_repeated_edges(self):
-        items = self.block_both()
-        def parked_wait(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Parked on publication",
-                                  "state": "Now: waiting.\nNext: Await publication",
-                                  "wait_seconds": 3600})
-        engine = Engine(self.config, driver=ScriptDriver(parked_wait))
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        parked = self.project.snapshots.get()
-        # The exact publication notice is a legitimate wake even without CI.
-        self.assertTrue(should_run(self.project, parked, role_name="worker"))
-        self.observe()
-        self.assertTrue(should_run(self.project, parked, role_name="worker"))
-        self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
-        signature = open_pages.page_ready(self.store, role_name="worker")["signature"]
-        self.observe()
-        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], signature)
-        self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
-                         ["publication_recorded"])
-
-        def handle(ctx, *_):
-            self.assertEqual([event["kind"] for event in ctx.wait_events],
-                             ["publication_recorded"])
-            for item in items:
-                self.store.transition(item["id"], expected_rev=item["rev"], status="dropped",
-                                      actor="worker", reason="No runs; change approach")
-            ctx.handle("finish", {"outcome": "wait", "summary": "Dropped stale waits",
-                                  "state": "Now: no waits.\nNext: Await work",
-                                  "wait_seconds": 3600})
-
-        engine = Engine(self.config, driver=ScriptDriver(handle))
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        self.observe().assert_not_called()
-        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
-        self.assertEqual(list(ci_waits._absence_dir(self.store).iterdir()), [])
 
     def test_poll_adapter_passes_attestation_without_changing_public_status(self):
         items = self.block_both()

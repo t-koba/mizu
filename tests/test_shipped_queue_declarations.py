@@ -10,7 +10,8 @@ from mizu.kernel import parse_queues
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = {"proposals", "questions", "notices", "work", "work_history", "work_order",
-         "worker_resolutions", "resolution_acks"}
+         "worker_resolutions", "resolution_acks", "work_wait_results",
+         "work_wait_result_acks"}
 
 
 def declarations(path):
@@ -30,8 +31,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 'observer_ready': {'source': 'work_history', 'evaluators': ['ready_set'],
                                    'roles': ['searcher', 'reviewer']}})
         self.assertEqual(set(shipped), NAMES)
-        self.assertEqual(set(example), NAMES | {"work_wait_results", "work_wait_result_acks",
-                                                "work_catalog", "work_catalog_activations",
+        self.assertEqual(set(example), NAMES | {"work_catalog", "work_catalog_activations",
                                                 "work_catalog_activation_aborts",
                                                 "work_catalog_retirements", "work_lineage", "work_open_requests",
                                                 "work_open_results", "worker_reminders"})
@@ -180,6 +180,21 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertTrue(example["work_lineage"].generic_write)
         self.assertFalse(example["work_open_results"].generic_write)
         self.assertFalse(example["work_wait_results"].generic_write)
+        for label, queues in (("template", shipped), ("example", example)):
+            result_queue = queues["work_wait_results"]
+            with self.subTest(source=label, queue="work_wait_results"):
+                self.assertEqual(result_queue.ack_queue, "work_wait_result_acks")
+                self.assertTrue(result_queue.until_ack)
+                self.assertTrue(result_queue.removal_binding)
+                self.assertIn("role:worker", result_queue.read)
+                self.assertIn("role:worker", result_queue.wake)
+                self.assertIn("wait_event", result_queue.query_indexes)
+                self.assertIn("wait_event", result_queue.query_live_indexes)
+                self.assertEqual(result_queue.fields["kind"].values,
+                                 ("ci", "publication_recorded", "publication_outcome", "proposal_merged"))
+                self.assertTrue(queues["work_wait_result_acks"].removal_binding)
+                self.assertEqual(set(queues["work_wait_result_acks"].query_indexes),
+                                 {"source_id", "ack_token"})
         self.assertFalse(example["work_open_requests"].generic_write)
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
@@ -332,15 +347,13 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertIn(instruction, catalog)
         readme = (ROOT / "examples/development/README.md").read_text(encoding="utf-8")
         flat_readme = " ".join(readme.split())
-        self.assertIn("The `work` queue is a projection until the stage-3 work-item lifecycle cutover",
+        self.assertIn("the native work-item lifecycle authority is `queues/work_history`",
                       flat_readme)
         self.assertIn("remain evidence or advisory indexes, never lifecycle authority", flat_readme)
         self.assertIn("A burst of live candidates or still-retained receipts can exceed that bound",
                       flat_readme)
         self.assertIn("Active candidates never expire by age", flat_readme)
-        self.assertIn("only the host or operator can remove work evidence", flat_readme)
-        self.assertIn("only when no proof or cutover depends on it", flat_readme)
-        self.assertIn("projection until the work-item lifecycle cutover", flat_readme)
+        self.assertIn("work_wait_results` is host-written, worker-readable and `until_ack`", flat_readme)
         migration = " ".join((ROOT / "docs/os-migration.md").read_text(
             encoding="utf-8").split())
         self.assertIn("shipped `work` declaration uses `retain_days = 0`", migration)

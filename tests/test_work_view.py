@@ -65,8 +65,6 @@ from mizu_development.completion import (  # noqa: E402
 )
 HOLDER_ATTESTATION = "holder_attestation_v1"
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
-from mizu_development.work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
-                               build_result)  # noqa: E402 (loaded with work_view)
 
 
 def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
@@ -145,31 +143,6 @@ def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
     return events
 
 
-def result_resolution_thread(wait_kind, result_kind, detail=None):
-    wait = {"kind": wait_kind}
-    events = resolution_thread(wait, {})
-    tail = events[-2]
-    detail = {"fixture": True} if detail is None else detail
-    stamp = event_time(4)
-    result = {"queue": RESULTS, "author": "host", "seq": 1, "at": event_time(3), "deliver_at": None,
-              **build_result(result_kind, tail, holder="role:worker", observed_at=stamp, detail=detail)}
-    bundle = json.loads(events[-1]["body"]["proof_bundle"])
-    bundle["evidence"] = {"result_id": result["id"], "observed_at": stamp, "detail": detail}
-    events[-1]["body"].update(proof_fields(bundle))
-    events[-1]["refs"].append(result["id"])
-    return events, result
-
-
-def result_tombstone(result):
-    return {"queue": RESULTS, "seq": result["seq"], "id": result["id"], "removed": {
-        "by": "operator", "at": event_time(5), "id": result["id"], "binding": {
-            "author": result["author"],
-            "body_digest": hashlib.sha256(canonical(result["body"])).hexdigest(),
-            "refs_digest": hashlib.sha256(canonical(result["refs"])).hexdigest(),
-            "deliver_at": result["deliver_at"],
-        }}}
-
-
 class WorkView(DevelopmentWorkFixture):
     def setUp(self):
         super().setUp()
@@ -210,11 +183,6 @@ class WorkView(DevelopmentWorkFixture):
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
         self.store = self.project.work_items
-        return self.project.kernel_queues
-
-    def wait_results_queue(self):
-        config = self.file.read_text(encoding="utf-8")
-        self.assertIn("[queues.work_wait_results]", config)
         return self.project.kernel_queues
 
     def delivery_dir(self):
@@ -1020,40 +988,6 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(self.delivery_files(),
                          delivery_files_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
-
-    def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
-        self.make_item("unrelated", "Unrelated work", "Unrelated authoritative item")
-        queue = self.project.kernel_queues
-        queue.queues.update(parse_queues({RESULTS: QUEUES[RESULTS],
-                                         "work_wait_result_acks": QUEUES["work_wait_result_acks"]}))
-        # An escaped and multibyte detail at the byte limit fits because the proof
-        # embeds the parsed object, not a second JSON string or result envelope.
-        padding = MAX_DETAIL - len(canonical({"fixture": ""}))
-        detail = {"fixture": 'é"' * (padding // 4) + "x" * (padding % 4)}
-        self.assertEqual(len(canonical(detail)), 131072)
-        events, result = result_resolution_thread("ci", "ci", detail)
-        bundle = events[-1]["body"]["proof_bundle"]
-        self.assertLessEqual(len(bundle.encode("utf-8")), REPLAY.MAX_EVENT_BYTES)
-        for event in events[:-1] + [result, events[-1]]:
-            queue.append(event["queue"], event["body"], event["author"], id=event["id"], refs=event["refs"])
-        result_row = queue.message(result["id"], "host")
-        before = self.seed_fingerprint()
-        ctx = self.context("worker")
-        delivered_before = ctx.message_acks.delivered.copy()
-
-        def replay():
-            # Replay receives the complete query response (before transport paging).
-            return VIEW.project_thread(lambda args: ctx.dispatch("queue_query", args), ITEM_A, SCHEMA,
-                                       message_lookup=lambda key: queue.message(key, "role:worker"))["item"]
-
-        view = replay()
-        self.assertEqual((view["status"], view["rev"]), ("open", 3))
-        self.assertEqual(view["wait_resolution"]["evidence"]["detail"], detail)
-        self.assertFalse(queue.delivered(RESULTS, result_row["seq"], "role:worker"))
-        queue.remove(result["id"], "host")
-        self.assertEqual(replay(), view)
-        self.assertEqual(self.seed_fingerprint(), before)
-        self.assertEqual(ctx.message_acks.delivered, delivered_before)
 
     def test_delivery_diagnostic_reports_only_operator_facts_without_consuming(self):
         queue = self.project.kernel_queues
@@ -2118,227 +2052,6 @@ class WorkView(DevelopmentWorkFixture):
         conflict = self.view("--item", item, "--thread-audit", "--deliveries")
         self.assertEqual(conflict.returncode, 1)
         self.assertIn("cannot be combined", conflict.stderr)
-
-    def test_wait_results_reports_live_receipt_and_refuses_removed_receipt(self):
-        queue = self.wait_results_queue()
-        self.make_item("wait-results-retirement", "Store-only item", "No queue events")
-
-        wait = {"kind": "ci"}
-        events = blocked_wait_events(json.dumps(wait))
-        stored = []
-        for event in events:
-            stored.append(queue.append(
-                "work", event["body"], "role:worker", id=event["id"],
-                refs=event["refs"], now=event_time(event["seq"])))
-        seed, transition, wait_event = stored
-        result = queue.append(
-            RESULTS, actor="host",
-            **build_result("ci", wait_event, holder="role:worker",
-                           observed_at=event_time(4), detail={"seen": True}))
-        receipt = MessageAckSource(
-            RESULTS, result["id"],
-            hashlib.sha256(canonical(result["body"])).hexdigest(),
-            hashlib.sha256(canonical(result["refs"])).hexdigest(), ACK_QUEUE)
-        token = receipt.token("worker")
-        self.assertTrue(receipt.append(queue, "worker", token))
-
-        queues = ("work", RESULTS, ACK_QUEUE)
-        principals = ("operator", "role:worker", "host")
-        skipped = {(ACK_QUEUE, "role:worker")}
-        state_before = self.queue_state(queue, queues, principals, skipped)
-        store_before = self.seed_fingerprint()
-
-        output = self.view("--item", ITEM_A, "--wait-results")
-
-        self.assertEqual(output.returncode, 0, output.stderr)
-        self.assertEqual(output.stderr, "")
-        report = json.loads(output.stdout)
-        self.assertEqual(report["project"], "sample")
-        waits = report["wait_results"]
-        self.assertEqual(waits["wait_event"], wait_event["id"])
-        self.assertEqual(waits["coverage"], "exact_current_wait_event_only")
-        self.assertEqual(waits["candidates"], [{
-            "id": result["id"], "kind": "ci", "observed_at": event_time(4),
-            "source_digest": result["body"]["source_digest"],
-            "detail": {"seen": True},
-            "acknowledgement": {"status": "live_receipt", "receipt": token[:32],
-                                 "principal": "role:worker"},
-        }])
-        self.assertTrue(waits["acknowledgement_proved"])
-        self.assertFalse(waits["source_truth_proved"])
-        self.assertFalse(waits["delivery_proved"])
-        self.assertFalse(waits["resolution_proved"])
-        self.assertFalse(waits["historical_coverage_proved"])
-        self.assert_queue_state(queue, state_before)
-        scopes = {
-            "work": {"field": "body.item", "value": ITEM_A},
-            RESULTS: {"field": "body.wait_event", "value": wait_event["id"]},
-            ACK_QUEUE: {"field": "body.source_id", "value": result["id"]},
-        }
-        expected_ids = {
-            "work": {seed["id"], transition["id"], wait_event["id"]},
-            RESULTS: {result["id"]}, ACK_QUEUE: {token[:32]},
-        }
-        for name in queues:
-            page = query_queue(queue, name, "operator", query={
-                "scope": scopes[name], "select": ["id", "removed"], "limit": 8})
-            self.assertIsNone(page["next"])
-            self.assertFalse(page["more"])
-            self.assertEqual({row["id"] for row in page["rows"]}, expected_ids[name])
-            self.assertTrue(all(row["removed"] is False for row in page["rows"]))
-        self.assert_queue_state(queue, state_before)
-        self.assertEqual(self.seed_fingerprint(), store_before)
-        with retired_store(self.project):
-            retired = self.view("--item", ITEM_A, "--wait-results")
-        self.assertEqual(retired.returncode, 0, retired.stderr)
-        self.assertEqual(json.loads(retired.stdout), report)
-
-        queue.remove(token[:32], "operator")
-        state_after_removal = self.queue_state(queue, queues, principals, skipped)
-        refused = self.view("--item", ITEM_A, "--wait-results")
-        self.assertEqual(refused.returncode, 1)
-        self.assertEqual(refused.stdout, "")
-        self.assertIn("removed wait result acknowledgement", refused.stderr)
-        self.assert_queue_state(queue, state_after_removal)
-
-    def test_wait_results_lists_unreceipted_candidates_without_claiming_resolution(self):
-        queue = self.wait_results_queue()
-        cases = (
-            (ITEM_A, "proposal_merged",
-             {"kind": "proposal_merged", "publication_id": "a" * 64,
-              "proposal_id": "forge:owner/repo#1",
-              "head": {"repo": "owner/repo", "ref": "refs/heads/feature", "sha": "b" * 40},
-              "base": {"repo": "owner/repo", "ref": "main", "sha": "c" * 40}},
-             (("proposal_merged", 4, lambda wait: {
-                 "kind": "proposal_merged", "trust": "external-untrusted",
-                 "state": "merged", "wait": wait}),),
-             (0,), None),
-            (ITEM_B, "publication_ci",
-             {"kind": "publication_ci", "snapshot_id": "a" * 64,
-              "code_digest": "b" * 64, "checks": ["build"]},
-             (("publication_recorded", 4, lambda wait: {"source": "publication"}),
-              ("ci", 5, lambda wait: {"source": "ci"})),
-             (1, 0), "role:worker"),
-        )
-        for case_index, (item, wait_kind, wait, results, order, holder) in enumerate(cases):
-            with self.subTest(wait_kind=wait_kind):
-                events = blocked_wait_events(
-                    canonical(wait).decode("utf-8"), item, seq=1 + case_index * 3)
-                stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
-                                       refs=event["refs"], now=event_time(event["seq"]))
-                          for event in events]
-                appended = [queue.append(RESULTS, actor="host", **build_result(
-                    kind, stored[-1], holder="role:worker", observed_at=event_time(at),
-                    detail=build(wait))) for kind, at, build in results]
-                queues = ("work", RESULTS, ACK_QUEUE)
-                state_before = self.queue_state(
-                    queue, queues, ("operator", "role:worker", "host"),
-                    skipped={(ACK_QUEUE, "role:worker")})
-                store_before = self.seed_fingerprint()
-                output = self.view("--item", item, "--wait-results")
-                self.assertEqual(output.returncode, 0, output.stderr)
-                self.assertEqual(output.stderr, "")
-                report = json.loads(output.stdout)["wait_results"]
-                self.assertEqual(report["wait_event"], stored[-1]["id"])
-                self.assertEqual(report["wait_kind"], wait_kind)
-                if holder is not None:
-                    self.assertEqual(report["holder"], holder)
-                self.assertEqual(report["coverage"], "exact_current_wait_event_only")
-                self.assertEqual(report["candidates"], [
-                    {"id": appended[index]["id"], "kind": results[index][0],
-                     "observed_at": event_time(results[index][1]),
-                     "source_digest": appended[index]["body"]["source_digest"],
-                     "detail": results[index][2](wait),
-                     "acknowledgement": {"status": "no_live_receipt_observed"}}
-                    for index in order])
-                for field in ("source_truth_proved", "delivery_proved", "resolution_proved",
-                              "historical_coverage_proved", "acknowledgement_proved"):
-                    self.assertIs(report[field], False)
-                self.assert_queue_state(queue, state_before)
-                self.assertEqual(self.seed_fingerprint(), store_before)
-
-    def test_wait_results_distinguishes_missing_and_refuses_malformed_receipts(self):
-        queue = self.wait_results_queue()
-
-        def add_waiter(item_id, first_seq, *, with_result, status="blocked"):
-            events = [
-                row("item", item_id, 1, first_seq, author="role:worker"),
-                row("transition", item_id, 2, first_seq + 1, author="role:worker",
-                    status=status, holder="role:worker"),
-                row("wait", item_id, 2, first_seq + 2, author="role:worker",
-                    status=status, body=json.dumps({"kind": "ci"})),
-            ]
-            stored = [queue.append(
-                "work", event["body"], "role:worker", id=event["id"],
-                refs=event["refs"], now=event_time(event["seq"])) for event in events]
-            if not with_result:
-                return stored[-1], None
-            result = queue.append(
-                RESULTS, actor="host",
-                **build_result("ci", stored[-1], holder="role:worker",
-                               observed_at=event_time(first_seq + 3), detail={"seen": True}))
-            return stored[-1], result
-
-        no_receipt_wait, result = add_waiter(ITEM_B, 1, with_result=True)
-        empty_wait, _ = add_waiter(ITEM_C, 4, with_result=False)
-        malformed_wait, malformed_result = add_waiter(ITEM_A, 7, with_result=True)
-        doing_item = "wi_" + "d" * 32
-        doing_wait, _ = add_waiter(doing_item, 10, with_result=False, status="doing")
-        actual_digest = hashlib.sha256(canonical(malformed_result["body"])).hexdigest()
-        wrong_digest = "f" * 64 if actual_digest != "f" * 64 else "e" * 64
-        refs_digest = hashlib.sha256(canonical(malformed_result["refs"])).hexdigest()
-        malformed_source = MessageAckSource(
-            RESULTS, malformed_result["id"], wrong_digest, refs_digest, ACK_QUEUE)
-        malformed_token = malformed_source.token("worker")
-        queue.append(ACK_QUEUE,
-                     {"source_queue": RESULTS, "source_id": malformed_result["id"],
-                      "source_digest": wrong_digest, "source_refs_digest": refs_digest,
-                      "ack_token": malformed_token, "principal": "role:worker"},
-                     "host", id=malformed_token[:32], refs=[malformed_result["id"]])
-        queues = ("work", RESULTS, ACK_QUEUE)
-        state_before = self.queue_state(
-            queue, queues, ("operator", "role:worker", "host"),
-            skipped={(ACK_QUEUE, "role:worker")})
-        store_before = self.seed_fingerprint()
-        no_receipt_output = self.view("--item", ITEM_B, "--wait-results")
-        empty_output = self.view("--item", ITEM_C, "--wait-results")
-        malformed_output = self.view("--item", ITEM_A, "--wait-results")
-        doing_output = self.view("--item", doing_item, "--wait-results")
-        self.assertEqual(no_receipt_output.returncode, 0, no_receipt_output.stderr)
-        self.assertEqual(empty_output.returncode, 0, empty_output.stderr)
-        self.assertEqual(doing_output.returncode, 0, doing_output.stderr)
-        self.assertEqual(malformed_output.returncode, 1)
-        self.assertEqual(malformed_output.stdout, "")
-        self.assertIn("wait result acknowledgement digest does not match the exact result",
-                      malformed_output.stderr)
-        no_receipt = json.loads(no_receipt_output.stdout)["wait_results"]
-        empty = json.loads(empty_output.stdout)["wait_results"]
-        doing = json.loads(doing_output.stdout)["wait_results"]
-
-        def assert_conservative(report):
-            self.assertEqual(report["coverage"], "exact_current_wait_event_only")
-            for field in ("source_truth_proved", "delivery_proved", "resolution_proved",
-                          "historical_coverage_proved", "acknowledgement_proved"):
-                self.assertIs(report[field], False)
-
-        self.assertEqual(no_receipt["wait_event"], no_receipt_wait["id"])
-        self.assertEqual(no_receipt["candidates"], [{
-            "id": result["id"], "kind": "ci", "observed_at": event_time(4),
-            "source_digest": result["body"]["source_digest"], "detail": {"seen": True},
-            "acknowledgement": {"status": "no_live_receipt_observed"},
-        }])
-        assert_conservative(no_receipt)
-        self.assertEqual(empty["wait_event"], empty_wait["id"])
-        self.assertEqual(empty["candidates"], [])
-        assert_conservative(empty)
-        self.assertEqual(doing["wait_event"], doing_wait["id"])
-        self.assertEqual(doing["wait_kind"], "ci")
-        self.assertEqual(doing["holder"], "role:worker")
-        self.assertEqual(doing["candidates"], [])
-        assert_conservative(doing)
-        self.assertEqual(malformed_wait["id"], malformed_result["body"]["wait_event"])
-        self.assert_queue_state(queue, state_before)
-        self.assertEqual(self.seed_fingerprint(), store_before)
 
     def test_open_request_result_refuses_undeclared_or_unreadable_queues(self):
         for args in (("--open-request-result", "a" * 32),
@@ -3531,87 +3244,6 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "not authored by its holder"):
             REPLAY.checked_wait_resolution(foreign_holder, {"author": "role:worker"},
                                          foreign_body)
-
-    def test_terminal_receipt_results_resolve_only_their_bound_wait(self):
-        for wait_kind, result_kind in (("ci", "ci"), ("publication_ci", "ci"),
-                                       ("proposal_merged", "proposal_merged")):
-            events, result = result_resolution_thread(wait_kind, result_kind)
-            for fact in (result, result_tombstone(result)):
-                with self.subTest(wait_kind=wait_kind, removed="removed" in fact):
-                    state, = VIEW.project(events, SCHEMA, message_lookup={result["id"]: fact}.get)
-                    self.assertEqual((state["status"], state["holder"], state["rev"]), ("open", "role:worker", 3))
-                    self.assertNotIn("wait", state)
-                    self.assertEqual(state["wait_resolution"]["evidence"], {
-                        "result_id": result["id"], "observed_at": event_time(4), "detail": {"fixture": True},
-                    })
-        events, notice = result_resolution_thread("publication_ci", "publication_recorded")
-        for fact in (notice, result_tombstone(notice)):
-            with self.subTest(removed="removed" in fact), self.assertRaisesRegex(
-                    VIEW.ConversionError, "does not match the terminal wait result"):
-                VIEW.project(events, SCHEMA, message_lookup={notice["id"]: fact}.get)
-
-    def test_wait_result_resolution_refuses_altered_result_and_refs(self):
-        events, result = result_resolution_thread("ci", "ci")
-        result_id = result["id"]
-        other = "f" * 32
-        tail_id = events[-2]["id"]
-        # An otherwise valid CI result for a different wait event cannot be reused.
-        wrong_wait = {**result, **build_result(
-            "ci", {**events[-2], "id": other}, holder="role:worker",
-            observed_at=event_time(4), detail={"fixture": True})}
-        transition = events[-1]
-        bundle = json.loads(transition["body"]["proof_bundle"])
-        evidence = bundle["evidence"]
-        refs = [tail_id, result_id]
-        for label, changed_evidence, changed_refs, fact in (
-                ("wrong lookup id", evidence, refs, {**result, "id": other}),
-                ("wrong deterministic id", {**evidence, "result_id": other}, [tail_id, other], {**result, "id": other}),
-                ("wrong evidence id", {**evidence, "result_id": other}, refs, result),
-                ("id only", {"result_id": result_id}, refs, result),
-                ("extra evidence", {**evidence, "other": other}, refs, result),
-                ("changed capture time", {**evidence, "observed_at": event_time(3)}, refs, result),
-                ("changed detail", {**evidence, "detail": {"fixture": False}}, refs, result),
-                ("unparsed detail", {**evidence, "detail": result["body"]["detail"]}, refs, result),
-                ("wrong ref order", evidence, refs[::-1], result),
-                ("missing ref", evidence, [tail_id], result),
-                ("wrong wait", {**evidence, "result_id": wrong_wait["id"]}, [tail_id, wrong_wait["id"]], wrong_wait),
-                ("wrong result ref", evidence, refs, {**result, "refs": [other]}),
-                ("wrong author", evidence, refs, {**result, "author": "operator"}),
-                ("wrong queue", evidence, refs, {**result, "queue": "notices"}),
-        ):
-            changed = {**transition, "refs": changed_refs, "body": {
-                **transition["body"], **proof_fields({**bundle, "evidence": changed_evidence})}}
-            with self.subTest(label=label), self.assertRaisesRegex(VIEW.ConversionError, "wait-result resolution"):
-                VIEW.project([*events[:-1], changed], SCHEMA, message_lookup={changed_evidence["result_id"]: fact}.get)
-        for field, value in (("wait_digest", "0" * 64), ("source_digest", "0" * 64), ("wait_rev", 1),
-                             ("holder", "role:reviewer"), ("kind", "proposal_merged"),
-                             ("detail", '{ "fixture": true }')):
-            fact = {**result, "body": {**result["body"], field: value}}
-            with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "invalid wait-result"):
-                VIEW.project(events, SCHEMA, message_lookup={result_id: fact}.get)
-
-    def test_wait_result_resolution_requires_an_exact_host_tombstone_binding(self):
-        events, result = result_resolution_thread("ci", "ci")
-        tombstone = result_tombstone(result)
-        removal = tombstone["removed"]
-        binding = removal["binding"]
-        for removed in (
-            {}, {key: value for key, value in removal.items() if key != "binding"},
-            {**removal, "binding": {**binding, "author": "role:worker"}},
-            {**removal, "binding": {**binding, "body_digest": "0" * 64}},
-            {**removal, "binding": {**binding, "refs_digest": "0" * 64}},
-            {**removal, "binding": {key: value for key, value in binding.items() if key != "deliver_at"}},
-        ):
-            with self.subTest(removed=removed), self.assertRaisesRegex(VIEW.ConversionError, "invalid wait-result"):
-                VIEW.project(events, SCHEMA, message_lookup={result["id"]: {**tombstone, "removed": removed}}.get)
-        # The observation timestamp is not part of the deterministic ID, but
-        # remains authenticated by the body digest after the source retires.
-        body = events[-1]["body"]
-        bundle = json.loads(body["proof_bundle"])
-        bundle["evidence"]["observed_at"] = event_time(3)
-        body.update(proof_fields(bundle))
-        with self.assertRaisesRegex(VIEW.ConversionError, "source binding"):
-            VIEW.project(events, SCHEMA, message_lookup={result["id"]: tombstone}.get)
 
     def test_code_change_resolution_requires_a_matching_retained_binding(self):
         baseline, changed, snapshot_id = "a" * 64, "b" * 64, "c" * 64

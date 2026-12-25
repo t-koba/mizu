@@ -45,6 +45,8 @@ hypothesis live. Checking recurrence uses CI status, logs and experiments
 you can fetch with your own tools, so it is actionable work rather than an
 external condition.
 
+Receipt-backed CI, publication-notice, publisher-outcome and proposal wait results arrive through the declared `work_wait_results` queue. Read the exact result and confirm its `work_item`, `wait_event`, revision, holder and wait digest against native work history; before resolving anything, re-read the item and require that same revision, holder and wait are still current. Legacy CI/proposal delivery manifests are not a worker route. Include a handled result's exact ack token in a successful `finish.ack_events`; until settlement the queue redelivers it. Acknowledgement only retires the result and never changes the work item.
+
 Acknowledge wait-resolution queue messages explicitly: a `worker_resolutions`-style `until_ack` message keeps waking its holder until listed in `finish.ack_events`. Claim the reopened item through the normal work order; readiness alone is never the wake.
 
 When your blocked item appears as ready with `wait_liveness.self_resolvable`,

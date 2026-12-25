@@ -26,6 +26,11 @@ class WorkToolContracts(Fixture):
             self.file.write_text(text[:start] + '[work_tools]\n' + bad + text[end:])
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'work_tools'):
                 load(self.file)
+        queue_start = text.index('[queues.work_wait_results]')
+        queue_end = text.index('[queues.notices]', queue_start)
+        self.file.write_text(text[:queue_start] + text[queue_end:])
+        with self.assertRaisesRegex(ConfigError, 'work_wait_results'):
+            load(self.file)
         for bad in ('help = " "', 'command = []', 'optional = ["actor"]',
                     'required = ["id", "id"]', 'optional = []\nrequired = ["limit"]',
                     'enums.status = []', 'enums.status = ["open"]', 'enums.limit = ["1"]'):

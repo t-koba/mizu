@@ -246,7 +246,9 @@ def _event(role, envelope, computed):
 def _candidates(store, role, *, limit):
     shared = shared_store(store)
     selected = []
-    for item in _items(store):
+    indexed = store.receipt_wait_items(wait_kinds=(KIND,))
+    items = _items(store) if indexed is None else indexed
+    for item in items:
         if item["holder"] != role:
             continue
         observed = evidence(store, item)

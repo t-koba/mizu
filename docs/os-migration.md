@@ -439,14 +439,15 @@ work, and existing private configs need an explicit declaration because
 `mizu configure` does not overwrite them.
 
 Receipt-backed CI status and proposal polling now use an explicit `[vcs].wait_driver`
-host-only action driver. It receives the same validated status/proposal request
+host-only action driver. It receives the validated status/proposal request
 shape, and `mizu_development.vcs_responses` remains the sole response parser;
-there is no fallback to the direct VCS transport for those wait reads. This is
-only a provider-operation cutover: the established CI/proposal evidence and
-holder-delivery paths remain authoritative. The Stage-3 `work_wait_results`
-queue is still an unwired rehearsal target, not a parallel runtime producer;
-its full queue-authoritative cutover must bind real `work_history` wait events
-and switch its readers and delivery/retention paths together.
+there is no fallback to the direct VCS transport for those wait reads. The host
+validates source evidence against exact native `work_history` waits and mirrors
+current results into the declared `work_wait_results` queue; `engine_dispatch`
+does not expose legacy SharedRecords CI/proposal manifests as a worker route.
+Source acknowledgements follow verified result insertion or a validated proof
+that the wait was superseded. The queue's exact wait/result and acknowledgement
+contract is active and must remain unchanged across later driver work.
 
 The three stage-5 behaviour-code branch literals are removed: the CI live-ref
 fallback, the empty-workspace poll target and the sync receipt's `upstream` SHA
@@ -464,7 +465,7 @@ cutover.
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
 | 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; retired stored waits are converted offline; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; bounded additive wake rules evaluate recorded queue thresholds/ages, elapsed time and event kinds | Rule conditions and outcome effects per role; which queues and event kinds wake each role | `idle_seconds` re-evaluation, readiness cadence, CI re-wake cadence, fixed wake order and progress outcome lists. Native daemon, interval/calendar, event-batch and event-poll settings remain explicit service scheduling/recovery policy; rules do not replace them. |
-| 5. Drivers | Driver observations appended to configured queues; generic queue messages supply admission | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; cached-CI change/re-wake events through a declared `ci_wake_queue`; the default branch as `[vcs] default_branch`; replace the Stage-3 queue-backed CI/VCS wait-message producer without changing the wait contract | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing, fixed CI admission facts |
+| 5. Drivers | Driver observations appended to configured queues; generic queue messages supply admission | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; cached-CI change/re-wake events through a declared `ci_wake_queue`; the default branch as `[vcs] default_branch`; preserve the active exact `work_wait_results` route across remaining driver cutovers | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing, fixed CI admission facts |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, continuations, `workspace == "write"` behavioural branches |
 | 7. Text and periphery | Unit openings and tool descriptions state facts only | Behavioural guidance in role policy files | instructional prompt text, installer source testing, smoke retention and `smoke_refs` in record schemas |
 
@@ -474,12 +475,14 @@ Authentication of authors, append-only history, fail-closed validation,
 bounded reads, sandbox isolation, grants, budgets and the single-holder
 property of a writable workspace are kernel integrity and stay. Stage 3 is
 complete: work-item lifecycle, waits, completion and readiness are expressed
-through the declared `work` queue and development-userland policy, with no
+through native `work_history` and development-userland policy, with no
 work-item policy modules left in `src/mizu`. Receipt-backed
-CI/publication/proposal waits keep their exact contract: each terminal outcome
-message refers to the current wait event and preserves the exact source receipt
-identity. The Stage-3 poller producer remains temporary and is the next Stage-5
-driver cutover; replacing it must not change that contract. Stage 4's
+CI/publication/proposal waits keep their exact contract: each result refers to
+one exact native wait event and preserves its source evidence; the host mirror
+writes the declared until-ack result queue and the worker acknowledges through
+`finish.ack_events`. CI/proposal source evidence and polling remain in
+development-userland modules, so later driver cutovers must preserve the exact
+queue handoff. Stage 4's
 `wake_rules` are additive fact gates. Native daemon, interval/calendar,
 event-batch and event-poll settings remain separate service scheduling and
 recovery policy, preserving their current cross-platform timing.
@@ -526,9 +529,10 @@ calendar/timer grammar.
   and on due delayed messages (plus one bounded driver observation where the
   external system cannot notify the host).
 - Stage 3 preserves `ci`, `publication_ci` and `proposal_merged` waits end to
-  end: exact receipt-bound outcome messages refer to the current wait event and
-  wake its holder; replacing the temporary producer in Stage 5 does not change
-  this userland contract.
+  end: the host validates source evidence against an exact native wait, writes
+  the result to `work_wait_results`, and wakes its holder. The worker validates
+  the current wait and explicitly acknowledges handled results; later driver
+  cutovers do not change this userland contract.
 - Adding a queue or a role, or removing review or audit, needs configuration
   and policy text only.
 - `src/mizu` contains no role type, record state or lifecycle, decision or

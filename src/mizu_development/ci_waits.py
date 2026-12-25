@@ -1136,7 +1136,7 @@ def _shared_page(store, role, *, limit=10, persist):
     shared = shared_store(store)
     receipt_keys = _receipt_keys(store)
     selected = []
-    for item in _items(store):  # full history replay and publication validation
+    for item in _poll_items(store):  # complete active receipt-wait index, with checked fallback
         if item["holder"] != role:
             continue
         try:

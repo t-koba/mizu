@@ -1,13 +1,12 @@
-# Shared records: CI waits and host publisher outcomes
+# Shared records and receipt-backed wait results
 
-`SharedRecords` is a bounded immutable record store with exact per-role receipts.
-Its live uses are receipt-pinned CI-wait delivery (terminal CI results and
-non-terminal publication notices) and declared host publisher outcomes. Role
-questions (with answers in the same threads), notices, proposals and work are
-declared queues
-([kernel.md](kernel.md)); decisions, work items and waits are role policy and
-work-item records. There is no delivery-activation marker, fallback delivery route,
-dual-write path or runtime cutover for those families.
+`SharedRecords` is a bounded immutable host-record store with exact per-role
+receipts. It keeps validated CI and proposal observations and declared host
+publisher outcomes as source evidence. For native work-item waits, it is not the
+worker's delivery queue: the host projects a validated source into the declared
+`work_wait_results` queue, whose exact acknowledgements are stored in
+`work_wait_result_acks`. Other configured SharedRecords routes, including the
+writer's CI-status observation, retain their own policy and settlement rules.
 
 ## Declared host publisher outcomes
 
@@ -82,64 +81,53 @@ candidate/replacement manifests are permanently retained by the existing storage
 audit; unknown/corrupt source records prevent reclamation rather than hide roots.
 There is no new index, cursor, source store or cancellation/deletion operation.
 
-A `publication_ci` waiter looks up only its exact candidate ID and digest. The
-existing wait delivery binds the source record ID/digest to the current item,
-revision, holder and wait digest in its existing `ci.wait` envelope. Delivery is
-`kind: publication_outcome`, `trust: host-record`, with the bounded `outcome`
-payload and source identity; positive receipt-bound CI delivery is unchanged.
-Source evidence and current waiter routing are revalidated before each new
-delivery. Acknowledgement validates the exact token against the unit's frozen
-role/record/digest manifest and the retained envelope at that digest; it does not
-re-derive eligibility from the mutable waiter or source. Missing, unknown,
-malformed, mismatched, oversized or conflicting evidence remains pending for
-delivery, including a source outcome conflicting with retained terminal CI
-evidence. There is no inference from silence, elapsed time, another snapshot or
-branch head. When the declaration enables wake, writes touch the existing
-`waits` platform-watch hint; admission rechecks exact eligibility. Only the
-current holder wakes. Unselected receipts replay; `finish.ack_events` acknowledges
-only the exact delivered token, never a work-item transition or completion.
-`wake = false` suppresses outcome delivery and the platform hint without deleting
+A `publication_ci` waiter looks up only its exact candidate ID and digest. A
+declared host publisher outcome is retained as a source record with
+`kind: publication_outcome`, `trust: host-record`, the bounded `outcome` payload
+and exact source identity. Conflicting or malformed evidence is rejected; an
+outcome conflicting with retained terminal CI evidence cannot be delivered. The
+host mirror validates the outcome against the exact current native wait before
+writing a `publication_outcome` result to `work_wait_results`. The SharedRecords
+receipt records that projection, not a worker acknowledgement. The exact queue
+acknowledgement is validated separately at settlement. There is no inference
+from silence, elapsed time, another snapshot or branch head. When the
+publication-wait declaration enables wake, the source write updates the
+existing `waits` platform-watch hint; admission and the queue mirror recheck
+exact eligibility. Only the current holder is eligible for the queue result.
+`wake = false` suppresses outcome routing and the platform hint without deleting
 the permanent source record.
 
 ## Non-terminal publication notices
 
-A `publication_ci` waiter is pinned to one retained snapshot ID and exact whole-capture
-digest, not to a publication ID. When the writer-owned receipt index resolves that exact
-(branch, digest) key to one validated publication receipt, `ci_waits.publication_notice`
-projects a bounded, immutable `kind: publication_recorded`, `trust: publication-record`
-event for the current holder. It carries the publication ID, branch, published SHA, pinned
-snapshot and digest, work-item ID, revision, wait digest and an immutable observation
-time (the receipt's `recorded_at` when present, otherwise the blocked
-revision's `updated_at`). It carries no verdict: the terminal CI route remains
-the only source that can declare success or failure.
-A declared host publisher outcome (refused/superseded), a missing, ambiguous or corrupt
-receipt, a changed wait/revision/holder or a mismatched key produces no notice.
+A `publication_ci` source observation is pinned to one retained snapshot ID and
+exact whole-capture digest, not a publication ID. When the writer-owned receipt
+index resolves that exact `(branch, digest)` key to one validated publication
+receipt, `ci_waits.publication_notice` creates a bounded immutable
+`publication_recorded` source event for the pinned wait. It carries the
+publication ID, branch, published SHA, snapshot and digest, work-item ID,
+revision, wait digest and immutable observation time (the receipt's
+`recorded_at` when present, otherwise the blocked revision's `updated_at`). It
+carries no CI verdict; only terminal CI evidence can report check success or
+failure. A declared publisher outcome, a missing, ambiguous
+or corrupt receipt, a changed wait/revision/holder or a mismatched key produces
+no notice.
 
-The notice uses the same SharedRecords `ci.wait` kind, writer and generic record bound as
-terminal evidence, but a separate identity
+The source record uses the `ci.wait` kind and a separate identity
 `ci-wait:{item}:{rev}:publication-delivered-v1`, never the terminal `ci.wait`
-identity or the terminal snapshot-relation alias. Legacy alias
-handling stays limited to terminal events. The exact envelope/digest is frozen into the
-unit's delivery manifest and acknowledged only through the holder's explicit `ack_events`
-token. Acknowledgement validates that frozen role/token/digest binding and the exact
-retained envelope, not the current item or receipt; every new delivery still revalidates
-the current item and exact receipt. A later terminal CI result or a changed receipt,
-revision, holder or wait does not invalidate acknowledgement of an already-delivered
-notice while its exact envelope remains retained, but it prevents a new delivery.
-Reading, acknowledging or replaying a notice never changes work-item status, rev, wait,
-wait liveness or CI settlement.
+identity or terminal snapshot-relation alias. Legacy alias handling remains
+limited to terminal events. The host's queue mirror validates the immutable
+source and exact native work-history revision before projecting it. The source
+record's role-bound SharedRecords receipt records that successful projection;
+it is not proof that the worker read or handled the queue result. Worker
+acknowledgement is the separate `work_wait_result_acks` receipt described below.
 
-Readiness probes and holder pages consider both the notice and the terminal/outcome route
-for each eligible waiter, with the notice first for the same waiter. Selection is oldest-first
-by the blocked item's `updated_at`, then item ID, with a notice ahead of that waiter's
-terminal event and envelope identity breaking any remaining tie, before the existing
-per-page count and serialized-frame bounds and after exact acknowledgement filtering.
-No readiness probe writes records, calls an adapter or creates a wake hint. The authoritative
-`evidence/publications` directory is a fixed watched path, so a new receipt changes the settled
-daemon's fingerprint and wakes admission; admission independently rechecks exact eligibility.
-Request-only and push-triggered hosts use the same notice route: no CI request or absence
-witness is needed to learn that the pinned snapshot was published, and publication alone
-still cannot close the wait.
+Publication notices and terminal/outcome observations are selected separately
+for the source mirror, with a notice first for the same waiter. Source selection
+is oldest-first by the blocked item's `updated_at`, then item ID, with stable
+envelope identity breaking remaining ties, before the existing source-page and
+serialized-frame bounds. The fixed `evidence/publications` path remains watched;
+a new receipt changes the daemon fingerprint and causes admission to recheck
+exact eligibility. Publication alone never closes a wait.
 
 ## Resumed descendant CI proofs
 
@@ -166,13 +154,13 @@ receipt formats or the declared host publisher outcome route is required.
 
 ## Scope and invariants
 
-Use one small, append-only record mechanism for delivery, wake hints, and per-recipient acknowledgements. It does **not** replace any source's lifecycle or authority:
+Use SharedRecords as one small, append-only mechanism for its configured source records, direct delivery routes, wake hints, and per-recipient acknowledgements. The separate worker wait-result queue does not replace any source's lifecycle or authority:
 
 - `QueueWorkStore` (in `mizu_development`) owns task seeds, CAS transitions, holder, waits and completion, appending to the history that `mizu_development.work_history` replays. A task marked `done` still requires passing verification bound to the exact published snapshot; `code_digest` remains the whole-capture digest.
 - CI adapters, check jobs, review inputs, and publication receipts keep their existing evidence rules. Generic delivery cannot approve a publication, prove external-actor provenance, assign work, transition a task, or turn a diagnostic into a task/dependency.
 - A delivered record is immutable and has a stable identity namespaced by project and source event identity, not its prose or a timestamp. A source retry with the same identity and same content is idempotent; a conflicting reuse fails closed. Record payloads are bounded and kind-validated.
 - A record is routed only by current trusted kind policy over authenticated writer and structured subject/source fields, evaluated separately at delivery and wake time. The writer cannot choose arbitrary recipients; free text is never parsed to infer work or an assignment.
-- Each recipient acknowledges exact record IDs and digests explicitly. The host freezes an exact `{role, record_id, record_digest}` delivery manifest for the current unit and accepts only explicit selections from it. A successful unit with no explicit selection acknowledges nothing; a partial selection acknowledges only those records. Receipts are role/record/payload-bound, create-only and replay-safe. No timestamp watermark or completion-as-ack.
+- For a direct SharedRecords recipient route, each recipient acknowledges exact record IDs and digests explicitly. The host freezes an exact `{role, record_id, record_digest}` delivery manifest for the current unit and accepts only explicit selections from it. A successful unit with no explicit selection acknowledges nothing; a partial selection acknowledges only those records. Receipts are role/record/payload-bound, create-only and replay-safe. No timestamp watermark or completion-as-ack. Native worker wait-result acknowledgements instead bind queue message body and refs in `work_wait_result_acks`.
 - Delivery order is oldest-first by the source event's immutable timestamp normalized to UTC, then stable record ID. This is deterministic event-time order, not arrival FIFO: late backfill or clock rollback can insert an older event ahead of retained pending events. Acknowledged rows are filtered before page selection, so a hole or partial acknowledgement cannot hide older pending records. Count and aggregate serialized-byte limits (including envelope, preview/reference, pagination and overflow metadata) apply across all configured kinds, with explicit truncation/overflow; independent per-kind page sizes must not add up to an unbounded prompt.
 - Wake is a separate, declarative policy field. Record existence, reading, diagnostic content, and task readiness do not imply admission. Only explicitly configured, typed event kinds may signal a wake; that signal does not itself create work or mutate source state. No records means no new route or wake authority.
 
@@ -215,14 +203,16 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 
 | Family | Authority and authenticated writer | Delivery and acknowledgement | Bounds and retention |
 |---|---|---|---|
-| Receipt-pinned CI waits | `ci_waits` owns the current blocked work item, immutable wait evidence and receipt validation; `host.ci` writes `ci.wait` records. | Only the matching current holder receives a due terminal result or exact publication notice. The host freezes a role/record/digest manifest; `finish.ack_events` selects exact tokens after a durable successful result. Waking never transitions the item or closes a wait. | Wait evidence is create-only and capped at 128 KiB; pages are bounded to ten rows (API maximum 100) or the 1 MiB frame. Work-item history and source evidence remain; retired receipt-pinned delivery envelopes and their holder receipts are removed. |
+| Receipt-pinned CI wait source evidence | `ci_waits` owns receipt validation and `host.ci` writes exact `ci.wait` records in SharedRecords. | The worker-facing path is the native work-history-bound queue route below; SharedRecords source receipts are written by the host only after projection or verified supersession. | Wait evidence is create-only and capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
+| Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; CI/proposal producers establish source observations. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; source polling is bounded per producer and queue indexes bind the wait event and item. |
 | Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
-| Exact acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
+| SharedRecords source acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
 ### Runtime delivery settlement
 
-Actual scheduled executions receiving SharedRecords-backed deliveries register a
-host-only `delivery-settlements/RUN_ID.json` before model dispatch. The record
+Actual scheduled executions receiving direct SharedRecords-backed deliveries register a
+host-only `delivery-settlements/RUN_ID.json` before model dispatch. Native worker wait-result
+messages use the separate queue settlement described below. The record
 binds the actual 32-hex run ID, role, and CI-wait manifests. Each binding retains the role,
 record ID, whole-record digest and acknowledgement token. Empty deliveries,
 readiness checks, previews and non-dispatched selector waits create no pins.
@@ -337,48 +327,78 @@ the files captured in an older archive.
 
 ## Resolved CI policy
 
-An operator decision resolved the earlier question: current red `ci_branch` writer wake is intentional. The default CI-status kind therefore has an explicit waking route to the writer, preserving current branch-selection and due/deduplication policy. The cache is a producer of host observations, not a special source of authority outside kind policy. A structured terminal CI-wait result separately routes only to the matching current blocked holder with its exact receipt/wait binding. Neither payload content nor cache existence implicitly wakes, assigns work or mutates task state; waking is the configured typed route. This design records the resolved policy without changing runtime behavior.
+Current red `ci_branch` writer wake is intentional. The default CI-status kind
+therefore has an explicit waking route to the writer, preserving branch
+selection and due/deduplication policy. The cache is a producer of host
+observations, not special authority outside kind policy. A structured terminal
+CI-wait result remains evidence from the exact receipt and wait binding; for a
+native worker wait, the host projects it through `work_wait_results` rather
+than exposing a SharedRecords holder delivery. Neither payload content nor
+cache existence implicitly wakes, assigns work or mutates task state. Wake is
+the configured typed route; work results never transition an item.
 
-### CI-wait delivery route
+### CI-wait source records and worker queue route
 
-Every CI-wait delivery uses the `ci.wait` kind in SharedRecords. This is a
-host-owned source-specific route, not a general model-writable SharedRecords
-interface. The obsolete `ci_wait_shared_records` configuration key is rejected
-and must be removed from older host configurations.
+`ci_waits` writes immutable `ci.wait` source records in SharedRecords. This is a
+host-owned source-specific route, not a model-writable SharedRecords interface;
+the obsolete `ci_wait_shared_records` configuration key is rejected. Terminal
+records use `ci-wait:<item>:<blocked-rev>` for ordinary CI evidence,
+`ci-wait:<item>:<blocked-rev>:snapshot-relation-v1` for snapshot-bound exact or
+strict-descendant evidence, and `ci-wait:<item>:<blocked-rev>:snapshot-proof-v2`
+when a strict-descendant relation also carries a durable verified
+`ancestry_distance`. Each exact record binds the blocked item, revision and
+holder, and preserves the blocked revision's `updated_at` event time. Its
+payload is the validated external-untrusted terminal observation, with exact
+publication/check and ancestry facts where applicable. Publication notices use
+the separate identity described above.
 
-The route uses immutable `ci-wait:<item>:<blocked-rev>` identities in the
-existing shared store for receipt-pinned CI results. Snapshot-bound results
-with a host-verified `snapshot_relation` use the versioned identity
-`ci-wait:<item>:<blocked-rev>:snapshot-relation-v1`; strict-descendant results
-also carrying a durable verified `ancestry_distance` use
-`ci-wait:<item>:<blocked-rev>:snapshot-proof-v2`. Only the exact current
-identity is read; superseded snapshot identities are distinct records.
-Both use writer `host.ci`, subject `{work_item, rev, holder}` and blocked-revision
-`updated_at` event time. The payload is exactly the validated external-untrusted
-terminal source event including its evidence digest and, for snapshot-bound
-results, the exact/strict-descendant relation and any ancestry-distance proof.
-Only
-current eligible sources without an exact explicit generic receipt enter the
-oldest-first bounded page (ten rows or the existing generic 1 MiB frame measured
-against the actual serialized `wait_events` prompt contribution). Full payloads
-are delivered; the per-source 128 KiB evidence limit is preserved and each shared
-envelope uses the existing generic record bound, so a single valid row fits an
-empty page. If the next oldest row exceeds remaining page space, the page ends
-there; after the delivered prefix is receipted, replay starts at that row rather
-than skipping ahead.
+`daemon_runtime.poll_project_vcs` polls CI and proposals, then retries
+`work_wait_results.mirror_pending` on every tick. The mirror calls the existing
+bounded CI/proposal source selectors, validates each observation against its
+exact source record and fully validated native `work_history` event, and checks
+its publication receipt, pinned checks or complete proposal-run inventory in
+the source-specific producer. The legacy `ci_waits.delivery` and
+`proposal_waits.delivery` helpers are used only to select/freeze source
+observations for the host mirror; `engine_dispatch` does not expose those
+manifests as a worker route.
 
-A host-frozen manifest grants only exact current-holder token selections from
-`finish.ack_events`. Selection is checked before intent and again after
-successful completion under the WorkItems lifecycle lock. Current full history,
-blocked revision/holder, exact Publication receipt/wait digest, declared unique
-check set and terminal evidence remain domain authority, unlike the shared
-store's source-independent generic receipt operation. Stale selected sources
-write no CI receipt. Omitted/empty/partial selections never handle other rows;
-bounded/bound-hit units and finishes waiting for another check write no CI receipt.
-A still-current result without
-a SharedRecords receipt is replayed. The shared store owns the only active CI-wait
-receipts, and existing backup/restore includes both generic directories. See
-[the full source contract](scheduling.md#exact-sha-work-item-ci-waits) for
-failure/retry, diagnostics and unchanged polling/admission semantics.
+For a current wait, the host appends one deterministic `work_wait_results`
+message with `kind` (`ci`, `publication_recorded`, `publication_outcome`, or
+`proposal_merged`), `work_item`, exact `wait_event` reference, `wait_rev`,
+`holder`, `wait_digest`, `source_digest`, `observed_at` and bounded serialized
+`detail`. The message ID and ref are stable for the exact source/wait binding.
+The source record is acknowledged only after the exact queue message is present
+and validated. If the append or source acknowledgement fails, the source stays
+pending or the retry verifies the existing result before acknowledging again.
+A bounded `wait_result_mirror` poll event reports mirrored and failed counts
+without exposing source payloads; failed observations stay pending for the next
+tick. If validated history proves that the source wait was superseded, the host
+acknowledges that source without creating a result. No invalid, incomplete or
+ambiguous evidence becomes a queue result. Each producer's `wait_events_limit`
+is an independent bounded source page per polling tick; CI and proposal limits
+are not one combined scan, and the queue's until-ack delivery state does not
+hide later source events.
 
+The declared result queue is host-write/host-remove, worker-read/wake,
+`until_ack = true`, and has no age expiry. The queue refs bind the exact native
+history wait event; the holder must validate the result against that retained
+revision and re-read the current item before acting. The result is evidence to
+consider, not a work transition, completion or assignment. A moved wait does
+not erase its historical event or evidence, but it cannot authorize a new
+current-wait action.
 
+Reading does not acknowledge. A handled result's exact token must be selected
+in a successful `finish.ack_events`; the host freezes the queue message ID,
+body digest and refs digest for the unit. After successful finalization,
+`delivery_settlement` validates that frozen binding and exact historical wait,
+writes the host-authored ack receipt in `work_wait_result_acks`, then removes
+the result and ack messages. Removal is retry-safe: interruption replays the
+exact remaining body or its bound tombstone. An unselected or unsuccessfully
+handled result remains pending and redelivers. Acknowledgement only retires the
+queue result; it never changes work status or proves that a wait was resolved.
+The SharedRecords source receipt marks projection, not worker handling.
+
+[Explicit message acknowledgements](kernel.md#explicit-message-acknowledgements)
+cover queue result tokens; SharedRecords direct-delivery manifests continue to
+use their own source-specific settlement. The exact-SHA wait contract remains
+in [scheduling](scheduling.md#exact-sha-work-item-ci-waits).

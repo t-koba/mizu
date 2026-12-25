@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from mizu.errors import Denied
-from mizu.fs import canonical, digest, loads_finite
+from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.message_acks import Source, UnitHandoffs
@@ -19,24 +19,40 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_wait_results import (
         ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, read_current_results, validate_result,
     )
+    from mizu_development.work_history import history_id
 
 WORKER = "role:worker"
 UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 STAMP = "2026-01-01T00:00:00+00:00"
 ITEM = "wi_" + "1" * 32
-WAIT = "2" * 32
+WAIT = history_id(ITEM, 1)
 PREDECESSOR = "3" * 32
 PUBLICATION = "a" * 64
 SHA = "b" * 40
 
 
 def wait_body(kind="publication_ci", rev=1):
-    return {"kind": "wait", "item": ITEM, "rev": rev, "status": "blocked", "title": "Example",
-            "body": f'{{ "snapshot_relation": "exact", "kind": "{kind}" }}'}
+    return {"snapshot_relation": "exact", "kind": kind}
+
+
+def native_wait(store, item, rev, wait, *, status="blocked", holder="worker"):
+    record = {"id": item, "rev": rev, "status": status, "holder": holder, "wait": wait}
+    row = store.append("work_history", {"item": item, "ordinal": rev, "record": canonical(record).decode()},
+                       "host", id=history_id(item, rev))
+    return row, {**row, "record": record}
 
 
 def wait_event(kind="publication_ci", rev=1):
-    return {"queue": "work", "id": WAIT, "refs": [PREDECESSOR], "body": wait_body(kind, rev)}
+    wait = wait_body(kind, rev)
+    record = {"id": ITEM, "rev": rev, "status": "blocked", "holder": "worker", "wait": wait}
+    try:
+        identifier = history_id(ITEM, rev)
+    except (Denied, TypeError):
+        identifier = "2" * 32
+    return {"queue": "work_history", "seq": 1, "id": identifier, "author": "host",
+            "at": STAMP, "deliver_at": None, "refs": [],
+            "body": {"item": ITEM, "ordinal": rev, "record": canonical(record).decode()},
+            "record": record}
 
 
 def build(kind="ci", event=None, detail=None, *, holder=WORKER, observed_at=STAMP):
@@ -73,7 +89,8 @@ class WaitResultShape(unittest.TestCase):
         self.assertEqual(result, build(detail=dict(reversed(list(detail.items())))))
         self.assertEqual(validate_result(envelope(result), wait_event(), holder=WORKER), detail)
         for other in (build("publication_recorded", detail=detail),
-                      build(event={**wait_event(), "id": "4" * 32}, detail=detail),
+                      build("publication_outcome", detail=detail),
+                      build(event=wait_event(rev=2), detail=detail),
                       build(detail={**detail, "sha": "d" * 40})):
             self.assertNotEqual(other["id"], result["id"])
 
@@ -85,6 +102,8 @@ class WaitResultShape(unittest.TestCase):
         self.assertEqual(validate_result(envelope(merged), event, holder=WORKER), detail)
         with self.assertRaises(ValueError):
             build("publication_recorded", wait_event("ci"))
+        with self.assertRaises(ValueError):
+            build("publication_outcome", wait_event("ci"))
 
     def test_refuses_forged_bindings_and_preserves_endpoint_detail(self):
         row = envelope(build())
@@ -99,7 +118,7 @@ class WaitResultShape(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 validate_result({**row, "body": {**row["body"], **changed}}, wait_event(), holder=WORKER)
         for event in ({**wait_event(), "id": PREDECESSOR}, wait_event("ci"), wait_event(rev=2),
-                      {**wait_event(), "body": {**wait_body(), "kind": "transition"}}):
+                      {**wait_event(), "body": {**wait_event()["body"], "ordinal": 2}}):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 validate_result(row, event, holder=WORKER)
         for text in ('{"x": 1}\n', '{"x":1,"x":1}\n', '{"x":1e9999}\n', '[]\n'):
@@ -150,21 +169,15 @@ class DeclaredWaitResults(unittest.TestCase):
     def setUpClass(cls):
         example = Path(__file__).resolve().parents[1]
         with patch.object(sys, "path", [str(example), *sys.path]):
-            from mizu_development import work_view
-        cls.view = work_view
+            from mizu_development.work_replay import WAIT_RESOLUTION_REASON
+        cls.wait_resolution_reason = WAIT_RESOLUTION_REASON
         declarations = tomllib.loads((example / "queues.toml").read_text(encoding="utf-8"))["queues"]
         cls.queues = parse_queues(declarations)
-        cls.work_schema = declarations["work"]["schema"]
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = QueueStore(self.root, self.queues)
-        self.store.append("work", {"kind": "item", "item": ITEM, "rev": 1, "title": "Example",
-                                   "status": "open"}, WORKER, id="0" * 32)
-        self.store.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "rev": 2, "title": "Example",
-                                   "status": "blocked", "holder": WORKER}, WORKER,
-                          id=PREDECESSOR, refs=["0" * 32])
-        self.event = self.store.append("work", wait_body(rev=2), WORKER, id=WAIT, refs=[PREDECESSOR])
+        self.row, self.event = native_wait(self.store, ITEM, 1, wait_body())
 
     def seed_ack(self):
         source = self.store.append(QUEUE, actor="host", **build(event=self.event))
@@ -183,7 +196,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertEqual(queue.query_indexes, ("kind", "wait_event", "work_item"))
         self.assertEqual(queue.fields.keys(), build()["body"].keys())
         self.assertTrue(all(field.required for field in queue.fields.values()))
-        self.assertEqual(queue.fields["kind"].values, ("ci", "publication_recorded", "proposal_merged"))
+        self.assertEqual(queue.fields["kind"].values, ("ci", "publication_recorded", "publication_outcome", "proposal_merged"))
         self.assertEqual({k: field.type for k, field in queue.fields.items()}, {
             "kind": "string", "work_item": "string", "wait_event": "id", "wait_rev": "integer",
             "holder": "principal", "wait_digest": "digest", "source_digest": "digest",
@@ -231,7 +244,7 @@ class DeclaredWaitResults(unittest.TestCase):
             with self.subTest(actor=actor), self.assertRaises(Denied):
                 store.append(QUEUE, actor=actor, **{**result, "body": {**result["body"], "detail": '{"other": true}\n'}})
         self.assertEqual(validate_result(first, event, holder=WORKER), {"publication_id": PUBLICATION})
-        self.assertEqual(store.message(WAIT, WORKER), event)
+        self.assertEqual(store.message(WAIT, "host"), self.row)
         wake.unlink()
 
         self.assertEqual(store.append(QUEUE, actor="host", **build(event=event)), first)
@@ -241,7 +254,7 @@ class DeclaredWaitResults(unittest.TestCase):
             with self.assertRaises(Denied):
                 store.append(QUEUE, actor="host", **retry)
         self.assertFalse(wake.exists())
-        self.assertEqual(store.read(QUEUE, WORKER)["messages"], [])
+        self.assertEqual(store.read(QUEUE, WORKER)["messages"], [first])
         self.assertEqual(store.read(QUEUE, WORKER, cursor=0)["messages"], [first])
         with self.assertRaises(Denied):
             store.remove(first["id"], WORKER)
@@ -264,10 +277,10 @@ class DeclaredWaitResults(unittest.TestCase):
 
     @patch("mizu_development.work_wait_results._PAGE_SIZE", 1)
     def test_replays_exact_deliveries_after_exhaustion_without_changing_work(self):
-        before = self.view.project_thread(self.query, ITEM, self.work_schema)
-        event, _ = before["events"][-1]
-        self.assertEqual((event["id"], before["item"]["status"]), (WAIT, "blocked"))
+        event = self.event
+        self.assertEqual((event["id"], self.event["record"]["status"]), (WAIT, "blocked"))
         details = {"publication_recorded": {"publication_id": PUBLICATION},
+                   "publication_outcome": {"outcome": {"outcome": "refused", "reason": "Approval refused"}},
                    "ci": {"sha": SHA, "trust": "external-untrusted"}}
         live = [self.store.append(QUEUE, actor="host", **build(kind, event, detail))
                 for kind, detail in details.items()]
@@ -288,8 +301,8 @@ class DeclaredWaitResults(unittest.TestCase):
                 self.assertFalse(self.store.delivered(QUEUE, row["seq"], WORKER))
             return page
 
-        results = read_current_results(query, read, event, holder=before["item"]["holder"])
-        self.assertEqual([page["pending"] for page in pages], [True, False])
+        results = read_current_results(query, read, event, holder=WORKER)
+        self.assertEqual([page["pending"] for page in pages], [True, True, False])
         self.assertEqual([row["id"] for page in pages for row in page["rows"]],
                          [row["id"] for row in reversed(live)])
         self.assertTrue(all(row["removed"] is False for page in pages for row in page["rows"]))
@@ -302,7 +315,7 @@ class DeclaredWaitResults(unittest.TestCase):
             self.assertIn(message["ack_token"], handoffs.delivered)
             self.assertTrue(self.store.delivered(QUEUE, row["seq"], WORKER))
             self.assertEqual(detail, details[row["body"]["kind"]])
-        self.assertEqual(self.view.project_thread(self.query, ITEM, self.work_schema), before)
+        self.assertEqual(self.store.message(WAIT, "host"), self.row)
         self.assertEqual(self.store.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
 
     def test_retired_results_do_not_consume_the_current_wait_page_bound(self):
@@ -350,21 +363,15 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_replays_only_the_selected_current_wait_and_holder(self):
         self.store.append(QUEUE, actor="host", **build(event=self.event))
-        transition = self.store.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "rev": 3, "status": "doing",
-                                                "title": "Example", "holder": WORKER}, WORKER, refs=[WAIT])
-        current = self.store.append("work", {**wait_body("ci", rev=3), "status": "doing"}, WORKER,
-                                    refs=[transition["id"]])
-        thread = self.view.project_thread(self.query, ITEM, self.work_schema)
-        event, _ = thread["events"][-1]
-        holder = thread["item"]["holder"]
-        self.assertEqual(event["id"], current["id"])
+        _, event = native_wait(self.store, ITEM, 2, wait_body(), status="doing")
+        holder = WORKER
         read, _ = self.delivery_reader()
         self.assertEqual(read_current_results(self.query, read, event, holder=holder), [])
         with self.assertRaises(ValueError):
             read_current_results(self.query, read, event, holder="role:other")
         with self.assertRaises(ValueError):
-            read_current_results(self.query, read, {**event, "body": {**event["body"], "status": "done"}},
-                                 holder=holder)
+            read_current_results(self.query, read,
+                                 {**event, "record": {**event["record"], "status": "done"}}, holder=holder)
         read.assert_not_called()
 
         def wrong_scope(args):
@@ -381,7 +388,7 @@ class DeclaredWaitResults(unittest.TestCase):
     @patch("mizu_development.work_wait_results._PAGE_SIZE", 1)
     def test_rejects_malformed_and_duplicate_live_results(self):
         read, _ = self.delivery_reader()
-        for changes in ({"kind": "proposal_merged"}, {"wait_rev": 1}, {"holder": "role:other"},
+        for changes in ({"kind": "proposal_merged"}, {"wait_rev": 2}, {"holder": "role:other"},
                         {"source_digest": "0" * 64}):
             result = build(event=self.event, detail=changes)
             result["body"].update(changes)
@@ -447,7 +454,7 @@ class DeclaredWaitResults(unittest.TestCase):
         with (patch.object(self.store, "message", wraps=self.store.message) as read,
               patch.object(self.store, "remove", wraps=self.store.remove) as remove):
             self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lookup), "removed")
-        lookup.assert_called_once_with(WAIT)
+        lookup.assert_called_once_with(self.event["id"])
         self.assertEqual(read.call_args_list, [call(ack["id"], "host"), call(source["id"], "host")])
         self.assertEqual(remove.call_args_list, [call(source["id"], "host"), call(ack["id"], "host")])
         self.assertEqual(self.store.read("work", "host", cursor=0)["messages"], work)
@@ -457,14 +464,14 @@ class DeclaredWaitResults(unittest.TestCase):
         detail = {"publication_id": PUBLICATION}
         evidence = {"result_id": source["id"], "observed_at": source["body"]["observed_at"],
                     "detail": detail}
-        wait = loads_finite(self.event["body"]["body"])
-        proof = canonical({"wait_rev": self.event["body"]["rev"],
+        wait = self.event["record"]["wait"]
+        proof = canonical({"wait_rev": self.event["record"]["rev"],
                            "wait_digest": digest(canonical(wait)), "evidence": evidence})
         resolution = self.store.append("work", {
             "kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "title": "Example", "status": "open",
-            "rev": 3, "holder": WORKER, "reason": self.view.WAIT_RESOLUTION_REASON,
+            "rev": 3, "holder": WORKER, "reason": self.wait_resolution_reason,
             "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
-        }, WORKER, refs=[WAIT, source["id"]])
+        }, WORKER, refs=[source["id"]])
 
         self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lambda _: self.event), "removed")
         tombstone = self.store.message(source["id"], "host")
@@ -489,14 +496,14 @@ class DeclaredWaitResults(unittest.TestCase):
         source = self.store.append(QUEUE, actor="host", **build(event=self.event))
         evidence = {"result_id": source["id"], "observed_at": source["body"]["observed_at"],
                     "detail": {"publication_id": PUBLICATION}}
-        wait = loads_finite(self.event["body"]["body"])
-        proof = canonical({"wait_rev": self.event["body"]["rev"],
+        wait = self.event["record"]["wait"]
+        proof = canonical({"wait_rev": self.event["record"]["rev"],
                            "wait_digest": digest(canonical(wait)), "evidence": evidence})
         resolution = self.store.append("work", {
             "kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "title": "Example", "status": "open",
-            "rev": 3, "holder": WORKER, "reason": self.view.WAIT_RESOLUTION_REASON,
+            "rev": 3, "holder": WORKER, "reason": self.wait_resolution_reason,
             "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
-        }, WORKER, refs=[WAIT, source["id"]])
+        }, WORKER, refs=[source["id"]])
 
         # The work proof goes away before worker acknowledgement is appended.
         self.store.remove(resolution["id"], "host")
@@ -561,7 +568,7 @@ class DeclaredWaitResults(unittest.TestCase):
                 process_ack(self.store, ack["id"], wait_event_lookup=lookup)
             lookup.assert_not_called()
         for replayed in (None, {**self.event, "id": PREDECESSOR},
-                         {**self.event, "body": {**self.event["body"], "holder": "role:other"}}):
+                         {**self.event, "record": {**self.event["record"], "holder": "role:other"}}):
             with self.subTest(replayed=replayed), self.assertRaises(ValueError):
                 process_ack(self.store, ack["id"], wait_event_lookup=lambda _: replayed)
         self.assertEqual(self.store.message(source["id"], "host"), source)
@@ -587,7 +594,7 @@ class DeclaredWaitResults(unittest.TestCase):
         lookup = Mock(side_effect=AssertionError("recovery must not require the wait event"))
         forged = {**ack, "body": {**ack["body"], "source_refs_digest": "0" * 64}}
         with (patch.object(restarted, "message", return_value=forged),
-              self.assertRaisesRegex(ValueError, "id or token")):
+              self.assertRaisesRegex(ValueError, "id, token or frozen source")):
             process_ack(restarted, ack["id"], wait_event_lookup=lookup)
         for removed in (
             {key: value for key, value in removal.items() if key != "binding"},

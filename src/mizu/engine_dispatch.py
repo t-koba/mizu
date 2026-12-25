@@ -89,9 +89,17 @@ class EngineDispatchMixin:
                          "events": []}
         held_fact_rows = held_page["events"]
         wait_limit = project.config.limits.wait_events_limit
-        ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)
-        proposal_events, proposal_manifest = proposal_waits.delivery(
-            work_items, role_name, limit=wait_limit)
+        if role_name == "worker":
+            # Receipt-backed wait results for the operational work holder are
+            # host-produced queue messages; never expose the legacy shared
+            # delivery side channel to that role. Other holders retain their
+            # configured shared-record route.
+            ci_events, ci_manifest = [], ()
+            proposal_events, proposal_manifest = [], ()
+        else:
+            ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)
+            proposal_events, proposal_manifest = proposal_waits.delivery(
+                work_items, role_name, limit=wait_limit)
         wait_events = [*ci_events, *proposal_events]
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         # Cached CI contributes only through its declared queue event; do not

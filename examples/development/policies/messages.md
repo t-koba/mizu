@@ -137,10 +137,12 @@ or a gate that hides the item.
 `role:worker` is the sole live work-message writer in this example. The work queue
 grant is limited to `role:worker`, `host` and `operator`, not `role:*`, preserving
 the existing host/operator grants; other roles report findings through
-`proposals` or `notices`. Native work tools remain the current authority
-for work; generic `queue_write` to `work` is refused (`generic_write = false`)
-and userland writer wiring and cutover are not established. A cutover live
-thread would write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
+`proposals` or `notices`. Native work tools remain the current authority; `work_history` records their
+state. This `work` queue remains an isolated sample protocol, not the
+worker's receipt-backed wait route. Generic `queue_write` to `work` is refused
+(`generic_write = false`), and userland writer wiring and cutover are not
+established. A sample live thread writes an `item` seed at rev 1 with a new
+`wi_<32hex>` item id,
 `status="open"` and no holder, **after** writing its [activation intent and catalog candidate](#work_catalog).
 Each work event gets its own caller-supplied 32-hex message id. For each
 update, append one `transition` at rev+1 with a ref to the current thread tail.
@@ -187,24 +189,13 @@ open transition releases the holder. Replay verifies only these live proofs:
   and proves strict ancestry and changed code from both wait and delivery.
   The wait clears; holder, scope, smoke refs and delivery stay unchanged.
   No status check or host-authored queue result substitutes for that proof.
-- `ci`, `publication_ci`, `proposal_merged`: exact evidence
-  `{result_id, observed_at, detail}` from the [host result](#work_wait_results).
-  `detail` is the parsed canonical object, not its JSON string. The compact
-  bundle fits the work proof bound even at the 131,072-byte detail limit.
-  The transition's refs must be exactly `[wait_event_id, result_id]`. Replay
-  reconstructs the result body and its sole ref from the exact preceding wait
-  event, holder, outer `wait_rev` and `wait_digest`, and the evidence. It
-  re-encodes `detail`, recomputes `source_digest` and the deterministic result
-  ID, and reads that ID without delivering or acknowledging it. The live
-  message must be host-authored with that exact body and ordered refs. A
-  non-null `deliver_at` must be strictly earlier than the resolution work
-  event's `at`; equality or later delivery cannot resolve the wait. If the
-  message has been removed, `removed.binding` must instead attest `author=host`,
-  SHA-256 digests of that same canonical body and ordered refs, and the exact
-  `deliver_at` (or `null` for an immediate result). Missing, legacy or
-  mismatched bindings do not prove a resolution. Only `ci` resolves
-  `ci` or `publication_ci`; only `proposal_merged` resolves `proposal_merged`.
-  `publication_recorded` never resolves a wait.
+- Receipt-backed `ci`, `publication_ci` and `proposal_merged` waits are native
+  work-item waits. Their validated host observations arrive through
+  [`work_wait_results`](#work_wait_results); this sample `work` queue does not
+  resolve them. Use the native work transition API, which rechecks the current
+  wait and its evidence. A result notification or acknowledgement alone never
+  proves resolution. `publication_recorded` is nonterminal and never resolves a
+  wait.
 - `object_resolved`: the wait's `subject` is `{type: "work_item", id: ITEM_ID}`.
   Evidence `{event, rev, state, digest}` names the same item in `event`, and
   binds the exact terminal projection's revision, `done` or `dropped`
@@ -478,14 +469,14 @@ delivery and acknowledgement alone never change work status.
 A delayed self-message, if a deployment chooses to use one, is only a
 reminder to re-read; it is never the outside fact or a reason to hide existing
 work. This example defines no reminder requirement. Receipt-backed CI, publication
-and proposal-merge outcomes have a separate [Stage-3 target queue](#work_wait_results).
+and proposal-merge outcomes arrive through the [worker result queue](#work_wait_results).
 The result reader delivers exact current-wait results without resolving them.
 A worker resolves one only through a separate proof-bearing work transition;
 replay validates its exact host result message without delivering or
 acknowledging it.
 
-A transition or completion carries the evidence a reader needs to judge the
-result. The item's `origin`, when present, is exactly the canonical JSON
+A transition or completion in this sample protocol carries the evidence a
+reader needs to judge its result. The item's `origin`, when present, is exactly the canonical JSON
 encoding of the stored provenance string (a quoted string for a message id or
 free text); legacy JSON-object origins are refused and must be converted
 externally. Replay validates this encoding and source bounds. Decode it before
@@ -618,275 +609,58 @@ request retirement is the explicit, refusal-only path above.
 
 ## work_wait_results
 
-This is the Stage-3 target for receipt-backed wait outcomes, **not active
-before cutover**. The daemon's live CI wait route (`ci_waits.poll`) and proposal
-poll route (`poll_proposals`) still discover or evaluate wait targets through
-`Project.work_items`; `schedule_receipt_waits` below has no runtime caller. The
-existing store and poll-to-mirror route therefore remain authoritative and are
-covered by their integration tests. This separation is intentional: the
-advisory catalog does not prove complete candidate coverage, and the fixture
-scheduler is not evidence of live VCS polling. Do not switch runtime authority
-or retire the dedicated store until cutover validation exercises
-queue-authoritative discovery and exact result delivery for each wait kind.
-This remains a rehearsal target: no live CI/VCS wait producer appends here.
-The live producer still writes its dedicated evidence path; its provider
-status/proposal reads use the declared `[vcs].wait_driver` operation, but that
-transport cutover does not change evidence authority. Do not run the unwired
-fixture producer alongside the live path. A later queue-authoritative cutover
-must bind real `work_history` wait events and switch readers, delivery and
-retention together; the message and reader contract stays the same.
-The separate derived `work-receipt-waits.sqlite3` index in `work_current_view`
-enumerates current active receipt waits from `work_history` with bounded
-catch-up and indexed keyset pages pinned to the exact history head. The live CI
-poller and complete proposal-merge observer consume it through
-`Project.work_items`; the full history remains authoritative. Each returned row
-is revalidated against its source event and exact current item. While the index
-is still catching up, discovery falls back to the validated current-item view;
-malformed history or index state fails closed. This index changes only
-candidate discovery, not the live producer, evidence authority, result queue,
-reader, delivery, acknowledgement, retention or wait semantics above.
+This declared queue is the worker route for receipt-backed CI, publication and
+proposal wait results. The host mirrors validated source observations here;
+SharedRecords retains the producer evidence but its legacy CI/proposal delivery
+manifests are not exposed as a worker route. Every result is bound to one exact
+native `work_history` wait revision, its `role:worker` holder and canonical wait
+digest. Its sole ref is that wait-event message ID, never just the work-item ID.
 
-Only `host` can append; `role:worker` reads for handling and `host` reads to
-verify acknowledgements. `operator` has read access for the non-consuming
-`work_view.py --wait-results` query; the CLI requires exactly one `--item` and
-the diagnostic does not record delivery.
-Other `queue_read`/`message_read` calls still record delivery. `host` remains the only
-appender; the separate existing `operator` removal grant is unchanged and unused by this
-diagnostic. Delivery wakes the worker to reconsider the wait,
-but does not mutate work status, resolve a wait, or acknowledge the result.
-A worker that will use a result to resolve a wait must append the proof-bearing
-work transition while the result is live, then acknowledge it; if host ack
-processing wins first, the result is consumed and a later work ref cannot be
-appended. The ack itself still does not resolve the wait or change work state.
-On processing the exact [acknowledgement](#work_wait_result_acks), the host
-retires the result body and its live index entries. `removal_binding = true`
-preserves the original author, canonical body and ordered refs digests, and
-exact `deliver_at` (null when immediate) on explicit removal. Replay compares
-a delayed result's availability with the resolution event time, so a removed
-future result cannot become valid when the clock advances. A committed work ref
-pins that bound tombstone, not the body, for historical replay. An unreferenced
-result for a superseded wait
-can be retired without an ack.
-`publication_recorded` is a
-nonterminal notice for `publication_ci`, not a CI conclusion. `ci` reports a
-terminal CI observation for `ci` or `publication_ci`; `proposal_merged`
-reports the merge observation for a pinned
-`proposal_merged` wait. Use bounded equality queries on `kind`, `work_item`
-or `wait_event`. Messages do not age out and cannot be replaced; only the
-host or operator may explicitly remove them. Removal does not cancel or
-resolve a work wait; an old result cannot apply to a different wait event.
+The host mirror retries on VCS poll ticks. It verifies the frozen source record
+and exact publication/CI receipt, declared publisher outcome, or complete pinned
+proposal observation against native work history before appending. The source
+observation is acknowledged only after the exact queue result is present, or
+after validated history proves that its wait was superseded. A failed handoff
+leaves the source available for retry; deterministic result IDs make an append
+retry exact. This path does not assign work or mutate item state.
 
-`work_wait_results.py` builds and validates the envelope against the exact
-replayed `work` wait event and its holder. The sole `refs` entry is that
-`wait_event` message id, not the item id, its predecessor or a source receipt
-id. The body records `work_item`, `wait_rev` (1–256), the holder principal,
-`wait_digest` (SHA-256 of the canonical wait object), and a timezone-aware
-`observed_at`: the source time when present, or the producer's first capture
-time for proposal deliveries, which carry none. Retries retain that first
-stamp. `detail` preserves the whole source observation as a canonical
-JSON object: sorted keys, compact separators, UTF-8 and
-a trailing LF, at most 131,072 characters and bytes including that LF.
-Keep the existing trust labels, source record/evidence digests, publication
-and snapshot pins, CI check details, and exact proposal head/base endpoints
-as supplied by the verified source path. The legacy acknowledgement token
-is preserved in `detail` as a source identifier, not an acknowledgement of
-this result. `source_digest` is SHA-256 of these exact
-`detail` bytes, not a replacement for any source receipt digest inside the
-object.
+A result body binds `work_item`, `wait_event`, `wait_rev`, `holder`,
+`wait_digest`, `source_digest`, `observed_at` and bounded canonical `detail`.
+The message ID is stable for its exact kind, wait-event ID and source digest.
+Kinds are:
 
-The message id is the first 32 lowercase hex digits of SHA-256 over the
-canonical JSON array `["work-wait-result-v1", kind, wait_event, source_digest]`.
+- `publication_recorded`: a nonterminal notice that the exact publication was
+  recorded. It is not a CI conclusion.
+- `publication_outcome`: the exact declared publisher refusal or supersession
+  for a `publication_ci` wait.
+- `ci`: a terminal observation for a `ci` or `publication_ci` wait.
+- `proposal_merged`: the exact merge observation for a pinned `proposal_merged`
+  wait.
 
-`admit_receipt_wait(queue_query, schema, store, item_id, facts,
-publication_id=..., receipt_lookup=..., source_store=..., observed_at=...)`
-is the **unwired, queue-only fixture producer**. It uses the item ID as a
-lookup hint and replays one indexed `work` thread with the existing replay
-bounds. It derives the current wait event, revision, holder and wait digest
-from replay, not from the fixture. It does not read the dedicated work store,
-write publication receipts, use CI requests, poll VCS or change work status.
+There is no conclusion from silence, elapsed time, another snapshot or branch
+head. Result details remain source evidence to assess, not proof that a current
+wait can be resolved. Before acting, confirm the result's exact wait event,
+revision, holder and digest against native work history, then re-read the work
+item and require that exact wait and holder are still current. Resolve a wait
+only through its separate proof-bearing work transition. Acknowledgement or
+queue visibility alone never changes status or proves completion.
 
-Pass one complete fixture `status` response (explicit `complete: true`, no
-pagination or truncation, exact `branch`, `sha` and `checks`) or one complete
-`proposals` response (same completeness requirement; exact proposal ID,
-merged state, head and base). `facts=None` requests a nonterminal publication
-notice for `publication_ci`. The trusted point reader supplies the exact
-receipt selected by `publication_id`: CI and proposal waits already pin that
-ID, and `publication_ci` requires the receipt's exact snapshot ID, code digest
-and branch. This fixture path does not discover receipts or infer ancestry.
-VCS facts remain external-untrusted. `observed_at` is a timezone-aware fixture
-capture time; a notice uses the recorded receipt time when present.
+The queue is host-written, worker-readable, `until_ack`, immutable and has no
+age expiry. Reading delivers the message but does not acknowledge it. Include a
+handled message's exact ack token in a successful `finish.ack_events`; otherwise
+it remains pending for redelivery. Host settlement validates the frozen body
+and refs binding plus the historical wait, writes the bound acknowledgement
+receipt, then removes the result and receipt. Retries verify the exact retained
+body or its bound tombstone. The work transition and result acknowledgement are
+separate: acknowledge only after handling, and never use an ack as a substitute
+for resolving a wait.
 
-The producer writes one immutable record per wait event and result kind in
-an isolated fixture `SharedRecords` store configured for the `ci.wait` and
-`proposal.wait` source kinds. Retry with the same facts and receipt while the
-wait is current, even if the capture clock has advanced. Admission verifies the
-first record against those facts and rereads it by digest before a guarded
-append. The result keeps the first payload's `observed_at`, or the source
-envelope's `created_at` for a proposal merge. A retry can finish an interrupted
-handoff without replacing the source, or return an existing result without
-waking again. Source acknowledgement follows only a verified copy (live row or
-bound tombstone) or fresh replay proving the same wait was superseded during
-append. Unmatched or incomplete observations produce no result; conflicting
-records, invalid replay or bad evidence fail closed. Source acknowledgement is
-separate from result delivery, explicit worker acknowledgement and the
-proof-bearing `work` transition that resolves the wait.
-
-`schedule_receipt_waits(queue_query, schema, store, read_observation=...,
-receipt_lookup=..., source_store=..., observed_at=...)` runs one bounded,
-unwired fixture pass. It exhausts `project_catalog` (with its `limit` and
-`page_limit` bounds and optional `snapshot_lookup`) before reading any
-observations. Invalid or incomplete catalog or thread evidence aborts
-discovery; stale candidates and active threads without a current receipt wait
-are skipped. It passes the item ID and replayed wait to `read_observation`.
-The reader returns `None` to skip or `(publication_id, facts)` for admission;
-`facts=None` requests a publication notice. Admission replays each item again
-and refuses to retarget the observation if the selected wait event changed.
-It still uses the exact receipt reader, immutable source store and guarded
-append described above. No live CI or VCS access is involved.
-
-The pass returns only admitted rows (including bound tombstones). It is not a
-transaction: if an error stops later admissions, retry with the same fixture
-inputs for any still-current wait. Waking, delivery, acknowledgement and
-resolution remain separate. Even when the pass exhausts the advisory catalog
-without an observed gap, the catalog itself does not prove global coverage.
-This is pre-cutover scheduling evidence only. A new guarded result append pins
-the exact wait event, body and refs and requires no same-queue referrers under
-the append lock. Source receipts bind the immutable observation; receipting
-without a result requires verified supersession. This is not runtime-readiness
-proof: live `ci_waits.poll` and `poll_proposals` still use `Project.work_items`,
-and `schedule_receipt_waits` has no runtime caller. Keep store authority until
-queue-authoritative discovery, exact result delivery, status resolution and all
-other cutover gates are independently proven; never weaken the append guard.
-
-`append_current_observation(queue_query, schema, store, observation,
-holder=..., receipt_lookup=..., source_record_lookup=..., clock=...,
-snapshot_lookup=..., message_lookup=...)` is the **unwired, preparation-only**
-host producer adapter. It replays the exact indexed thread through
-`work_view.project_thread` and only forwards a source delivery when the thread
-is active, held by `role:worker`, and still at the observation's exact revision
-and wait binding. For a new copy, the queue store compares the live wait's
-queue, ID, body and refs with the replayed event under the append lock. Its
-bounded incoming-ref index must contain no successor in `work`; referrers
-from other queues, including existing results, do not make a wait stale. If
-that guard refuses, only complete replay proving the same wait superseded
-converts the refusal to `None`. Stale or superseded observations do not append
-or wake, and `None` does not prove the wait resolved or that evidence is
-absent. Incomplete, malformed or unavailable replay fails closed. This
-adapter does not run a poller, acknowledge the source or change work state.
-
-`append_observation(store, wait_event, observation, holder=...,
-receipt_lookup=..., source_record_lookup=..., clock=...)` is its lower-level
-append adapter: it trusts only the exact blocked/doing wait and holder supplied
-by validated replay, and does not establish currency. Both accept legacy CI
-deliveries (including publication notices) and proposal merge deliveries. For
-the exact `record_id`, the caller must provide the validated immutable
-`SharedRecords` envelope. The append path checks the envelope ID, canonical
-digest, subject and exact payload, then binds the legacy `worker`
-acknowledgement token. CI and publication notices carry the canonical wait
-digest; legacy proposal deliveries bind it by carrying the complete wait,
-including both endpoints. The queue holder is `role:worker`.
-
-`receipt_lookup(publication_id)` must return the trusted exact
-`Publication.read_receipt` mapping, not a branch head or an inferred receipt.
-The adapter checks the branch and revision pins, the exact snapshot for a
-publication notice or exact CI, and the receipt-bound observed snapshot and
-positive distance for descendant CI. The immutable source is responsible for
-establishing ancestry. Terminal CI must cover the declared names exactly once
-at the receipt SHA, with only success/failure states and a matching conclusion.
-Proposal merge also binds the head SHA and short branch to the receipt. The
-append helpers do not acknowledge the source, enrich it, or settle a wait.
-
-The adapter reads the deterministic ID before assigning `observed_at`. A new
-row uses the source timestamp, or `clock()` (a timezone-aware ISO string) for
-a proposal delivery, which has none. An exact live row keeps its stored
-stamp. After an uncertain append the adapter reads the same ID and accepts
-only a live row with matching canonical detail and wait binding as a live
-result. A bound removal tombstone returns `None`; the adapter never recreates
-it. Missing or conflicting evidence raises rather than being treated as a
-result. Host authorship and these checks establish provenance and exact
-bindings, not independent truth of external observations or authority to
-resolve waits.
-
-`mirror_current_observation` is the separate, unwired source-drain helper.
-Pass the observation and its frozen host `manifest` from `ci_waits.delivery`
-or `proposal_waits.delivery`, the corresponding `source_store` (`SharedRecords`),
-and the same replay, receipt and clock inputs as above. The host receipts
-only the frozen manifest entry matching the legacy `worker` token, record ID
-and digest, for one of two reasons:
-
-- **Copied source:** the wait is current, and the exact result is stored.
-  The helper returns the verified live row or its verified deterministic
-  tombstone, without recreating or waking for an already stored result.
-- **Superseded source:** the same complete replay shows a newer revision and
-  exactly one historical wait matching the source's item, revision, holder
-  and wait binding. The helper verifies the immutable source and exact
-  publication receipt against that wait, then receipts the source and returns
-  `None` without appending, delivering or removing a result or waking the
-  holder.
-
-Both reasons use the same legacy receipt format and expose later sources on
-the next legacy page. Neither changes work state or creates an entry in
-`work_wait_result_acks`. The worker's separate result token comes only from
-an authorized `message_read`.
-
-A new copy uses the same append guard. If a transition wins the queue lock,
-the mirror can receipt only the exact superseded source, and only after a
-fresh complete replay proves that the already verified source and publication
-receipt still bind the exact historical wait. The queue append and the source
-receipt are not a cross-store transaction. If the receipt write fails, retry
-with complete replay and the frozen delivery. An already written receipt is
-idempotent for that exact entry.
-A missing thread or unmatched wait returns `None` without a source receipt;
-incomplete, corrupt or ambiguous replay and invalid evidence fail closed.
-
-The example reader `read_current_results(queue_query, message_read, wait_event,
-holder=...)` expects the exact **current** event and holder from complete
-`work_view` replay. It cannot establish that a supplied event is still current.
-It queries the `body.wait_event` index with an explicit `removed=false`
-predicate. Historical replay looks up the exact result ID from the transition,
-never treating an old result as one for a newer event with the same criteria.
-The queue's live index excludes tombstones from the page and count bounds, so
-acknowledging old results cannot crowd a current result out of the bounded read. It permits up to 16 pages of at most 16 live rows,
-with a stable `view_at`, complete cursor chain and exhausted count matching the
-rows. If the query is incomplete or hits its bound before exhaustion, the
-reader does not use a partial result or scan the queue.
-
-This query is non-consuming. Only after exhaustion does the reader call the
-authorized `message_read(id)` for each live candidate; the delivered queue,
-ID, author, body and refs must exactly match the query. The return value is a
-list of `(delivered_message, decoded_detail)` pairs in descending sequence
-order. Each message keeps its original kernel-provided `ack_token`: the
-query supplies no ack selection, and only the exact delivered point read
-supplies the token for later explicit selection. Duplicate live results of the
-same kind, malformed bindings or unavailable deliveries fail the whole read.
-A point read already made can still count as delivery; it is not an
-acknowledgement. On retry, replay the current wait and restart the query at the
-first page. Neither reader interprets source facts or writes a work transition.
-
-`work_wait_result_views.observe_wait_results(queue_query, waiter_id, schema,
-snapshot_lookup=..., message_lookup=...)` is the read-only operator inspection
-for one current held `blocked`/`doing` receipt wait (`ci`, `publication_ci`, or
-`proposal_merged` with holder `role:worker`). It replays the waiter through the
-exact `work` item index, requires the tail event to be that current wait, then
-queries only `work_wait_results` through the exact `body.wait_event` index for
-that wait-event id (16 rows, 16 pages, exhaustive, stable `view_at`, non-consuming).
-Each candidate is checked with `work_wait_results.validate_result` against the exact
-replayed wait event and holder; duplicate result kinds are refused. The work and result
-queue observations are not one atomic snapshot, so a concurrent waiter change can stale
-candidates; rerun before any separate action. It never calls
-`message_read` (which would record a delivery) and never writes, removes, acknowledges,
-wakes, or changes work status, readiness, runtime, store, or authority. It returns
-only the current `wait_event`, `wait_kind`, `holder`, and live `candidates` (each
-`{id, kind, observed_at, source_digest, detail}`, possibly empty) with `coverage`
-`exact_current_wait_event_only` and explicit false `*_proved` labels for source truth,
-delivery, acknowledgement, resolution, and historical coverage. The candidates are
-diagnostic only: not source truth, delivery, acknowledgement, resolution, or
-historical/source coverage. Stale, unsupported, unheld, or non-`blocked`/`doing` waiters
-and malformed, mismatched, incomplete, or over-bound pages refuse the whole output.
-The operator-only `work_view.py PROJECT --item WI_ID --wait-results` command exposes
-this helper with the same exclusivity rules as the other single-waiter modes; it
-cannot be combined with `--catalog`, `--status`, `--deliveries`, `--pages`,
-`--object-wait-liveness`, or `--object-wait-resolution-plan`.
+`work_view.py PROJECT --item WI_ID --wait-results` is an operator-only,
+non-consuming diagnostic for candidates on that exact current native wait. It
+uses bounded indexed queries and validates result and acknowledgement bindings;
+it does not prove source truth, delivery, resolution or absence of historical
+results. Re-read before any action because the native work history and queue
+are not one atomic view.
 
 ## work_wait_result_acks
 
@@ -929,19 +703,22 @@ still be current. The helper reads only the specified ack and its result via
 its deterministic token, ID and ref. For a live result it checks host
 authorship and the ack's exact body and ordered refs digests, then validates
 the result against the replayed wait and handling principal. It removes the
-result first, even if `work` references it, and then removes the ack,
-returning `removed`. The queue lock orders removal and append: if removal
-wins, a new work ref to the removed result is refused; if the transition
-wins, the work ref pins the bound tombstone and replay still succeeds.
+result first, even if a native work-history transition references it, and
+then removes the ack, returning `removed`. The queue lock orders removal and
+append: if removal wins, a new history reference to the removed result is
+refused; if the transition wins, its reference pins the bound tombstone and
+replay still succeeds.
 
 After interruption, retry the same ack ID. The ack ref keeps the tombstone
 available. The helper requires the tombstone binding to match the original
 host author and both digests in the exact ack; it needs neither the result
 body nor another replay lookup. It removes only the ack and returns
 `recovered`. An absent ack, missing result, or missing, legacy or mismatched
-binding fails closed. Worker ack processing, legacy source disposition and
-work resolution remain separate. Neither the helper nor the wait-result
-producer is wired into runtime before cutover.
+binding fails closed. Native result acknowledgements, source-observation
+acknowledgements and work resolution remain separate. The daemon mirrors source
+observations into this queue; runtime settlement validates a worker's exact
+acknowledgement and removes the result and bound receipt. Acknowledging a result
+never resolves its work item.
 
 ## work_catalog
 

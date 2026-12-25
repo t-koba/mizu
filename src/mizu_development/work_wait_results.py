@@ -1,4 +1,4 @@
-"""Append, validate and acknowledge Stage-3 wait results without mutating work."""
+"""Project receipt-backed observations to the native work-wait result queue."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,12 +13,12 @@ from mizu_development import vcs_responses
 from mizu_development import ci_waits
 from mizu.errors import Denied, MizuError
 
-from mizu.fs import canonical, digest, loads_finite
+from mizu.fs import canonical, digest, loads_finite, now
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
-from mizu.kernel.queues import INTEGER_LIMIT, ExpectedReferenceUnavailable
+from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
-from mizu.publication import SHA
+from mizu.publication import Publication, SHA
 from mizu.shared_records import Delivery, SharedRecords, _token
 
 QUEUE = "work_wait_results"
@@ -26,7 +26,8 @@ ACK_QUEUE = "work_wait_result_acks"
 _ROLE = "worker"
 _HOLDER = f"role:{_ROLE}"
 MAX_DETAIL = 131072
-_RESULT_KINDS = {"ci": ("ci",), "publication_ci": ("publication_recorded", "ci"),
+_RESULT_KINDS = {"ci": ("ci",),
+                 "publication_ci": ("publication_recorded", "publication_outcome", "ci"),
                  "proposal_merged": ("proposal_merged",)}
 _PAGE_SIZE = 16
 _MAX_PAGES = 16
@@ -39,36 +40,32 @@ _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "
 
 
 def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
-    body = event.get("body") if isinstance(event, dict) else None
-    if (not isinstance(body, dict) or event.get("queue") != "work"
+    if (not isinstance(event, dict) or event.get("queue") != "work_history"
             or event.get("removed", False) is not False):
         raise ValueError("result requires an exact work wait event")
-    if body.get("kind") == "wait":
-        if not isinstance(body.get("body"), str):
-            raise ValueError("result requires an exact work wait event")
-        encoded_wait = body["body"]
-    elif (body.get("kind") == "transition" and body.get("status") == "blocked"
-          and isinstance(body.get("wait"), str)):
-        encoded_wait = body["wait"]
-    else:
-        raise ValueError("result requires an exact work wait event")
-    item, event_id, rev = body.get("item"), event.get("id"), body.get("rev")
+    from .work_history import history_id
+
+    record = event.get("record")
+    body = event.get("body")
+    if (set(event) != _MESSAGE_FIELDS | {"record"} or event.get("author") != "host"
+            or not isinstance(body, dict) or not isinstance(record, dict)):
+        raise ValueError("result requires an exact host work-history event")
+    _timestamp(event.get("at"))
+    if event.get("deliver_at") is not None:
+        raise ValueError("work-history wait event cannot be delayed")
+    item, ordinal = body.get("item"), body.get("ordinal")
+    rev = record.get("rev")
+    wait = record.get("wait")
     if (not isinstance(item, str) or not _ITEM.fullmatch(item)
-            or not isinstance(event_id, str) or not _ID.fullmatch(event_id)
-            or type(rev) is not int or not 1 <= rev <= work_records.MAX_REVISIONS
-            or body.get("status") not in ("blocked", "doing")
-            or holder != _HOLDER or body.get("holder", holder) != holder):
-        raise ValueError("invalid work wait binding")
-    try:
-        wait = loads_finite(encoded_wait)
-        wait_digest = digest(canonical(wait))
-    except (ValueError, RecursionError):
-        raise ValueError("invalid work wait JSON") from None
-    wait_kind = wait.get("kind") if isinstance(wait, dict) else None
-    if not isinstance(wait_kind, str) or wait_kind not in _RESULT_KINDS:
-        raise ValueError("unsupported work wait kind for results")
-    return ({"work_item": item, "wait_event": event_id, "wait_rev": rev,
-             "holder": holder, "wait_digest": wait_digest}, wait)
+            or type(ordinal) is not int or not 1 <= ordinal <= work_records.MAX_REVISIONS
+            or event.get("id") != history_id(item, ordinal)
+            or record.get("id") != item or rev != ordinal
+            or type(rev) is not int or record.get("status") not in ("blocked", "doing")
+            or holder != _HOLDER or record.get("holder") != _ROLE
+            or not isinstance(wait, dict) or wait.get("kind") not in _RESULT_KINDS):
+        raise ValueError("invalid native work-history wait binding")
+    return ({"work_item": item, "wait_event": event["id"], "wait_rev": rev,
+             "holder": holder, "wait_digest": digest(canonical(wait))}, wait)
 
 
 def _binding(kind: str, event: object, holder: str) -> dict:
@@ -347,7 +344,7 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
     """Return (delivered message with original ack_token, decoded detail) pairs.
 
     Use authorized readers and the exact current wait and holder established
-    by complete work_view replay. The result index cannot establish currency.
+    by complete work_history replay. The result index cannot establish currency.
     Exhaust the non-consuming query before requesting any deliveries. A
     failure returns no results; point reads already made still count as
     deliveries, not acknowledgements. Neither reader establishes source truth
@@ -443,6 +440,13 @@ def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait
     kind = "proposal_merged" if wait_kind == "proposal_merged" else "ci"
     result = build_result(kind, wait_event, holder=holder, observed_at=evidence["observed_at"],
                           detail=evidence["detail"])
+    if result["id"] != evidence["result_id"] and wait_kind == "publication_ci":
+        outcome = build_result("publication_outcome", wait_event, holder=holder,
+                               observed_at=evidence["observed_at"], detail=evidence["detail"])
+        if outcome["id"] == evidence["result_id"]:
+            result = outcome
+    if result["id"] != evidence["result_id"]:
+        raise ValueError("deterministic id does not match the terminal wait result")
     body = result["body"]
     if body["wait_rev"] != bundle["wait_rev"] or body["wait_digest"] != bundle["wait_digest"]:
         raise ValueError("proof does not bind the exact work wait event")
@@ -463,21 +467,31 @@ def _source(observation: dict, binding: dict, wait: dict, lookup: Callable) -> d
     subject = {"work_item": binding["work_item"], "rev": binding["wait_rev"], "holder": _ROLE}
     kind = payload["kind"]
     proposal = kind == "proposal_merged"
-    trust = "publication-record" if kind == "publication_recorded" else "external-untrusted"
+    trust = {"publication_recorded": "publication-record",
+             "publication_outcome": "host-record"}.get(kind, "external-untrusted")
     if (type(payload.get("rev")) is not int or any(payload.get(k) != v for k, v in subject.items())
             or payload.get("trust") != trust):
         raise ValueError("observation differs from work wait subject or source trust")
     wait_digest = binding["wait_digest"]
-    # Legacy proposal delivery binds the entire wait rather than sending its digest.
+    # Proposal delivery binds the entire wait rather than sending its digest.
     if payload.get("wait_digest", wait_digest if proposal else None) != wait_digest:
         raise ValueError("observation does not bind the canonical work wait")
     if proposal and (payload.get("state") != "merged" or "observed_at" in payload
                      or canonical(payload.get("wait")) != canonical(wait)):
         raise ValueError("proposal merge does not bind the complete work wait")
+    if kind == "publication_outcome" and (
+            wait.get("kind") != "publication_ci"
+            or any(payload.get(key) != wait.get(key) for key in ("snapshot_id", "code_digest"))
+            or not isinstance(payload.get("source_record"), str)
+            or not _DIGEST.fullmatch(payload["source_record"].rsplit("/", 1)[-1])
+            or not isinstance(payload.get("source_digest"), str)
+            or not _DIGEST.fullmatch(payload["source_digest"])
+            or not isinstance(payload.get("outcome"), dict)):
+        raise ValueError("publisher outcome does not bind its exact publication wait")
 
     record_id, record_digest = observation.get("record_id"), observation.get("record_digest")
     if observation.get("ack_token") != _token(_ROLE, record_id, record_digest):
-        raise ValueError("invalid legacy observation acknowledgement token")
+        raise ValueError("invalid observation acknowledgement token")
     envelope = lookup(record_id)
     family, writer = _source_author(kind)
     if (not isinstance(envelope, dict) or envelope.get("id") != record_id
@@ -508,6 +522,11 @@ def _verify_snapshot(payload: dict, wait: dict, receipt: Mapping) -> None:
 
 def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
     kind = payload["kind"]
+    if kind == "publication_outcome":
+        if wait.get("kind") != "publication_ci" or any(
+                payload.get(key) != wait.get(key) for key in ("snapshot_id", "code_digest")):
+            raise ValueError("publisher outcome differs from its exact publication wait")
+        return
     publication_id = (wait if kind == "proposal_merged" else payload).get("publication_id")
     if not isinstance(publication_id, str) or not _DIGEST.fullmatch(publication_id):
         raise ValueError("invalid observation publication id")
@@ -550,22 +569,6 @@ def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
         raise ValueError("invalid terminal CI checks or conclusion")
 
 
-def append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
-                       receipt_lookup: Callable[[str], Mapping], source_record_lookup: Callable[[str], dict],
-                       clock: Callable[[], str]) -> dict | None:
-    """Mirror a verified legacy delivery; never acknowledge it or resolve work.
-
-    The caller supplies the exact wait event and holder from validated replay,
-    an exact receipt reader and a validated immutable SharedRecords reader.
-    This adapter does not establish that the wait is still current. The clock
-    is needed only for a new proposal result, which has no source timestamp.
-    """
-    row = _append_observation(store, wait_event, observation, holder=holder,
-                              receipt_lookup=receipt_lookup, source_record_lookup=source_record_lookup,
-                              clock=clock)
-    return None if row is None or "removed" in row else row
-
-
 def _verify_observation(wait_event: dict, observation: dict, holder: str, source_record_lookup: Callable,
                         receipt_lookup: Callable) -> tuple[dict, dict]:
     binding, wait = _wait_binding(wait_event, holder)
@@ -582,36 +585,18 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str, source
 
 def _append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
                         receipt_lookup: Callable[[str], Mapping], source_record_lookup: Callable[[str], dict],
-                        clock: Callable[[], str],
-                        replay_wait: Callable[[], tuple[dict, bool] | None] | None = None,
-                        require_existing: bool = False) -> dict | None:
-    """Return a verified result or tombstone; None only when replay proves supersession.
-
-    A new result requires no same-queue referrers under the append lock.
-    """
+                        clock: Callable[[], str]) -> dict:
+    """Return a verified result or tombstone for the exact native wait event."""
     result, payload = _verify_observation(wait_event, observation, holder, source_record_lookup, receipt_lookup)
     kind = result["body"]["kind"]
     identifier = result["id"]
-    row = _read_exact(store, QUEUE, identifier, missing_ok=not require_existing)
+    row = _read_exact(store, QUEUE, identifier, missing_ok=True)
     if row is None:
         stamp = clock() if kind == "proposal_merged" else payload["observed_at"]
         _timestamp(stamp)
         result["body"]["observed_at"] = stamp
-        guard = {}
-        if replay_wait is not None:
-            queue = wait_event["queue"]
-            exact_ref = (queue, digest(canonical(wait_event["body"])),
-                         digest(canonical(wait_event["refs"])))
-            guard = {"_expected_tail": (queue, wait_event["id"]),
-                     "_expected_ref": exact_ref}
         try:
-            store.append(QUEUE, actor="host", **result, **guard)
-        except ExpectedReferenceUnavailable:
-            # Source and receipt already matched this exact event. Do not treat
-            # refusal as supersession unless complete replay now proves it.
-            if replay_wait is not None and replay_wait() == (wait_event, True):
-                return None
-            raise
+            store.append(QUEUE, actor="host", **result)
         except (MizuError, OSError):
             row = _read_exact(store, QUEUE, identifier, missing_ok=True)
             if row is None:
@@ -620,7 +605,18 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
             # The append may return an operation receipt if removal won the race.
             row = _read_exact(store, QUEUE, identifier)
     if "removed" in row:
-        _tombstone(row)
+        binding = _tombstone(row)
+        # Proposal results use their first append time, which is not part of
+        # the source observation. After removal the tombstone still proves the
+        # exact host result ID, wait ref and immediate availability; its body
+        # digest cannot be reconstructed from source evidence alone.
+        expected = {"author": "host", "refs_digest": digest(canonical(result["refs"])),
+                    "deliver_at": None}
+        if kind != "proposal_merged":
+            result["body"]["observed_at"] = payload["observed_at"]
+            expected["body_digest"] = digest(canonical(result["body"]))
+        if any(binding[key] != value for key, value in expected.items()):
+            raise ValueError("removed result tombstone differs from the exact wait binding")
         return row
     _host_message(row)
     validate_result(row, wait_event, holder=holder)
@@ -630,58 +626,34 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
     return row
 
 
-def append_current_observation(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore,
-                               observation: dict, *, holder: str,
-                               receipt_lookup: Callable[[str], Mapping],
-                               source_record_lookup: Callable[[str], dict],
-                               clock: Callable[[], str], snapshot_lookup: Callable | None = None,
-                               message_lookup: Callable | None = None) -> dict | None:
-    """Replay the exact current thread before mirroring one legacy observation.
+def _native_history_event(project, item_id: str, record: dict) -> dict:
+    """Bind an expanded, validated work-history revision to its stored queue row."""
+    from .work_history import history_id
 
-    The indexed replay establishes that the item is active, held by ``holder``,
-    and still at the observation's wait revision and binding. The append guard
-    requires the exact event to remain the thread tail. Stale or superseded
-    deliveries return ``None`` without appending or waking. ``None``
-    does not establish that a wait is resolved or that evidence is absent.
-    Query, replay, source, or receipt errors propagate fail-closed. This remains a
-    preparation-only adapter: it does not acknowledge the source or resolve
-    work state.
+    revision = record.get("rev")
+    if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
+        raise ValueError("invalid native work-history revision")
+    identifier = history_id(item_id, revision)
+    row = project.kernel_queues.message(identifier, "host")
+    if (row.get("queue") != "work_history" or row.get("id") != identifier
+            or row.get("author") != "host" or row.get("removed", False) is not False
+            or not isinstance(row.get("body"), dict)
+            or row["body"].get("item") != item_id or row["body"].get("ordinal") != revision):
+        raise ValueError("native work-history message differs from its validated revision")
+    return {**row, "record": record}
+
+
+def mirror_native_observation(project, observation: dict, *, source_store: SharedRecords,
+                              manifest: tuple[Delivery, ...], receipt_lookup: Callable[[str], Mapping],
+                              clock: Callable[[], str] = now) -> dict | None:
+    """Mirror one receipt-backed source against the authoritative work history.
+
+    The project record and queue locks serialize the current-wait check with
+    result append. A source for a validated historical wait is acknowledged
+    without a result once that wait has been superseded.
     """
-    replay_wait = partial(_replay_wait, queue_query, schema, observation, holder=holder,
-                          snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-    selected = replay_wait()
-    if selected is None or selected[1]:
-        return None
-    event, _ = selected
-    row = _append_observation(store, event, observation, holder=holder, receipt_lookup=receipt_lookup,
-                              source_record_lookup=source_record_lookup, clock=clock, replay_wait=replay_wait)
-    return None if row is None or "removed" in row else row
-
-
-def mirror_current_observation(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore,
-                               observation: dict, *, holder: str, source_store: SharedRecords,
-                               manifest: tuple[Delivery, ...], receipt_lookup: Callable[[str], Mapping],
-                               clock: Callable[[], str], snapshot_lookup: Callable | None = None,
-                               message_lookup: Callable | None = None) -> dict | None:
-    """Receipt one legacy delivery after copying it or proving it superseded.
-
-    Use the matching host SharedRecords store and the frozen manifest returned
-    with the observation by ci_waits.delivery or mizu_development.proposal_waits.delivery.
-    A new copy guards the exact work-thread tail under the append lock;
-    replay, append and source receipt are not a cross-store transaction.
-    Returns the exact live result or tombstone for a current wait. An exact
-    historical wait in the same complete replay permits a source receipt
-    without appending or waking. Both that case and an unmatched wait return
-    None; an unmatched wait gets no receipt. Errors propagate. Neither path
-    delivers or acknowledges a declared result or changes the work item.
-    """
-    replay_wait = partial(_replay_wait, queue_query, schema, observation, holder=holder,
-                          snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-    selected = replay_wait()
-    if selected is None:
-        return None
-    event, superseded = selected
-
+    if not isinstance(observation, dict):
+        raise ValueError("expected a receipt-backed wait observation")
     allowed = source_store._manifest(_ROLE, manifest)
     token = observation.get("ack_token")
     entry = allowed.get(token) if isinstance(token, str) else None
@@ -692,261 +664,143 @@ def mirror_current_observation(queue_query: Callable[[dict], dict], schema: dict
     def read_source(record_id):
         return source_store.get(record_id, expected_digest=entry.record_digest)[0]
 
-    if superseded:
-        _verify_observation(event, observation, holder, read_source, receipt_lookup)
-        row = None
-    else:
-        row = _append_observation(store, event, observation, holder=holder, receipt_lookup=receipt_lookup,
-                                  source_record_lookup=read_source, clock=clock, replay_wait=replay_wait)
-    source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,) if row is None else manifest)
+    item_id, revision = observation.get("work_item"), observation.get("rev")
+    if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
+        raise ValueError("observation has no exact work-item id")
+    if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
+        raise ValueError("observation has no exact work revision")
+
+    from mizu.smoke_refs import record_lock
+
+    work_store = project.work_items
+    result_store = project.kernel_queues
+    row = None
+    superseded = False
+    with record_lock(project.root):
+        with work_store.committing([item_id]):
+            records = list(work_store.history(item_id))
+            matches = [record for record in records if record.get("rev") == revision]
+            if len(matches) != 1:
+                raise ValueError("observation wait revision is not present in validated work history")
+            event = _native_history_event(project, item_id, matches[0])
+            binding, _ = _wait_binding(event, _HOLDER)
+            if observation.get("kind") == "publication_outcome":
+                from mizu.host_records import publication_result
+
+                validated = publication_result(work_store, matches[0], sync=False)
+                projected = {key: value for key, value in observation.items()
+                             if key not in ("record_id", "record_digest", "ack_token")}
+                if validated is None or canonical(validated) != canonical(projected):
+                    raise ValueError("publisher outcome differs from its exact retained source")
+            current = work_store._head_record(item_id, verify_snapshots=True)
+            superseded = (current.get("rev") != revision or current.get("status") not in ("blocked", "doing")
+                          or current.get("holder") != _ROLE
+                          or current.get("wait") is None
+                          or digest(canonical(current["wait"])) != binding["wait_digest"]
+                          or observation.get("wait_digest", binding["wait_digest"]) != binding["wait_digest"]
+                          or (observation.get("kind") == "proposal_merged"
+                              and canonical(observation.get("wait")) != canonical(current.get("wait"))))
+            if superseded:
+                _verify_observation(event, observation, _HOLDER, read_source, receipt_lookup)
+            else:
+                row = _append_observation(result_store, event, observation, holder=_HOLDER,
+                                          receipt_lookup=receipt_lookup, source_record_lookup=read_source,
+                                          clock=clock)
+    source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,) if superseded else manifest)
     return row
 
 
-def _fixture_payload(wait: dict, receipt: Mapping, facts: dict | None, observed_at: str) -> dict | None:
-    kind = wait["kind"]
-    if facts is not None and (
-            not isinstance(facts, dict) or facts.get("complete") is not True
-            or facts.get("truncated", False) is not False or facts.get("scan_stopped", False) is not False
-            or facts.get("cursor") is not None):
-        return None
-    if kind == "proposal_merged":
-        if facts is None:
-            return None
-        rows = vcs_responses.parse_proposals(facts)
-        by_id = {row["id"]: row for row in rows}
-        if len(by_id) != len(rows):
-            raise ValueError("duplicate proposal fixture id")
-        row = by_id.get(wait.get("proposal_id"))
-        if (row is None or row["state"] != "merged"
-                or any(row[key] != wait.get(key) for key in ("head", "base"))):
-            return None
-        return {"kind": kind, "trust": "external-untrusted", "state": "merged", "wait": wait}
+def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callable[[], str] = now,
+                   on_error: Callable[[], None] | None = None) -> list[dict]:
+    """Move frozen CI, publisher-outcome and proposal observations to the result queue.
 
-    pins = {"publication_id": receipt["publication_id"], "branch": receipt.get("branch"),
-            "sha": receipt.get("published_sha")}
-    if kind == "publication_ci":
-        pins.update({key: wait.get(key) for key in ("snapshot_id", "code_digest")})
-        if facts is None:
-            return {**pins, "kind": "publication_recorded", "trust": "publication-record",
-                    "observed_at": receipt.get("recorded_at", observed_at)}
-    if facts is None or any(facts.get(key) != pins[key] for key in ("branch", "sha")):
-        return None
-    checks = wait.get("checks")
-    ci_waits._check_names(checks)
-    rows = ci_waits.terminal({"checks": sorted(checks), "sha": pins["sha"]}, facts)
-    if rows is None:
-        return None
-    return {**pins, "kind": "ci", "trust": "external-untrusted", "observed_at": observed_at,
-            "checks": rows, "conclusion": ci_waits._conclusion(rows),
-            **({"snapshot_relation": "exact"} if kind == "publication_ci" else {})}
-
-
-def _current_receipt_wait(view: dict) -> dict | None:
-    wait = view.get("wait")
-    kind = wait.get("kind") if isinstance(wait, dict) else None
-    if (view.get("holder") == _HOLDER and view["status"] in ("blocked", "doing")
-            and isinstance(kind, str) and kind in _RESULT_KINDS):
-        return wait
-    return None
-
-
-def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore,
-                       item_id: str, facts: dict | None, *, publication_id: str,
-                       receipt_lookup: Callable[[str], Mapping | None], source_store: SharedRecords,
-                       observed_at: str, snapshot_lookup: Callable | None = None,
-                       expected_wait_event: str | None = None) -> dict | None:
-    """Admit one fixture observation for the current declared work wait.
-
-    The item and receipt IDs limit the lookup scope; neither is evidence. ``facts`` is a
-    complete fixture status/proposals response, or None for a publication notice.
-    Only declared work messages, the exact receipt reader and the isolated
-    fixture source store are needed. A discovered wait ID, when supplied, must
-    still be current. No protected state is changed.
+    SharedRecords remains the immutable source-observation ledger during this
+    cutover; it is receipted only after the exact current work wait has a
+    verified queue result (or replay proves that wait superseded). The declared
+    queue is the holder's only delivery channel. A failure leaves that source
+    pending for the next poll and cannot hide another observation.
     """
-    from .work_view import project_thread
+    if role != _ROLE:
+        raise ValueError("receipt-backed queue results are currently routed to the worker")
+    if on_error is not None and not callable(on_error):
+        raise ValueError("mirror error reporter must be callable")
+    receipt_lookup = partial(Publication.read_receipt, project.root)
 
-    message_lookup = partial(store.message, actor="host")
-    thread = project_thread(queue_query, item_id, schema, snapshot_lookup=snapshot_lookup,
-                            message_lookup=message_lookup)
-    if thread is None:
-        return None
-    view = thread["item"]
-    wait = _current_receipt_wait(view)
-    if wait is None:
-        return None
-    event, _ = thread["events"][-1]
-    if expected_wait_event is not None and event["id"] != expected_wait_event:
-        return None
-    binding, exact_wait = _wait_binding(event, _HOLDER)
-    if binding["wait_rev"] != view["rev"] or canonical(exact_wait) != canonical(wait):
-        raise ValueError("current work view differs from its selected wait event")
-
-    if not isinstance(publication_id, str) or not _DIGEST.fullmatch(publication_id):
-        raise ValueError("invalid observation publication id")
-    if wait["kind"] != "publication_ci" and publication_id != wait.get("publication_id"):
-        return None
-    receipt = receipt_lookup(publication_id)
-    if not isinstance(receipt, Mapping) or receipt.get("publication_id") != publication_id:
-        raise ValueError("observation requires an exact publication receipt")
-    payload = _fixture_payload(wait, receipt, facts, observed_at)
-    if payload is None:
-        return None
-    read_receipt = {publication_id: dict(receipt)}.get
-    _verify_receipt(payload, wait, read_receipt)
-    _timestamp(observed_at)
-    kind = payload["kind"]
-    if kind != "proposal_merged":
-        _timestamp(payload["observed_at"])
-
-    family, writer = _source_author(kind)
-    record_id = "stage3-fixture-wait:" + digest(canonical([event["id"], kind]))[:32]
-    subject = {"work_item": item_id, "rev": binding["wait_rev"], "holder": _ROLE}
-    payload = {**payload, **subject, **({"wait_digest": binding["wait_digest"]} if kind != "proposal_merged" else {})}
-    envelope = {"schema": 1, "id": record_id, "kind": family, "writer": writer,
-                "created_at": observed_at, "subject": subject, "payload": payload}
-    try:
-        first, record_digest = source_store.get(record_id)
-    except Denied as exc:
-        # SharedRecords has no typed not-found exception for an exact read.
-        if str(exc) != "Shared record is unavailable":
-            raise
-        record_digest = source_store.put(envelope, writer=writer)
-    else:
-        # Only capture times come from the first write. All other fields,
-        # including a publication notice's receipt time when present, must match.
-        envelope["created_at"] = first["created_at"]
-        if kind == "ci" or (kind == "publication_recorded" and "recorded_at" not in receipt):
-            payload["observed_at"] = first["payload"].get("observed_at")
-        if canonical(first) != canonical(envelope):
-            raise ValueError("fixture facts do not match the immutable source record")
-        envelope = first
-
-    payload = envelope["payload"]
-    stamp = payload.get("observed_at", envelope["created_at"])
-    # Check any prior receipt before a queue write: it must pin these same
-    # bytes. A receipted source for a current wait must already have a result.
-    received = source_store.received(_ROLE, record_id, record_digest)
-    entry = Delivery(_ROLE, record_id, record_digest, _token(_ROLE, record_id, record_digest))
-    observation = {**payload, "record_id": record_id, "record_digest": record_digest, "ack_token": entry.ack_token}
-    replay_wait = partial(_replay_wait, queue_query, schema, observation, holder=_HOLDER,
-                          snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-    row = _append_observation(store, event, observation, holder=_HOLDER, receipt_lookup=read_receipt,
-                              source_record_lookup=lambda rid: source_store.get(rid, expected_digest=record_digest)[0],
-                              clock=lambda: stamp, replay_wait=replay_wait, require_existing=received)
-    if row is not None:
-        exact = build_result(kind, event, holder=_HOLDER, observed_at=stamp, detail=observation)
-        _check_source_binding(row, digest(canonical(exact["body"])), digest(canonical(exact["refs"])))
-    if not received:
-        source_store.acknowledge(_ROLE, [asdict(entry)], manifest=(entry,))
-    return row
-
-
-def schedule_receipt_waits(queue_query: Callable[[dict], dict], schema: dict, store: QueueStore, *,
-                           read_observation: Callable[[str, dict], tuple[str, dict | None] | None],
-                           receipt_lookup: Callable[[str], Mapping | None], source_store: SharedRecords,
-                           observed_at: str, snapshot_lookup: Callable | None = None,
-                           limit: int = 64, page_limit: int = 64) -> list[dict]:
-    """Run one bounded pre-cutover fixture pass over verified catalog candidates.
-
-    Observed catalog gaps abort the pass before observation reads or writes.
-    An exhausted advisory catalog still does not prove global coverage. The
-    fixture reader takes an item ID and its replayed wait; it returns None to
-    skip or (publication ID, facts), where None facts can request a notice.
-    Return the admitted rows (including bound tombstones), not work decisions.
-    """
-    from .work_catalog import ConversionError, project_catalog
-
-    catalog = project_catalog(queue_query, schema, limit=limit, page_limit=page_limit,
-                              snapshot_lookup=snapshot_lookup, include_tail_event=True,
-                              message_lookup=partial(_read_message, store, missing_ok=True))
-    if catalog["coverage_incomplete"]:
-        gap = catalog["incomplete"][0]
-        raise ConversionError(f"incomplete catalog evidence for {gap['item']}: {gap['reason']}")
+    from mizu_development import proposal_waits
 
     rows = []
-    for candidate in catalog["active"]:
-        wait = _current_receipt_wait(candidate["view"])
-        if wait is None:
+    for producer, source in ((ci_waits, ci_waits.shared_store(project.work_items)),
+                             (proposal_waits, proposal_waits.shared_store(project.work_items))):
+        try:
+            observations, manifest = producer.delivery(project.work_items, role, limit=limit)
+        except (MizuError, OSError, ValueError, TypeError, RecursionError):
+            if on_error is not None:
+                on_error()
             continue
-        item_id = candidate["item"]
-        observation = read_observation(item_id, wait)
-        if observation is None:
-            continue
-        publication_id, facts = observation
-        row = admit_receipt_wait(queue_query, schema, store, item_id, facts,
-                                 publication_id=publication_id, receipt_lookup=receipt_lookup,
-                                 source_store=source_store, observed_at=observed_at,
-                                 snapshot_lookup=snapshot_lookup, expected_wait_event=candidate["tail_event"])
-        if row is not None:
-            rows.append(row)
+        for observation in observations:
+            try:
+                row = mirror_native_observation(
+                    project, observation, source_store=source, manifest=manifest,
+                    receipt_lookup=receipt_lookup, clock=clock)
+            except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                if on_error is not None:
+                    on_error()
+                continue
+            if isinstance(row, dict) and "removed" not in row:
+                rows.append(row)
     return rows
 
 
-def _replay_wait(queue_query: Callable[[dict], dict], schema: dict, observation: dict, *,
-                 holder: str, snapshot_lookup: Callable | None,
-                 message_lookup: Callable | None) -> tuple[dict, bool] | None:
-    """Find the observation's exact wait in complete replay and report supersession."""
-    if (not callable(queue_query) or not isinstance(schema, dict) or not isinstance(observation, dict)
-            or holder != _HOLDER):
-        raise ValueError("expected queue replay inputs, a source observation and the worker holder")
-    item_id, rev = observation.get("work_item"), observation.get("rev")
-    if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
-        raise ValueError("observation has no exact work item id")
-
-    from .work_view import project_thread
-
-    thread = project_thread(queue_query, item_id, schema,
-                            snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-    if thread is None or type(rev) is not int or not 1 <= rev <= thread["item"]["rev"]:
-        return None
-    revision = [(event, body) for event, body in thread["events"]
-                if body["item"] == item_id and body["rev"] == rev]
-    waits = [event for event, body in revision if body["kind"] == "wait"]
-    if not waits:
-        return None
-    if len(waits) != 1:
-        raise ValueError("work revision has multiple wait events")
-    event = waits[0]
-    wait = loads_finite(event["body"]["body"])
-    kind = observation.get("kind")
-    encoded = canonical(wait)
-    if kind == "proposal_merged":
-        matches = canonical(observation.get("wait")) == encoded
-    else:
-        matches = observation.get("wait_digest") == digest(encoded)
-    if not matches:
-        return None
-
-    view = thread["item"]
-    superseded = rev < view["rev"]
-    if superseded:
-        # A wait overlay may omit the holder; prove it from the replayed state at that revision.
-        states = [body for _, body in revision if body["kind"] in ("item", "transition")]
-        if len(states) != 1 or states[0].get("holder") != holder:
-            return None
-    else:
-        if view.get("status") not in ("blocked", "doing") or view.get("holder") != holder:
-            return None
-        if not isinstance(view.get("wait"), dict) or canonical(view["wait"]) != encoded:
-            raise ValueError("current work view differs from its selected wait event")
-
-    return event, superseded
+def replay_wait_event(project, result: dict) -> dict:
+    """Return the exact native work-history wait revision for a live result."""
+    if (not isinstance(result, dict) or result.get("queue") != QUEUE
+            or result.get("author") != "host" or result.get("removed", False) is not False
+            or not isinstance(result.get("body"), dict)):
+        raise ValueError("expected a live host wait result")
+    body = result["body"]
+    if (body.get("holder") != _HOLDER or result.get("refs") != [body.get("wait_event")]
+            or not isinstance(body.get("work_item"), str) or not _ITEM.fullmatch(body["work_item"])):
+        raise ValueError("result has no exact worker wait binding")
+    records = list(project.work_items.history(body["work_item"]))
+    matches = [record for record in records if record.get("rev") == body.get("wait_rev")]
+    if len(matches) != 1:
+        raise ValueError("result wait revision is not established by retained work history")
+    event = _native_history_event(project, body["work_item"], matches[0])
+    validate_result(result, event, holder=_HOLDER)
+    return event
 
 
-def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None]) -> str:
-    """Retire a result and ack as host; return 'removed' or 'recovered'.
+def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None],
+                source: Source | None = None) -> str | None:
+    """Retire an acknowledged result and its receipt; exact retries are safe.
 
-    Work refs pin the bound tombstone for replay, not the result body.
-
-    A single host consumer must serialize these removals. The lookup returns
-    the exact wait event only after fully validated replay establishes its
-    holder as role:worker (even if the event omits holder), or None when it
-    cannot. It need not be the current wait. There is no work-status access
-    here. Missing or invalid evidence raises before either removal.
+    The result is removed before its acknowledgement. A retry therefore accepts
+    the source's bound tombstone. When both messages are already removed, the
+    caller's frozen :class:`Source` binding proves the deterministic receipt
+    and result identities without requiring their deleted bodies.
     """
     if not isinstance(ack_id, str) or not _ID.fullmatch(ack_id) or not callable(wait_event_lookup):
         raise ValueError("expected an exact acknowledgement id and replay lookup")
-    ack = _read_exact(store, ACK_QUEUE, ack_id)
+    ack = _read_exact(store, ACK_QUEUE, ack_id, missing_ok=True)
+    if ack is None:
+        return None
+    if "removed" in ack:
+        if not isinstance(source, Source) or source.queue != QUEUE or source.ack_queue != ACK_QUEUE:
+            raise ValueError("removed acknowledgement needs its frozen result binding")
+        token = source.token(_ROLE)
+        if ack_id != token[:32]:
+            raise ValueError("acknowledgement id differs from frozen result binding")
+        expected_body = source.body(_HOLDER, token)
+        expected = {"author": "host", "body_digest": digest(canonical(expected_body)),
+                    "refs_digest": digest(canonical([source.id])), "deliver_at": None}
+        if _tombstone(ack) != expected:
+            raise ValueError("acknowledgement tombstone differs from frozen result binding")
+        result = _read_exact(store, QUEUE, source.id)
+        _check_source_binding(result, source.body_digest, source.refs_digest)
+        if "removed" not in result:
+            store.remove(source.id, "host")
+        return "recovered"
+
     _host_message(ack)
     body = ack["body"]
     if (ack["deliver_at"] is not None or not isinstance(body, dict) or set(body) != _ACK_FIELDS
@@ -959,8 +813,8 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
         raise ValueError("invalid wait result acknowledgement references or digests")
     binding = Source(QUEUE, source_id, body["source_digest"], body["source_refs_digest"], ACK_QUEUE)
     token = binding.token(_ROLE)
-    if body["ack_token"] != token or ack_id != token[:32]:
-        raise ValueError("wait result acknowledgement id or token does not match")
+    if body["ack_token"] != token or ack_id != token[:32] or (source is not None and source != binding):
+        raise ValueError("wait result acknowledgement id, token or frozen source does not match")
 
     result = _read_exact(store, QUEUE, source_id)
     _check_source_binding(result, binding.body_digest, binding.refs_digest)

@@ -69,9 +69,30 @@ class DaemonRuntimeOwnershipTests(Fixture):
         with (patch.object(daemon_runtime, "poll_upstream", return_value=marker),
               patch.object(daemon_runtime, "poll_ci", return_value=None),
               patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None)):
+              patch.object(daemon_runtime, "poll_proposals", return_value=None),
+              patch.object(daemon_runtime.work_wait_results, "mirror_pending", return_value=[]) as mirror):
             events = daemon_runtime.poll_project_vcs(self.config, self.project, {}, now=1000.0, interval=15.0)
         self.assertEqual(events, [marker])
+        mirror.assert_called_once()
+        self.assertEqual(mirror.call_args.args, (self.project,))
+        self.assertEqual(mirror.call_args.kwargs["limit"], self.config.limits.wait_events_limit)
+        self.assertTrue(callable(mirror.call_args.kwargs["on_error"]))
+
+    def test_poll_reports_wait_result_mirror_failures(self):
+        def fail_mirror(project, *, limit, on_error):
+            on_error()
+            return []
+
+        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch.object(daemon_runtime, "poll_upstream", return_value=None),
+              patch.object(daemon_runtime, "poll_ci", return_value=None),
+              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
+              patch.object(daemon_runtime, "poll_proposals", return_value=None),
+              patch.object(daemon_runtime.work_wait_results, "mirror_pending", side_effect=fail_mirror)):
+            events = daemon_runtime.poll_project_vcs(
+                self.config, self.project, {}, now=1000.0, interval=15.0)
+        self.assertEqual(events, [{"event": "wait_result_mirror", "ok": False,
+                                   "mirrored": 0, "failed": 1}])
 
     def test_daemon_caps_sleep_by_queue_delivery_deadline(self):
         # Two loop passes exercise both stop.wait sites; a ~2s deadline is

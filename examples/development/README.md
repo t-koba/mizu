@@ -6,80 +6,38 @@ declarations and role policy text on the kernel
 includes it from its own configuration and changes it freely. The kernel reads
 nothing here specially.
 
-- `queues.toml` declares `proposals` (knowledge and ideas for the
-  product), `questions` (threads: what only the operator can settle, and the
-  operator's answers referring to it), `notices` (operator and host facts for
-  the roles), `work` (stage-3 work messages: items, transitions, waits,
-  completions), `work_lineage` (direct continuation
-  edges for work closed as `continued`), `work_wait_results` (receipt-bound
-  CI/publication/proposal outcomes that refer to exact wait events),
-  `work_wait_result_acks` (explicit acknowledgements of exact wait results),
-  `work_catalog` (advisory active candidates),
-  `work_catalog_activations` (durable requests for interrupted activation
-  recovery), `work_catalog_activation_aborts` (receipts
-  for abandoned partial attempts), and `work_catalog_retirements` (retirement
-  receipts for removed candidates). Before cutover the catalog and wait-result
-  queues are for preparation and verification only, not live decisions.
-  `work_wait_results.py` has an unwired queue-only fixture producer,
-  `admit_receipt_wait`, that discovers the current wait by replaying indexed
-  `work` messages and checks VCS facts against an exact publication receipt
-  and an immutable fixture source record. `schedule_receipt_waits` applies it
-  to current waits on verified active catalog candidates using an injected
-  fixture reader. Neither helper uses the dedicated work store. The advisory
-  catalog does not prove global coverage; the pass remains pre-cutover
-  scheduling evidence only. Results reference the exact wait event. A new
-  result requires the wait to have no same-queue referrer under the append
-  lock. Source disposition remains
-  separate: a copied result receipts its exact immutable source, while a
-  verified superseded source may be receipted without producing a result.
-  Results remain undelivered/unacknowledged and the dedicated work status
-  unchanged in the successful fixture. These checks do not establish global
-  catalog coverage or runtime readiness. Live `ci_waits.poll` and
-  `poll_proposals` still route observations through `Project.work_items`; neither
-  is wired to this fixture scheduler. Keep that authority until cutover
-  separately verifies queue-authoritative discovery, result delivery, status
-  resolution and all other gates.
-  For legacy deliveries, `append_current_observation`
-  only prepares a result; `mirror_current_observation` receipts the exact
-  source after verifying the stored copy or proving from replay that its exact
-  wait was superseded.
-  Either source receipt exposes later sources on the next delivery page;
-  neither is a worker acknowledgement of a declared result. Superseded sources
-  produce no result or wake, and neither helper changes work state. The
-  preparation-only replay proof accepts a terminal result on the exact current
-  wait when a worker writes a resolution transition referencing that result;
-  the live writer now emits that same transition for an inline blocked wait.
-  A worker that resolves a wait writes its transition first, with compact
-  `{result_id, observed_at, detail}` evidence and refs to the exact wait and
-  result, then includes the result's ack token in finish. The host helper
-  removes the result body and live index before the ack, even when work refers
-  to it; `removal_binding` leaves a bounded binding to the original host author,
-  canonical body/refs digests, and exact `deliver_at` (null for an immediate
-  result) on the tombstone. Replay requires a delayed result's `deliver_at` to
-  precede the resolution event time, so removal before delivery cannot make it
-  valid later. If ack processing wins first, the result is consumed
-  and a later work reference is refused; ack alone still never changes status.
-  The example reader exhausts a non-consuming query for the exact replayed wait
-  event, never an older result for a newer wait; only a matching `message_read`
-  supplies an ack token. Delivery does not acknowledge the result or change
-  item status.
-  At cutover, unresolved waits stay visible; `proposals` and `notices` wake the
-  worker instead of a chosen date hiding the work. The `work` queue
-  uses `retain_days = 0` so messages do not age out; `rev` is bounded to
-  1-256 in both shipped declarations, preserving the current lifecycle ceiling.
-  The `work` queue declares `generic_write = false`, so generic `queue_write`
-  to `work` is refused; native work tools remain the current authority and
-  the opt-in `work_action` rehearsal does not switch authority.
-  Live `work_lineage` edges have no age expiry and allow only host/operator
-  removal. Each edge's kernel refs pin its exact endpoint work events, keeping
-  a removed-edge tombstone visible while those endpoint identities remain;
-  worker readers fail closed during that interval. Cleanup additionally waits
-  for the normal operation-retention interval from removal (30 days by
-  default, configurable per queue) to elapse; endpoint retirement does not
-  restart that interval. Before
-  cutover, only the host or operator can remove work evidence, and only
-  when no proof or cutover depends on it. This remains a
-  projection until the work-item lifecycle cutover.
+- `queues.toml` declares `proposals` (product knowledge and ideas), `questions`
+  (operator decisions and their answers), `notices` (operator and host facts),
+  `work` (work seeds, transitions, waits and completions), `work_lineage`
+  (continuation edges), `work_wait_results` with
+  `work_wait_result_acks` (receipt-backed CI, publication and proposal wait
+  results), and the advisory work-catalog queues. Queue roles and fields are
+  deployment policy; the kernel assigns no meaning to these names.
+
+  After CI and proposal polling, `daemon_runtime` mirrors eligible source
+  observations into `work_wait_results`. `work_wait_results.py` validates the
+  exact native-history wait, holder, revision and digest plus its publication
+  receipt, declared publisher outcome or proposal evidence before writing a
+  deterministic, wait-referencing result.
+  It acknowledges the SharedRecords source only after the exact queue result is
+  present, so interrupted handoffs retry without losing the observation. The
+  worker receives receipt-backed results only through this declared queue;
+  `engine_dispatch` omits the legacy CI/proposal delivery path for the worker.
+
+  `work_wait_results` is host-written, worker-readable and `until_ack`. A
+  handled message's exact ack token belongs in `finish.ack_events`; otherwise
+  it remains pending for redelivery. Durable host settlement checks the frozen
+  body/refs binding and exact historical wait, then removes both the result and
+  its acknowledgement receipt. This acknowledges only the queue result, never
+  a work-item transition. A worker that resolves a wait still writes the
+  required work transition with evidence referencing the exact wait/result;
+  delivery and acknowledgement alone do not change status.
+
+  The separate example `work` queue is not lifecycle authority; its
+  `generic_write = false` prevents `queue_write` from replacing native work
+  tools. The native `queues/work_history` queue retains bounded authoritative
+  revisions. The work catalog remains an indexed advisory view; readiness and
+  wait validation replay `work_history` records.
 - `mizu_development.work_lineage` (installed with the release) validates
   worker-authored edges and projects one indexed
   page of direct predecessors or successors by item id. Its `source_event`
@@ -141,9 +99,10 @@ nothing here specially.
   is never evidence of lifecycle state or readiness.
 - `policies/messages.md` says what a message in each queue means and what its
   reader does with it. Compose the current sections into relevant role
-  policies. The `work` queue is a projection until the stage-3 work-item
-  lifecycle cutover; `work_lineage` and the four catalog queues remain
-  evidence or advisory indexes, never lifecycle authority.
+  policies. The `work` queue remains a separate example userland protocol; the
+  native work-item lifecycle authority is `queues/work_history`. `work_lineage`
+  and the catalog queues remain evidence or advisory indexes, never lifecycle
+  authority.
    The live work-item authority is the durable `queues/work_history` queue
    (exact `[queues.work_history]` declaration in `config/config.example.toml`
    and `queues.toml`: host-only, `retain_days = 0`, no replacement; schema
@@ -1495,10 +1454,10 @@ nothing here specially.
   `--catalog`,
   `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
   `--object-wait-resolution-plan` and `--code-change-resolution-plan` (--current-snapshot
-  only with the code-change mode). It replays that one waiter through the exact `work`
-  item index, requires a current held `blocked` or `doing` wait whose parsed kind is
-  `ci`, `publication_ci`, or `proposal_merged` with holder `role:worker`, then queries
-  only `work_wait_results` through its exact `body.wait_event` index for the current
+  only with the code-change mode). It reads the exact current waiter from native
+  `work_history`, requires a held `blocked` or `doing` wait of kind `ci`,
+  `publication_ci`, or `proposal_merged` with holder `role:worker`, then queries
+  only `work_wait_results` through its exact `body.wait_event` index for that native
   wait-event id. Pages are bounded (16 rows, 16 pages), exhaustive, stable-view, and
   non-consuming; each candidate is checked with `work_wait_results.validate_result`
   against the exact replayed wait event and holder, and duplicate result kinds are
