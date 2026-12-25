@@ -692,13 +692,15 @@ def _proposal_observation(store, item: dict) -> dict | None:
 
     wait = item["wait"]
     proposal_waits.normalize(store, wait, stored=True)
-    _, state, endpoints = proposal_waits.observation(
-        store, wait["proposal_id"], actor=_HOLDER)
-    if state != "merged" or any(endpoints[key] != wait[key] for key in ("head", "base")):
+    retained = proposal_waits.evidence(store, item)
+    if retained is None:
         return None
-    return {"kind": "proposal_merged", "trust": "external-untrusted",
-            "work_item": item["id"], "rev": item["rev"], "holder": _ROLE,
-            "wait": wait, "state": "merged"}
+    envelope, _ = retained
+    payload = envelope["payload"]
+    if (payload.get("state") != "merged"
+            or any(payload["wait"].get(key) != wait[key] for key in ("head", "base"))):
+        return None
+    return payload
 
 
 def _direct_wait_items(store):

@@ -427,7 +427,11 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
                "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
         reader = Mock(side_effect=[{"proposals": [row], "complete": True},
-                                   {"proposals": [{**row, "state": "merged"}], "complete": True}])
+                                   {"proposals": [{**row, "state": "merged"}], "complete": True},
+                                   {"proposals": [{**row, "state": "merged",
+                                                    "head": {**row["head"], "sha": "e" * 40}}],
+                                    "complete": True},
+                                   {"proposals": [], "complete": True}])
 
         def poll(now):
             result = poll_proposals(self.config, self.project, self.state, now=now, interval=15, reader=reader)
@@ -437,6 +441,8 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         item = self.block(wait={"kind": "proposal_merged", "publication_id": self.receipt["publication_id"],
                                 "proposal_id": row["id"]})
         poll(1030)
+        poll(1060)  # changed endpoints cannot replace the wait's exact merge fact
+        poll(1090)  # a later complete inventory omits the proposal entirely
         result_row, = mirror_pending(self.project, limit=10, clock=lambda: STAMP)
         self.assertEqual(result_row["body"]["kind"], "proposal_merged")
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
@@ -456,8 +462,9 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                     "evidence": {"result_id": result_row["id"],
                                  "observed_at": result_row["body"]["observed_at"], "detail": detail}},
             resolution_at=LATER)
-        shared = proposal_waits.shared_store(self.store)
-        self.assertIsNone(shared._read(shared.record_name(proposal_waits._record_id(item)), 8192))
+        source, _ = proposal_waits.evidence(self.store, item)
+        self.assertEqual(source["payload"]["state"], "merged")
+        self.assertEqual(source["payload"]["wait"], expected_wait)
         self.assertEqual(proposal_waits.delivery(self.store, "worker"), ([], ()))
         self.assertEqual(item["wait"], expected_wait)
 

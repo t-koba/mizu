@@ -615,8 +615,10 @@ wait evidence, an exact publication receipt or publisher outcome, and a complete
 pinned proposal observation. Every result is bound to one exact native
 `work_history` wait revision, its `role:worker` holder and canonical wait digest.
 Its sole ref is that wait-event message ID, never just the work-item ID.
-SharedRecords remains available to configured non-worker holder routes; it is
-not a worker producer, fallback or delivery side channel.
+SharedRecords remains available to configured non-worker holder routes. For a
+proposal merge, the host also retains exact per-wait source evidence there; the
+producer reads it internally, but the worker receives and acknowledges only the
+queue result.
 
 The host retries production on VCS poll ticks. The current wait index only
 locates candidates: before append, the producer replays the exact native

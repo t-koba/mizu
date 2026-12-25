@@ -203,6 +203,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 |---|---|---|---|
 | Receipt-pinned CI wait source evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
 | Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; one per-tick production limit applies across candidate waits and queue indexes bind the exact wait event and item. |
+| Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | Immutable source envelopes remain in the SharedRecords audit store; later complete polls cannot erase a terminal fact before result append. |
 | Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | SharedRecords source acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
@@ -340,10 +341,10 @@ the configured typed route; work results never transition an item.
 SharedRecords remains a host-owned delivery route for configured non-worker
 holders. Worker wait results use the native `work_wait_results` queue instead:
 `ci_waits` supplies its already validated terminal evidence or exact publisher
-outcome, and proposal waits use the complete host observation retained in the
-declared VCS observation queue. Worker production does not create, freeze or
-acknowledge a SharedRecords source record. The worker's `engine_dispatch` route
-omits SharedRecords CI/proposal delivery entirely.
+outcome, while `proposal_waits.observe` retains exact per-wait source evidence
+from a complete host enumeration. The worker producer validates that envelope
+internally and does not deliver or acknowledge it as a SharedRecords record.
+The worker's `engine_dispatch` route omits SharedRecords CI/proposal delivery.
 
 `daemon_runtime.poll_project_vcs` retries `work_wait_results.mirror_pending` on
 every tick. The history-backed current-wait index locates candidates but is not
@@ -352,8 +353,8 @@ message, checks the wait revision, holder and digest against the current item,
 then validates the source evidence and exact publication receipt. CI evidence
 includes exact checks, completed-run inventory for a missing check and any
 validated snapshot ancestry; publisher outcomes are re-read from their exact
-host record; proposal results require a complete host enumeration and endpoints
-that still match the pinned wait. Invalid, incomplete or ambiguous evidence
+host record; proposal results require a retained complete host observation
+whose endpoints still match the pinned wait. Invalid, incomplete or ambiguous evidence
 produces no result. A wait that is no longer current is not retargeted.
 
 For each current observation, the host appends a deterministic

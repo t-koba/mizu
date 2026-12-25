@@ -20,9 +20,11 @@ nothing here specially.
   outcomes, or complete pinned proposal observations. It rechecks the wait
   revision, holder and digest before appending a deterministic, wait-referencing
   result; an already-pending result is an exact no-op and stale waits are not
-  retargeted. SharedRecords remains the configured route for other holders, but
-  is not the worker's producer or delivery side channel. The worker receives
-  receipt-backed results only through this declared queue.
+  retargeted. For proposal merges, the poll retains an exact per-wait source
+  record so a later poll cannot erase a result before append; the host producer
+  reads it internally, never through worker delivery. Other holders keep their
+  configured SharedRecords route, while the worker receives receipt-backed
+  results only through this declared queue.
 
   `work_wait_results` is host-written, worker-readable and `until_ack`. A
   handled message's exact ack token belongs in `finish.ack_events`; otherwise
