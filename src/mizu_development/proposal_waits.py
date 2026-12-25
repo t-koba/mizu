@@ -209,7 +209,12 @@ def observe(project, rows):
             if (row is not None and row["state"] == "merged"
                     and all(row[key] == wait[key] for key in ("head", "base"))):
                 normalize(store, wait, stored=True)
-                shared.put(_envelope(item), writer="host.vcs")
+                envelope = _envelope(item)
+                if item["holder"] == "worker":
+                    from mizu_development.work_wait_results import has_durable_result
+                    if has_durable_result(project, item, envelope["payload"]):
+                        continue
+                shared.put(envelope, writer="host.vcs")
 
 
 def evidence(store, item):

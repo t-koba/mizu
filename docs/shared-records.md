@@ -346,9 +346,11 @@ from a complete host enumeration. The worker producer validates that envelope
 internally and does not deliver or acknowledge it as a SharedRecords record.
 It retires that worker-only envelope only after the exact queue result is
 verified as durable; a work transition also retires the source for each exact
-superseded worker wait. Non-worker source records and their receipts stay on
-their existing delivery lifecycle. The worker's `engine_dispatch` route omits
-SharedRecords CI/proposal delivery.
+superseded worker wait. Later complete proposal polls verify the deterministic
+live result or retained acknowledgement tombstone before suppressing source
+recreation. Non-worker source records and their receipts stay on their existing
+delivery lifecycle. The worker's `engine_dispatch` route omits SharedRecords
+CI/proposal delivery.
 
 `daemon_runtime.poll_project_vcs` derives a non-authorizing input generation
 from the current work-history head and metadata for the durable evidence paths.

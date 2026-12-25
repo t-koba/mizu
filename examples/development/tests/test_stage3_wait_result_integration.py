@@ -15,7 +15,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     from test_host_records import DECLARATION as PUBLISHER_DECLARATION
     from mizu_development.work_history import history_id
     from mizu_development.work_wait_results import (
-        ACK_QUEUE, QUEUE, mirror_page, mirror_pending, process_ack,
+        ACK_QUEUE, QUEUE, input_generation, mirror_page, mirror_pending, process_ack,
         read_current_results, replay_wait_event, validate_resolution_result, validate_result,
     )
 
@@ -492,6 +492,22 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertIsNone(proposal_waits.evidence(self.store, item))
         self.assertEqual(proposal_waits.delivery(self.store, "worker"), ([], ()))
         self.assertEqual(item["wait"], expected_wait)
+
+        delivered = self.ctx.dispatch("message_read", {"id": result_row["id"]})
+        delivery_settlement.begin(self.ctx, {"ack_events": [delivered["ack_token"]]})
+        delivery_settlement.finalized(self.ctx)
+        self.ctx.closed = True
+        delivery_settlement.closed(self.ctx)
+        self.assertIn("removed", self.queues.message(result_row["id"], "host"))
+
+        generation = input_generation(self.project)
+        repeat_reader = Mock(return_value={"proposals": [{**row, "state": "merged"}],
+                                           "complete": True})
+        repeated = poll_proposals(self.config, self.project, self.state, now=1120,
+                                  interval=15, reader=repeat_reader)
+        self.assertTrue(repeated["ok"], repeated)
+        self.assertIsNone(proposal_waits.evidence(self.store, item))
+        self.assertEqual(input_generation(self.project), generation)
 
     def test_superseded_worker_source_cleanup_failure_is_retryable(self):
         from mizu.errors import Denied

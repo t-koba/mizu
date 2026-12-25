@@ -579,6 +579,28 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str,
     return result, payload
 
 
+def _verify_stored_result(row: dict, result: dict, payload: dict, wait_event: dict,
+                          holder: str) -> dict:
+    """Verify a live result or its exact post-ack tombstone."""
+    kind = result["body"]["kind"]
+    if "removed" in row:
+        binding = _tombstone(row)
+        expected = {"author": "host", "refs_digest": digest(canonical(result["refs"])),
+                    "deliver_at": None}
+        if kind != "proposal_merged":
+            result["body"]["observed_at"] = payload["observed_at"]
+            expected["body_digest"] = digest(canonical(result["body"]))
+        if any(binding[key] != value for key, value in expected.items()):
+            raise ValueError("removed result tombstone differs from the exact wait binding")
+        return row
+    _host_message(row)
+    validate_result(row, wait_event, holder=holder)
+    if (row["deliver_at"] is not None or row["body"]["kind"] != kind
+            or row["body"]["detail"] != result["body"]["detail"]):
+        raise ValueError("stored result differs from the exact observation")
+    return row
+
+
 def _append_observation(store: QueueStore, wait_event: dict, observation: dict, *, holder: str,
                         receipt_lookup: Callable[[str], Mapping],
                         clock: Callable[[], str]) -> tuple[dict, bool]:
@@ -602,26 +624,25 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
             appended = True
             # The append may return an operation receipt if removal won the race.
             row = _read_exact(store, QUEUE, identifier)
-    if "removed" in row:
-        binding = _tombstone(row)
-        # Proposal results use their first append time, which is not part of
-        # the source observation. After removal the tombstone still proves the
-        # exact host result ID, wait ref and immediate availability; its body
-        # digest cannot be reconstructed from source evidence alone.
-        expected = {"author": "host", "refs_digest": digest(canonical(result["refs"])),
-                    "deliver_at": None}
-        if kind != "proposal_merged":
-            result["body"]["observed_at"] = payload["observed_at"]
-            expected["body_digest"] = digest(canonical(result["body"]))
-        if any(binding[key] != value for key, value in expected.items()):
-            raise ValueError("removed result tombstone differs from the exact wait binding")
-        return row, appended
-    _host_message(row)
-    validate_result(row, wait_event, holder=holder)
-    if (row["deliver_at"] is not None or row["body"]["kind"] != kind
-            or row["body"]["detail"] != result["body"]["detail"]):
-        raise ValueError("stored result differs from the exact observation")
-    return row, appended
+    return _verify_stored_result(row, result, payload, wait_event, holder), appended
+
+
+def has_durable_result(project, item: dict, observation: dict) -> bool:
+    """Return whether the exact current worker observation already has a result.
+
+    Used by proposal polling before it rewrites worker-only source evidence.
+    Both live results and retained acknowledgement tombstones prove durability;
+    a conflicting result fails closed instead of suppressing the source.
+    """
+    if not isinstance(observation, dict) or observation.get("kind") != "proposal_merged":
+        raise ValueError("durable proposal result requires its exact merge observation")
+    event = _native_history_event(project, item["id"], item)
+    result = _result_args(_binding("proposal_merged", event, _HOLDER), observation)
+    row = _read_exact(project.kernel_queues, QUEUE, result["id"], missing_ok=True)
+    if row is None:
+        return False
+    _verify_stored_result(row, result, observation, event, _HOLDER)
+    return True
 
 
 def _native_history_event(project, item_id: str, record: dict) -> dict:
