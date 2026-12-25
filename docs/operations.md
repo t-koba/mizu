@@ -2180,9 +2180,10 @@ product compares its repository, remote and ref to the expected values
 independently and binds the descriptor identity and version into the durable
 schema-2 fact. Without a target, or with a missing or invalid observation,
 the successful push is unchanged and no lineage is stored. Existing receipts
-without lineage are never rewritten, and previously stored schema-1 unbound
-facts are never upgraded. Neither `publication_id` nor `code_digest`
-incorporates lineage.
+without lineage are never rewritten. Stored schema-1 lineage is refused with
+the found and expected versions; an external migration must re-establish any
+needed lineage from authoritative evidence. Neither `publication_id` nor
+`code_digest` incorporates lineage.
 
 An operator-run publisher may record the same bounded observation with
 `mizu publication record --lineage '<json>'`. The JSON value is capped at
@@ -2254,24 +2255,26 @@ the same target OID, contradictory saved and current ancestry is `unknown` /
 `ancestry_conflict`, never ready. A changed descriptor makes prior bound
 facts unusable without rewriting them: `unknown` / `descriptor_mismatch`
 (receipt `stale` / `descriptor_mismatch`); first publish a new receipt under
-the new descriptor. Previously stored schema-1 unbound facts are rejected as
-lineage evidence and report `unknown` / `unbound`; they are never rebound
-retroactively.
+the new descriptor. Stored lineage must use schema 2; an earlier or unsupported
+integer schema is refused with its found and expected versions. A schema-1
+adapter observation remains transient and may be stored only after binding it
+to the configured descriptor as schema 2.
 
 `unknown` also uses `receipt_missing_or_invalid`, `observation_missing`,
-`observation_invalid`, `target_mismatch`, `unconfigured`, `unbound`,
+`observation_invalid`, `target_mismatch`, `unconfigured`,
 `descriptor_mismatch`, or `not_ancestor`. Without a
 valid, matching current observation the historical standing is unknown too:
 movement has not been established. Wrong repositories, remotes or refs
 against the configured target, wrong published OIDs, ambiguous merge bases
-and invalid or nonfresh times are invalid, never ready. The same projection
-applies to external receipts: schema-2/3 receipts without lineage and
-schema-4 receipts with invalid nested observations stay `unknown`; only
-schema-4 receipts whose bound lineage matches the configured descriptor can
-become ready. New product and external facts bind the configured descriptor
-identity and version before storage. A schema-1 adapter response remains a
-transient protocol input; new external recording with `--lineage` requires a
-target, and previously stored unbound facts are never rebound retroactively.
+and invalid or nonfresh times are invalid, never ready. The same projection applies to current receipts: records without lineage
+stay `unknown`; schema 4 adds bound lineage and schema 5 adds exact snapshot
+binding with optional lineage. A malformed schema-2 nested observation stays
+`unknown`, while any other integer stored-lineage schema is refused on read.
+Only a current bound fact matching the configured descriptor can become ready.
+New product and external facts bind the configured descriptor identity and
+version before storage. A schema-1 adapter response remains a transient
+protocol input; new external recording with `--lineage` requires a target, and
+no stored unbound fact is rebound retroactively.
 The publication ID never incorporates lineage. These are external-untrusted
 observations at a point in time, not a promotion gate: they neither prevent
 subsequent remote movement nor invoke, gate, or enforce any condition on an

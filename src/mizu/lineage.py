@@ -212,12 +212,7 @@ def status(receipt, current, reason, expected=None):
     raw_saved = receipt.get("lineage")
     saved = validate(raw_saved, receipt["published_sha"])
     if saved is None:
-        # Explain old schema-1 data without treating any of its fields as proof.
-        legacy_unbound = (isinstance(raw_saved, dict)
-                          and type(raw_saved.get("schema")) is int
-                          and raw_saved["schema"] == SCHEMA)
-        return project("unknown", "unbound" if legacy_unbound
-                       else "receipt_missing_or_invalid")
+        return project("unknown", "receipt_missing_or_invalid")
     binding = ("expected_repository", "expected_remote", "expected_target_ref",
                "expected_version")
     if any(saved[key] != target[field] for key, field in zip(

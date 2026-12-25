@@ -1026,13 +1026,13 @@ VCS adapter and bound by Mizu to the project-specific `project.toml`
 it. An external receipt may carry the same bound observation as schema 4,
 supplied at record time with `--lineage` and bound to the configured
 descriptor. Schema-1 observations remain an external adapter protocol, not a
-stored format: old nested unbound facts are rejected as lineage evidence and
-never establish configured-target readiness. Exact-publication `vcs_read
-status` retains the immutable receipt fact and a fresh optional adapter
-observation in run evidence, projecting only `ready`, `stale` or `unknown`.
-This is external-untrusted evidence, not a promotion gate; malformed,
-unavailable, unconfigured, unbound or descriptor-mismatched lineage never
-upgrades readiness.
+stored format; the writer binds them to the configured descriptor and stores
+schema 2. A stored lineage object with another integer schema is refused with
+the found and expected versions. Exact-publication `vcs_read status` retains
+the immutable receipt fact and a fresh optional adapter observation in run
+evidence, projecting only `ready`, `stale` or `unknown`. This is
+external-untrusted evidence, not a promotion gate; malformed, unavailable,
+unconfigured or descriptor-mismatched lineage never upgrades readiness.
 
 Source-identity boundary (ADR-049): `code_digest` always names the whole
 immutable capture, never a filtered tree. Current publication records bind

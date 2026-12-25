@@ -457,6 +457,17 @@ def _index_metadata(record: dict) -> dict:
             "published_sha": record["published_sha"]}
 
 
+def _check_stored_lineage_version(record: dict) -> None:
+    """Reject a versioned stored lineage fact outside the current bound format."""
+    value = record.get("lineage")
+    if isinstance(value, dict) and type(value.get("schema")) is int:
+        from .lineage import BOUND_SCHEMA
+        found = value["schema"]
+        if found != BOUND_SCHEMA:
+            raise Denied(f"Unsupported stored lineage schema version {found}; "
+                         f"expected {BOUND_SCHEMA}")
+
+
 def _external_record(record, publication_id: str) -> dict:
     """Validate one external receipt record against its stable publication ID.
 
@@ -486,6 +497,7 @@ def _external_record(record, publication_id: str) -> dict:
         expected = expected | {"lineage"}
     if set(record) != expected and set(record) != expected | {"branch_parent"}:
         raise Denied(f"Invalid external publication receipt: {publication_id}")
+    _check_stored_lineage_version(record)
     if "branch_parent" in record:
         _check_branch_parent(record["branch_parent"])
     _check_projection(*(record[k] for k in PROJECTION_KEYS))
@@ -537,6 +549,8 @@ def _check_product_binding(record, publication_id, *, receipt=False):
     if set(record) - optional != expected:
         label = "receipt" if receipt else "intent"
         raise Denied(f"Invalid publication {label}: {publication_id}")
+    if receipt:
+        _check_stored_lineage_version(record)
     identity = {key: record[key] for key in identity_keys}
     if (record.get("publication_id") != publication_id
             or not isinstance(identity["source_commit"], str)
@@ -567,6 +581,7 @@ def _check_product_receipt(intent, receipt):
                 if k not in ("lineage", "snapshot_id", "branch_parent")}
             != {**intent, "published_sha": published_sha}):
         raise Denied(f"Invalid publication receipt: {intent['publication_id']}")
+    _check_stored_lineage_version(receipt)
     if "snapshot_id" in receipt:
         _check_snapshot_id(receipt["snapshot_id"])
     if "branch_parent" in receipt:

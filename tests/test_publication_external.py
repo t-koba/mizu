@@ -1293,15 +1293,39 @@ class LineageTargetExternalTests(Fixture):
         self.assertEqual((out["result"]["lineage"]["receipt_status"], out["result"]["lineage"]["receipt_reason"]),
                          ("stale", "descriptor_mismatch"))
 
-    def test_unbound_legacy_never_readies(self):
+    def test_unbound_lineage_is_not_current_durable_evidence(self):
         from mizu import lineage as lineage_module
         expected = self.target()
         current = lineage_module.bind(self.fact(), SHA, expected)
         self.assertIsNotNone(current)
-        legacy = {"published_sha": SHA, "lineage": self.fact()}
-        result = lineage_module.status(legacy, current, None, expected)
-        self.assertEqual((result["status"], result["reason"]), ("unknown", "unbound"))
-        self.assertIsNone(lineage_module.validate(legacy["lineage"], SHA))
+        unbound = {"published_sha": SHA, "lineage": self.fact()}
+        result = lineage_module.status(unbound, current, None, expected)
+        self.assertEqual((result["status"], result["reason"]),
+                         ("unknown", "receipt_missing_or_invalid"))
+        self.assertIsNone(lineage_module.validate(unbound["lineage"], SHA))
+
+    def test_stored_schema1_external_lineage_is_refused(self):
+        record = Publication.record_external(
+            self.root, **self.base_args(lineage=self.fact()), lineage_target=self.target())
+        path = self.root / "evidence" / "publications" / f"{record['publication_id']}.external.json"
+        obsolete = {**record, "lineage": self.fact()}
+        path.write_bytes(canonical(obsolete))
+        with self.assertRaisesRegex(Denied, r"lineage schema version 1; expected 2"):
+            Publication.read_receipt(self.root, record["publication_id"])
+        self.assertEqual(path.read_bytes(), canonical(obsolete))
+
+    def test_stored_schema1_product_lineage_is_refused(self):
+        product = Publication(self.root, "e" * 40, "f" * 64, "product", "push",
+                              projection=public_source_identity({}))
+        intent, _ = product.prepare("approval-ref", "run-ref")
+        product.mark_dispatch()
+        record = product.complete(intent, SHA, self.fact(), lineage_target=self.target())
+        path = self.root / "evidence" / "publications" / f"{product.id}.receipt.json"
+        obsolete = {**record, "lineage": self.fact()}
+        path.write_bytes(canonical(obsolete))
+        with self.assertRaisesRegex(Denied, r"lineage schema version 1; expected 2"):
+            Publication.read_receipt(self.root, product.id)
+        self.assertEqual(path.read_bytes(), canonical(obsolete))
 
     def test_self_asserted_binding_without_config_is_refused(self):
         from mizu import lineage as lineage_module
