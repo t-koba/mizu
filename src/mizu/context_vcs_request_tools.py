@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mizu_development import ci_dispatch as _ci
 from . import host_drivers
-from mizu_development.ci_conclusions import note_pending
+from mizu_development.ci_conclusions import consume_pending, note_pending, read_pending
 from mizu_development.ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
                           request_id as ci_request_id)
 from .errors import Denied, LimitExceeded
@@ -131,6 +131,23 @@ class ContextVcsRequestToolsMixin:
                 existing_only=existing_only)
 
         def dispatch_activity(markers):
+            # Bind each identity before the reservation permits provider spend;
+            # a recovery preserves any requester already registered for it.
+            pending = {name: set(read_pending(self.project, name))
+                       for name in self.config.roles}
+            registrations = {}
+            for marker in markers:
+                identity = marker["request_id"]
+                owners = [name for name, identities in pending.items() if identity in identities]
+                if len(owners) > 1:
+                    raise Denied("CI conclusion requester is ambiguous")
+                owner = owners[0] if owners else self.role.name
+                if identity not in pending.get(owner, set()):
+                    registrations.setdefault(owner, []).append(identity)
+                    pending.setdefault(owner, set()).add(identity)
+            for owner, identities in registrations.items():
+                if not note_pending(self.project, owner, identities):
+                    raise Denied("Cannot persist CI conclusion requester before dispatch")
             for marker in markers:
                 activity(marker)
 
@@ -218,13 +235,8 @@ class ContextVcsRequestToolsMixin:
                 continue
             records[identity] = record
             activity(marker, record, existing_only=replayed)
-        # The requester's own bounded list of dispatched runs: an opening
-        # reports each sealed conclusion once and then removes it. A run
-        # whose outcome is still unknown has no identity to report yet.
-        note_pending(self.project, self.role.name,
-                     [identity for identity, record in records.items()
-                      if isinstance(record, dict) and record.get("runs")])
-
+        # The original requester was enrolled before dispatch; only a sealed
+        # run becomes a prompt fact, and the opening handoff consumes it once.
         outcomes, runs, times = [], [], []
         for call in calls:
             identity = call["request_id"]
@@ -240,6 +252,11 @@ class ContextVcsRequestToolsMixin:
             if record is not None:
                 times.append(record["requested_at"])
             outcomes.append(row)
+        not_dispatched = [row["request_id"] for row in outcomes
+                          if row["outcome"] == "not_dispatched"]
+        if not_dispatched:
+            for role_name in self.config.roles:
+                consume_pending(self.project, role_name, not_dispatched)
         # Coverage is recorded identically on every sibling; only a validated
         # run can apply it, and the wait still names the full requested check set.
         source = next((record for record in records.values() if record and record["runs"]),

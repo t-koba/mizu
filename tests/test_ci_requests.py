@@ -128,6 +128,18 @@ class CiRequestTests(PublicationFixture):
             args["attempt"] = attempt
         return ctx.handle("vcs_request", args)
 
+    def context_for_request_role(self, source, role_name):
+        """Create a second request-capable role context over the same project."""
+        role = source.config.roles[role_name]
+        if "vcs_request" not in role.capabilities:
+            role = dataclasses.replace(role, capabilities=(*role.capabilities, "vcs_request"))
+        config = dataclasses.replace(source.config,
+                                     roles={**source.config.roles, role_name: role})
+        run = source.project.root / "runs" / uuid.uuid4().hex
+        mkdir(run)
+        return Context(config, source.project, role, run,
+                       source.project.snapshots.get(), source.project.workspace)
+
     def test_active_index_marker_refuses_noncurrent_formats_without_rewrite(self):
         ledger = CiRequests(self.project.root)
         marker = ledger.root / ci_requests.SEEK_DIR / ci_requests.ACTIVE_INDEX_FILE
@@ -163,6 +175,73 @@ class CiRequestTests(PublicationFixture):
         self.assertTrue(self.request(ctx)["replayed"])
         replayed_page = self.project.kernel_queues.read("ci_dispatch_observations", "role:worker")
         self.assertEqual([row["id"] for row in replayed_page["messages"]], [first_message])
+
+    def test_request_does_not_dispatch_without_a_durable_requester_registration(self):
+        ctx = self.context(runs())
+
+        def invoke(config, name, request, *, cancel, before_invoke):
+            before_invoke()
+            raise AssertionError("provider invocation must not follow registration failure")
+
+        with patch("mizu.context_vcs_request_tools.note_pending", return_value=False), \
+             patch("mizu.context_vcs_request_tools.host_drivers.invoke", side_effect=invoke) as driver:
+            with self.assertRaisesRegex(Denied, "persist CI conclusion requester"):
+                self.request(ctx)
+        driver.assert_called_once()
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+        ledger = CiRequests(self.project.root)
+        self.assertEqual(ledger.pending_batch(self.receipt["publication_id"]), identity)
+        self.assertIsNone(ledger.outcome(identity))
+
+    def test_replaying_a_consumed_conclusion_does_not_reenroll_or_transfer_it(self):
+        from mizu_development.ci_conclusions import deliverable, read_pending
+
+        ctx = self.context(runs())
+        first = self.request(ctx)
+        identity = first["outcomes"][0]["request_id"]
+        ledger = CiRequests(self.project.root, ctx.config.ci_requests)
+        batch = next(row for row in ledger.exact_batches(self.receipt["publication_id"], SHA)
+                     if row["request_id"] == first["request_id"])
+        ledger.observe(batch, {"runs": [{"run_id": "run-1", "sha": SHA,
+                                         "status": "completed", "conclusion": "success"}]})
+
+        ctx.external_check_conclusions = deliverable(self.project, ctx.config, "worker")
+        self.assertEqual([row["conclusion"] for row in ctx.external_check_conclusions], ["success"])
+        engine = Engine(ctx.config, driver=ScriptDriver())
+        engine._credit_opening_handoff(
+            ctx, self.project, "worker", "settlement-run", message_tokens=set(),
+            queues=[], failures=[], held_facts=[], results=[])
+        self.assertEqual(read_pending(self.project, "worker"), [])
+
+        replay_ctx = self.context_for_request_role(ctx, "reviewer")
+        replay_config = replay_ctx.config
+        replay = self.request(replay_ctx)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(read_pending(self.project, "worker"), [])
+        self.assertEqual(read_pending(self.project, "reviewer"), [])
+        self.assertEqual(deliverable(self.project, replay_config, "worker"), [])
+        self.assertEqual(deliverable(self.project, replay_config, "reviewer"), [])
+
+    def test_unresolved_replay_keeps_the_original_requester(self):
+        from mizu_development.ci_conclusions import read_pending
+
+        ctx = self.context({"outcome": "unknown"})
+        first = self.request(ctx)
+        identity = first["outcomes"][0]["request_id"]
+        self.assertEqual(first["outcomes"][0]["outcome"], "unknown")
+        self.assertEqual(read_pending(self.project, "worker"), [identity])
+
+        replay_ctx = self.context_for_request_role(ctx, "reviewer")
+        run = {"workflow": "ci", "run_id": "run-1", "head_sha": SHA,
+               "url": "https://ci.invalid/1"}
+        response = [{"workflow": "ci", "attempt": 1, "request_id": identity,
+                     "outcome": "run", "run": run}]
+        with patch("mizu.context_vcs_request_tools._ci.reconcile_runs_via",
+                   return_value=response):
+            replay = self.request(replay_ctx)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(read_pending(self.project, "worker"), [identity])
+        self.assertEqual(read_pending(self.project, "reviewer"), [])
 
     def test_partial_queue_projection_repairs_on_exact_replay(self):
         payload = {"runs": [
@@ -837,6 +916,8 @@ class CiRequestTests(PublicationFixture):
                              CI_DIAGNOSTIC_RECORD_BYTES)
 
     def test_terminal_no_dispatch_is_durable_and_replays_without_a_provider_call(self):
+        from mizu_development.ci_conclusions import read_pending
+
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         payload = {"outcome": "not_dispatched", "request_id": identity, "attempt": 1,
                    "reason_code": "pre_dispatch_refusal"}
@@ -845,6 +926,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(first["outcome"], "not_dispatched")
         self.assertEqual(first["reason_code"], "pre_dispatch_refusal")
         self.assertEqual(first["runs"], [])
+        self.assertEqual(read_pending(self.project, "worker"), [])
         # The refusal names the branch's recorded head, so a retry needs no
         # extra status read.
         self.assertEqual(first["latest_publication"]["publication_id"],
@@ -863,6 +945,7 @@ class CiRequestTests(PublicationFixture):
             again = self.request(self.context(runs()))
         self.assertTrue(again["replayed"])
         self.assertEqual(again["request_id"], identity)
+        self.assertEqual(read_pending(self.project, "worker"), [])
 
     def test_malformed_no_dispatch_echo_stays_unresolved_and_blocks_later_attempts(self):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])

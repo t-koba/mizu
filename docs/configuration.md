@@ -2749,7 +2749,28 @@ configuration from the removed `request_grant` setting, delete that key and,
 when CI requests are needed, declare a host-only `[drivers.ci_dispatch]` with
 its host-writable `observation_queue` and no `roles`. `retire_grant` (default `false`) is the explicit operator grant for branch retirement; `owned_prefixes` (default `[]`, e.g. `["mizu/"]`) names the temporary integration namespaces; `protected_refs` (default `[]`, e.g. `["main"]`) names exact long-lived refs that always win over owned prefixes. Prefixes and protected refs are at most 256 characters; protected refs must be nonempty and contain no whitespace. Mizu `close_grant` (default `false`) is required for routine proposal close and conditional close; the separate operator-owned host adapter `[vcs] close_adopted` gate must also allow conditional close. Mizu does not configure or verify that adapter setting. `merge_grant` (default `false`) is the separate explicit grant for proposal merge; merges additionally require a recorded human `GO <branch>` approval for the integrated tree. No project, bot, or provider names are hardcoded: an empty policy classifies nothing as owned, so nothing retires. CI dispatch is configured separately as the host-only generic driver `[drivers.ci_dispatch]`; its host-writable `observation_queue` is the explicit operator grant, and omitting the driver leaves `vcs_request` unusable even for a role that holds it.
 
-`ci_branch` (default `""`) names the operator-selected CI/reporting branch. It is exposed as `ci_branch` in full and delta prompts, but only to roles holding the `vcs_read` engine tool; every other role sees `null`, and an empty value reads as `null` everywhere. `ci_wake_extra_branches` (default `[]`) adds up to 64 valid branch names to the wake set; the effective set is the deduplicated nonempty `ci_branch` plus these extras. Thus absent/empty extras preserve `[ci_branch]`, while an empty `ci_branch` and no extras still fails closed. Extra names use the VCS branch-name validation rules; malformed entries and arrays over 64 fail configuration load. Every full and delta opening carries a fixed `external_check_wake` key (never gated by a section): bounded facts, one per waking subject/revision, with the non-passing-check count and an incompleteness flag; these facts appear only when a delivered cached-CI event digest matches the current selected failure rows. The section also includes a detail read route derived from the role's `vcs_read` capability, and one-shot `conclusions`: at most eight entries, oldest dropped first, each naming a CI run this role requested that has concluded, as `{request_id, publication_id, sha, workflow, conclusion, branch, moved}` where `branch`/`moved` are omitted when unknown and `moved` counts the branch's publications after the one the run ran on (0 is the head; null when the line was rewritten or the order incomplete). An entry is named once in the opening that carries it and then consumed at the dispatch handoff, a success exactly like a failure; the list is a courtesy record, never authority, so a missing, damaged or overflowed entry hides a conclusion and settles nothing. Every full and delta opening also carries a fixed `ci_head_state` array, gated
+`ci_branch` (default `""`) names the operator-selected CI/reporting branch. It is exposed as
+`ci_branch` in full and delta prompts, but only to roles holding the `vcs_read` engine tool; every
+other role sees `null`, and an empty value reads as `null` everywhere. `ci_wake_extra_branches`
+(default `[]`) adds up to 64 valid branch names to the wake set; the effective set is the
+deduplicated nonempty `ci_branch` plus these extras. Thus absent/empty extras preserve
+`[ci_branch]`, while an empty `ci_branch` and no extras still fails closed. Extra names use the VCS
+branch-name validation rules; malformed entries and arrays over 64 fail configuration load. Every
+full and delta opening carries a fixed `external_check_wake` key (never gated by a section): bounded
+facts, one per waking subject/revision, with the non-passing-check count and an incompleteness flag;
+these facts appear only when a delivered cached-CI event digest matches the current selected failure
+rows. The section also includes a detail read route derived from the role's `vcs_read` capability,
+and one-shot `conclusions`: at most eight entries, oldest dropped first, each naming a CI run this
+role requested that has concluded, as `{request_id, publication_id, sha, workflow, conclusion,
+branch, moved}` where `branch`/`moved` are omitted when unknown and `moved` counts the branch's
+publications after the one the run ran on (0 is the head; null when the line was rewritten or the
+order incomplete). An entry is named once in the opening that carries it and then consumed at the
+dispatch handoff, a success exactly like a failure. Its request identity is registered to the
+original requester before adapter dispatch; an exact replay cannot re-enroll it after handoff. The
+list is a courtesy record, never authority, so a missing, damaged or overflowed entry hides a
+conclusion and settles nothing.
+
+Every full and delta opening also carries a fixed `ci_head_state` array, gated
 only by the `vcs_request` capability (other roles receive `[]`) and never by
 the optional `ci` section. It contains one bounded row per configured CI
 branch (one primary plus up to 64 extras, at most 65), sorted by subject, with

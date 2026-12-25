@@ -3,9 +3,10 @@
 A request record is identified by publication, SHA, workflow set and
 attempt; the role that made it is not part of that identity, and the
 records live under the shared ci-requests evidence root. This module keeps
-each requester's own bounded list of identities it dispatched, so an
-opening can report a concluded run once - naming the publication it ran
-on, its workflow and how far the branch moved since - and then remove it.
+a bounded per-role list of identities registered before provider dispatch,
+so an opening
+can report a concluded run once - naming the publication it ran on, its
+workflow and how far the branch moved since - and then remove it.
 
 The list is a courtesy record, never authority: an entry that is missing,
 damaged or overflowed hides a conclusion and settles nothing, and the
@@ -67,7 +68,7 @@ def _write(project, role_name, pending) -> None:
     write_json(path, {"version": CONCLUSIONS_VERSION, "pending": list(pending)})
 
 
-def note_pending(project, role_name, identities) -> None:
+def note_pending(project, role_name, identities) -> bool:
     """Append unique valid identities, dropping the oldest beyond the bound."""
     try:
         entries = read_pending(project, role_name)
@@ -75,8 +76,9 @@ def note_pending(project, role_name, identities) -> None:
             if isinstance(identity, str) and _IDENTITY.fullmatch(identity) and identity not in entries:
                 entries.append(identity)
         _write(project, role_name, entries[-MAX_PENDING:])
+        return True
     except Exception:
-        return
+        return False
 
 
 def consume_pending(project, role_name, identities) -> None:
