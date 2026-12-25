@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -400,9 +401,13 @@ class GeneratedDeploymentCosts(unittest.TestCase):
 
             # Real config and real host seam: only the Context shell is a shim.
             project = SimpleNamespace(root=root, kernel_queues=QueueStore(root, config.queues))
-            head_config = dataclasses.replace(config, vcs={**config.vcs, "ci_branch": "main"})
+            head_config = dataclasses.replace(config, vcs={**config.vcs, "ci_branch": "main", "poll_enabled": True,
+                                                      "command": ["test-adapter"]})
             head_project = SimpleNamespace(root=root, config=head_config,
                                            kernel_queues=project.kernel_queues)
+            write_json(root / "vcs-poll.json", {
+                "last_poll": time.time(), "last_poll_ok": True,
+                "failures": {}, "successes": {}})
             rows = ci_head_state_facts(head_project, head_config)
             self.assertEqual(rows, [{
                 "subject": "main", "revision": "", "runs": [], "requests": [],
@@ -518,7 +523,8 @@ class GeneratedDeploymentCosts(unittest.TestCase):
                 _new_invocation_evidence=lambda op: ("eid-1", "vcs-read/eid-1.json"))
             foreign = root / "foreign-cwd"
             foreign.mkdir()
-            head_config = dataclasses.replace(config, vcs={**config.vcs, "ci_branch": "main"})
+            head_config = dataclasses.replace(config, vcs={**config.vcs, "ci_branch": "main", "poll_enabled": True,
+                                                      "command": ["test-adapter"]})
             head_project = SimpleNamespace(root=root, config=head_config,
                                            kernel_queues=project.kernel_queues)
             previous = os.getcwd()
@@ -527,6 +533,9 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             try:
                 os.chdir(foreign)
                 result = Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
+                write_json(root / "vcs-poll.json", {
+                    "last_poll": time.time(), "last_poll_ok": True,
+                    "failures": {}, "successes": {}})
                 head_rows = ci_head_state_facts(head_project, head_config)
                 write_json(root / "vcs-poll.json", {"failures": {
                     "off-wake": [{"sha": "a" * 40, "check": "unit"}]}})
