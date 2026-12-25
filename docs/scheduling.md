@@ -631,13 +631,14 @@ blocked indefinitely without exact due, terminal or impossible evidence, or an
 explicit holder/operator transition. Age never infers completion or remote
 failure.
 
-The first blocked timestamp is recorded in new transition events as
-`blocked_since`. Legacy histories derive it by replay, including blocked decision
-seeds, without rewriting any record. It survives publication/delivery rebinding,
-scope changes and `blocked` → `doing` → `blocked`. Only an explicit `open` revision
-resets it; `doing` and immediate reblocking cannot renew an old episode. Open
-rows and work-item projections expose age too; blocked liveness diagnostics
-include it even when the item is absent from full and delta `ready_work` prompts.
+Every transition event records and replay-validates `blocked_since`. A revision-1
+imported seed may begin blocked; its first blocked timestamp is the seed
+`updated_at`. Current history replay preserves the timestamp through
+publication/delivery rebinding, scope changes and `blocked` → `doing` → `blocked`.
+Only an explicit `open` revision resets it; `doing` and immediate reblocking
+cannot renew an old episode. Open rows and work-item projections expose age too;
+blocked liveness diagnostics include it even when the item is absent from full
+and delta `ready_work` prompts.
 
 On `terminal` or `impossible`, the holder must append a reasoned
 `blocked` → `open` transition before claiming/reblocking, naming that observation
