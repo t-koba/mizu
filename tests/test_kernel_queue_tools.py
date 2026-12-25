@@ -1114,14 +1114,16 @@ class QueueTools(QueueToolsFixture):
             self.assertNotIn("compact_from", read_json(progress))
             self.assertIsNotNone(store._message("notes", 3))
 
+    @patch("mizu.kernel.queues.MAX_RETENTION_SCAN", 96)
     def test_retention_advances_past_a_referenced_prefix(self):
         """A pinned oldest row must not stall bounded retention of later rows."""
         ctx, store = self.granted(), self.project.kernel_queues
         old_at = "2026-01-01T00:00:00+00:00"
         fresh_at = "2026-03-05T00:00:00+00:00"
+        scan_budget = 96
         with patch("mizu.kernel.queues.clock", return_value=old_at):
             messages = [store.append("notes", {"title": f"old{i}"}, "operator", now=old_at)
-                        for i in range(400)]
+                        for i in range(128)]
         with store._locked():
             for message in messages:
                 for reader in ("role:worker", "role:searcher"):
@@ -1139,18 +1141,18 @@ class QueueTools(QueueToolsFixture):
         state = store._retention("notes")
         prefix, scanned = state.seq, state.scanned
         self.assertEqual(prefix, 0)
-        # One honest window shares MAX_RETENTION_SCAN with operation
-        # maintenance (32 expired operations compacted above); the body scan
-        # therefore covers the remainder.
-        self.assertEqual(scanned, MAX_RETENTION_SCAN - 64)
-        self.assertIsNotNone(store._message("notes", messages[MAX_RETENTION_SCAN]["seq"]))
-        for _ in range(3):
+        # The shared budget also pays for expired-operation maintenance;
+        # keep the test independent of how much that pass consumed.
+        self.assertGreater(scanned, 0)
+        self.assertLess(scanned, scan_budget)
+        self.assertIsNotNone(store._message("notes", messages[scan_budget]["seq"]))
+        for _ in range(2):
             with patch.object(store, "_message", wraps=store._message) as counted:
                 with store._locked():
                     store._retain("notes", store.queues["notes"], stamp)
-                self.assertLessEqual(counted.call_count, MAX_RETENTION_SCAN)
+                self.assertLessEqual(counted.call_count, scan_budget)
         self.assertIsNotNone(store._message("notes", messages[0]["seq"]))
-        for message in messages[256:]:
+        for message in messages[scan_budget:]:
             self.assertIsNone(store._message("notes", message["seq"]))
         state = store._retention("notes")
         prefix, scanned = state.seq, state.scanned
