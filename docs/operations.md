@@ -1644,10 +1644,15 @@ there is no in-product index-upgrade command. Before starting a project with
 older publication data, stop all project processes and use an external
 migration tool to write the current formats described above. Preserve receipt
 identities and every dependent CI, queue and work-item reference; do not infer
-lineage or publication outcomes. An inconsistent or damaged current-format
-index is not repaired by relabeling an older format: restore a verified
-schema-6 store or repair it externally from current receipts and witnesses.
-Empty stores create their current inventories on the first receipt write.
+lineage or publication outcomes. A stale or structurally damaged schema-6
+key index is rebuilt on a receipt write from validated current receipts and
+checked branch archives/retirement witnesses. This is derived-index recovery,
+not an upgrade: older schema values and a missing index beside existing receipts
+are refused, never relabeled. Incomplete current evidence remains marked
+incomplete and keyed lookups fail closed. If the writer cannot prove a complete
+current inventory, stop and restore or repair it externally from current
+receipts and witnesses. Empty stores create their current inventories on the
+first receipt write.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write keeps the incoming and newest per-branch receipts, retained

@@ -1383,6 +1383,38 @@ class FailureTests(RetentionFixture):
 
 
 class IndexFormatTests(RetentionFixture):
+    def test_writer_rebuilds_a_malformed_current_index_from_receipts_and_history(self):
+        first = self.record(1, branch_parent=None)
+        index = self.index()
+        index["unexpected"] = True
+        self.index_path.write_bytes(canonical(index))
+
+        second = self.record(2, branch_parent=first["publication_id"])
+
+        expected = {first["publication_id"], second["publication_id"]}
+        self.assertEqual(self.ids(), expected)
+        self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]}, expected)
+        archive, = (self.index_path.parent / "branches").glob("*.jsonl")
+        self.assertEqual([json.loads(line)["publication_id"]
+                          for line in archive.read_bytes().splitlines()],
+                         [first["publication_id"], second["publication_id"]])
+        heads = json.loads((self.index_path.parent / "branch-heads.json").read_bytes())
+        self.assertEqual(heads["schema"], 6)
+        self.assertEqual(heads["entries"][0]["publication_id"], second["publication_id"])
+
+    def test_missing_index_with_existing_receipts_is_refused_before_write(self):
+        first = self.record(1, branch_parent=None)
+        self.index_path.unlink()
+        heads_path = self.index_path.parent / "branch-heads.json"
+        before_heads = heads_path.read_bytes()
+
+        with self.assertRaisesRegex(ObsoletePublicationKeyIndex, "Missing publication key index"):
+            self.record(2, branch_parent=first["publication_id"])
+
+        self.assertEqual(self.ids(), {first["publication_id"]})
+        self.assertFalse(self.index_path.exists())
+        self.assertEqual(heads_path.read_bytes(), before_heads)
+
     def test_previous_index_schema_is_refused_without_rewrite(self):
         self.record(1, branch_parent=None)
         index = self.index()
