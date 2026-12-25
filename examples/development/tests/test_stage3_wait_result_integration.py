@@ -223,6 +223,60 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                                            event_trigger=True, prepare=False)
         self.assertEqual(after_ack["skip"]["skipped"], "no-event")
 
+    def test_worker_opens_native_wait_after_reading_exact_queue_result(self):
+        item = self.block("runtime-resolve-queue-result")
+        polled, _ = self.poll()
+        self.assertTrue(polled["ok"], polled)
+        row, = mirror_pending(self.project, limit=10, clock=lambda: STAMP)
+        self.assertEqual(row["body"]["work_item"], item["id"])
+        self.assertEqual(row["body"]["wait_rev"], item["rev"])
+
+        ready = self.store.create(actor="worker", idempotency_key="resolve-adjacent-ready",
+                                  title="Other ready work")["record"]["work_item"]
+        worker = replace(self.config.roles["worker"],
+                         capabilities=("queues", "work_items_read", "work_items_transition", "finish"),
+                         on_change=False, event_wakes=("queue",))
+        self.config = replace(self.config, roles={**self.config.roles, "worker": worker})
+        self.project.config = self.config
+        engine = Engine(self.config)
+
+        def resolve(context, prompt, *_):
+            ready_items = json.loads(prompt)["ready_work"]["items"]
+            self.assertIn(ready["id"], [candidate["id"] for candidate in ready_items])
+            message, = context.handle("queue_read", {"queue": QUEUE, "limit": 10})["messages"]
+            self.assertEqual(message["id"], row["id"])
+            self.assertEqual(message["body"], row["body"])
+            target_id = message["body"]["work_item"]
+            self.assertEqual(target_id, item["id"])
+            self.assertEqual(message["body"]["wait_rev"], item["rev"])
+            current = context.handle("work_items_read", {"id": target_id})["item"]
+            self.assertEqual(current["rev"], message["body"]["wait_rev"])
+            self.assertEqual(current["wait"], item["wait"])
+            opened = context.handle("work_items_transition", {
+                "id": target_id, "expected_rev": current["rev"], "status": "open",
+                "reason": "The exact CI observation arrived; review it and continue the work.",
+            })
+            self.assertEqual(opened["status"], "open")
+            self.assertIsNone(opened["wait"])
+            context.handle("finish", {
+                "outcome": "continue", "summary": "Acted on the exact CI result",
+                "state": "Now: the CI wait is open for review.\nNext: Continue the work",
+                "next_step": "Review the CI result and continue the work",
+                "ack_events": [message["ack_token"]],
+            })
+
+        engine.driver = ScriptDriver(resolve)
+        result = engine.run(self.project, "worker", event_trigger=True)
+        self.assertEqual(result["status"], "completed")
+        opened = self.store.get(item["id"])
+        self.assertEqual((opened["status"], opened["wait"], opened["reason"]),
+                         ("open", None,
+                          "The exact CI observation arrived; review it and continue the work."))
+        self.assertEqual(self.store.get(ready["id"]), ready)
+        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 0)
+        self.assertIn("removed", self.queues.message(row["id"], "host"))
+        self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
+
     def test_pending_publication_notices_do_not_consume_the_production_limit(self):
         snapshot = self.project.snapshots.get()
         wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
