@@ -1138,7 +1138,10 @@ def _shared_page(store, role, *, limit=10, persist, persist_notices=True):
     shared = shared_store(store)
     receipt_keys = _receipt_keys(store)
     selected = []
-    for item in _poll_items(store):  # complete active receipt-wait index, with checked fallback
+    # Pure reads must not create or advance the derived receipt-wait index.
+    # Persisting delivery may use it because that path already owns handoff writes.
+    items = _poll_items(store) if persist else _items(store)
+    for item in items:
         if item["holder"] != role:
             continue
         try:
