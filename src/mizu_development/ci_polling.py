@@ -205,7 +205,7 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
             if shas <= set(order):
                 complete.add(branch)
                 continue
-            receipts, truncated = next(page)
+            receipts, budget_exhausted = next(page)
             index = 1
             previous = head
             line_ended = False
@@ -234,7 +234,7 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
         # A walk that stopped at an unasserted receipt leaves what lies
         # beyond it unknown: only a walk that read everything, closed at a
         # line start, or found every wanted SHA may call a missing SHA older.
-        if (not truncated and not line_ended) or closed or shas <= set(order):
+        if (not budget_exhausted and not line_ended) or closed or shas <= set(order):
             complete.add(branch)
     return ranks, complete, lines
 

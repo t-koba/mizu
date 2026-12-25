@@ -331,14 +331,37 @@ class PublishGapTests(Fixture):
         self.assertEqual([row["publication_id"] for row in page["pending"]],
                          [head["publication_id"]])
 
-    def test_unbound_off_page_receipt_could_be_closer(self):
-        self.dispatch(self.publish("a", 1))
-        self.publish("b", 2, bound=False)
-        self.publish("c", 3)
+    def test_unbound_receipt_beyond_display_chunk_keeps_exact_ci_coverage(self):
+        ancestor = self.publish("a", 1)
+        self.dispatch(ancestor)
+        middle = self.publish("b", 2, bound=False)
+        head = self.publish("c", 3)
         with patch("mizu.publication.LIST_PAGE_LIMIT", 2):
             row = by_branch(publish_gap_fact(self.opening()), "main")
-        self.assertIsNone(row["gap"])
-        self.assertTrue(row["may_be_incomplete"])
+        self.assertEqual(row["gap"], 2)
+        self.assertEqual(row["ancestor"]["publication_id"], ancestor["publication_id"])
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [head["publication_id"], middle["publication_id"]])
+
+    def test_exact_ci_coverage_traverses_more_than_one_history_page(self):
+        receipts = []
+        parent = None
+        stamps = [f"2026-01-01T00:{number // 60:02d}:{number % 60:02d}+00:00"
+                  for number in range(101)]
+        with patch("mizu.publication.now", side_effect=stamps):
+            for number in range(101):
+                receipt = Publication.record_external(
+                    self.project.root, branch="main", published_sha=f"{number:040x}",
+                    code_digest=f"{number + 500:064x}", approval="approval",
+                    projection=public_source_identity({}), branch_parent=parent)
+                receipts.append(receipt)
+                parent = receipt["publication_id"]
+                if number == 0:
+                    self.dispatch(receipt)
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertEqual(row["gap"], 100)
+        self.assertEqual(row["ancestor"]["publication_id"], receipts[0]["publication_id"])
+        self.assertEqual(row["pending"][0]["publication_id"], receipts[-1]["publication_id"])
 
     def test_corrupt_or_missing_branch_heads_fail_closed(self):
         self.publish("a", 1)

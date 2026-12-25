@@ -242,15 +242,16 @@ def _history_file_name(branch):
     return digest(canonical({"branch": branch})) + ".jsonl"
 
 
-def _tail_branch_history(path, size):
-    """Read the newest ``size + 1`` history lines, newest first.
+def _tail_branch_history(path, size, end=None):
+    """Read up to ``size`` newest lines ending before byte offset ``end``.
 
-    The file holds one canonical entry per line in ascending
-    :func:`_entry_order`. Only the tail is read, backwards in 64 KiB
-    chunks, so cost stays proportional to the page. Malformed lines
-    deny the page.
+    Backward chunks let callers traverse older pages without rescanning the
+    already-read suffix. The returned offset starts the oldest row read; zero
+    means the file prefix was reached. Every row must be canonical and newline
+    terminated. Reads stay proportional to the requested slice.
     """
-    want = size + 1
+    if type(size) is not int or not 1 <= size <= LIST_PAGE_LIMIT:
+        raise Denied("Invalid publication history page size")
     try:
         stream = open(path, "rb")
     except OSError as exc:
@@ -259,42 +260,70 @@ def _tail_branch_history(path, size):
         try:
             stream.seek(0, os.SEEK_END)
             file_size = stream.tell()
-            buf = b""
-            pos = file_size
+            if end is None:
+                end = file_size
+            if type(end) is not int or not 0 <= end <= file_size:
+                raise Denied("Invalid publication history offset")
+            pos, buf = end, b""
+            maximum = (size + 1) * _HISTORY_LINE_BYTES
             while True:
-                if pos == 0:
-                    valid = buf.count(b"\n")
-                    if buf and not buf.endswith(b"\n"):
-                        valid += 1
-                else:
-                    valid = buf.count(b"\n") - 1 if buf else 0
-                    if valid < 0:
-                        valid = 0
-                if valid >= want or pos == 0:
+                if buf:
+                    parts = buf.split(b"\n")
+                    complete = len(parts) - (1 if parts[-1] == b"" else 0)
+                    if pos:
+                        if buf.startswith(b"\n"):
+                            complete -= 1
+                        else:
+                            stream.seek(pos - 1)
+                            if stream.read(1) != b"\n":
+                                complete -= 1
+                    if complete >= size or pos == 0:
+                        break
+                elif pos == 0:
                     break
-                step = _HISTORY_TAIL_CHUNK if pos >= _HISTORY_TAIL_CHUNK else pos
+                allowance = maximum - len(buf)
+                if allowance < 0:
+                    raise Denied("Publication history page exceeds its byte bound")
+                step = min(_HISTORY_TAIL_CHUNK, allowance + 1, pos)
                 pos -= step
                 stream.seek(pos)
                 buf = stream.read(step) + buf
-            parts = buf.split(b"\n")
-            if buf.endswith(b"\n"):
-                parts = parts[:-1]
-            elif not buf:
-                parts = []
-            if pos > 0:
-                parts = parts[1:]
-            lines = parts[-want:] if want and len(parts) > want else parts
-            truncated = len(lines) == want or pos > 0
+                if len(buf) > maximum:
+                    raise Denied("Publication history page exceeds its byte bound")
+            if not buf:
+                return [], 0
+            if not buf.endswith(b"\n"):
+                raise Denied("Incomplete publication history line")
+            parts = buf.split(b"\n")[:-1]
+            if pos:
+                if buf.startswith(b"\n"):
+                    base = pos + 1
+                    parts = parts[1:]
+                else:
+                    stream.seek(pos - 1)
+                    if stream.read(1) == b"\n":
+                        base = pos
+                    else:
+                        base = pos + len(parts[0]) + 1
+                        parts = parts[1:]
+            else:
+                base = 0
+            selected = parts[-size:]
+            if not selected:
+                return [], 0
+            start = base + sum(len(part) + 1 for part in parts[:-len(selected)])
             entries = []
-            for raw in lines[::-1]:
+            for raw in reversed(selected):
+                if len(raw) + 1 > _HISTORY_LINE_BYTES:
+                    raise Denied("Publication history line exceeds its byte bound")
                 try:
                     entry = loads_finite(raw)
                 except (ValueError, UnicodeError, RecursionError) as exc:
                     raise Denied("Invalid publication history") from exc
-                if not isinstance(entry, dict):
+                if not isinstance(entry, dict) or canonical(entry) != raw + b"\n":
                     raise Denied("Invalid publication history")
                 entries.append(entry)
-            return entries, truncated
+            return entries, start
         except OSError as exc:
             raise Denied("Unavailable publication history") from exc
 
@@ -2111,34 +2140,66 @@ class Publication:
         def page(branch):
             info = histories[branch]
             _, count, _ = _history_stat(info)
-            size = min(count, LIST_PAGE_LIMIT, remaining + 1)
             hist_path = directory / "branches" / _history_file_name(branch)
-            try:
-                current_stat = _index_stat(hist_path)
-            except OSError as exc:
-                raise Denied("Unavailable publication history") from exc
-            if current_stat != info["stat"]:
-                raise Denied("Incomplete or changed publication history")
-            entries, truncated = _tail_branch_history(hist_path, size)
-            page_entries = entries[:size]
-            if len(page_entries) != size or truncated != (count > size):
-                raise Denied("Incomplete or changed publication history")
-            cls._validate_entries(page_entries)
-            previous = None
-            for entry in page_entries:
+
+            def read_tail(size, end=None):
+                try:
+                    if _index_stat(hist_path) != info["stat"]:
+                        raise Denied("Incomplete or changed publication history")
+                    entries, start = _tail_branch_history(hist_path, size, end)
+                    if _index_stat(hist_path) != info["stat"]:
+                        raise Denied("Incomplete or changed publication history")
+                except OSError as exc:
+                    raise Denied("Unavailable publication history") from exc
+                if len(entries) != size:
+                    raise Denied("Incomplete or changed publication history")
+                return entries, start
+
+            def validate_entry(entry, previous, seen):
                 if (not _HISTORY_REQUIRED_FIELDS <= set(entry)
                         <= _HISTORY_REQUIRED_FIELDS | _HISTORY_OPTIONAL_FIELDS):
                     raise Denied("Invalid publication branch history")
                 _validate_history_fields(entry)
-                if entry["branch"] != branch:
+                if (entry["branch"] != branch
+                        or entry["publication_id"] in seen
+                        or (previous is not None
+                            and _entry_order(previous) <= _entry_order(entry))):
                     raise Denied("Invalid publication branch history")
-                if previous is not None and _entry_order(previous) <= _entry_order(entry):
-                    raise Denied("Invalid publication branch history")
-                previous = entry
-            if _history_entry(page_entries[0]) != heads[branch]:
+                seen.add(entry["publication_id"])
+
+            head_rows, cursor = read_tail(1)
+            head = head_rows[0]
+            cls._validate_entries(head_rows)
+            validate_entry(head, None, set())
+            if _history_entry(head) != heads[branch]:
                 raise Denied("Incomplete or changed publication history")
-            yield cls._branch_summary(project_root, page_entries[0])
-            yield older(page_entries[1:size]), truncated
+            yield cls._branch_summary(project_root, head)
+            budget = remaining
+            budget_exhausted = count - 1 > budget
+
+            def older():
+                nonlocal remaining, cursor
+                total = count - 1
+                consumed = 0
+                previous = head
+                seen = {head["publication_id"]}
+                while consumed < total and remaining:
+                    size = min(LIST_PAGE_LIMIT, total - consumed, remaining)
+                    entries, next_cursor = read_tail(size, cursor)
+                    cls._validate_entries(entries)
+                    for entry in entries:
+                        validate_entry(entry, previous, seen)
+                        previous = entry
+                        consumed += 1
+                        remaining -= 1
+                        yield cls._branch_summary(project_root, entry)
+                    cursor = next_cursor
+                    if cursor == 0 and consumed < total:
+                        raise Denied("Incomplete or changed publication history")
+                if consumed == total and cursor != 0:
+                    raise Denied("Incomplete or changed publication history")
+
+            yield older(), budget_exhausted
 
         return {branch: page(branch) for branch in branches}, len(heads) > limit
 

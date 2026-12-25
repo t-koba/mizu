@@ -65,9 +65,9 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
         def following():
             # The page is consumed one receipt at a time: a tested receipt ends
             # the walk before any older receipt is read.
-            receipts, off = next(page)
+            receipts, budget_exhausted = next(page)
             yield from receipts
-            return off
+            return budget_exhausted
 
         stream = following()
         pending = []
@@ -108,7 +108,7 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
             try:
                 current = next(stream)
             except StopIteration as end:
-                off_page = end.value
+                budget_exhausted = end.value
                 break
             if current["publication_id"] != parent:
                 fact["reason"] = "line_broken"
@@ -117,7 +117,7 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
         # page may still hold it; a complete history proves the line broken,
         # and neither is a line start or a known gap.
         fact["reason"] = ("incomplete_observation" if incomplete
-                          else "history_page_truncated" if off_page
+                          else "history_budget_exhausted" if budget_exhausted
                           else "line_broken")
     except ObsoletePublicationKeyIndex:
         raise

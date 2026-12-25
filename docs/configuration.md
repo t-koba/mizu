@@ -2804,8 +2804,9 @@ level repeats any branch or inventory incompleteness; per-branch `gap: null`
 means no established answer for that branch and `reason` names why:
 `unreadable_request_evidence` (a request record or seek file could not be
 read), `incomplete_observation` (the poll cache admits dropped rows),
-`history_page_truncated` (the page of up to 100 receipts holds no tested
-receipt and older history follows), `unreadable_publication_evidence`
+`history_budget_exhausted` (the shared evidence budget stopped traversal
+before a tested receipt or the end of its asserted line),
+`unreadable_publication_evidence`
 (a receipt or inventory failed validation), `unrecorded_line` (a receipt
 predates the line assertion, so older receipts are unknown), `line_broken`
 (the asserted parent is not the next retained receipt) or `no_run_on_line`
@@ -2818,7 +2819,9 @@ an exact retirement witness; a tested head ends the walk before any older
 summary is read, so cost follows what the answer needs. Exact `branch_parent`
 lineage stays in those summaries after a full receipt is gone. For an archived
 row, only a validated empty seek or its durable retirement witness for the
-exact publication and SHA establishes no CI requests. Losing both receipt and
+exact publication and SHA establishes no CI requests. The internal 100-row
+read chunk is not a coverage limit: traversal continues until a tested receipt,
+line boundary or shared evidence bound. Losing both receipt and
 seek is not evidence of retirement. Stale, corrupt or incomplete evidence
 fails closed without a fallback scan; missing or obsolete inventories require
 [offline preparation](operations.md#publication-key-index).
