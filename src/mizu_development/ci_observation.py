@@ -1,10 +1,13 @@
 """Read-only validation and projection of cached CI observations.
 
 This module owns bounded normalization and presentation of the shared CI poll
-cache. Status polling lives in ``mizu_development.ci_polling``; per-role wake
-records and due policy live in ``mizu_development.ci_wake``.
+cache, including exact branch/revision bindings for complete head status reads.
+Status polling lives in ``mizu_development.ci_polling``; per-role wake records
+and due policy live in ``mizu_development.ci_wake``.
 """
 from __future__ import annotations
+
+import math
 
 from mizu.config import (DEFAULT_CI_CACHE_MAX_BRANCHES, DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
                      MAX_CI_CACHE_ROWS, MAX_CI_WAKE_EXTRA_BRANCHES)
@@ -181,6 +184,60 @@ def _clean_ci_check_summaries(value, config=None, *, live_branches=None) -> dict
                              "may_be_incomplete": incomplete or len(rows) > max_checks}
             if kept:
                 out[branch] = [kept[sha] for sha in sorted(kept)]
+        except Exception:
+            continue
+    return out
+
+
+def _clean_ci_head_coverage(value, config=None, *, live_branches=None,
+                             defer_branch_cap=False, now=None) -> dict:
+    """Validate one exact branch/revision poll record per retained branch.
+
+    A row is only a binding record; the poller creates it after an adapter
+    response identifies its revision and declares the status view complete.
+    Missing or malformed rows prove no absence. The fixed entry bound applies
+    even when configured branch retention waits for a complete ref inventory.
+    """
+    if not isinstance(value, dict):
+        return {}
+    from mizu.vcs import _SHA, check_branch
+    interval = None
+    if now is not None:
+        from mizu.vcs_poll_policy import vcs_poll_interval
+        if type(now) not in (int, float):
+            return {}
+        try:
+            current = float(now)
+            if not math.isfinite(current):
+                return {}
+        except (OverflowError, TypeError, ValueError):
+            return {}
+        interval = vcs_poll_interval(config)
+    max_branches = MAX_CI_CACHE_ROWS if defer_branch_cap else ci_cache_limits(config)[0]
+    protected = effective_ci_wake_branches(config)
+    present = {name for name in value if isinstance(name, str)}
+    names = [name for name in protected if name in present]
+    names.extend(sorted(present - set(names)))
+    if live_branches is not None:
+        names = [name for name in names if name in live_branches]
+    out = {}
+    for branch in names[:max_branches]:
+        try:
+            check_branch(branch)
+            row = value[branch]
+            if type(row) is not dict or set(row) != {"sha", "polled_at"}:
+                continue
+            sha, polled_at = row["sha"], row["polled_at"]
+            if (not isinstance(sha, str) or not _SHA.fullmatch(sha)
+                    or type(polled_at) not in (int, float)
+                    or not math.isfinite(polled_at)):
+                continue
+            polled_at = float(polled_at)
+            if not math.isfinite(polled_at):
+                continue
+            if interval is not None and not 0 <= current - polled_at < interval:
+                continue
+            out[branch] = {"sha": sha, "polled_at": polled_at}
         except Exception:
             continue
     return out

@@ -2,7 +2,8 @@
 
 The host caller assembles only evidence inputs: exact branch heads, the exact
 publication pairs and page flags at each head, receipt instants, cleaned observed checks
-(check, result and optional run identity) and validated CI request pages. A configured operator driver projects
+(check, result and optional run identity), exact branch/revision poll bindings and
+validated CI request pages. A configured operator driver projects
 those inputs into bounded prompt facts through the generic host seam; this
 module never recomputes or repairs the returned rows.
 
@@ -29,7 +30,8 @@ import time
 
 from . import host_drivers
 from mizu_development import ci_observation
-from mizu_development.ci_observation import MAX_CI_WAKE_BRANCHES, _valid_ci_run
+from mizu_development.ci_observation import (
+    MAX_CI_WAKE_BRANCHES, _clean_ci_head_coverage, _valid_ci_run)
 from mizu_development.ci_requests import CiRequests
 from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
@@ -122,7 +124,7 @@ def _poll_cache(project, config, branches):
     except Exception:
         raw = None
     if not isinstance(raw, dict):
-        return observed, True, branch_incomplete
+        return observed, True, branch_incomplete, {}
     try:
         last_poll = float(raw.get("last_poll"))
         poll_age = time.time() - last_poll
@@ -171,7 +173,8 @@ def _poll_cache(project, config, branches):
             if any(isinstance(row, dict) and row.get("may_be_incomplete") is True
                    for row in rows):
                 branch_incomplete[branch] = True
-    return observed, global_incomplete, branch_incomplete
+    coverage = _clean_ci_head_coverage(raw.get("head_coverage"), config)
+    return observed, global_incomplete, branch_incomplete, coverage
 
 
 def _request_page(result):
@@ -193,8 +196,11 @@ def head_state_request(project, config=None):
     branches = ci_observation.effective_ci_wake_branches(config)
     if not branches or len(branches) > MAX_BRANCHES:
         return {}
-    observed, cache_incomplete, cache_branch_incomplete = _poll_cache(project, config, branches)
+    observed, cache_incomplete, cache_branch_incomplete, coverage = _poll_cache(
+        project, config, branches)
     entries, by_branch, queries = [], {}, {}
+    observed_at = time.time()
+    poll_interval = vcs_poll_interval(config)
     for branch in branches:
         head, ref_incomplete = _ref_head(project, branch)
         head_page_scan_stopped = False
@@ -234,6 +240,9 @@ def head_state_request(project, config=None):
             "checks_incomplete": len(head_checks) > MAX_HEAD_CHECKS,
             "cache_incomplete": bool(cache_incomplete),
             "branch_incomplete": bool(cache_branch_incomplete[branch]),
+            "head_coverage": bool(
+                head and branch in coverage and coverage[branch]["sha"] == head
+                and 0 <= observed_at - coverage[branch]["polled_at"] < poll_interval),
             "requests": None,
         }
         entries.append(entry)

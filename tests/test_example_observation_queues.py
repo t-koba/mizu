@@ -571,7 +571,7 @@ class HeadStateObservationAppend(unittest.TestCase):
             "exact_page": {"pairs": [], "truncated": False, "scan_stopped": False},
             "recordings": [], "runs": [], "checks": [], "checks_incomplete": False,
             "cache_incomplete": False,
-            "branch_incomplete": False, "requests": None}]}
+            "branch_incomplete": False, "head_coverage": False, "requests": None}]}
         result = subprocess.run([sys.executable, str(HEAD_DRIVER)],
                                 input=json.dumps(payload), text=True,
                                 capture_output=True, check=True)

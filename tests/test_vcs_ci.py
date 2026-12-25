@@ -23,7 +23,7 @@ def adapter_settings(code, timeout=5, maximum=524288):
 
 def status_code(payload):
     return ("import sys,json; req=json.load(sys.stdin); "
-            "print(json.dumps(%s))" % json.dumps(payload))
+            "print(json.dumps(json.loads(%r)))" % json.dumps(payload))
 
 
 class CiLogSelectorTests(Fixture):
@@ -259,13 +259,78 @@ class CiStatusTests(Fixture):
         self.assertEqual(out["branches"], ["main", "other"])
         self.assertEqual(sorted(seen), ["main", "other"])
 
+    def test_head_coverage_cache_expires_on_poll_interval_and_clock_reset(self):
+        from mizu_development.ci_observation import _clean_ci_head_coverage
+
+        config = dataclasses.replace(self.config, vcs={
+            **self.config.vcs, "poll_interval_seconds": 10})
+        value = {"main": {"sha": SHA_A, "polled_at": 100.0}}
+        self.assertEqual(_clean_ci_head_coverage(value, config, now=109.0), value)
+        self.assertEqual(_clean_ci_head_coverage(value, config, now=110.0), {})
+        self.assertEqual(_clean_ci_head_coverage(value, config, now=99.0), {})
+
+    def test_project_poll_persists_exact_head_coverage(self):
+        from unittest.mock import patch
+        from mizu.fs import read_json
+        from mizu.runtime import poll_project_vcs
+
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        config = dataclasses.replace(self.config, vcs={**adapter_settings(
+            status_code({"branch": "main", "sha": SHA_A, "complete": True,
+                         "checks": []})), "ci_branch": "main", "poll_enabled": True,
+            "poll_interval_seconds": 15, "poll_max_branches": 1})
+        with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
+              patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
+              patch("mizu.daemon_runtime.poll_proposals", return_value=None)):
+            events = poll_project_vcs(config, self.project, {}, now=100.0, interval=15.0)
+        self.assertTrue(any(event.get("event") == "ci_poll" and event["ok"]
+                            for event in events))
+        stored = read_json(self.project.root / "vcs-poll.json")
+        self.assertEqual(stored["head_coverage"], {
+            "main": {"sha": SHA_A, "polled_at": 100.0}})
+
+    def test_head_coverage_requires_an_exact_complete_status_envelope(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        invalid = (
+            {"checks": []},
+            {"branch": "main", "complete": True, "checks": []},
+            {"branch": "main", "sha": SHA_A, "complete": False, "checks": []},
+            {"branch": "main", "sha": SHA_A, "complete": True,
+             "truncated": True, "checks": []},
+            {"branch": "main", "sha": SHA_A, "complete": True,
+             "scan_stopped": True, "checks": []},
+            {"branch": "main", "sha": SHA_A, "complete": True,
+             "cursor": "next", "checks": []},
+            {"branch": "other", "sha": SHA_A, "complete": True, "checks": []},
+            {"branch": "main", "sha": SHA_A, "complete": True,
+             "checks": [{"check": "unit", "state": "success", "sha": SHA_B}]},
+        )
+        config = dataclasses.replace(self.config, vcs={**adapter_settings(
+            status_code({"branch": "main", "sha": SHA_A, "complete": True,
+                         "checks": []})), "poll_max_branches": 1})
+        for data in invalid:
+            with self.subTest(data=data):
+                state = {}
+                result = poll_ci(config, self.project, state, now=10.0,
+                                 interval=15.0, reader=lambda *_: data)
+                self.assertTrue(result["ok"])
+                self.assertEqual(state["head_coverage"], {})
+
+        state = {}
+        result = poll_ci(config, self.project, state, now=10.0, interval=15.0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(state["head_coverage"], {
+            "main": {"sha": SHA_A, "polled_at": 10.0}})
+
     def test_poll_rotates_over_more_refs_than_budget(self):
         refs = {"a": "a" * 40, "b": "b" * 40, "c": "c" * 40, "d": "d" * 40, "main": SHA_A}
         vcs.inject_refs(self.project.root, refs)
         seen = []
         def reader(settings, op, params):
-            seen.append(params["branch"])
-            return {"checks": [], "trust": "external-untrusted"}
+            branch = params["branch"]
+            seen.append(branch)
+            return {"branch": branch, "sha": refs[branch], "complete": True,
+                    "checks": [], "trust": "external-untrusted"}
         config = dataclasses.replace(self.config, vcs={**adapter_settings(
             status_code({"checks": []})), "poll_max_branches": 4})
         state: dict = {}
@@ -273,13 +338,18 @@ class CiStatusTests(Fixture):
         self.assertTrue(first["ok"])
         self.assertEqual(first["branches"], ["a", "b", "c", "d"])
         self.assertEqual(first["branches_total"], 5)
+        self.assertEqual(set(state["head_coverage"]), {"a", "b", "c", "d"})
         # A second, older fixed slice would repeat a,b,c,d and starve main.
         second = poll_ci(config, self.project, state, now=15.0, interval=15.0, reader=reader)
         self.assertTrue(second["ok"])
         self.assertEqual(second["branches"], ["main", "a", "b", "c"])
         self.assertEqual(second["branches_total"], 5)
+        self.assertEqual(set(state["head_coverage"]), {"a", "b", "c", "d", "main"})
+        self.assertEqual(state["head_coverage"]["d"]["polled_at"], 0.0)
+        self.assertEqual(state["head_coverage"]["main"]["polled_at"], 15.0)
         third = poll_ci(config, self.project, state, now=30.0, interval=15.0, reader=reader)
         self.assertEqual(third["branches"], ["d", "main", "a", "b"])
+        self.assertEqual(state["head_coverage"]["d"]["polled_at"], 30.0)
         self.assertEqual(set(seen), {"a", "b", "c", "d", "main"})
 
     def _published(self, branch="main", sha=SHA_A, code_digest="c" * 64, line=True):
@@ -356,7 +426,8 @@ class CiStatusTests(Fixture):
             if params.get("sha") == followed_sha:
                 return {"checks": [{"check": "unit", "state": "failure", "sha": followed_sha}],
                         "trust": "external-untrusted"}
-            return {"checks": [{"check": "unit", "state": "success", "sha": head_sha}],
+            return {"branch": params["branch"], "sha": head_sha, "complete": True,
+                    "checks": [{"check": "unit", "state": "success", "sha": head_sha}],
                     "trust": "external-untrusted"}
 
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
@@ -367,6 +438,7 @@ class CiStatusTests(Fixture):
         self.assertNotIn("main", state.get("failures", {}))
         self.assertEqual(state["successes"]["main"],
                          [{"sha": head_sha, "check": "unit"}])
+        self.assertEqual(state["head_coverage"]["main"]["sha"], head_sha)
 
     def _follow_reader(self, sha, result):
         def reader(settings, op, params):

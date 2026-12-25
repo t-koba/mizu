@@ -26,7 +26,7 @@ DETAIL_MAX = 1048576
 _BRANCH_KEYS = frozenset({
     "subject", "head", "head_unreadable", "head_page_scan_stopped", "exact_page",
     "recordings", "runs", "checks", "checks_incomplete", "cache_incomplete",
-    "branch_incomplete", "requests"})
+    "branch_incomplete", "head_coverage", "requests"})
 _PAGE_KEYS = frozenset({"pairs", "truncated", "scan_stopped"})
 _REQUEST_KEYS = frozenset({"items", "incomplete"})
 
@@ -172,6 +172,9 @@ def _project(branch):
     incomplete = any(_flag(branch[key]) for key in
                      ("head_unreadable", "head_page_scan_stopped",
                       "cache_incomplete", "branch_incomplete"))
+    head_coverage = _flag(branch["head_coverage"])
+    if head and not head_coverage:
+        incomplete = True
     checks = _checks(branch["checks"])
     checks_incomplete = _flag(branch["checks_incomplete"])
     pairs, page_truncated, page_stopped = _page(branch["exact_page"])

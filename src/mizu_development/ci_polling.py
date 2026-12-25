@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from mizu import vcs as _vcs
 from mizu_development.ci_observation import (ci_cache_limits, _clean_ci_failures,
-                             _clean_ci_successes, _clean_ci_check_summaries, _valid_ci_run)
+                             _clean_ci_successes, _clean_ci_check_summaries,
+                             _clean_ci_head_coverage, _valid_ci_run)
 from mizu_development.ci_requests import CiRequests
 from mizu.config import MAX_CI_CACHE_ROWS
 from mizu_development.ci_wake import effective_ci_wake_branches
@@ -153,6 +154,21 @@ def _status_tick(checks, max_checks) -> tuple[list, list, list]:
     return rows, passed_rows, summaries
 
 
+def _exact_head_coverage(data, branch, checks, polled_at):
+    """Bind a complete status view only to the branch and SHA it identifies."""
+    if (not isinstance(data, dict) or data.get("branch", branch) != branch
+            or data.get("complete") is not True
+            or data.get("truncated", False) is not False
+            or data.get("scan_stopped", False) is not False
+            or data.get("cursor") is not None):
+        return None
+    sha = data.get("sha")
+    if (not isinstance(sha, str) or not _vcs._SHA.fullmatch(sha)
+            or any(row.get("sha") != sha for row in checks)):
+        return None
+    return {"sha": sha, "polled_at": float(polled_at)}
+
+
 def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
     """Rank wanted SHAs in each branch's own publication order.
 
@@ -235,7 +251,9 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
     adapter call per branch per due poll under the adapter timeout; status
     checks capped at 1024 rows each. Trust: host side only; adapter facts
     stay external-untrusted. Bounded failure and success facts are cached for
-    dedicated CI wake selection and prompts; neither creates work items.
+    dedicated CI wake selection and prompts; neither creates work items. Exact
+    branch-head coverage is recorded only from a complete status envelope bound
+    to its SHA; other positive rows remain useful without proving absence.
     Receipt-pinned CI wait delivery is independent of this branch-head cache.
     Retry/cancellation: no retry; ``last_poll`` and the rotation cursor
     advance even on failure so one bad adapter cannot busy-loop or pin the
@@ -252,8 +270,9 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
     wake_branches = set(effective_ci_wake_branches(config))
     cache_branches, max_checks = ci_cache_limits(config)
     def _default_reader(settings, op, params):
-        return vcs_responses.read_via(capped_vcs_settings(settings, vcs_poll_status_timeout(config)),
-                             op, params)
+        return vcs_responses.read_via(
+            capped_vcs_settings(settings, vcs_poll_status_timeout(config)), op, params,
+            preserve_status_rows=True)
     do_read = reader if reader is not None else _default_reader
     targets = []
     try:
@@ -291,11 +310,16 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         answered: dict = {}
         read_rank: dict = {}
         head_reads = []
+        coverage_tick = {}
         for branch in targets:
             data = do_read(config.vcs, "status", {"branch": branch})
             # Validate injected readers too: malformed entries never contribute
             # to a count, and the parser bounds the complete observation.
-            head_reads.append((branch, vcs_responses.parse_status_checks(data)))
+            checks = vcs_responses.parse_status_checks(data)
+            head_reads.append((branch, checks))
+            coverage = _exact_head_coverage(data, branch, checks, now)
+            if coverage is not None:
+                coverage_tick[branch] = coverage
         # Follow this installation's dispatched requests to their end, newest
         # dispatch first: a concluded run's result belongs to the published
         # history even after a newer head moved on. Bounded by one exact-SHA
@@ -536,6 +560,14 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 successes_map.pop(stale, None)
         _prune_ci_branch_map(successes_map, wake_branches, config)
         state["successes"] = successes_map
+        coverage_map = _clean_ci_head_coverage(
+            state.get("head_coverage"), config, defer_branch_cap=True)
+        for branch in targets:
+            coverage_map.pop(branch, None)
+        coverage_map.update(coverage_tick)
+        state["head_coverage"] = _clean_ci_head_coverage(
+            coverage_map, config, live_branches=live,
+            defer_branch_cap=live is None, now=now)
         state["last_error"] = ""
         state["last_ok"] = now
         return {"event": "ci_poll", "ok": True, "branches": list(targets),
@@ -551,6 +583,12 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         for branch in targets:
             summaries.pop(branch, None)
         state["ci_check_summaries"] = summaries
+        coverage_map = _clean_ci_head_coverage(
+            state.get("head_coverage"), config, defer_branch_cap=True)
+        for branch in targets:
+            coverage_map.pop(branch, None)
+        state["head_coverage"] = _clean_ci_head_coverage(
+            coverage_map, config, defer_branch_cap=True, now=now)
         state["last_error"] = str(exc)
         return {"event": "ci_poll", "ok": False,
                 "error": str(exc), "ci_failures_may_be_truncated": False,

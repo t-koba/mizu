@@ -79,7 +79,7 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                 except (Denied, OSError):
                     pass  # Unknown inventory must not imply branch deletion.
             _refresh_ci_cache(ci_state, shared, config, live_branches=live,
-                              defer_branch_cap=not ci_poll_due)
+                              defer_branch_cap=not ci_poll_due, now=now)
             polled = poll_ci(config, project, ci_state, now=now, interval=interval)
             if polled is not None:
                 ci_state["last_poll_ok"] = polled.get("ok") is True
@@ -112,7 +112,8 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                                 defer_branch_cap=not ci_poll_due),
                             "successes": _clean_ci_successes(
                                 ci_state.get("successes"), config,
-                                defer_branch_cap=not ci_poll_due)})
+                                defer_branch_cap=not ci_poll_due),
+                            "head_coverage": ci_state.get("head_coverage", {})})
                 cache_persisted = True
             except (OSError, ValueError, TypeError) as exc:
                 # Do not report a proposal page as successful when its cursor

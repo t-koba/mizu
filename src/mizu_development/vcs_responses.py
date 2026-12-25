@@ -36,7 +36,9 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     ``status`` requires ``branch`` and accepts an optional exact ``sha`` and
     host-only ``publication_id``; exact-SHA queries filter other-commit rows
     unless the host sets ``preserve_status_rows`` to keep strict wait evidence.
-    Only the CI poller defers run-row validation to each exact request sharing
+    The CI poller also preserves the raw branch/SHA/completeness envelope for
+    exact head-coverage accounting; public status reads keep their existing
+    response shape. Only the CI poller defers run-row validation to each exact request sharing
     a response. ``proposals`` enumerates with an optional ``branch`` filter and
     opaque ``cursor``, returning completeness never inferred from row counts.
     Trust: adapter facts stay external-untrusted; lineage observation stays a
@@ -108,7 +110,7 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
         if preserve_status_rows:
             if "runs" in data:
                 result["runs"] = runs
-            # Host CI wait consumers can refuse partial or mismatched evidence;
+            # Host poll/wait consumers can refuse partial or mismatched evidence;
             # ordinary VCS reads retain their existing public response shape.
             result.update({key: data[key] for key in
                            ("branch", "sha", "complete", "truncated", "scan_stopped", "cursor",

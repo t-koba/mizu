@@ -64,9 +64,11 @@ names with their observed `success`/`failure` results, and whether evidence is
 incomplete. A passing check is evidence even without a run identity. A request
 or run identity without an exact-head check result is not an outcome and makes
 `may_be_incomplete` true. The same flag is true when CI polling is disabled, has
-not succeeded, or is overdue under the configured polling interval; a complete
-recent poll with no check, run or request is distinguishable from an
-unobserved cache. `no_evidence` means a nonempty revision has no check, run or
+not succeeded, is overdue under the configured polling interval, or lacks a
+fresh complete status binding for that exact branch and revision; global poll
+success does not cover an unqueried branch or a moved head. A complete recent
+exact poll with no check, run or request is distinguishable from an unobserved
+cache. `no_evidence` means a nonempty revision has no check, run or
 request fact; it does not assert that the external provider has no run. These
 are separate facts, not an aggregate verdict. The message has the same envelope
 and trust rule as the other queues. The declared `ci_head_state` driver

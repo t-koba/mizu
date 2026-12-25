@@ -70,11 +70,15 @@ class CiHeadStateTests(Fixture):
         mkdir(root)
         (root / branch).write_text(sha + "\n")
 
-    def cache(self, *, failures=None, successes=None, last_poll=None, last_poll_ok=True):
+    def cache(self, *, failures=None, successes=None, last_poll=None, last_poll_ok=True,
+              head_coverage=None):
+        if head_coverage is None:
+            head_coverage = {"main": {"sha": SHA, "polled_at": time.time()}}
         write_json(self.project.root / "vcs-poll.json", {
             "last_poll": time.time() if last_poll is None else last_poll,
             "last_poll_ok": last_poll_ok,
-            "failures": failures or {}, "successes": successes or {}})
+            "failures": failures or {}, "successes": successes or {},
+            "head_coverage": head_coverage})
 
     def facts(self, config=None):
         request = head_state_observation.head_state_request(self.project, config or self.config)
@@ -87,7 +91,7 @@ class CiHeadStateTests(Fixture):
         self.assertTrue(all(set(row) == {
             "subject", "head", "head_unreadable", "head_page_scan_stopped",
             "exact_page", "recordings", "runs", "checks", "checks_incomplete",
-            "cache_incomplete", "branch_incomplete", "requests"}
+            "cache_incomplete", "branch_incomplete", "head_coverage", "requests"}
             for row in request["branches"]))
         self.calls.append(request)
         return {"appended": 1, "observations": [{
@@ -163,6 +167,82 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(row["checks"], [])
         self.assertTrue(row["may_be_incomplete"])
 
+    def test_rotating_polls_bind_only_exact_complete_heads_and_keep_positive_rows(self):
+        from mizu_development.ci_polling import poll_ci
+
+        self.receipt(SHA)
+        self.receipt(OLDER, branch="release")
+        self.inject_ref(SHA)
+        self.inject_ref(OLDER, branch="release")
+        config = dataclasses.replace(self.two_branches(), vcs={
+            **self.two_branches().vcs, "poll_max_branches": 1})
+        revisions = {"main": SHA, "release": OLDER}
+        seen = []
+
+        def reader(settings, op, params):
+            branch = params["branch"]
+            seen.append(branch)
+            checks = ([{"check": "unit", "state": "success", "sha": SHA}]
+                      if branch == "main" else [])
+            return {"branch": branch, "sha": revisions[branch], "complete": True,
+                    "truncated": False, "scan_stopped": False, "checks": checks}
+
+        state = {}
+        first = poll_ci(config, self.project, state, now=1000.0, interval=1.0,
+                        reader=reader)
+        self.assertEqual(first["branches"], ["main"])
+
+        def persist():
+            write_json(self.project.root / "vcs-poll.json", {
+                "last_poll": state["last_poll"], "last_poll_ok": True,
+                "failures": state.get("failures", {}),
+                "successes": state.get("successes", {}),
+                "head_coverage": state["head_coverage"]})
+
+        persist()
+        with patch("mizu.head_state_observation.time.time", return_value=1000.5):
+            rows = {row["subject"]: row for row in self.facts(config)}
+        self.assertEqual(rows["main"], driver._row(
+            "main", SHA, checks=[{"check": "unit", "result": "success"}]))
+        self.assertEqual(rows["release"], driver._row(
+            "release", OLDER, may_be_incomplete=True))
+
+        second = poll_ci(config, self.project, state, now=1001.0, interval=1.0,
+                         reader=reader)
+        self.assertEqual(second["branches"], ["release"])
+        self.assertEqual(set(state["head_coverage"]), {"main", "release"})
+        persist()
+        with patch("mizu.head_state_observation.time.time", return_value=1001.5):
+            rows = {row["subject"]: row for row in self.facts(config)}
+        self.assertEqual(rows["main"], driver._row(
+            "main", SHA, checks=[{"check": "unit", "result": "success"}]))
+        self.assertEqual(rows["release"], driver._row("release", OLDER))
+
+        cache = json.loads((self.project.root / "vcs-poll.json").read_text())
+        cache["head_coverage"].pop("main")
+        write_json(self.project.root / "vcs-poll.json", cache)
+        with patch("mizu.head_state_observation.time.time", return_value=1001.5):
+            rows = {row["subject"]: row for row in self.facts(config)}
+        self.assertEqual(rows["main"], driver._row(
+            "main", SHA, checks=[{"check": "unit", "result": "success"}],
+            may_be_incomplete=True))
+
+        self.inject_ref(LATER)
+        with patch("mizu.head_state_observation.time.time", return_value=1001.5):
+            rows = {row["subject"]: row for row in self.facts(config)}
+        self.assertEqual(rows["main"], driver._row(
+            "main", LATER, may_be_incomplete=True))
+        self.assertEqual(seen, ["main", "release"])
+
+    def test_fresh_global_poll_does_not_refresh_an_expired_head_binding(self):
+        self.receipt(SHA)
+        self.inject_ref(SHA)
+        self.cache(last_poll=1000.0,
+                   head_coverage={"main": {"sha": SHA, "polled_at": 690.0}})
+        with patch("mizu.head_state_observation.time.time", return_value=1001.0):
+            row, = self.facts()
+        self.assertEqual(row, driver._row("main", SHA, may_be_incomplete=True))
+
     def test_head_cache_requires_enabled_recent_successful_poll(self):
         self.receipt(SHA)
         self.cache(last_poll=time.time() - 301)
@@ -190,7 +270,8 @@ class CiHeadStateTests(Fixture):
         self.request(SHA, receipt)
         self.cache(successes={"main": [{"sha": SHA, "check": "unit", "run": "run-1"}]})
         self.inject_ref(OLDER)
-        self.assertEqual(self.facts(), [driver._row("main", OLDER)])
+        self.assertEqual(self.facts(), [driver._row(
+            "main", OLDER, may_be_incomplete=True)])
 
     def test_later_receipt_and_request_do_not_cover_an_older_head(self):
         self.receipt(OLDER)
@@ -198,7 +279,8 @@ class CiHeadStateTests(Fixture):
         self.request(LATER, later)
         self.cache(successes={"main": [{"sha": LATER, "check": "unit", "run": "run-later"}]})
         self.inject_ref(OLDER)
-        self.assertEqual(self.facts(), [driver._row("main", OLDER)])
+        self.assertEqual(self.facts(), [driver._row(
+            "main", OLDER, may_be_incomplete=True)])
 
     def test_reviewer_repro_a_older_release_head_does_not_inherit_main_request(self):
         self.receipt(OLDER, branch="release", code_digest="1" * 64)
@@ -209,7 +291,8 @@ class CiHeadStateTests(Fixture):
         self.cache(failures={"release": [{"sha": LATER, "check": "unit",
                                           "run": "run-later"}]})
         rows = {row["subject"]: row for row in self.facts(self.two_branches())}
-        self.assertEqual(rows["release"], driver._row("release", OLDER))
+        self.assertEqual(rows["release"], driver._row(
+            "release", OLDER, may_be_incomplete=True))
         self.assertEqual(rows["main"], driver._row(
             "main", LATER,
             requests=[request_id(main_receipt["publication_id"], LATER, ["ci"])]))
@@ -222,7 +305,8 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(rows["main"], driver._row(
             "main", SHA,
             requests=[request_id(main_receipt["publication_id"], SHA, ["ci"])]))
-        self.assertEqual(rows["release"], driver._row("release", SHA))
+        self.assertEqual(rows["release"], driver._row(
+            "release", SHA, may_be_incomplete=True))
 
     def test_publication_shared_by_two_branches_may_appear_on_both(self):
         shared = "9" * 64
@@ -438,7 +522,7 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(set(raw), {
             "subject", "head", "head_unreadable", "head_page_scan_stopped",
             "exact_page", "recordings", "runs", "checks", "checks_incomplete",
-            "cache_incomplete", "branch_incomplete", "requests"})
+            "cache_incomplete", "branch_incomplete", "head_coverage", "requests"})
         self.assertFalse({"revision", "no_head", "no_evidence",
                           "may_be_incomplete"} & set(raw))
         self.assertEqual((raw["subject"], raw["head"], raw["runs"], raw["checks"]),
@@ -587,7 +671,8 @@ class CiHeadStateTests(Fixture):
                         "requests": {"items": [identity("request", slot)
                                                for slot in range(driver.MAX_IDENTITIES)],
                                      "incomplete": False},
-                        "cache_incomplete": False, "branch_incomplete": False})
+                        "cache_incomplete": False, "branch_incomplete": False,
+                        "head_coverage": False})
                 completed = subprocess.run(
                     [sys.executable, str(DRIVER)],
                     input=json.dumps({"branches": branches}),

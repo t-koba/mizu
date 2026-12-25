@@ -31,7 +31,7 @@ def publish_gap_fact(context):
         pages, omitted = {}, True
     rows = []
     if pages:
-        cache, invalid, partial = _poll_cache(project, config, pages)
+        cache, invalid, partial, _coverage = _poll_cache(project, config, pages)
         store = CiRequests(project.root, config.ci_requests)
         for branch, page in pages.items():
             rows.append(_branch_gap(branch, page, store, cache[branch],
