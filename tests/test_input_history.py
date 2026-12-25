@@ -85,95 +85,24 @@ class InputHistoryTests(Fixture):
                              (len(body.encode()) + input_history.BLOCK_BYTES - 1)
                              // input_history.BLOCK_BYTES)
 
-    def test_legacy_inline_bodies_migrate_without_losing_exact_history(self):
+    def test_unsupported_schema_version_is_refused_before_database_changes(self):
         path = input_history._index_path(self.project, "worker")
         path.parent.mkdir(parents=True)
-        body = b"legacy duplicate body " + b"x" * 10000
-        body_digest = digest(body)
-        ids = ("a" * 32, "b" * 32)
         with contextlib.closing(sqlite3.connect(str(path))) as db:
-            db.execute("CREATE TABLE records (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, operation TEXT, created_at TEXT NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, provenance TEXT NOT NULL, body BLOB NOT NULL)")
-            db.execute("CREATE TABLE record_blocks (id TEXT NOT NULL, block INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (id, block))")
-            for index, record_id in enumerate(ids):
-                db.execute("INSERT INTO records(id,kind,operation,created_at,digest,bytes,provenance,body) VALUES(?,?,?,?,?,?,?,?)",
-                           (record_id, "tool", "files", "2026-12-24T00:00:00Z", body_digest,
-                            len(body), json.dumps({"n": index}), body))
-                db.executemany("INSERT INTO record_blocks(id,block,digest) VALUES(?,?,?)",
-                               ((record_id, block, digest(body[start:start + input_history.BLOCK_BYTES]))
-                                for block, start in enumerate(range(0, len(body), input_history.BLOCK_BYTES))))
+            db.execute("PRAGMA user_version=2")
             db.commit()
-        listed = input_history.list_page(self.project, "worker", limit=10)
-        self.assertEqual(listed["total"], 2)
-        added = input_history.append(self.project, "worker", "tool", "new record",
-                                     {"operation": "files"}, operation="files")
-        self.assertIsNotNone(added)
-        for record_id in ids:
-            first = input_history.read_page(self.project, "worker", record_id, offset=0, limit=8192)
-            second = input_history.read_page(self.project, "worker", record_id,
-                                             offset=first["next_offset"], limit=8192)
-            self.assertEqual(first["page"] + second["page"], body.decode("utf-8"))
-            self.assertEqual(second["digest"], body_digest)
+
+        with self.assertRaisesRegex(
+                sqlite3.DatabaseError,
+                rf"unsupported input-history schema version 2; expected {input_history._SCHEMA_VERSION}"):
+            input_history._connect(self.project, "worker")
+
         with contextlib.closing(sqlite3.connect(str(path))) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],
-                             input_history._SCHEMA_VERSION)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 3)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM bodies").fetchone()[0], 2)
-            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='record_blocks'").fetchone())
-
-    def test_interrupted_compaction_retries_before_accepting_records(self):
-        path = input_history._index_path(self.project, "worker")
-        path.parent.mkdir(parents=True)
-        with contextlib.closing(sqlite3.connect(str(path), isolation_level=None)) as db:
-            db.execute(input_history._SCHEMA)
-            db.execute(input_history._BODIES_SCHEMA)
-            db.execute(input_history._BODY_BLOCK_SCHEMA)
-            db.execute(input_history._SOURCE_INDEX)
-            db.execute(f"PRAGMA user_version={input_history._MIGRATED_SCHEMA_VERSION}")
-
-        class InterruptedVacuum(sqlite3.Connection):
-            interrupt = True
-
-            def execute(self, sql, parameters=()):
-                if sql == "VACUUM" and self.interrupt:
-                    self.interrupt = False
-                    raise sqlite3.OperationalError("simulated interruption")
-                return super().execute(sql, parameters)
-
-        with contextlib.closing(sqlite3.connect(
-                str(path), isolation_level=None, factory=InterruptedVacuum)) as db:
-            with self.assertRaises(sqlite3.OperationalError):
-                input_history._ensure_schema(db)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],
-                             input_history._MIGRATED_SCHEMA_VERSION)
-
-        record_id = input_history.append(self.project, "worker", "tool", "after retry",
-                                         {"operation": "files"}, operation="files")
-        self.assertIsNotNone(record_id)
-        with contextlib.closing(sqlite3.connect(str(path))) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],
-                             input_history._SCHEMA_VERSION)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
-
-    def test_corrupt_legacy_history_is_not_partially_migrated(self):
-        path = input_history._index_path(self.project, "worker")
-        path.parent.mkdir(parents=True)
-        body = b"legacy body"
-        record_id = "c" * 32
-        with contextlib.closing(sqlite3.connect(str(path))) as db:
-            db.execute("CREATE TABLE records (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, operation TEXT, created_at TEXT NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, provenance TEXT NOT NULL, body BLOB NOT NULL)")
-            db.execute("CREATE TABLE record_blocks (id TEXT NOT NULL, block INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (id, block))")
-            db.execute("INSERT INTO records(id,kind,operation,created_at,digest,bytes,provenance,body) VALUES(?,?,?,?,?,?,?,?)",
-                       (record_id, "tool", "files", "2026-12-24T00:00:00Z", digest(body),
-                        len(body), "{}", body))
-            db.execute("INSERT INTO record_blocks(id,block,digest) VALUES(?,?,?)",
-                       (record_id, 0, "0" * 64))
-            db.commit()
-        self.assertIsNone(input_history.append(self.project, "worker", "tool", "new",
-                                               {"operation": "files"}, operation="files"))
-        with contextlib.closing(sqlite3.connect(str(path))) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
-            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='bodies'").fetchone())
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchone()[0], 0)
 
     def test_append_many_validates_before_committing_any_record(self):
         with self.assertRaises(Denied):

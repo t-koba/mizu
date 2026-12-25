@@ -2020,12 +2020,18 @@ no history tool. Records live under host-owned project state at
 `sessions/<role>/input-history/index.sqlite` (outside the workspace and
 outside published snapshots) with one metadata row per record: a stable opaque
 id, a monotonic insertion sequence, kind, operation, creation time, SHA-256
-body digest, byte size and bounded provenance. Exact UTF-8 body bytes are stored
-raw (never JSON-escaped) once in a digest-addressed body table; identical
-records refer to that same body and its integrity blocks. Provenance is capped
-at 1 KiB (512 bytes per string) and records
-run/attempt ids, snapshot, session key, prompt mode, engine, operation and
-context part.
+body digest, byte size and bounded provenance. The current SQLite schema is
+version 3: exact UTF-8 body bytes are stored raw (never JSON-escaped) once in a
+digest-addressed body table; identical records refer to that same body and its
+integrity blocks. Provenance is capped at 1 KiB (512 bytes per string) and
+records run/attempt ids, snapshot, session key, prompt mode, engine, operation
+and context part. The running product refuses every other schema version with
+the version found and expected; it does not migrate old files on first use.
+Before installing a release that expects another version, convert stores while
+the project is stopped. A conversion preserves sequence order, ids, kind,
+operation, creation time, body digest, byte size, provenance and exact UTF-8
+body bytes, verifies each source digest, and rebuilds one digest-addressed body
+plus its integrity blocks per distinct body.
 Bodies have no additional history-specific size cap; the original prompt/tool
 bounds and SQLite's format limits still apply. Ordinary valid prompts and
 results are not dropped through JSON expansion, and a skipped store never

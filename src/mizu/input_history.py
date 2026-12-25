@@ -57,15 +57,19 @@ Storage: ``sessions/<role>/input-history/index.sqlite`` under host-owned
 project state (outside the workspace and outside published snapshots), with one
 metadata row per record: stable opaque id, monotonic ``seq``, kind, operation,
 creation time, SHA-256 body digest, byte size and provenance (canonical JSON).
-Raw UTF-8 body bytes are stored once in a digest-addressed BLOB table; records
-with identical bodies share that row and its integrity blocks. Bodies are never
-JSON-escaped, so ordinary valid prompts/results are not dropped through JSON
-expansion. Bodies have no additional history-specific size cap; the original
-prompt/tool bounds and SQLite's format limits still apply. Reads page them under
-the configured ``[limits] tool_response_bytes`` bound. Existing inline-body
-records are hash-verified and rewritten into the current schema on first use.
-One serialized SQLite handle belongs to each active Context and closes when that
-Context ends; explicit role-session reset closes it before removing
+Schema version 3 stores raw UTF-8 body bytes once in a digest-addressed BLOB
+table; records with identical bodies share that row and its integrity blocks.
+Bodies are never JSON-escaped, so ordinary valid prompts/results are not dropped
+through JSON expansion. Bodies have no additional history-specific size cap; the
+original prompt/tool bounds and SQLite's format limits still apply. Reads page
+them under the configured ``[limits] tool_response_bytes`` bound. The running
+product reads and writes only schema version 3 and refuses any other version
+with its found and expected version; conversion of an older store is an
+external, stopped-installation operation. A conversion preserves sequence order,
+record ids and metadata, digests, provenance, and exact body bytes while
+rebuilding the shared body/block tables. One serialized SQLite handle belongs
+to each active Context and closes when that Context ends; explicit role-session
+reset closes it before removing
 ``sessions/<role>``. Files survive compaction and session rotation and are never
 tied to run-local ``tool-results`` or run retention.
 
@@ -270,7 +274,6 @@ _BODY_BLOCK_SCHEMA = (
     ") WITHOUT ROWID"
 )
 _SCHEMA_VERSION = 3
-_MIGRATED_SCHEMA_VERSION = 2
 
 #: One indexed run-address lookup; bodies and their integrity blocks are shared by digest.
 _SOURCE_INDEX = (
@@ -279,109 +282,7 @@ _SOURCE_INDEX = (
 )
 
 
-def _migrate_legacy(db) -> None:
-    """Rewrite inline per-record bodies into a verified digest-addressed store."""
-    db.execute(_BODIES_SCHEMA)
-    db.execute(_BODY_BLOCK_SCHEMA)
-    db.execute(
-        "CREATE TABLE records_new ("
-        " seq INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " id TEXT UNIQUE NOT NULL,"
-        " kind TEXT NOT NULL,"
-        " operation TEXT,"
-        " created_at TEXT NOT NULL,"
-        " digest TEXT NOT NULL,"
-        " bytes INTEGER NOT NULL,"
-        " provenance TEXT NOT NULL"
-        ")"
-    )
-    rows = db.execute(
-        "SELECT seq, id, kind, operation, created_at, digest, bytes, provenance"
-        " FROM records ORDER BY seq"
-    )
-    for row in rows:
-        provenance = _check_metadata(row["kind"], row["operation"], row["created_at"],
-                                     row["digest"], row["bytes"], row["provenance"])
-        size = row["bytes"]
-        _check_id(row["id"])
-        if (type(row["seq"]) is not int or not 1 <= row["seq"] <= MAX_CURSOR_SEQ
-                or type(size) is not int or size < 1):
-            raise sqlite3.DatabaseError("invalid legacy input-history record")
-        existing = db.execute(
-            "SELECT rowid, bytes FROM bodies WHERE digest = ?", (row["digest"],)
-        ).fetchone()
-        if existing is not None and existing["bytes"] != size:
-            raise sqlite3.DatabaseError("conflicting input-history body digest")
-        if existing is None:
-            cursor = db.execute(
-                "INSERT INTO bodies(digest, bytes, body) VALUES (?, ?, zeroblob(?))",
-                (row["digest"], size, size),
-            )
-            target = db.blobopen("bodies", "body", cursor.lastrowid, readonly=False)
-            target_blocks = None
-        else:
-            target = db.blobopen("bodies", "body", existing["rowid"], readonly=True)
-            target_blocks = iter(db.execute(
-                "SELECT block, block_digest FROM body_blocks WHERE digest = ? ORDER BY block",
-                (row["digest"],),
-            ))
-        source_blocks = iter(db.execute(
-            "SELECT block, digest FROM record_blocks WHERE id = ? ORDER BY block", (row["id"],)
-        ))
-        whole = hashlib.sha256()
-        try:
-            with db.blobopen("records", "body", row["seq"], readonly=True) as source:
-                if len(source) != size or len(target) != size:
-                    raise sqlite3.DatabaseError("invalid legacy input-history body size")
-                for number, offset in enumerate(range(0, size, BLOCK_BYTES)):
-                    chunk = source.read(min(BLOCK_BYTES, size - offset))
-                    expected_size = min(BLOCK_BYTES, size - offset)
-                    if len(chunk) != expected_size:
-                        raise sqlite3.DatabaseError("truncated legacy input-history body")
-                    block_digest = digest(chunk)
-                    legacy = next(source_blocks, None)
-                    if (legacy is None or legacy["block"] != number
-                            or legacy["digest"] != block_digest):
-                        raise sqlite3.DatabaseError("invalid legacy input-history block")
-                    whole.update(chunk)
-                    if existing is None:
-                        target.seek(offset)
-                        target.write(chunk)
-                        db.execute(
-                            "INSERT INTO body_blocks(digest, block, block_digest) VALUES (?, ?, ?)",
-                            (row["digest"], number, block_digest),
-                        )
-                    else:
-                        stored = next(target_blocks, None)
-                        target.seek(offset)
-                        if (stored is None or stored["block"] != number
-                                or stored["block_digest"] != block_digest
-                                or target.read(expected_size) != chunk):
-                            raise sqlite3.DatabaseError("conflicting input-history body digest")
-            if next(source_blocks, None) is not None:
-                raise sqlite3.DatabaseError("extra legacy input-history block")
-            if existing is not None and next(target_blocks, None) is not None:
-                raise sqlite3.DatabaseError("extra input-history body block")
-        finally:
-            target.close()
-        if whole.hexdigest() != row["digest"]:
-            raise sqlite3.DatabaseError("invalid legacy input-history digest")
-        db.execute(
-            "INSERT INTO records_new(seq, id, kind, operation, created_at, digest, bytes, provenance)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (row["seq"], row["id"], row["kind"], row["operation"], row["created_at"],
-             row["digest"], size, canonical(provenance).decode("utf-8")),
-        )
-    rows.close()
-    db.execute("DROP INDEX IF EXISTS records_source_run")
-    db.execute("DROP TABLE record_blocks")
-    db.execute("DROP TABLE records")
-    db.execute("ALTER TABLE records_new RENAME TO records")
-    db.execute(_SOURCE_INDEX)
-
-
 def _ensure_schema(db) -> None:
-    compact = False
     db.execute("BEGIN IMMEDIATE")
     try:
         version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -392,46 +293,20 @@ def _ensure_schema(db) -> None:
             if tables != current_tables:
                 raise sqlite3.DatabaseError("incomplete input-history schema")
             db.execute(_SOURCE_INDEX)
-        elif version == _MIGRATED_SCHEMA_VERSION:
-            if tables != current_tables:
-                raise sqlite3.DatabaseError("incomplete input-history schema")
-            db.execute(_SOURCE_INDEX)
-            compact = True
         elif version == 0 and not tables:
             db.execute(_SCHEMA)
             db.execute(_BODIES_SCHEMA)
             db.execute(_BODY_BLOCK_SCHEMA)
             db.execute(_SOURCE_INDEX)
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-        elif version == 0 and tables <= {"records", "record_blocks"}:
-            if "records" not in tables:
-                raise sqlite3.DatabaseError("incomplete legacy input-history schema")
-            if "record_blocks" not in tables:
-                count = db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
-                if count:
-                    raise sqlite3.DatabaseError("missing legacy input-history blocks")
-                db.execute("DROP TABLE records")
-                db.execute(_SCHEMA)
-                db.execute(_BODIES_SCHEMA)
-                db.execute(_BODY_BLOCK_SCHEMA)
-                db.execute(_SOURCE_INDEX)
-            else:
-                _migrate_legacy(db)
-                compact = True
-            db.execute(f"PRAGMA user_version={_MIGRATED_SCHEMA_VERSION if compact else _SCHEMA_VERSION}")
         else:
-            raise sqlite3.DatabaseError("unsupported input-history schema")
+            raise sqlite3.DatabaseError(
+                f"unsupported input-history schema version {version}; expected {_SCHEMA_VERSION}")
         db.execute("COMMIT")
     except Exception:
         with contextlib.suppress(sqlite3.DatabaseError):
             db.execute("ROLLBACK")
         raise
-    if compact:
-        # DDL removes duplicate pages logically; VACUUM reclaims their disk
-        # space once, with user_version left at 2 so an interrupted compaction
-        # is retried before later records are accepted.
-        db.execute("VACUUM")
-        db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
 
 @contextmanager
@@ -505,6 +380,9 @@ def _connect(project, role_name: str):
     except OSError:
         pass
     try:
+        db.row_factory = sqlite3.Row
+        # Refuse an unsupported schema before changing persistent journal mode.
+        _ensure_schema(db)
         # SQLite documents a rare WAL-reset corruption race through 3.51.2.
         # Keep the safer rollback journal on older runtimes; newer SQLite gets
         # WAL's lower per-transaction write amplification.
@@ -513,8 +391,6 @@ def _connect(project, role_name: str):
         if not isinstance(mode, str) or mode.lower() != journal:
             db.execute(f"PRAGMA journal_mode={journal}")
         db.execute("PRAGMA synchronous=FULL")
-        db.row_factory = sqlite3.Row
-        _ensure_schema(db)
     except Exception:
         with contextlib.suppress(Exception):
             db.close()
