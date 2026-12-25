@@ -356,8 +356,18 @@ class ReceiptTests(Fixture):
             with patch.dict(self.config.roles, worker=role), self.assertRaisesRegex(Denied, "queue wake"):
                 work_receipts.run(self.project, resolutions=True)
         config = self.file.read_text()
-        start, end = config.index("[queues.worker_resolutions]"), config.index("[queues.notices]")
-        self.file.write_text(config[:start] + config[end:])
+        removed = {"queues.worker_resolutions", "queues.worker_resolutions.schema",
+                   "queue_consumers.worker_resolutions", "queues.resolution_acks",
+                   "queues.resolution_acks.schema"}
+        kept = []
+        section = None
+        for line in config.splitlines(keepends=True):
+            header = line.partition("#")[0].strip()
+            if header.startswith("[") and header.endswith("]"):
+                section = header[1:-1]
+            if section not in removed:
+                kept.append(line)
+        self.file.write_text("".join(kept))
         self.cli("--resolutions", error="work-resolution queue for assigned writer 'worker'")
         settings = self.base / "project.toml"
         settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
