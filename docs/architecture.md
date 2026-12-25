@@ -94,7 +94,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `mizu_development/work_wait_results.py` | Validates CI, publisher-outcome and proposal source observations against exact native work history, mirrors them into the until-ack result queue, and validates worker acknowledgements | Polling provider status, assigning work, or changing item state |
 | `mizu_development/work_changes.py` | Bounded coalesced change-feed page over the item index, with cursor, envelope and byte limits | Which records changed, or when a consumer should poll |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
-| `mizu_development/work_order.py` | Writer's bounded atomic current plan with CAS, explicit schema-1 migration, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
+| `mizu_development/work_order.py` | Writer's bounded CAS plan on the declared queue, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
 | `web.py` | Allowed retrieval, policy-bounded protocol observation, and external source receipts | Scientific truth |
 | `materialize.py` | Generic offline-input adapter (spec in, digest-bound content out) plus retained-receipt apply validation (spec/result output equality, digest, path safety) | Ecosystem resolution, cache policy |
 | `editor.py` | Snapshot export and read/propose MCP | Code editing |
