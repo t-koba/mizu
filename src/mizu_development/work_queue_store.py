@@ -443,18 +443,22 @@ class QueueWorkStore(WorkItems):
 
         The history is the authority, so no index can diverge from it:
         ``consistent`` means every chain replayed and validated. ``repair``
-        discards the derived view so the next read rebuilds it from that
-        replay, and audits the check-job index through the project ledger.
+        discards derived work views only after that replay, and audits the
+        check-job index through the project ledger.
         """
         from mizu import check_job_index
         from mizu.fs import lock
 
         errors = []
         count = sum(1 for _ in self.ledger_entries(recover=repair, strict=True, errors=errors))
-        path = self.root / work_current_view.NAME
-        repaired = bool(repair and not errors and path.exists())
-        if repaired:
-            path.unlink()
+        repaired = False
+        if repair and not errors:
+            with lock(self.root / "locks" / work_current_view.RECEIPT_WAIT_LOCK):
+                for name in work_current_view.DERIVED_FILES:
+                    path = self.root / name
+                    if path.exists():
+                        path.unlink(missing_ok=True)
+                        repaired = True
         jobs = None
         if "check_jobs" in self._ledger.domains:
             with lock(self.root / "locks" / "check-jobs.lock"):

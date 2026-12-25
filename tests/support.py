@@ -142,15 +142,18 @@ def _close_fixture_projects(root: Path) -> None:
 
 
 def forget_work_view(root: Path) -> None:
-    """Drop the derived work view after a fixture edits work history directly.
+    """Drop derived work views after a fixture edits work history directly.
 
-    Product writes keep it current; history written or changed outside them
+    Product writes keep them current; history written or changed outside them
     is only seen after a rebuild, which validates every chain again.
     """
-    try:
-        (Path(root) / "work-view.json").unlink(missing_ok=True)
-    except OSError:
-        pass
+    from mizu_development import work_current_view
+
+    for name in work_current_view.DERIVED_FILES:
+        try:
+            (Path(root) / name).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def history_fingerprint(project):

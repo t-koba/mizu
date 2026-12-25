@@ -482,6 +482,18 @@ position never serves a snapshot-stale answer. The view is a cache that holds
 no fact of its own; a missing, malformed or mismatched view only costs a
 replay.
 
+The separate derived receipt-wait index `work-receipt-waits.sqlite3` enumerates
+only current active `ci`, `publication_ci` and `proposal_merged` waits from
+`work_history`, binding each row to the exact history event ID and sequence,
+item revision, holder and canonical wait digest. It catches up sequentially in
+bounded SQLite transactions touching only changed items and the checkpoint.
+Each page seeks by item primary key, revalidates returned rows against their
+source events and checks for superseding revisions. Discovery is pinned to
+`(head_seq, head_id)`, returns no candidates until it reaches that exact head,
+and fails closed on pruning, gaps, head mismatch or malformed source or index
+state. No producer, result queue, reader, delivery, acknowledgement, retention
+or wait semantic depends on it yet.
+
 The check-job index `ledger.sqlite3` in the project root (stdlib SQLite, WAL
 journal, `synchronous=FULL`, the durable writer connection retained by the
 Ledger owner, and the configured lock timeout as busy timeout) remains the

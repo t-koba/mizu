@@ -17,25 +17,42 @@ snapshot-stale answer.
 The view is derived state and holds no fact of its own: a missing, malformed
 or mismatched view only costs a replay, and the full replay remains the audit
 that proves it.
+
+Beside it, ``work-receipt-waits.sqlite3`` is a separate fail-closed derived index
+of current active receipt waits (``ci``, ``publication_ci`` and
+``proposal_merged``), built sequentially from ``work_history`` in bounded
+atomic catch-up transactions. Its keyset pages are pinned to an exact
+``(head_seq, head_id)``; pruning, gaps, malformed source or index state and
+head mismatch refuse reads instead of rebuilding or serving partial rows.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing, contextmanager
 
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical, digest, read_json, write_json
+from mizu.fs import canonical, digest, lock, read_json, write_json
 from mizu.kernel.queues import QueueStore
-from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _decode_history,
-                             _event_bound, _history_decl, _link, _pointer, _queue_read_stable,
-                             history_id)
+from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL,
+                             _decode_history, _event_bound, _history_decl, _link, _pointer,
+                             _queue_read_stable, history_id)
 
-from . import completion, creation, lifecycle, waits, work_rows
+from . import completion, creation, lifecycle, waits, work_bounds, work_rows
 from .wait_resolutions import reduce_message
+from .work_records import IDENTIFIER, ITEM_ID, MESSAGE_ID
 
 NAME = "work-view.json"
 TERMINAL = "work-view-closed"
 SCHEMA = 5
+#: Derived receipt-wait discovery index beside the current-item view.
+RECEIPT_WAIT_NAME = "work-receipt-waits.sqlite3"
+RECEIPT_WAIT_LOCK = "work-receipt-waits.lock"
+RECEIPT_WAIT_KINDS = ("ci", "publication_ci", "proposal_merged")
+CATCH_UP_LIMIT = 64
+MAX_CATCH_UP = 256
+_CURSOR_PREFIX = "wr1"
 # A declared read bound, not a capacity target: a larger view is ignored and
 # rebuilt from the replay, never an error.
 MAX_BYTES = 64 * 1024 * 1024
@@ -584,3 +601,231 @@ def _retire(work, item_id, seq):
     # shared queue lock, so the locked chain walk runs directly.
     row = work._ledger_row(item_id, work._history_revisions_locked(item_id))
     return [row[11], row[7], row[9], row[10], json.loads(row[11])["rev"], seq]
+
+
+# -- Receipt-wait discovery index ------------------------------------------------
+
+# Audit repair and out-of-band fixture writes discard the rollback journal too.
+DERIVED_FILES = (NAME, RECEIPT_WAIT_NAME, RECEIPT_WAIT_NAME + "-journal")
+
+
+_WAIT_TABLE = ("CREATE TABLE waits (item TEXT PRIMARY KEY, kind TEXT, event TEXT, "
+               "seq INTEGER, rev INTEGER, holder TEXT, wait_digest TEXT) WITHOUT ROWID")
+_POSITION_TABLE = "CREATE TABLE checkpoint (position INTEGER, head_id TEXT, checksum TEXT)"
+
+
+def _checkpoint(db, store, head):
+    if {sql for sql, in db.execute("SELECT sql FROM sqlite_schema LIMIT 3")} != {_WAIT_TABLE, _POSITION_TABLE}:
+        raise Denied("Malformed work receipt-wait index schema")
+    rows = db.execute("SELECT * FROM checkpoint LIMIT 2").fetchall()
+    if len(rows) != 1:
+        raise Denied("Malformed work receipt-wait index checkpoint")
+    position, event, checksum = rows[0]
+    if type(position) is not int or not 0 <= position <= head:
+        raise Denied("Work receipt-wait index head mismatch")
+    if position:
+        boundary = store._retained_row(HISTORY_QUEUE, position)
+        if not isinstance(boundary, dict) or event != boundary.get("id"):
+            raise Denied("Work receipt-wait index head mismatch")
+    elif event is not None:
+        raise Denied("Work receipt-wait index head mismatch")
+    if (checksum != digest(canonical([position, event]))
+            or not position and db.execute("SELECT 1 FROM waits LIMIT 1").fetchone()):
+        raise Denied("Work receipt-wait index head mismatch")
+    return position, event
+
+
+def _receipt_previous(work, item_id, ordinal):
+    previous = work._history_record(item_id, ordinal - 1)
+    if previous is None:
+        raise Denied("Gapped work-item history")
+    if ordinal == 2:
+        return creation.validate_record(item_id, previous)["work_item"]
+    return previous
+
+
+def _history_event(work, store, row):
+    """Decode and validate one history message exactly, including compact events."""
+    if not isinstance(row, dict) or "removed" in row or row.get("replaced_by") is not None:
+        raise Denied("Work history row is no longer live")
+    if type(row.get("seq")) is not int or not isinstance(row.get("body"), dict):
+        raise Denied("Malformed work history row")
+    body = store._body(_history_decl(work.queues), row["body"])
+    item_id, ordinal = body.get("item"), body.get("ordinal")
+    hid = history_id(item_id, ordinal)
+    if _pointer(store, hid) != row["seq"]:
+        raise Denied("Broken work-item history pointer")
+    body = _link(store, row, hid, row["seq"])
+    record = _decode_history(body)
+    if ordinal == 1:
+        created = creation.validate_record(item_id, record)
+        return item_id, ordinal, created["work_item"]
+    if ordinal == HISTORY_RETIREMENT_ORDINAL:
+        revisions = work._history_revisions_locked(item_id)
+        work._current_hold(item_id, history_revisions=revisions, verify_snapshots=False)
+        return item_id, ordinal, None
+    previous = _receipt_previous(work, item_id, ordinal)
+    expanded = reduce_message(record, lambda: previous, item_id, ordinal)
+    if expanded is not record and len(canonical(expanded)) > _event_bound(expanded):
+        raise Denied("Expanded work-item event exceeds byte bound")
+    lifecycle.validate_transition(work, previous, expanded, verify_snapshots=False,
+                                  allow_missing_proof=True)
+    if expanded.get("rev") != ordinal:
+        raise Denied("Work-item history revision does not match its ordinal")
+    return item_id, ordinal, expanded
+
+
+def _receipt_wait_row(work, store, row):
+    item_id, ordinal, record = _history_event(work, store, row)
+    if record is None or record.get("status") not in lifecycle.HOLDING:
+        return item_id, None
+    wait = record.get("wait")
+    if not isinstance(wait, dict) or wait.get("kind") not in RECEIPT_WAIT_KINDS:
+        return item_id, None
+    holder = record.get("holder")
+    if not isinstance(holder, str) or IDENTIFIER.fullmatch(holder) is None:
+        raise Denied("Malformed active receipt-wait holder")
+    return item_id, {"item": item_id, "kind": wait["kind"], "event": row["id"], "seq": row["seq"],
+                     "rev": ordinal, "holder": holder, "wait_digest": digest(canonical(wait))}
+
+
+def _receipt_history_head(work, store, *, validate):
+    head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
+    if prefix:
+        raise Denied("Work history cannot be pruned")
+    if not head:
+        return 0, None
+    row = store._retained_row(HISTORY_QUEUE, head)
+    if not isinstance(row, dict):
+        raise Denied("Work history head is missing")
+    if validate:
+        _history_event(work, store, row)
+    return head, row["id"]
+
+
+@contextmanager
+def _receipt_index(work, limit, *, page=False, pinned=None):
+    """Fold one batch and serve under the same stable queue head and transaction."""
+    if type(limit) is not int or not 1 <= limit <= MAX_CATCH_UP:
+        raise Denied(f"Work receipt-wait catch-up limit must be an integer in [1, {MAX_CATCH_UP}]")
+    work.check_source()
+    path = work.root / RECEIPT_WAIT_NAME
+    with lock(work.root / "locks" / RECEIPT_WAIT_LOCK), _queue_read_stable(work.root):
+        store = QueueStore(work.root, work.queues)
+        head, head_id = _receipt_history_head(work, store, validate=page)
+        if pinned and pinned[:2] != (head, head_id):
+            raise Denied("Work receipt-wait cursor head mismatch; reopen without a cursor")
+        try:
+            new = not path.exists() or not path.stat().st_size
+            with closing(sqlite3.connect(path, timeout=0)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                if new:
+                    db.execute(_WAIT_TABLE)
+                    db.execute(_POSITION_TABLE)
+                    db.execute("INSERT INTO checkpoint VALUES (0, NULL, ?)",
+                               (digest(canonical([0, None])),))
+                start, event = _checkpoint(db, store, head)
+                stop = min(head, start + limit)
+                for seq in range(start + 1, stop + 1):
+                    row = store._retained_row(HISTORY_QUEUE, seq)
+                    if not isinstance(row, dict):
+                        raise Denied("Work history sequence is missing")
+                    event = row["id"]
+                    item_id, candidate = _receipt_wait_row(work, store, row)
+                    if candidate is None:
+                        db.execute("DELETE FROM waits WHERE item = ?", (item_id,))
+                    else:
+                        db.execute("INSERT OR REPLACE INTO waits VALUES "
+                                   "(:item, :kind, :event, :seq, :rev, :holder, :wait_digest)", candidate)
+                if stop > start:
+                    db.execute("UPDATE checkpoint SET position=?, head_id=?, checksum=?",
+                               (stop, event, digest(canonical([stop, event]))))
+                yield db, store, {"position": stop, "head_id": event, "head_seq": head,
+                                  "caught_up": (stop, event) == (head, head_id)}, head_id
+        except sqlite3.Error as exc:
+            raise Denied("Malformed work receipt-wait index") from exc
+
+
+def advance_receipt_waits(work, *, limit=CATCH_UP_LIMIT) -> dict:
+    """Advance the derived receipt-wait index by one bounded durable transaction.
+
+    Each call processes at most ``limit`` contiguous history messages and
+    atomically publishes the new position and rows. The index is derived only
+    from ``work_history``; pruning, gaps, malformed source records and head or
+    index corruption fail closed.
+    """
+    with _receipt_index(work, limit) as (_, _, result, _):
+        return result
+
+
+def _receipt_cursor(cursor):
+    if cursor is None:
+        return None
+    if not isinstance(cursor, str) or len(cursor) > work_bounds.MAX_CURSOR_CHARS:
+        raise Denied("Invalid work receipt-wait cursor")
+    parts = cursor.split("|")
+    if len(parts) != 4 or parts[0] != _CURSOR_PREFIX:
+        raise Denied("Invalid work receipt-wait cursor")
+    seq_text, head_id, after = parts[1], parts[2], parts[3]
+    if not seq_text.isdigit() or str(int(seq_text)) != seq_text or int(seq_text) < 1:
+        raise Denied("Invalid work receipt-wait cursor")
+    if MESSAGE_ID.fullmatch(head_id) is None or after and ITEM_ID.fullmatch(after) is None:
+        raise Denied("Invalid work receipt-wait cursor")
+    return int(seq_text), head_id, after
+
+
+def _receipt_cursor_token(head_seq, head_id, after_item):
+    token = f"{_CURSOR_PREFIX}|{head_seq}|{head_id}|{after_item}"
+    if len(token) > work_bounds.MAX_CURSOR_CHARS:
+        raise LimitExceeded("Work receipt-wait cursor exceeds character bound")
+    return token
+
+
+def receipt_wait_page(work, *, cursor=None, limit=25, advance_limit=CATCH_UP_LIMIT) -> dict:
+    """Page current active receipt waits from the exact pinned history head.
+
+    The page is keyset ordered by item ID and bound to ``(head_seq, head_id)``
+    in its cursor. It returns no candidates until the index has reached that
+    exact pinned head; a cursor from an older or different head fails closed
+    and the caller reopens without a cursor. Malformed source or index state,
+    pruning, gaps and head mismatches fail closed.
+    """
+    work_bounds.validate_page_limit(limit)
+    pinned = _receipt_cursor(cursor)
+    with _receipt_index(work, advance_limit, page=True, pinned=pinned) as (db, store, index, head_id):
+        head = index["head_seq"]
+        if not index["caught_up"]:
+            resume = cursor if pinned is not None else _receipt_cursor_token(head, head_id, "")
+            return {"items": [], "cursor": cursor, "next_cursor": resume,
+                    "head_seq": head, "head_id": head_id, "indexed_seq": index["position"],
+                    "truncated": False, "ready": False}
+        after = "" if pinned is None else pinned[2]
+        eligible = db.execute("SELECT * FROM waits WHERE item > ? ORDER BY item LIMIT ?",
+                              (after, limit + 1)).fetchall()
+        selected = []
+        size = 1024
+        for entry in eligible[:limit]:
+            seq = entry["seq"]
+            if type(seq) is not int or not 1 <= seq <= head:
+                raise Denied("Malformed work receipt-wait index sequence")
+            item_id, row = _receipt_wait_row(work, store, store._retained_row(HISTORY_QUEUE, seq))
+            if (row is None or row != dict(entry) or type(entry["rev"]) is not int
+                    or _pointer(store, history_id(item_id, row["rev"] + 1)) is not None):
+                raise Denied("Malformed work receipt-wait index binding")
+            row_bytes = len(canonical(row))
+            if size + row_bytes + 1 > work_bounds.MAX_PAGE_BYTES:
+                if not selected:
+                    raise LimitExceeded("Work receipt-wait row exceeds page byte bound")
+                break
+            selected.append(row)
+            size += row_bytes + 1
+    more = len(eligible) > len(selected)
+    result = {"items": selected, "cursor": cursor,
+              "next_cursor": (_receipt_cursor_token(head, head_id, selected[-1]["item"])
+                              if more and selected else None),
+              "head_seq": head, "head_id": head_id, "indexed_seq": index["position"],
+              "truncated": more, "ready": True}
+    if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
+        raise LimitExceeded("Work receipt-wait page exceeds byte bound")
+    return result

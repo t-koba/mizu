@@ -635,6 +635,13 @@ transport cutover does not change evidence authority. Do not run the unwired
 fixture producer alongside the live path. A later queue-authoritative cutover
 must bind real `work_history` wait events and switch readers, delivery and
 retention together; the message and reader contract stays the same.
+The separate derived `work-receipt-waits.sqlite3` index in `work_current_view`
+enumerates current active receipt waits from `work_history` with bounded
+catch-up and indexed keyset pages pinned to the exact history head. Each
+returned row is revalidated against its source event; the full history audit
+remains authoritative. It has no runtime caller yet and changes none of the
+live routes, producer, result queue, reader, delivery, acknowledgement,
+retention or wait semantics above.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. `operator` has read access for the non-consuming
