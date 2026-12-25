@@ -577,9 +577,15 @@ Selection configuration, input JSON and the shared state file are bounded at
 1 MiB; each state table has at most 8192 entries. Classifier cache files are
 bounded at 64 KiB. Existing run/tool/usage evidence bounds remain in force.
 
-State lives under `data/selection/state.json` (version 2). Version 1 reads migrate
-in memory as fixed-only state; the next update writes version 2. No probe policy
-is guessed for old blocks. Updates use a shared state lock and atomic replacement; reads and preview do not mutate it. The
+State lives under `data/selection/state.json` as an exact version-2 object
+with `version`, `observations`, `blocks`, `history`, `contributions`,
+`receipts`, `events`, and `exhausted` fields. Each table is a bounded map;
+`exhausted` is boolean. Any other integer version is refused with the found
+and expected versions, without rewriting the file. Mizu does not migrate older
+state in memory or on update: stop the daemon and use an external migration to
+write a fully validated version-2 object before starting it again. Do not
+change only the version number, and do not infer a probe policy for old blocks.
+Updates use a shared state lock and atomic replacement; reads and preview do not mutate it. The
 shared state lock is not held across inference; probe execution retains its per-contribution claim
 fence, and the normal role/workspace/slot admission locks remain scoped to their work unit. Concurrent failures retain the latest block end;
 this does not reserve quota, prevent already-running requests, or guarantee
@@ -619,8 +625,8 @@ Active contributions, their receipts and protected events are never removed
 for size. If irreducible active evidence cannot fit, the
 update fails closed; probe transitions preserve the prior ledger and set the
 `exhausted` latch, closing selector admission and new probes rather than dropping
-an active obligation. A full legacy file exposes the same latch without
-rewriting it. Each state table still has at most 8192 entries, each probe event
+an active obligation. A current state with `exhausted = true` remains closed;
+read-only access does not rewrite it. Each state table still has at most 8192 entries, each probe event
 is at most 4 KiB. Back up the global selection directory separately from project
 backups; project backups include project-local classification caches and run
 evidence.

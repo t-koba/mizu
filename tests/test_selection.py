@@ -76,6 +76,17 @@ class SelectionFixture(Fixture):
 
 
 class SelectionTests(SelectionFixture):
+    def test_obsolete_state_version_is_refused_without_mutation(self):
+        self.setup_selection()
+        store = State(self.config)
+        store.path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(store.path, {'version': 1})
+        before = store.path.read_bytes()
+        with self.assertRaisesRegex(ConfigError,
+                                    r'Unsupported selection state version 1; expected 2'):
+            store.read()
+        self.assertEqual(store.path.read_bytes(), before)
+
     def test_attempt_run_id_requires_one_character(self):
         role, _ = self.setup_selection()
         decision = self.decision(role)

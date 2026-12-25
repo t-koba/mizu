@@ -344,8 +344,12 @@ class State:
             if self.path.is_symlink() or self.path.stat().st_size > MAX_BYTES:
                 raise ValueError('unsafe or oversized file')
             state = read_json(self.path)
+            if (isinstance(state, dict) and type(state.get('version')) is int
+                    and state['version'] != 2):
+                raise ConfigError(
+                    f"Unsupported selection state version {state['version']}; expected 2")
             bounded(state)
-            if set(state) != set(empty) or type(state['version']) is not int or state['version'] != 2:
+            if set(state) != set(empty) or type(state['version']) is not int:
                 raise ValueError('invalid version/fields')
             for field in ('observations', 'blocks', 'history', 'contributions', 'receipts', 'events'):
                 if not isinstance(state[field], dict) or len(state[field]) > MAX_STATE_ITEMS:
