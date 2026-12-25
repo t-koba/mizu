@@ -1382,102 +1382,23 @@ class FailureTests(RetentionFixture):
         path.write_bytes(original)
 
 
-class IndexRebuildTests(RetentionFixture):
-    def _legacy_index(self):
+class IndexFormatTests(RetentionFixture):
+    def test_previous_index_schema_is_refused_without_rewrite(self):
+        self.record(1, branch_parent=None)
         index = self.index()
         index["schema"] = 5
         self.index_path.write_bytes(canonical(index))
         heads_path = self.index_path.parent / "branch-heads.json"
         heads = json.loads(heads_path.read_bytes())
         heads.pop("checksum")
-        heads.pop("live_digest", None)
-        heads["schema"] = 5
-        histories = {}
-        branches = self.index_path.parent / "branches"
-        for branch in heads["histories"]:
-            path = branches / (digest(canonical({"branch": branch})) + ".jsonl")
-            records = [json.loads(line) for line in path.read_bytes().splitlines()]
-            fields = ("publication_id", "kind", "sha256", "order", "branch",
-                      "code_digest", "published_sha", "snapshot_id")
-            path.write_bytes(b"".join(canonical({key: row[key] for key in fields})
-                                       for row in records))
-            stat = path.lstat()
-            histories[branch] = {"stat": [stat.st_ino, stat.st_ctime_ns,
-                                           stat.st_mtime_ns, stat.st_size],
-                                 "count": len(records)}
-        heads["histories"] = histories
-        stat = self.index_path.lstat()
-        heads["index_stat"] = [stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size]
+        info = self.index_path.lstat()
+        heads["index_stat"] = [info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size]
         heads["checksum"] = digest(canonical(heads))
         heads_path.write_bytes(canonical(heads))
-
-    def test_rebuild_index_migrates_legacy_archives_from_live_receipts(self):
-        with patch("mizu.publication_retention.collect", return_value=None):
-            first = self.record(1, branch_parent=None)
-            second = self.record(2, branch_parent=first["publication_id"])
-        self._legacy_index()
-        dry = Publication.rebuild_key_index(self.root, self.policy)
-        self.assertEqual(dry, {"source_schema": 5, "publications": 2,
-                               "branches": 1, "applied": False})
-        self.assertEqual(self.index()["schema"], 5)
+        before = self.index_path.read_bytes()
         with self.assertRaises(ObsoletePublicationKeyIndex):
-            Publication.branch_pages(self.root, self.policy)
-        result = execute(parser().parse_args([
-            "--config", str(self.file), "publication", "rebuild-index", "sample", "--apply"]))
-        self.assertEqual(result["source_schema"], 5)
-        self.assertTrue(result["applied"])
-        self.assertEqual(self.index()["schema"], 6)
-        heads = json.loads((self.index_path.parent / "branch-heads.json").read_bytes())
-        self.assertEqual(heads["schema"], 6)
-        self.assertIn("digest", heads["histories"][BRANCH])
-        archive = (self.index_path.parent / "branches"
-                   / (digest(canonical({"branch": BRANCH})) + ".jsonl"))
-        rows = [json.loads(line) for line in archive.read_bytes().splitlines()]
-        self.assertEqual([row["publication_id"] for row in rows],
-                         [first["publication_id"], second["publication_id"]])
-        self.assertEqual(rows[1]["branch_parent"], first["publication_id"])
-        pages, _ = Publication.branch_pages(self.root, PublicationEvidence(record_limit=10))
-        head = next(pages[BRANCH])
-        older, budget_exhausted = next(pages[BRANCH])
-        self.assertEqual(head["publication_id"], second["publication_id"])
-        self.assertEqual([row["publication_id"] for row in older], [first["publication_id"]])
-        self.assertFalse(budget_exhausted)
-
-    def test_rebuild_refuses_a_legacy_inventory_missing_its_receipt(self):
-        first = self.record(1, branch_parent=None)
-        self._legacy_index()
-        index_before = self.index_path.read_bytes()
-        archive = next((self.index_path.parent / "branches").glob("*.jsonl"))
-        archive_before = archive.read_bytes()
-        (self.directory / (first["publication_id"] + ".external.json")).unlink()
-        with self.assertRaisesRegex(Denied, "indexed inventory"):
-            Publication.rebuild_key_index(self.root, self.policy, apply=True)
-        self.assertEqual(self.index_path.read_bytes(), index_before)
-        self.assertEqual(archive.read_bytes(), archive_before)
-
-    def test_rebuild_refuses_legacy_archive_rows_without_full_receipts(self):
-        first = self.record(1, branch_parent=None)
-        self._legacy_index()
-        (self.directory / (first["publication_id"] + ".external.json")).unlink()
-        store = Publication._receipt_store(self.root)
-        current = Publication._build_key_index(store, self.policy)
-        current["schema"] = 5
-        self.index_path.write_bytes(canonical(current))
-        index_before = self.index_path.read_bytes()
-        with self.assertRaisesRegex(Denied, "not reproducible"):
-            Publication.rebuild_key_index(self.root, self.policy, apply=True)
-        self.assertEqual(self.index_path.read_bytes(), index_before)
-
-    def test_rebuild_preserves_retirement_witnesses_by_refusing(self):
-        self.record(1, branch_parent=None)
-        self._legacy_index()
-        index_before = self.index_path.read_bytes()
-        retired = self.index_path.parent / "retired"
-        retired.mkdir()
-        (retired / ("a" * 64 + ".json")).write_bytes(b"{}")
-        with self.assertRaisesRegex(Denied, "Legacy retirement witnesses"):
-            Publication.rebuild_key_index(self.root, self.policy, apply=True)
-        self.assertEqual(self.index_path.read_bytes(), index_before)
+            Publication.list_receipts(self.root, strict=True, policy=self.policy)
+        self.assertEqual(self.index_path.read_bytes(), before)
 
 
 class ConfiguredPolicyTests(RetentionFixture):

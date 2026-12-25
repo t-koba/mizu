@@ -1591,74 +1591,57 @@ and stale, incomplete or mismatched current inventories use the bounded scan;
 
 #### Publication key index
 
-`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 6`,
-`stamp` (publication directory mtime in nanoseconds and size, or null for an
-absent directory), `entries`, `keys` (`branch`, `code_digest`, `publication_ids`)
-and boolean `incomplete`. Each entry requires `publication_id`, `kind`, `sha256`
-of receipt bytes, `order` (UTC microseconds since year 1, zero for unstamped
-receipts), `branch`, `code_digest`, `published_sha` and `snapshot_id` (null for
-unbound receipts). Receipt schemas are independent.
+Files in `evidence/publication-keys` use UTF-8 canonical JSON: keys sorted,
+compact separators, no NaN and one final newline. The key index and branch-head
+files are each bounded to 1 MiB. `receipt-key-index.json` has exactly
+`schema`, `stamp`, `entries`, `keys` and `incomplete`; `schema` is 6,
+`stamp` is the receipt-directory `[mtime_ns, size]` or null when it is absent,
+and `incomplete` is boolean. Each `entries` row has exactly
+`publication_id`, `kind`, `sha256`, `order`, `branch`, `code_digest`,
+`published_sha` and `snapshot_id`. `kind` is `receipt` or `external`; the
+hashes and IDs are lowercase SHA-256 hex, `published_sha` is a valid 40- or
+64-hex SHA, and `snapshot_id` is either null or a lowercase SHA-256 hex value.
+`order` is the UTC microsecond order derived from `recorded_at`, or zero for
+unstamped product receipts. Each `keys` row has exactly `branch`,
+`code_digest` and nonempty `publication_ids`; these rows partition the entry
+IDs by branch and code digest, with every entry ID present once.
 
-The same writer replaces `branch-heads.json` under the index lock after each
-index replacement. It has the same schema number, stamp and incomplete flag,
-only the greatest `(order, publication_id)` entry per branch in `entries`, and
-instead of `keys` has `index_stat` (index inode, ctime and mtime in nanoseconds,
-size), `live_digest` (SHA-256 of canonical live entries sorted by order then
-publication ID) and `checksum` (SHA-256 of canonical JSON without `checksum`).
-Each `histories[branch]` entry records the archive file's stat, line count and
-rolling digest. Starting with an empty string, hash the previous lowercase
-hex digest as ASCII followed by the next canonical JSON line including its
-newline, using SHA-256. Checksums detect corruption, not forgery. Both reads are
-bounded to 1 MiB. An interruption between replacements leaves mismatched
-generations unusable for gap openings.
+`branch-heads.json` has exactly `schema`, `stamp`, `index_stat`, `entries`,
+`histories`, `incomplete`, `live_digest` and `checksum`. Its schema, stamp and
+incomplete flag match the key index. `index_stat` is `[inode, ctime_ns,
+mtime_ns, size]` for the key-index file; `entries` contains the greatest
+`(order, publication_id)` row for each branch. `live_digest` is SHA-256 of the
+canonical current key entries sorted by `(order, publication_id)`. Each
+`histories[branch]` value has exactly `stat`, `count` and `digest`, where
+`stat` has that same four-field order, `count` is the positive line count, and
+`digest` is the rolling branch-history checksum. `checksum` is SHA-256 of the
+canonical branch-head object without `checksum`.
 
-Each branch's durable compact summaries live in
-`evidence/publication-keys/branches/<branch-hash>.jsonl`, one canonical record
-per publication in ascending `(order, publication_id)` order. A record carries
-the key-index witness fields plus the caller-visible summary and any asserted
-`branch_parent`; retired receipts keep their line there after their full
-receipt file is reclaimed. Routine publication writes append only the new
-record. Before collection the writer checks the live binding and archive
-stats; unchanged generations require no archive scan. Readers validate each
-visited live row against its receipt bytes and each retired row against its
-exact retirement witness. Full validation is for repair (changed generations,
-interrupted writes, insertion out of order or reinstatement of a retired ID)
-and `complete-lines`. A torn tail must match the exact pending receipt beyond
-the committed prefix. A missing archive can be restored only from full
-receipts reproducing the committed digest; losing both heads and an archive
-while a reclaimed receipt remains fails closed.
+Each branch archive is
+`branches/<sha256(canonical({"branch": branch}))>.jsonl`. Rows are canonical
+JSON plus a newline, in ascending `(order, publication_id)` order, with at
+most 32 KiB per line. Every row has exactly the key-index witness fields plus
+`op`, `approval`, `source_commit`, `run`, `projection_schema`,
+`projection_algorithm` and `projection_digest`; `recorded_at` and
+`branch_parent` are the only optional fields. The current receipt rules
+constrain their values (`recorded_at` belongs to external receipts, while
+product receipts have order zero). Starting from the empty string, each
+rolling digest is SHA-256 of the previous lowercase hex digest as ASCII
+followed by the next canonical row including its newline. A retired witness
+at `retired/<publication_id>.json` is the exact eight-field key-index entry
+plus `checksum`, SHA-256 of that entry's canonical JSON without `checksum`.
+These witnesses belong to archived publications, not the live index.
 
-To serialize reference revalidation and deletion with CI registration, the
-writer holds the CI request lock through reference discovery, receipt unlink
-and seek retirement. After syncing receipt removals, it durably records
-`publication-keys/retired/<publication_id>.json` under `evidence/`: the exact
-index entry with a `checksum` over its canonical bytes without that field.
-This witness belongs to the archived publication, not the live index. New CI
-registration for a retired ID is refused; reinstatement removes the witness
-before exposing a live receipt. A missing seek without a matching witness is
-unknown, as are invalid proofs and unresolved journals.
-
-Before starting a project upgraded from schema 5, stop all project processes
-and take a verified backup. Review the bounded rebuild, then apply it while the
-project remains stopped:
-
-```sh
-mizu publication rebuild-index demo
-mizu publication rebuild-index demo --apply
-```
-
-The command rebuilds schema-6 receipt and branch indexes only from validated
-live receipts, checks the old indexed inventory and every archived row against
-those receipts, and writes the current full summaries and rolling digests. It
-does not rewrite receipts, CI requests, seek proofs or work-item references.
-Normal readers do not accept schema 5. The explicit rebuild refuses incomplete
-or mismatched receipts, pending publication creation, any retirement witness,
-or an archived row whose full receipt is unavailable; these cases require
-restoring the source evidence from backup rather than guessing. Branch-parent
-assertions on surviving receipts remain exact, while a missing predecessor
-remains an unknown line boundary in `publish_gap`. Verify the new inventory
-before starting the project. Empty stores create their current inventories on
-the first receipt write.
+Schema 6 is the only supported publication-index and branch-head format.
+Mizu does not convert schema-5 indexes or earlier key-only branch archives, and
+there is no in-product index-upgrade command. Before starting a project with
+older publication data, stop all project processes and use an external
+migration tool to write the current formats described above. Preserve receipt
+identities and every dependent CI, queue and work-item reference; do not infer
+lineage or publication outcomes. An inconsistent or damaged current-format
+index is not repaired by relabeling an older format: restore a verified
+schema-6 store or repair it externally from current receipts and witnesses.
+Empty stores create their current inventories on the first receipt write.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write keeps the incoming and newest per-branch receipts, retained
