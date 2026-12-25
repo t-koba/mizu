@@ -1,7 +1,7 @@
 """Bounded receipt-wait discovery derived only from work_history."""
 import sqlite3
 from contextlib import closing
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import (Fixture, history_message, history_message_path,
@@ -11,6 +11,7 @@ from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
 from mizu.publication import Publication
+from mizu_development import ci_waits
 from mizu_development.vcs_proposal_poll import poll_proposals
 from mizu_development.work_current_view import (RECEIPT_WAIT_NAME,
                                                  advance_receipt_waits,
@@ -115,6 +116,30 @@ class ReceiptWaitIndexTests(Fixture):
         self.assertNotIn(first_blocked["id"], rows)
         self.assertNotIn(second["id"], rows)
         self.assertEqual(list(rows), sorted(rows))
+
+    def test_ci_poll_discovers_complete_waiters_through_the_index(self):
+        seed = self.seed("indexed-ci-poll")
+        item = self.store.transition(seed["id"], expected_rev=1, status="blocked",
+                                     actor="worker", wait=self.ci)
+        self.assertTrue(receipt_wait_page(self.store, limit=100)["ready"])
+        status = {"branch": "published", "sha": SHA, "complete": True,
+                  "checks": [{"check": "unit", "sha": SHA, "state": "success"}]}
+        with patch.object(self.store, "current_items", side_effect=AssertionError("full item scan")):
+            result = ci_waits.poll(self.config, self.project, {}, now=self.clock + 30,
+                                   interval=15, reader=Mock(return_value=status))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["observed"], 1)
+        self.assertIsNotNone(ci_waits.terminal_evidence(self.store, item))
+
+    def test_proposal_observation_discovers_waiters_through_the_index(self):
+        self.poll_proposal()  # establish the complete proposal endpoint facts
+        seed = self.seed("indexed-proposal-poll")
+        self.store.transition(seed["id"], expected_rev=1, status="blocked",
+                              actor="worker", wait=self.proposal)
+        self.assertTrue(receipt_wait_page(self.store, limit=100)["ready"])
+        with patch.object(self.store, "current_items", side_effect=AssertionError("full item scan")):
+            self.poll_proposal()
+        self.assertTrue(self.index_path().exists())
 
     def test_bounded_catch_up_page_continuation_and_reopen(self):
         # Seed first so the interleaved append sequence contains several items.

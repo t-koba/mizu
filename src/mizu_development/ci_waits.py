@@ -27,7 +27,7 @@ from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPoli
 from mizu.publication import Publication, SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from mizu.vcs import _reject_terminal_controls
-from mizu_development.vcs_responses import parse_status_checks
+from mizu_development.vcs_responses import MAX_CHECKS, parse_status_checks, parse_status_runs
 from mizu.vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
@@ -197,6 +197,83 @@ def _exact_empty(params, data, rows, repository):
             and isinstance(inventory, dict) and type(inventory.get("run_count")) is int
             and inventory == {**params, "repository": repository, "complete": True, "run_count": 0}
             and inventory["complete"] is True)
+
+
+def _complete_run_inventory(params, data, check_rows, repository):
+    """Bind a terminal missing-check observation to one exact run inventory.
+
+    The adapter must attest one complete run set for the configured repository,
+    branch and SHA. Every returned run for that SHA must be completed and the
+    attested count must match; an empty, active, partial or mismatched set is
+    only unknown. The evidence scopes absence to these observed runs and says
+    nothing about future runs, reruns or separately created check runs.
+    """
+    if (not isinstance(repository, str) or not DIGEST.fullmatch(repository)
+            or not isinstance(data, dict)
+            or data.get("branch") != params["branch"] or data.get("sha") != params["sha"]
+            or data.get("complete") is not True
+            or data.get("truncated", False) is not False
+            or data.get("scan_stopped", False) is not False
+            or data.get("cursor") is not None):
+        return None
+    inventory = data.get("ci_inventory")
+    if (not isinstance(inventory, dict) or type(inventory.get("run_count")) is not int
+            or inventory.get("run_count", 0) < 1):
+        return None
+    try:
+        runs = parse_status_runs(data)
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+    exact = sorted((row for row in runs if row["sha"] == params["sha"]),
+                   key=lambda row: row["run_id"])
+    expected_inventory = {**params, "repository": repository,
+                          "complete": True, "run_count": len(exact)}
+    if (not exact or len(exact) > MAX_CHECKS or inventory != expected_inventory
+            or any(row["status"] != "completed" for row in exact)):
+        return None
+    run_ids = {row["run_id"] for row in exact}
+    if any(row["sha"] == params["sha"] and row.get("run") is not None
+           and row["run"] not in run_ids for row in check_rows):
+        return None
+    return {"ci_inventory": expected_inventory, "run_inventory": exact}
+
+
+def _validate_run_inventory(wait, record):
+    """Bind a synthesized missing-check result to its exact completed run set."""
+    present = "ci_inventory" in record or "run_inventory" in record
+    checks = record.get("checks")
+    missing = (isinstance(checks, list)
+               and any(isinstance(row, dict) and row.get("state") == "missing" for row in checks))
+    if "request_id" in wait:
+        if present:
+            raise Denied("Request-bound CI evidence carries unbound run inventory")
+        return
+    if not missing:
+        if present:
+            raise Denied("CI evidence carries unnecessary run inventory")
+        return
+    inventory, runs = record.get("ci_inventory"), record.get("run_inventory")
+    if (not isinstance(inventory, dict)
+            or set(inventory) != {"repository", "branch", "sha", "complete", "run_count"}
+            or not isinstance(inventory.get("repository"), str)
+            or not DIGEST.fullmatch(inventory["repository"])
+            or inventory.get("branch") != wait["branch"]
+            or inventory.get("sha") != wait["sha"]
+            or inventory.get("complete") is not True
+            or type(inventory.get("run_count")) is not int
+            or not 1 <= inventory["run_count"] <= MAX_CHECKS
+            or not isinstance(runs, list) or len(runs) != inventory["run_count"]):
+        raise Denied("CI missing-check evidence has no complete run inventory")
+    try:
+        normalized = parse_status_runs({"runs": runs})
+    except (Denied, LimitExceeded, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise Denied("CI missing-check run inventory is invalid") from exc
+    if (normalized != runs or runs != sorted(runs, key=lambda row: row["run_id"])
+            or any(row["sha"] != wait["sha"] or row["status"] != "completed" for row in runs)):
+        raise Denied("CI missing-check run inventory differs from its wait")
+    run_ids = {row["run_id"] for row in runs}
+    if any("run" in row and row["run"] not in run_ids for row in checks):
+        raise Denied("CI check result is outside its completed run inventory")
 
 
 def _absence_source(settings):
@@ -417,6 +494,12 @@ def _items(store, *, visible_to=None, include_blocked_since=False):
             yield item
 
 
+def _poll_items(store):
+    """Use the complete work-history index, retaining the source-view fallback."""
+    indexed = store.receipt_wait_items(wait_kinds=KINDS)
+    return _items(store) if indexed is None else indexed
+
+
 def _path(store, item):
     identifier(item["id"])
     return store.root / "evidence" / "ci-waits" / f"{item['id']}.{item['rev']}.result.json"
@@ -474,10 +557,9 @@ def _terminal_rows(wait, rows, *, settled=None):
         if row is None and settled and not any(
                 observed["check"] == name and observed["sha"] == wait["sha"]
                 for observed in rows):
-            # Every run the exact request dispatched has concluded, so a check
-            # none of them produced can never appear. Name it as a non-success
-            # observation instead of leaving the holder blocked on a wait
-            # nobody will complete; the holder decides whether to re-pin.
+            # Every run in this exact settled inventory has concluded. Record
+            # that this inventory did not report the name; do not infer whether
+            # later runs, reruns or separately created check runs may report it.
             row = {"check": name, "sha": wait["sha"], "state": "missing", "terminal": True}
         # A cancelled check is a finished observation of this exact revision.
         # Exact waits have no deadline, so refusing it would leave the holder
@@ -492,6 +574,51 @@ def _terminal_rows(wait, rows, *, settled=None):
                          **{key: row[key] for key in ("started_at", "completed_at", "job_seconds")
                             if key in row}})
     return selected
+
+
+#: A missing-check result keeps a bounded sample of the provider's actual names.
+MAX_REPORTED_CHECKS = 32
+
+
+def _reported_check_row(row):
+    """Compact provider context while keeping the name, state and run identity."""
+    return {key: row[key] for key in ("check", "state", "run", "terminal") if key in row}
+
+
+def _reported_check_context(wait, rows):
+    """Return a deterministic, bounded summary of actual checks for this SHA."""
+    selected = sorted((_reported_check_row(row) for row in rows if row["sha"] == wait["sha"]),
+                      key=canonical)
+    return selected[:MAX_REPORTED_CHECKS], len(selected) > MAX_REPORTED_CHECKS
+
+
+def _validate_reported_checks(wait, record):
+    """Validate the optional context attached to a terminal missing row."""
+    rows = record["checks"]
+    missing = any(row.get("state") == "missing" for row in rows)
+    present = "reported_checks" in record or "reported_checks_truncated" in record
+    if not missing:
+        if present:
+            raise Denied("CI evidence carries unnecessary reported checks")
+        return
+    reported = record.get("reported_checks")
+    truncated = record.get("reported_checks_truncated")
+    if (not isinstance(reported, list) or len(reported) > MAX_REPORTED_CHECKS
+            or type(truncated) is not bool
+            or (truncated and len(reported) != MAX_REPORTED_CHECKS)):
+        raise Denied("CI missing-check evidence has invalid reported checks")
+    allowed = {"check", "state", "run", "terminal"}
+    if any(not isinstance(row, dict) or not {"check", "state"} <= set(row)
+           or set(row) - allowed for row in reported):
+        raise Denied("CI missing-check evidence has invalid reported checks")
+    try:
+        normalized = parse_status_checks({
+            "checks": [{**row, "sha": wait["sha"], "url": ""} for row in reported]})
+    except (Denied, LimitExceeded, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise Denied("CI missing-check evidence has invalid reported checks") from exc
+    projected = [_reported_check_row(row) for row in normalized]
+    if projected != reported or reported != sorted(reported, key=canonical):
+        raise Denied("CI missing-check evidence has noncanonical reported checks")
 
 
 # Bounds on the additional status projection, independent of the ordinary checks.
@@ -601,6 +728,13 @@ def _evidence(store, item, *, sync=True, receipt_keys=None):
               "wait_digest", "checks", "conclusion", "observed_at"}
     if wait["kind"] == "ci" and "request_id" in wait:
         fields |= {"request_id", "request_runs", "request_coverage"}
+    if "ci_inventory" in record or "run_inventory" in record:
+        fields |= {"ci_inventory", "run_inventory"}
+    evidence_checks = record.get("checks")
+    if (isinstance(evidence_checks, list)
+            and any(isinstance(row, dict) and row.get("state") == "missing"
+                    for row in evidence_checks)):
+        fields |= {"reported_checks", "reported_checks_truncated"}
     if wait["kind"] == "publication_ci":
         fields |= {"snapshot_id", "code_digest"}
         if "snapshot_relation" in record:
@@ -628,6 +762,8 @@ def _evidence(store, item, *, sync=True, receipt_keys=None):
             terminal(wait, {"checks": record["checks"]}))
     if rows is None or rows != record["checks"]:
         raise Denied("Invalid terminal CI evidence")
+    _validate_run_inventory(wait, record)
+    _validate_reported_checks(wait, record)
     request_runs, coverage = _validate_request_evidence(store, item, wait, record)
     conclusion = _result_conclusion(rows, request_runs, coverage)
     if record["conclusion"] != conclusion:
@@ -1272,7 +1408,7 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, d
                       receipt_keys=None, proofs=None, advance=False):
     """Stream eligible receipt-resolved candidates, retaining no waiter list."""
     resume = (lambda item, receipt: proofs.candidate(item, receipt, advance=advance)) if proofs else None
-    for item in _items(store):
+    for item in _poll_items(store):
         try:
             if _evidence(store, item) is not None:
                 continue
@@ -1811,7 +1947,8 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 if _complete_status(params, data):
                     rows = parse_status_checks(data)
                     empty = data.get("runs", []) == [] and _exact_empty(params, data, rows, absences.repository)
-                    responses[target] = (rows, data, stamp if empty else None)
+                    run_inventory = _complete_run_inventory(params, data, rows, absences.repository)
+                    responses[target] = (rows, data, stamp if empty else None, run_inventory)
             return responses[target]
 
         if targets:
@@ -1844,14 +1981,16 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 response = status(target)
                 if response is None:
                     continue
-                status_rows, _, empty_at = response
+                status_rows, _, empty_at, run_inventory = response
                 request_runs = request_coverage = None
                 if "request_id" in wait:
                     batches = _request_batches(store, wait["publication_id"], wait["sha"], request_cache)
                     rows, request_runs, request_coverage = _request_terminal_rows(
                         store, item, wait, status_rows, batches)
                 else:
-                    rows = _terminal_rows(wait, status_rows)
+                    settled = ({row["run_id"] for row in run_inventory["run_inventory"]}
+                               if run_inventory is not None else None)
+                    rows = _terminal_rows(wait, status_rows, settled=settled)
                 exact_empty = empty_at is not None and candidate is None
                 notice = None
                 if (rows is None and status_rows and wait["kind"] == "ci"
@@ -1901,6 +2040,14 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         record["request_id"] = wait["request_id"]
                         record["request_runs"] = request_runs
                         record["request_coverage"] = request_coverage
+                    elif (run_inventory is not None
+                          and any(row["state"] == "missing" for row in rows)):
+                        record["ci_inventory"] = run_inventory["ci_inventory"]
+                        record["run_inventory"] = run_inventory["run_inventory"]
+                    if any(row["state"] == "missing" for row in rows):
+                        reported, truncated = _reported_check_context(wait, status_rows)
+                        record["reported_checks"] = reported
+                        record["reported_checks_truncated"] = truncated
                     record_bytes = canonical(record)
                     if len(record_bytes) > PREVIEW_BYTES:
                         raise Denied("CI wait evidence exceeds byte bound")

@@ -842,17 +842,32 @@ is a holder-action replanning signal only; it never dispatches, polls,
 acknowledges or transitions work, and the holder must still append a reasoned
 `blocked` → `open` revision.
 
-Adapters may attest exact run coverage in the existing `status` reply with
-`ci_inventory: {repository, branch, sha, complete: true, run_count: 0}`. The
+Adapters may attest exact run coverage in the host-only `status` reply with
+`ci_inventory: {repository, branch, sha, complete: true, run_count: N}`. The
 repository is the 64-hex identity from the project's existing trusted
-`[vcs.lineage_target]`; it must also match any repository bound to the receipt.
-The branch and SHA must match the queried receipt, with a unique exact receipt
-for `publication_ci`. `complete: true` on the outer reply, no partial-page
-flags/cursor, and an unfiltered empty `checks` array are also required. The
-inventory asserts complete coverage of **all** workflow runs at that target,
-including queued workflows that have no check rows yet. A filtered or merely
-empty checks listing, a descendant result, or an absent inventory cannot attest
-this. The extra field is host-only and not returned by ordinary `vcs_read`.
+`[vcs.lineage_target]`; the branch and SHA must match the query. A complete
+outer response has no truncation/scan-stop flag or continuation cursor.
+
+For `run_count: 0`, the exact inventory and an empty `checks` array establish
+only that no run is currently reported; they do not conclude a wait. For
+`run_count > 0`, `runs` must enumerate exactly all workflow runs at the queried
+SHA, including queued workflows, and every exact-SHA run must be completed
+with a conclusion. The host checks the attested count against the exact-SHA
+run rows. This complete positive inventory can establish a terminal `missing`
+observation when a requested name was absent from every run in that inventory.
+The holder receives a `missing` row for each absent requested check and the
+inventory/run evidence. The separate `reported_checks` field carries up to 32
+compact `{check, state, run?, terminal?}` rows actually reported for the pinned
+SHA; `reported_checks_truncated` explicitly signals omitted rows. This context
+is distinct from `checks`, which contains only the wait's adjudicated names.
+The observation is scoped to the exact runs seen at `observed_at`, not a claim
+that no later workflow rerun or separately created check run can report the
+name. Active runs, count mismatches, missing or incomplete inventories, and
+check rows bound to a run outside the inventory stay pending. A request-bound
+wait uses its exact CI-request run ledger; its missing result carries the same
+bounded reported-check context and is scoped to the dispatched runs it records.
+A filtered or merely empty checks listing cannot attest run coverage. These
+extra fields are host-only and not returned by ordinary `vcs_read`.
 
 The poll keeps at most one disposable observation per live wait within the
 existing target-call budget. Evidence expires after one configured poll
@@ -987,16 +1002,17 @@ Checks are independent evidence. Each declared name must occur exactly once
 at that SHA in a state the adapter declares terminal (or, without a
 declaration, one of `success`, `failure` or `cancelled`); only `success`
 passes, so a cancelled or skipped check fails its waiter instead of leaving it
-pending forever. Unrelated checks impose no
-requirement. For unbound waits an incomplete check set stays pending. For a
-request-bound wait, checks cannot prove completion. Once all dispatched runs
-are terminal, the host records their `request_runs` summaries
-`{run_id, status:"completed", conclusion}` and checks every covered wait.
-Optional check `run` IDs must belong to the batch. A missing, pending,
-duplicate or mismatched check leaves that waiter's set unproved (`checks: []`)
-and makes that waiter's result `failure`, not a synthetic check. Success
-requires successful runs and the waiter's complete passing check set; another
-waiter's missing checks do not change this result.
+pending forever. Unrelated checks impose no requirement. For an unbound wait,
+a missing name stays pending unless the exact positive run inventory above
+proves that every run at the target has concluded; then the host records a
+terminal `missing` row and retains the inventory proof. For a request-bound
+wait, the host uses the exact dispatched-run ledger instead: once all runs are
+terminal, a name absent from all of them becomes a `missing` row in the
+holder's result and coverage record. A present pending, duplicate, or
+run-mismatched check leaves that waiter's set unproved and its result a
+failure, without attributing a check to an unrelated run. Success requires
+successful runs and the waiter's complete passing check set; another waiter's
+missing checks do not change this result.
 
 Before notifying a holder, the host rechecks the blocked revision and writes a
 create-only record under `evidence/ci-waits/<item>.<rev>.result.json` (128 KiB,

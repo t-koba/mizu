@@ -697,8 +697,11 @@ class CiWaitTests(CiWaitFixture):
         checks = [dict(check, state=state)] if state else []
         if state == "foreign":
             checks = [dict(check, run="another-run")]
-        # A settled request names an absent check instead of returning no rows.
-        adapter_checks = [] if state in (None, "missing") else checks
+        # A settled request names an absent check instead of returning no rows;
+        # retain the separate provider-reported name for the holder to replan.
+        reported_name = "Offline checks / core (ubuntu-24.04, 3.11)"
+        reported = {"check": reported_name, "sha": SHA, "state": "success", "run": workflow}
+        adapter_checks = [reported] if state in (None, "missing") else checks
         coverage_checks = ([{"check": "unit", "sha": SHA, "state": "missing", "terminal": True}]
                            if state in (None, "missing") else
                            checks if state in ("success", "cancelled") else [])
@@ -719,6 +722,10 @@ class CiWaitTests(CiWaitFixture):
              "conclusion": "success" if conclusion == "success" else "failure"}])
         self.assertEqual(payload["request_coverage"], [{
             "work_item": item["id"], "rev": item["rev"], "checks": coverage_checks}])
+        if state in (None, "missing"):
+            self.assertEqual(payload["reported_checks"], [{
+                "check": reported_name, "state": "success", "run": workflow}])
+            self.assertFalse(payload["reported_checks_truncated"])
 
     def test_terminal_failure_wakes_and_only_explicit_receipt_stops_replay(self):
         item = self.block()
@@ -1456,10 +1463,12 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(result["errors"], ["denied"])
         reader.assert_not_called()
         for failure in (Denied("malformed ledger"), OSError("unreadable ledger")):
-            with self.subTest(failure=failure), patch.object(self.store, "current_items", side_effect=failure):
-                with self.assertRaises(type(failure)):
-                    ci_waits.pending(self.store, "worker")
-                result, reader = self.poll()
+            with self.subTest(failure=failure):
+                with patch.object(self.store, "current_items", side_effect=failure):
+                    with self.assertRaises(type(failure)):
+                        ci_waits.pending(self.store, "worker")
+                with patch.object(self.store, "receipt_wait_items", side_effect=failure):
+                    result, reader = self.poll()
                 self.assertFalse(result["ok"])
                 self.assertIn("error", result)
                 reader.assert_not_called()
@@ -3089,6 +3098,107 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
                        for item, wait in zip(refreshed, (self.wait, self.publication_wait))]
             self.assert_readiness(changed, False)
             adapter.assert_not_called()
+
+    def test_complete_run_inventory_delivers_missing_check_without_request(self):
+        items = self.block_both()
+        inventory = {"repository": self.repository, "branch": "published", "sha": SHA,
+                     "complete": True, "run_count": 1}
+        run = {"run_id": "run-1", "sha": SHA, "status": "completed", "conclusion": "success"}
+        reported_name = "Offline checks / core (ubuntu-24.04, 3.11)"
+        data = {"branch": "published", "sha": SHA, "complete": True,
+                "checks": [{"check": "unit", "sha": SHA, "state": "success", "run": "run-1"},
+                           {"check": reported_name, "sha": SHA, "state": "success", "run": "run-1"},
+                           {"check": "other-revision", "sha": "d" * 40,
+                            "state": "success", "run": "other-run"}],
+                "runs": [run], "ci_inventory": inventory}
+        self.clock += 30
+        with patch("mizu.host_drivers.invoke", return_value=data) as adapter:
+            result = ci_waits.poll(self.config, self.project, self.state,
+                                   now=self.clock, interval=15)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["observed"], len(items))
+        adapter.assert_called_once()
+
+        for item in items:
+            with self.subTest(item=item["id"]):
+                envelope, _ = ci_waits.terminal_evidence(self.store, item)
+                event = envelope["payload"]
+                self.assertEqual(event["conclusion"], "failure")
+                checks = {row["check"]: row for row in event["checks"]}
+                self.assertEqual(checks["unit"]["state"], "success")
+                self.assertEqual(checks["lint"], {
+                    "check": "lint", "sha": SHA, "state": "missing", "terminal": True})
+                self.assertEqual(event["ci_inventory"], inventory)
+                self.assertEqual(event["run_inventory"], [run])
+                self.assertEqual({row["check"] for row in event["reported_checks"]},
+                                 {"unit", reported_name})
+                self.assertFalse(event["reported_checks_truncated"])
+                self.assertEqual(self.store.get(item["id"]), item)
+
+        delivery = self.delivery_context()
+        terminal = [event for event in delivery.wait_events if event["kind"] == "ci"]
+        self.assertEqual({event["work_item"] for event in terminal},
+                         {item["id"] for item in items})
+        self.assertTrue(all(event["conclusion"] == "failure" for event in terminal))
+        delivered = next(event for event in terminal if event["work_item"] == items[0]["id"])
+        self.assertIn(reported_name, {row["check"] for row in delivered["reported_checks"]})
+
+        # A missing-check terminal row is not accepted after its inventory proof
+        # is removed, even though the shared delivery was already captured.
+        evidence_path = ci_waits._path(self.store, items[0])
+        original = read_json(evidence_path)
+        for field in ("run_inventory", "reported_checks"):
+            with self.subTest(missing_field=field):
+                evidence = dict(original)
+                del evidence[field]
+                write_json(evidence_path, evidence)
+                with self.assertRaises(Denied):
+                    ci_waits.terminal_evidence(self.store, items[0])
+
+    def test_missing_check_context_is_bounded_and_marks_truncation(self):
+        item = self.block(wait={**self.wait, "checks": ["absent"]})
+        run = {"run_id": "run-1", "sha": SHA, "status": "completed", "conclusion": "success"}
+        names = [f"job-{index:02d}" for index in range(ci_waits.MAX_REPORTED_CHECKS + 8)]
+        checks = [{"check": name, "sha": SHA, "state": "success", "run": "run-1"}
+                  for name in names]
+        data = {"branch": "published", "sha": SHA, "complete": True, "checks": checks,
+                "runs": [run], "ci_inventory": {"repository": self.repository,
+                    "branch": "published", "sha": SHA, "complete": True, "run_count": 1}}
+        result, _ = self.poll(reader=Mock(return_value=data))
+        self.assertEqual(result["observed"], 1)
+        event = ci_waits.terminal_evidence(self.store, item)[0]["payload"]
+        self.assertEqual(len(event["reported_checks"]), ci_waits.MAX_REPORTED_CHECKS)
+        self.assertTrue(event["reported_checks_truncated"])
+        self.assertEqual({row["check"] for row in event["reported_checks"]},
+                         set(sorted(names)[:ci_waits.MAX_REPORTED_CHECKS]))
+
+    def test_absent_check_stays_pending_without_complete_concluded_run_inventory(self):
+        item = self.block(wait={**self.wait, "checks": ["never-reported"]})
+        base = {"branch": "published", "sha": SHA, "complete": True, "checks": []}
+        completed = {"run_id": "run-1", "sha": SHA, "status": "completed", "conclusion": "success"}
+        active = {"run_id": "run-1", "sha": SHA, "status": "in_progress", "conclusion": None}
+        cases = {
+            "empty": {**base, "runs": [], "ci_inventory": {"repository": self.repository,
+                       "branch": "published", "sha": SHA, "complete": True, "run_count": 0}},
+            "active": {**base, "runs": [active], "ci_inventory": {"repository": self.repository,
+                        "branch": "published", "sha": SHA, "complete": True, "run_count": 1}},
+            "wrong count": {**base, "runs": [completed], "ci_inventory": {"repository": self.repository,
+                             "branch": "published", "sha": SHA, "complete": True, "run_count": 2}},
+            "partial": {**base, "complete": False, "runs": [completed],
+                        "ci_inventory": {"repository": self.repository, "branch": "published",
+                                         "sha": SHA, "complete": True, "run_count": 1}},
+            "check from unlisted run": {**base,
+                        "checks": [{"check": "unit", "sha": SHA, "state": "success", "run": "other"}],
+                        "runs": [completed],
+                        "ci_inventory": {"repository": self.repository, "branch": "published",
+                                         "sha": SHA, "complete": True, "run_count": 1}},
+        }
+        for label, data in cases.items():
+            with self.subTest(label=label):
+                result, reader = self.poll(reader=Mock(return_value=data))
+                self.assertEqual(result["observed"], 0, result)
+                self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
+                reader.assert_called_once()
 
     def test_new_nonempty_partial_or_wrong_observation_revokes_absence(self):
         items = self.block_both()

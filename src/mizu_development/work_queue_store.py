@@ -145,6 +145,49 @@ class QueueWorkStore(WorkItems):
         return work_rows.projection(item, since, blocked_since, MAX_PROJECTION_BYTES)
 
 
+    def receipt_wait_items(self, *, wait_kinds):
+        """Stream current receipt waiters from a complete indexed history head.
+
+        The sidecar is only an index: its bounded catch-up can return ``None``
+        while incomplete so the caller can use the authoritative current view.
+        Every indexed candidate is resolved from its own history chain and
+        checked against the exact revision, holder, kind and wait digest before
+        it is yielded.
+        """
+        if not isinstance(wait_kinds, (tuple, list)) or not wait_kinds:
+            raise Denied("Invalid receipt-wait kind selection")
+        kinds = tuple(wait_kinds)
+        if any(kind not in work_current_view.RECEIPT_WAIT_KINDS for kind in kinds):
+            raise Denied("Invalid receipt-wait kind selection")
+        page = work_current_view.receipt_wait_page(self, limit=work_bounds.MAX_PAGE_ROWS)
+        if not page["ready"]:
+            return None
+
+        def selected():
+            nonlocal page
+            while True:
+                for entry in page["items"]:
+                    if entry["kind"] not in kinds:
+                        continue
+                    item = self._head_record(entry["item"], verify_snapshots=True)
+                    wait = item.get("wait")
+                    if (item.get("status") not in lifecycle.HOLDING
+                            or item.get("rev") != entry["rev"]
+                            or item.get("holder") != entry["holder"]
+                            or not isinstance(wait, dict) or wait.get("kind") != entry["kind"]
+                            or digest(canonical(wait)) != entry["wait_digest"]):
+                        raise Denied("Receipt-wait index differs from current work history")
+                    yield item
+                cursor = page["next_cursor"]
+                if cursor is None:
+                    return
+                page = work_current_view.receipt_wait_page(
+                    self, cursor=cursor, limit=work_bounds.MAX_PAGE_ROWS)
+                if not page["ready"]:
+                    raise Denied("Receipt-wait index changed during enumeration")
+
+        return selected()
+
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
                       include_unheld=False, include_blocked_since=False):
         """Snapshot records in ID order, filtered like the writer validates."""

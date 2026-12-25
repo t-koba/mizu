@@ -188,8 +188,9 @@ mizu cleanup demo
 - `work-view.json`, `work-view-closed/`: 作業項目の現在状態ビュー（backup対象外：履歴から導出され、
   欠落・破損・位置不一致時は次の読み取りが履歴の検証リプレイから再構築します）
 - `work-receipt-waits.sqlite3`: 現在有効な receipt wait（`ci`, `publication_ci`,
-  `proposal_merged`）の派生インデックス（backup対象外：履歴から順次・上限付きで
-  更新され、欠落・破損・head の不一致・履歴の削除や欠落時は fail closed で拒否します）
+  `proposal_merged`）の派生インデックス。CI poller と proposal merge observer の候補発見に使用し、
+  履歴から順次・上限付きで更新されます（backup対象外：catch-up 中は検証済みの現在状態ビューへ戻り、
+  欠落・破損・head の不一致・履歴の削除や欠落は fail closed で拒否します）
 - `ledger.sqlite3`: check job の現在状態インデックス（backup対象外：記録から導出され、
   restore 後や欠落・旧スキーマ時は最初の処理が自動で再構築します）
 - `health/`: ヘルスチェック記録 ★（`capture_limit` は現在も適用されている

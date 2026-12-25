@@ -200,7 +200,9 @@ def observe(project, rows):
     store = project.work_items
     with lock(store.root / "locks" / "records.lock"):
         shared = shared_store(store)
-        for item in _items(store):
+        indexed = store.receipt_wait_items(wait_kinds=(KIND,))
+        items = _items(store) if indexed is None else indexed
+        for item in items:
             wait = item["wait"]
             row = by_id.get(wait["proposal_id"])
             if (row is not None and row["state"] == "merged"

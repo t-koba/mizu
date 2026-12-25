@@ -485,14 +485,17 @@ replay.
 The separate derived receipt-wait index `work-receipt-waits.sqlite3` enumerates
 only current active `ci`, `publication_ci` and `proposal_merged` waits from
 `work_history`, binding each row to the exact history event ID and sequence,
-item revision, holder and canonical wait digest. It catches up sequentially in
+item revision, holder and canonical wait digest. The CI poller and complete
+proposal-merge observer use it through `Project.work_items`; it selects current
+candidates but never supplies outcome authority. It catches up sequentially in
 bounded SQLite transactions touching only changed items and the checkpoint.
 Each page seeks by item primary key, revalidates returned rows against their
 source events and checks for superseding revisions. Discovery is pinned to
-`(head_seq, head_id)`, returns no candidates until it reaches that exact head,
-and fails closed on pruning, gaps, head mismatch or malformed source or index
-state. No producer, result queue, reader, delivery, acknowledgement, retention
-or wait semantic depends on it yet.
+`(head_seq, head_id)` and returns no candidates until it reaches that exact
+head; during bounded catch-up the pollers use the authoritative current-item
+view instead. Pruning, gaps, head mismatch or malformed source or index state
+fail closed. Producers, result queues, readers, delivery, acknowledgement,
+retention and wait semantics remain unchanged.
 
 The check-job index `ledger.sqlite3` in the project root (stdlib SQLite, WAL
 journal, `synchronous=FULL`, the durable writer connection retained by the

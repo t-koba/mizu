@@ -637,11 +637,14 @@ must bind real `work_history` wait events and switch readers, delivery and
 retention together; the message and reader contract stays the same.
 The separate derived `work-receipt-waits.sqlite3` index in `work_current_view`
 enumerates current active receipt waits from `work_history` with bounded
-catch-up and indexed keyset pages pinned to the exact history head. Each
-returned row is revalidated against its source event; the full history audit
-remains authoritative. It has no runtime caller yet and changes none of the
-live routes, producer, result queue, reader, delivery, acknowledgement,
-retention or wait semantics above.
+catch-up and indexed keyset pages pinned to the exact history head. The live CI
+poller and complete proposal-merge observer consume it through
+`Project.work_items`; the full history remains authoritative. Each returned row
+is revalidated against its source event and exact current item. While the index
+is still catching up, discovery falls back to the validated current-item view;
+malformed history or index state fails closed. This index changes only
+candidate discovery, not the live producer, evidence authority, result queue,
+reader, delivery, acknowledgement, retention or wait semantics above.
 
 Only `host` can append; `role:worker` reads for handling and `host` reads to
 verify acknowledgements. `operator` has read access for the non-consuming
