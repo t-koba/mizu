@@ -214,7 +214,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertTrue(ci_waits.shared_store(self.store).received(
             "worker", entry.record_id, entry.record_digest))
         for error in (Denied("history corrupt"), OSError("history unavailable")):
-            with patch("mizu_development.work_current_view.active", side_effect=error):
+            with patch.object(self.store, "receipt_wait_items", side_effect=error):
                 with self.assertRaises(type(error)):
                     self.page()
                 self.complete(context, tokens)  # the frozen ack reads no history
@@ -696,23 +696,19 @@ class PublicationNoticeTests(CiWaitFixture):
         self.assertEqual([event["kind"] for event in self.pending()], ["publication_recorded"])
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), "worker"))
 
-    def test_holder_with_ready_work_still_receives_the_notice(self):
-        self.publish()
+    def test_legacy_shared_notice_does_not_wake_worker_runtime(self):
+        receipt = self.publish()
         item = self.block()
-        self.store.create(actor="worker", idempotency_key="ready", title="Other work")
+        events, manifest = ci_waits.delivery(self.store, "worker")
+        self.assertEqual([event["kind"] for event in events], ["publication_recorded"])
+        self.assertEqual(events[0]["publication_id"], receipt["publication_id"])
+        self.assertTrue(manifest)
 
-        def handler(context, prompt, profile):
-            self.assertEqual([event["kind"] for event in context.wait_events],
-                             ["publication_recorded"])
-            self.assertEqual(context.wait_events[0]["publication_id"],
-                             self.publish()["publication_id"])
-            self.assertTrue(json.loads(prompt)["ready_work"]["items"])
-            context.handle("finish", {"outcome": "blocked", "summary": "Publication noted",
-                                      "state": "Next: reassess ready work"})
-
-        engine = Engine(self.config, driver=ScriptDriver(handler))
-        self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"],
-                         "completed")
+        invoked = []
+        engine = Engine(self.config, driver=ScriptDriver(lambda *_: invoked.append(True)))
+        result = engine.run(self.project, "worker", event_trigger=True)
+        self.assertEqual(result.get("skipped"), "no-event")
+        self.assertEqual(invoked, [])
         self.assertEqual(self.store.get(item["id"]), item)
 
     def test_wrong_branch_digest_ambiguity_or_missing_receipt_produce_no_notice(self):

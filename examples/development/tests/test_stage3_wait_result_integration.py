@@ -1,9 +1,10 @@
 """Replay real wait observations through the declared Stage-3 result and ack queues."""
+import json
+import sys
+import tomllib
 from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
-import sys
-import tomllib
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -162,7 +163,9 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         detail = validate_result(row, native_wait, holder=WORKER)
         self.assertEqual(detail["work_item"], item["id"])
 
-        worker = replace(self.config.roles["worker"], capabilities=("queues", "finish"),
+        ready = self.store.create(actor="worker", idempotency_key="queue-adjacent-ready",
+                                  title="Other ready work")["record"]["work_item"]
+        worker = replace(self.config.roles["worker"], capabilities=("queues", "work_items_read", "finish"),
                          on_change=False, event_wakes=("queue",))
         self.config = replace(self.config, roles={**self.config.roles, "worker": worker})
         self.project.config = self.config
@@ -172,7 +175,9 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertNotIn("skip", state)
         self.assertEqual(state["wait_events"], [])  # worker has no legacy shared-result route
 
-        def consume(context, *_):
+        def consume(context, prompt, *_):
+            ready_items = json.loads(prompt)["ready_work"]["items"]
+            self.assertIn(ready["id"], [candidate["id"] for candidate in ready_items])
             received = context.handle("queue_read", {"queue": QUEUE, "limit": 10})
             message, = received["messages"]
             self.assertEqual(message["id"], row["id"])
@@ -191,6 +196,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 0)
         self.assertIn("removed", self.queues.message(row["id"], "host"))
         self.assertEqual(self.store.get(item["id"]), item)  # acknowledgement is not resolution
+        self.assertEqual(self.store.get(ready["id"]), ready)
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
         after_ack = engine._dispatch_state(self.project, "worker", worker,
                                            event_trigger=True, prepare=False)
