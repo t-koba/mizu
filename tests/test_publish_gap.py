@@ -9,6 +9,7 @@ from test_ci_requests import adapter_settings, ci_driver, runs
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
+from mizu.errors import Denied
 from mizu.fs import safe_read, write_json
 from mizu.publication import ObsoletePublicationKeyIndex, Publication
 from mizu.publish_gap import publish_gap_fact
@@ -232,11 +233,11 @@ class PublishGapTests(Fixture):
         self.assertEqual(by_branch(fact, "other")["gap"], 1)
         self.dispatch(other)
         context = self.opening()
-        with patch.object(Publication, "read_receipt", wraps=Publication.read_receipt) as reads, \
-                patch.object(Publication, "_read_key_index") as index:
+        with patch.object(Publication, "_read_key_index") as index:
             fact = publish_gap_fact(context)
         index.assert_not_called()
-        self.assertEqual(reads.call_count, 2)
+        # Branch pages validate only the live rows they actually visit; retired
+        # rows use their exact archive and CI-retirement witnesses.
         self.assertFalse(fact["may_be_incomplete"])
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=1))
@@ -244,6 +245,70 @@ class PublishGapTests(Fixture):
         self.assertEqual([row["branch"] for row in fact["branches"]], ["main"])
         self.assertFalse(fact["branches"][0]["may_be_incomplete"])
         self.assertTrue(fact["may_be_incomplete"])
+
+    def test_branch_page_rejects_changed_live_receipt_bytes(self):
+        receipt = self.publish("a", 1)
+        store = Publication._receipt_store_for_id(self.project.root, receipt["publication_id"])
+        path = store.path("external")
+        path.write_text("{}", encoding="utf-8")
+        pages, incomplete = Publication.branch_pages(self.project.root, self.config.publication_evidence)
+        self.assertFalse(incomplete)
+        with self.assertRaisesRegex(Denied, "archive witness"):
+            next(pages["main"])
+
+    def test_retired_line_serves_exact_ancestry_and_ci_order(self):
+        from mizu_development.ci_polling import _publication_order
+        receipts = []
+        parent = None
+        stamps = [f"2026-01-01T00:00:0{number}+00:00" for number in range(1, 5)]
+        with patch("mizu.publication.now", side_effect=stamps):
+            for number, letter in enumerate(("a", "b", "c", "d"), 1):
+                receipt = Publication.record_external(
+                    self.project.root, branch="main", published_sha=letter * 40,
+                    code_digest=f"{number + 900:064x}", approval="approval",
+                    projection=public_source_identity({}), branch_parent=parent)
+                receipts.append(receipt)
+                parent = receipt["publication_id"]
+                if number == 2:
+                    self.dispatch(receipt)
+        live = {path.name.split(".")[0] for path in
+                (self.project.root / "evidence" / "publications").iterdir()
+                if path.name.endswith(".external.json")}
+        # The CI dispatch pins the second full receipt, the newest stays live,
+        # and the unreferenced first and third are retired with archive witnesses.
+        self.assertEqual(live, {receipts[1]["publication_id"],
+                                receipts[3]["publication_id"]})
+        wanted = {receipts[0]["published_sha"], receipts[2]["published_sha"],
+                  receipts[3]["published_sha"]}
+        ranks, complete, lines = _publication_order(
+            self.project, self.config, {"main": wanted})
+        self.assertIn("main", complete)
+        self.assertEqual(ranks["main"], {
+            receipts[3]["published_sha"]: 0,
+            receipts[2]["published_sha"]: 1,
+            receipts[1]["published_sha"]: 2,
+            receipts[0]["published_sha"]: 3})
+        self.assertIn("main", lines)
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertEqual(row["gap"], 2, row)
+        self.assertEqual(row["ancestor"]["publication_id"],
+                         receipts[1]["publication_id"])
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [receipts[3]["publication_id"], receipts[2]["publication_id"]])
+
+    def test_lost_receipt_and_seek_are_not_a_retirement(self):
+        from mizu_development.ci_requests import CiRequests
+        first = self.publish("a", 1)
+        self.dispatch(first)
+        self.publish("b", 2)
+        identity = first["publication_id"]
+        CiRequests(self.project.root)._seek_path(identity).unlink()
+        (self.project.root / "evidence" / "publications" / (identity + ".external.json")).unlink()
+        self.publish("c", 3)  # Rebuild the live inventory after loss.
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertTrue(row["may_be_incomplete"])
+        self.assertIsNone(row["gap"])
+        self.assertEqual(row["reason"], "unreadable_publication_evidence")
 
     def test_revert_same_files_reports_gap_like_complete(self):
         # Published A -> checked B -> unpublished A' (same files, distinct
@@ -342,12 +407,18 @@ class PublishGapTests(Fixture):
             return pubmod._index_stat(hist_path(branch))
 
         main_before = hist_stat("main")
+        main_bytes = hist_path("main").read_bytes()
         other_before = hist_stat("other")
-        main_second = self.publish("d", 4, branch="main")
-        # Only the changed branch is rewritten; the idle branch keeps its
-        # exact stat (same inode), so writer I/O stays change-proportional.
+        with patch.object(Publication, "_read_branch_history",
+                          side_effect=AssertionError("full archive scan during append")):
+            main_second = self.publish("d", 4, branch="main")
+        # Only the changed branch gains one appended history record; its
+        # inode and existing prefix stay intact, and the idle branch keeps
+        # its exact stat, so writer I/O stays change-proportional.
         self.assertEqual(hist_stat("other"), other_before)
+        self.assertEqual(hist_stat("main")[0], main_before[0])
         self.assertNotEqual(hist_stat("main"), main_before)
+        self.assertTrue(hist_path("main").read_bytes().startswith(main_bytes))
         fact = publish_gap_fact(self.opening())
         main_row = by_branch(fact, "main")
         other_row = by_branch(fact, "other")
@@ -357,18 +428,24 @@ class PublishGapTests(Fixture):
                          other_second["publication_id"])
         self.assertEqual(main_row["gap"], 2)
         self.assertEqual(other_row["gap"], 2)
-        # A retention-collected entry on the idle branch forces its rewrite.
+        # Retiring a receipt removes only the live index entry; the idle
+        # branch archive keeps its retired summary and is not rewritten.
         other_mid = hist_stat("other")
         with patch("mizu.publication_retention.collect",
                    return_value={other_first["publication_id"]}):
             self.publish("e", 5, branch="main")
-        self.assertNotEqual(hist_stat("other"), other_mid)
+        self.assertEqual(hist_stat("other"), other_mid)
         index = json.loads((self.project.root / "evidence"
                             / "publication-keys" / "receipt-key-index.json").read_bytes())
         ids = {entry["publication_id"] for entry in index["entries"]}
         self.assertNotIn(other_first["publication_id"], ids)
         self.assertIn(other_second["publication_id"], ids)
         self.assertIn(main_second["publication_id"], ids)
+        fact = publish_gap_fact(self.opening())
+        other_row = by_branch(fact, "other")
+        self.assertEqual(other_row["head"]["publication_id"],
+                         other_second["publication_id"])
+        self.assertEqual(other_row["gap"], 2)
 
     def _bulk_branch_with_gap(self, total_receipts, branch="main"):
         """Build many receipts with one unpublished gap near the head.
@@ -439,12 +516,17 @@ class PublishGapTests(Fixture):
                          [head["publication_id"]])
 
     def test_a_parent_missing_from_history_is_a_broken_line_not_a_gap(self):
+        from mizu import publication as pubmod
         first = self.publish("a", 1)
         second = self.publish("b", 2)
         head = self.publish("c", 3)
-        # Retention or a bad rewrite can leave the asserted parent absent.
+        # A bad history rewrite can leave the asserted parent absent even if
+        # its full receipt payload still exists.
         (self.project.root / "evidence" / "publications"
          / (first["publication_id"] + ".external.json")).unlink()
+        directory = self.project.root / "evidence" / "publication-keys"
+        (directory / "branches" / (pubmod._history_file_name("main"))).unlink()
+        (directory / "branch-heads.json").unlink()
         store = Publication._receipt_store(self.project.root)
         policy = self.config.publication_evidence
         Publication._write_key_index(store, Publication._build_key_index(store, policy), None)

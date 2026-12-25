@@ -2811,11 +2811,17 @@ predates the line assertion, so older receipts are unknown), `line_broken`
 (the asserted parent is not the next retained receipt) or `no_run_on_line`
 (the line is complete and holds no run; `gap` counts its publications).
 `reason` is null for an ordinary known distance.
-Openings read `branch-heads.json` and revalidate visited receipts against
-indexed metadata one receipt at a time: a tested head ends the walk before
-any older receipt is read, so cost follows what the answer needs.
-Stale, corrupt or incomplete evidence fails closed without a fallback scan;
-missing or obsolete inventories require [offline preparation](operations.md#publication-key-index).
+Openings read `branch-heads.json` and the compact summaries in each branch's
+durable history archive, including retired receipts whose full payload has
+been reclaimed. Each yielded summary is checked against live receipt bytes or
+an exact retirement witness; a tested head ends the walk before any older
+summary is read, so cost follows what the answer needs. Exact `branch_parent`
+lineage stays in those summaries after a full receipt is gone. For an archived
+row, only a validated empty seek or its durable retirement witness for the
+exact publication and SHA establishes no CI requests. Losing both receipt and
+seek is not evidence of retirement. Stale, corrupt or incomplete evidence
+fails closed without a fallback scan; missing or obsolete inventories require
+[offline preparation](operations.md#publication-key-index).
 The local, untrusted projection never polls, writes or dispatches.
 
 CI observation retention is configured independently of polling and presentation.
@@ -3229,7 +3235,10 @@ CI request naming the publication, no retained CI acceptance object or declared
 queue citation, no retained work-item history dependency, no pending work-item
 CI, publication CI or proposal merge wait, no lineage observation bound to the configured
 promotion target, and never the newest receipt of a branch or the incoming
-receipt. Retirement is driven by references, not by index occupancy. Within
+receipt. Asserted `branch_parent` ancestry is preserved by compact summaries
+in the durable branch history archive, so an unreferenced ancestor's full
+receipt payload can be reclaimed on a long forward branch without raising
+`KEY_INDEX_BYTES` or losing lineage. Retirement is driven by references, not by index occupancy. Within
 a current inventory, a write hits a capacity bound when its name scan exceeds `name_processing_limit` or the index
 exceeds the `KEY_INDEX_BYTES` capacity, naming that bound. Reference discovery
 is bounded by `record_limit`; any uncertain or corrupt evidence pins candidates
@@ -3237,7 +3246,7 @@ instead of deleting them. There is no age or count lifetime rule. These settings
 do not change CI-request evidence budgets, dispatch or provider reads.
 
 A requested page is capped by both budgets and reads the writer-owned key index in
-`evidence/publication-keys` as a complete receipt inventory. Its schema-4
+`evidence/publication-keys` as a complete receipt inventory. Its schema-5
 entries carry each validated receipt's ordering instant and exact filter
 fields, so one bounded fixed-path read supplies the order, filters and match
 count while only that page's receipts are revalidated from bytes and checked

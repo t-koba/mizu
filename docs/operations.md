@@ -1445,7 +1445,8 @@ identities, newest first. `truncated` marks identities omitted by the display
 count or row-size bound; `unknown` signals incomplete evidence. The fact is
 derived on each response from validated local `CiRequests` records only using
 the configured `CiRequestEvidence` policy: bounded reservation and
-seek-retirement journal reads, one seek-index read (64 KiB), and bounded
+seek-retirement journal reads, one seek-index read (64 KiB), an exact
+retirement check (8 KiB) for a missing seek, and bounded
 dispatch/outcome record reads per indexed entry. Missing policy also reports
 `unknown`. It performs
 no `daily()` scan, adapter or network call,
@@ -1533,10 +1534,12 @@ ancestry: that branch is reported under `conflicts` and stopped, never
 turned into a line start. Existing assertions are never changed; a non-null
 parent that is not its recorded predecessor is reported under `conflicts`
 and does not block the other receipts. `--apply` writes the completed
-receipts and rebuilds the key inventory under the publication lock; it
-refuses when any pair is undecided or any receipt is unreadable, so fetch the
-missing objects and rerun. The field stays outside the publication identity
-and the key index, so IDs do not change; readers fail closed on an
+receipts and their archive witnesses, then rebuilds the key inventory under
+the publication lock; it refuses when any pair is undecided or any receipt is
+unreadable, so fetch the missing objects and rerun. Retired branch summaries
+keep their place in the recorded order, so a live receipt is never linked
+past an archived predecessor. The field stays outside the publication
+identity and the key index, so IDs do not change; readers fail closed on an
 uncompleted receipt, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
@@ -1588,7 +1591,7 @@ and stale, incomplete or mismatched current inventories use the bounded scan;
 
 #### Publication key index
 
-`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 4`,
+`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 5`,
 `stamp` (publication directory mtime in nanoseconds and size, or null for an
 absent directory), `entries`, `keys` (`branch`, `code_digest`, `publication_ids`)
 and boolean `incomplete`. Each entry requires `publication_id`, `kind`, `sha256`
@@ -1600,14 +1603,46 @@ The same writer replaces `branch-heads.json` under the index lock after each
 index replacement. It has the same schema number, stamp and incomplete flag,
 only the greatest `(order, publication_id)` entry per branch in `entries`, and
 instead of `keys` has `index_stat` (index inode, ctime and mtime in nanoseconds,
-size) and `checksum` (SHA-256 of canonical JSON without `checksum`). The checksum
-detects corruption, not forgery. Both reads are bounded to 1 MiB. An interruption
-between replacements leaves mismatched generations unusable for gap openings.
+size), `live_digest` (SHA-256 of canonical live entries sorted by order then
+publication ID) and `checksum` (SHA-256 of canonical JSON without `checksum`).
+Each `histories[branch]` entry records the archive file's stat, line count and
+rolling digest. Starting with an empty string, hash the previous lowercase
+hex digest as ASCII followed by the next canonical JSON line including its
+newline, using SHA-256. Checksums detect corruption, not forgery. Both reads are
+bounded to 1 MiB. An interruption between replacements leaves mismatched
+generations unusable for gap openings.
+
+Each branch's durable compact summaries live in
+`evidence/publication-keys/branches/<branch-hash>.jsonl`, one canonical record
+per publication in ascending `(order, publication_id)` order. A record carries
+the key-index witness fields plus the caller-visible summary and any asserted
+`branch_parent`; retired receipts keep their line there after their full
+receipt file is reclaimed. Routine publication writes append only the new
+record. Before collection the writer checks the live binding and archive
+stats; unchanged generations require no archive scan. Readers validate each
+visited live row against its receipt bytes and each retired row against its
+exact retirement witness. Full validation is for repair (changed generations,
+interrupted writes, insertion out of order or reinstatement of a retired ID)
+and `complete-lines`. A torn tail must match the exact pending receipt beyond
+the committed prefix. A missing archive can be restored only from full
+receipts reproducing the committed digest; losing both heads and an archive
+while a reclaimed receipt remains fails closed.
+
+To serialize reference revalidation and deletion with CI registration, the
+writer holds the CI request lock through reference discovery, receipt unlink
+and seek retirement. After syncing receipt removals, it durably records
+`publication-keys/retired/<publication_id>.json` under `evidence/`: the exact
+index entry with a `checksum` over its canonical bytes without that field.
+This witness belongs to the archived publication, not the live index. New CI
+registration for a retired ID is refused; reinstatement removes the witness
+before exposing a live receipt. A missing seek without a matching witness is
+unknown, as are invalid proofs and unresolved journals.
 
 For missing or unsupported inventory files on a receipt tree, stop all writers
 and back up the evidence. Before restart, externally prepare and atomically install
-the complete schema-4 index from validated immutable receipts, then derive the
-heads from the installed index. Verify hashes, metadata, key membership and stamps
+the complete schema-5 index from validated immutable receipts. Preserve
+archived rows and retirement witnesses; derive the heads from the verified
+archives and installed live index. Verify hashes, metadata, key membership and stamps
 against the final tree; keep pending creation and CI proofs intact. Mizu does not
 convert old formats. It installs empty inventories before the first receipt.
 

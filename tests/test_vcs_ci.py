@@ -472,8 +472,10 @@ class CiStatusTests(Fixture):
             # release has a three-entry line with the followed run in the middle.
             cached = record("release", "d" * 40, None, "d")
             followed = record("release", SHA_B, cached["publication_id"], "b")
+            # The dispatch pins the middle receipt before a newer head can
+            # retire its unreferenced full payload.
+            self._dispatched(followed)
             record("release", SHA_A, followed["publication_id"], "c")
-        self._dispatched(followed)
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
         state = {"failures": {"release": [{"sha": cached["published_sha"], "check": "unit"}]}}
         out = poll_ci(config, self.project, state, now=0.0, interval=15.0,

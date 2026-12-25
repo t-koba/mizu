@@ -56,7 +56,7 @@ from .config import PublicationEvidence
 from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
 from .fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,
-                 lock as kernel_lock, mkdir, now, safe_read, sync_dir, write_json)
+                 lock as kernel_lock, mkdir, safe_read, sync_dir, write_json)
 
 SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
 RECORD_BYTES = 8192
@@ -201,7 +201,8 @@ REFERENCE_CHARS = 256
 def _key_index_paths(store):
     """Return the screened sibling directory holding the writer-owned index."""
     evidence = Path(store.root).parent
-    for path in (evidence, evidence / KEY_INDEX_DIR):
+    for path in (evidence, evidence / KEY_INDEX_DIR, evidence / KEY_INDEX_DIR / "branches",
+                 evidence / KEY_INDEX_DIR / "retired"):
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -231,15 +232,6 @@ def _index_stat(path):
 
 def _entry_order(entry):
     return entry["order"], entry["publication_id"]
-
-
-def _branch_heads(entries):
-    heads = {}
-    for entry in entries:
-        branch = entry["branch"]
-        if branch not in heads or _entry_order(entry) > _entry_order(heads[branch]):
-            heads[branch] = entry
-    return heads
 
 
 #: Backward tail chunk of a per-branch history file.
@@ -358,6 +350,11 @@ def _reference(value, label: str) -> str:
             or any(ord(char) < 32 or ord(char) == 127 for char in value)):
         raise Denied(f"Invalid publication {label} reference")
     return value
+
+
+def now():
+    """Keep subsecond publication order, including rapid consecutive appends."""
+    return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
 def _timestamp(value) -> bool:
@@ -547,17 +544,32 @@ def _check_product_receipt(intent, receipt):
         _check_branch_parent(receipt["branch_parent"])
 
 
+def _live_digest(entries):
+    # Directory rebuilds and incremental writes may enumerate the same set differently.
+    return digest(canonical(sorted(entries, key=_entry_order)))
+
+
+def _history_digest(records, previous=""):
+    """Extend the branch checksum without rereading its committed prefix."""
+    for record in records:
+        previous = digest(previous.encode("ascii") + canonical(record))
+    return previous
+
+
 def _history_stat(info):
-    """Validate one branch history entry and return its stat tuple and count."""
-    if not isinstance(info, dict) or set(info) != {"stat", "count"}:
+    """Validate one branch history entry and return stat, count and digest."""
+    if not isinstance(info, dict) or set(info) != {"stat", "count", "digest"}:
         raise Denied("Invalid publication branch history")
     stat_value, count = info["stat"], info["count"]
     if (not isinstance(stat_value, list) or len(stat_value) != 4
             or any(type(part) is not int for part in stat_value)):
         raise Denied("Invalid publication branch history")
-    if type(count) is not int or count < 0:
+    if type(count) is not int or count < 1:
         raise Denied("Invalid publication branch history")
-    return stat_value, count
+    checksum = info.get("digest")
+    if not isinstance(checksum, str) or not DIGEST.fullmatch(checksum):
+        raise Denied("Invalid publication branch history")
+    return stat_value, count, checksum
 
 
 def _summary(record: dict) -> dict:
@@ -572,6 +584,98 @@ def _summary(record: dict) -> dict:
     if "branch_parent" in record:
         summary["branch_parent"] = record["branch_parent"]
     return summary
+
+
+_KEY_ENTRY_FIELDS = {
+    "publication_id", "kind", "sha256", "order", "branch", "code_digest",
+    "published_sha", "snapshot_id",
+}
+#: Exact fields of a compact branch-history record: the key-index witness
+#: fields plus the caller-visible summary needed to serve branch pages and
+#: preserve exact lineage after the full receipt payload is reclaimed.
+_HISTORY_REQUIRED_FIELDS = {
+    "publication_id", "kind", "sha256", "order", "branch", "code_digest",
+    "published_sha", "snapshot_id", "op", "approval", "source_commit", "run",
+    *PROJECTION_KEYS,
+}
+_HISTORY_OPTIONAL_FIELDS = {"recorded_at", "branch_parent"}
+#: Bound one history line; one receipt record is bounded by RECORD_BYTES.
+_HISTORY_LINE_BYTES = 32768
+
+
+def _history_record(record: dict, kind: str, raw: bytes) -> dict:
+    """Build the durable compact history record witnessing one receipt."""
+    entry = {"publication_id": record["publication_id"], "kind": kind,
+             "sha256": digest(raw), **_index_metadata(record)}
+    for key, value in _summary(record).items():
+        if key not in entry:
+            entry[key] = value
+    return entry
+
+
+def _history_summary(entry: dict) -> dict:
+    """Project one validated history record onto its caller-visible fields."""
+    summary = {k: entry[k] for k in ("publication_id", "op", "branch", "published_sha",
+                                     "code_digest", "approval", "source_commit", "run",
+                                     *PROJECTION_KEYS)}
+    if "recorded_at" in entry:
+        summary["recorded_at"] = entry["recorded_at"]
+    if entry["snapshot_id"] is not None:
+        summary["snapshot_id"] = entry["snapshot_id"]
+    if "branch_parent" in entry:
+        summary["branch_parent"] = entry["branch_parent"]
+    return summary
+
+
+def _history_entry(entry: dict) -> dict:
+    """Project a history record onto its key-index witness fields."""
+    return {k: entry[k] for k in ("publication_id", "kind", "sha256", "order", "branch",
+                                  "code_digest", "published_sha", "snapshot_id")}
+
+
+def _history_matches_entry(entry: dict, index_entry: dict) -> bool:
+    """Whether a history record carries the exact witness of a live receipt."""
+    return all(entry[field] == index_entry[field]
+               for field in ("publication_id", "kind", "sha256", "order", "branch",
+                             "code_digest", "published_sha", "snapshot_id"))
+
+
+def _validate_history_fields(entry: dict) -> None:
+    """Validate summary and lineage fields of one history record."""
+    from .vcs import PUBLISH_OPS, check_branch
+    kind = entry["kind"]
+    op = entry["op"]
+    if not isinstance(op, str) or not op:
+        raise Denied("Invalid publication branch history")
+    if kind == "external":
+        if op != EXTERNAL_OP:
+            raise Denied("Invalid publication branch history")
+        _reference(entry["approval"], "approval")
+        if entry["run"] is not None:
+            _reference(entry["run"], "run")
+        if entry["source_commit"] is not None and (
+                not isinstance(entry["source_commit"], str)
+                or not SHA.fullmatch(entry["source_commit"])):
+            raise Denied("Invalid publication branch history")
+        if "recorded_at" not in entry or not _timestamp(entry["recorded_at"]):
+            raise Denied("Invalid publication branch history")
+        if entry["order"] != _timestamp_order(entry["recorded_at"]):
+            raise Denied("Invalid publication branch history")
+    else:
+        if op not in PUBLISH_OPS:
+            raise Denied("Invalid publication branch history")
+        identifier(entry["approval"])
+        identifier(entry["run"])
+        if (not isinstance(entry["source_commit"], str)
+                or not SHA.fullmatch(entry["source_commit"])):
+            raise Denied("Invalid publication branch history")
+        if "recorded_at" in entry or entry["order"] != 0:
+            raise Denied("Invalid publication branch history")
+    _check_projection(entry["projection_schema"], entry["projection_algorithm"],
+                      entry["projection_digest"])
+    check_branch(entry["branch"])
+    if "branch_parent" in entry:
+        _check_branch_parent(entry["branch_parent"])
 
 
 def source_commit(workspace: Path, *, timeout: int, cancel=lambda: False) -> str:
@@ -969,16 +1073,60 @@ class Publication:
             return cls._commit_external(store, record, policy, compared)
 
     @classmethod
+    def retired_entry(cls, project_root, publication_id):
+        """Exact witness of a reclaimed receipt and its verified empty CI proof."""
+        store = cls._receipt_store_for_id(project_root, publication_id)
+        for kind in ("external", "receipt"):
+            try:
+                info = (store.root / _receipt_file_name(publication_id, kind)).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise Denied("Invalid publication retirement") from exc
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Denied("Invalid publication retirement")
+            # A deterministic ID may be written again after its old payload
+            # was retired. Its old empty-CI witness cannot speak for a live
+            # receipt generation.
+            return None
+        directory, _, _ = _key_index_paths(store)
+        path = directory / "retired" / (publication_id + ".json")
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise Denied("Invalid publication retirement") from exc
+        try:
+            value = loads_finite(safe_read(directory, "retired/" + path.name, RECORD_BYTES))
+        except (Denied, LimitExceeded, OSError, ValueError, RecursionError) as exc:
+            raise Denied("Invalid publication retirement") from exc
+        if not isinstance(value, dict) or value.pop("checksum", None) != digest(canonical(value)):
+            raise Denied("Invalid publication retirement")
+        cls._validate_entries([value])
+        if set(value) != _KEY_ENTRY_FIELDS or value["publication_id"] != publication_id:
+            raise Denied("Invalid publication retirement")
+        return value
+
+    @classmethod
     def _check_contained_parent(cls, project_root, branch, branch_parent):
         """Refuse an asserted parent that is absent or on another branch.
 
         A line names an earlier publication of the same branch; a parent the
         store cannot read would make the line unfollowable while looking
-        asserted. ``None`` asserts a line start and needs no parent.
+        asserted. An archived parent witness preserves an exact line after the
+        parent's full receipt payload is reclaimed. ``None`` asserts a line
+        start and needs no parent.
         """
         if branch_parent is None:
             return
-        parent = cls.read_receipt(project_root, branch_parent)
+        try:
+            parent = cls.read_receipt(project_root, branch_parent)
+        except MissingPublicationReceipt:
+            entry = cls.retired_entry(project_root, branch_parent)
+            if entry and entry["branch"] == branch:
+                return
+            raise
         if parent["branch"] != branch:
             raise Denied("Branch parent names another branch")
 
@@ -1072,12 +1220,19 @@ class Publication:
         if not isinstance(entries, list):
             raise Denied("Invalid publication key index")
         from .vcs import check_branch
-        fields = {"publication_id", "kind", "sha256", "order", "branch",
-                  "code_digest", "published_sha", "snapshot_id"}
+        fields = _KEY_ENTRY_FIELDS
         entry_ids = {}
         for entry in entries:
-            if (not isinstance(entry, dict)
-                    or set(entry) != fields
+            if not isinstance(entry, dict):
+                raise Denied("Invalid publication key index")
+            keys = set(entry)
+            history_entry = keys != fields
+            if history_entry:
+                valid_fields = (_HISTORY_REQUIRED_FIELDS <= keys
+                                and keys <= _HISTORY_REQUIRED_FIELDS | _HISTORY_OPTIONAL_FIELDS)
+            else:
+                valid_fields = True
+            if (not valid_fields
                     or not isinstance(entry["publication_id"], str)
                     or not DIGEST.fullmatch(entry["publication_id"])
                     or entry["publication_id"] in entry_ids
@@ -1097,6 +1252,8 @@ class Publication:
             if entry["snapshot_id"] is not None:
                 _check_snapshot_id(entry["snapshot_id"])
             check_branch(entry["branch"])
+            if history_entry:
+                _validate_history_fields(entry)
         return entry_ids
 
     @classmethod
@@ -1110,6 +1267,10 @@ class Publication:
             raise Denied("Invalid publication key index")
         if stamp is not None and (not isinstance(stamp, list) or len(stamp) != 2
                                   or any(type(part) is not int for part in stamp)):
+            raise Denied("Invalid publication key index")
+        if (not isinstance(entries, list)
+                or any(not isinstance(entry, dict) or set(entry) != _KEY_ENTRY_FIELDS
+                       for entry in entries)):
             raise Denied("Invalid publication key index")
         entry_ids = cls._validate_entries(entries)
         for key in keys:
@@ -1179,11 +1340,219 @@ class Publication:
                 "incomplete": incomplete}
 
     @classmethod
+    def _previous_heads(cls, directory):
+        """Authenticate the binding of the live index to archive generations."""
+        try:
+            (directory / BRANCH_HEADS_FILE).lstat()
+            raw = safe_read(directory, BRANCH_HEADS_FILE, KEY_INDEX_BYTES)
+            view = loads_finite(raw)
+            if not isinstance(view, dict):
+                raise ValueError("Invalid publication branch heads")
+            checksum = view.get("checksum")
+            heads = {key: val for key, val in view.items() if key != "checksum"}
+            if (not isinstance(checksum, str)
+                    or checksum != digest(canonical(heads))):
+                raise ValueError("Mismatched publication branch heads")
+            if heads.get("schema") != KEY_INDEX_SCHEMA:
+                raise ValueError("Unsupported publication branch heads")
+            histories = heads.get("histories")
+            entries = heads.get("entries")
+            if (not isinstance(histories, dict) or not isinstance(entries, list)):
+                raise ValueError("Invalid publication branch heads")
+            parsed = {}
+            for item in entries:
+                if not isinstance(item, dict) or "branch" not in item:
+                    raise ValueError("Invalid publication branch head")
+                if item["branch"] in parsed:
+                    raise ValueError("Duplicate publication branch head")
+                parsed[item["branch"]] = item
+            for info in histories.values():
+                _history_stat(info)
+            cls._validate_entries(entries)
+            if set(histories) != set(parsed):
+                raise ValueError("Invalid publication branch heads")
+            return histories, parsed, heads["live_digest"]
+        except FileNotFoundError:
+            return {}, {}, None
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
+            raise Denied("Invalid publication branch heads") from exc
+
+    @classmethod
+    def _read_branch_history(cls, path):
+        """Read and validate one complete branch archive, never rewriting it."""
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Denied("Invalid publication branch history")
+            with open(path, "rb") as stream:
+                before = os.fstat(stream.fileno())
+                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                    raise Denied("Invalid publication branch history")
+                entries, partial = [], b""
+                for raw in iter(lambda: stream.readline(_HISTORY_LINE_BYTES + 1), b""):
+                    if len(raw) > _HISTORY_LINE_BYTES:
+                        raise Denied("Invalid publication branch history")
+                    if not raw.endswith(b"\n"):
+                        partial = raw
+                        break
+                    try:
+                        entry = loads_finite(raw)
+                    except (ValueError, UnicodeError, RecursionError) as exc:
+                        raise Denied("Invalid publication branch history") from exc
+                    if (not isinstance(entry, dict) or not _HISTORY_REQUIRED_FIELDS <= set(entry)
+                            or canonical(entry) != raw):
+                        raise Denied("Invalid publication branch history")
+                    entries.append(entry)
+                after = os.fstat(stream.fileno())
+                if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                        != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+                    raise Denied("Publication branch history changed")
+        except FileNotFoundError:
+            return [], b""
+        except OSError as exc:
+            raise Denied("Unavailable publication branch history") from exc
+        cls._validate_entries(entries)
+        for previous, entry in zip(entries, entries[1:]):
+            if (entry["branch"] != previous["branch"]
+                    or _entry_order(previous) >= _entry_order(entry)):
+                raise Denied("Invalid publication branch history")
+        return entries, partial
+
+    @classmethod
+    def _append_branch_history(cls, path, entry):
+        """Append one validated history record without rewriting its branch."""
+        raw = canonical(entry)
+        if len(raw) > _HISTORY_LINE_BYTES:
+            raise Denied("Invalid publication branch history")
+        mkdir(path.parent)
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError as exc:
+            raise Denied("Unavailable publication branch history") from exc
+        try:
+            view = os.fstat(fd)
+            if not stat.S_ISREG(view.st_mode) or view.st_nlink != 1:
+                raise Denied("Invalid publication branch history")
+            offset = 0
+            while offset < len(raw):
+                written = os.write(fd, raw[offset:])
+                if written <= 0:
+                    raise Denied("Unavailable publication branch history")
+                offset += written
+            os.fsync(fd)
+        except Denied:
+            raise
+        except OSError as exc:
+            raise Denied("Unavailable publication branch history") from exc
+        finally:
+            os.close(fd)
+        sync_dir(path.parent)
+
+    @classmethod
+    def _plan_histories(cls, store, entries, *, refresh=False):
+        """Full audit/repair only. Preserve every committed retired summary."""
+        directory, _, _ = _key_index_paths(store)
+        branches = directory / "branches"
+        histories, _, _ = cls._previous_heads(directory)
+        if not histories:
+            retired = directory / "retired"
+            try:
+                with os.scandir(retired) as witnesses:
+                    for witness in witnesses:
+                        identity = witness.name[:-5] if witness.name.endswith(".json") else ""
+                        if not DIGEST.fullmatch(identity):
+                            raise Denied("Invalid publication retirement inventory")
+                        present = False
+                        for kind in ("external", "receipt"):
+                            try:
+                                info = (store.root / _receipt_file_name(identity, kind)).lstat()
+                            except FileNotFoundError:
+                                continue
+                            except OSError as exc:
+                                raise Denied("Invalid publication retirement inventory") from exc
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                raise Denied("Invalid publication retirement inventory")
+                            present = True
+                        if not present:
+                            raise Denied("Missing publication branch history for retired receipts")
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise Denied("Unavailable publication retirement inventory") from exc
+        live = {}
+        for entry in entries:
+            live.setdefault(entry["branch"], []).append(entry)
+        archives = {}
+        for branch in histories.keys() | live.keys():
+            path = branches / _history_file_name(branch)
+            old, partial = cls._read_branch_history(path)
+            by_id = {row["publication_id"]: row for row in old}
+            if old and old[0]["branch"] != branch:
+                raise Denied("Invalid publication branch history")
+            count = histories.get(branch, {}).get("count", 0)
+            live_ids = {item["publication_id"] for item in live.get(branch, [])}
+            if any(row["publication_id"] not in live_ids for row in old[count:]):
+                raise Denied("Unexpected publication branch history")
+            for entry in live.get(branch, []):
+                identity, kind = entry["publication_id"], entry["kind"]
+                witness = by_id.get(identity)
+                if witness and _history_matches_entry(witness, entry):
+                    continue
+                raw = safe_read(store.root, _receipt_file_name(identity, kind), RECORD_BYTES)
+                record = cls.read_receipt(store.root.parent.parent, identity)
+                row = _history_record(record, kind, raw)
+                if not _history_matches_entry(row, entry):
+                    raise Denied("Publication receipt disagrees with archive witness")
+                by_id[identity] = row
+            records = sorted(by_id.values(), key=_entry_order)
+            if partial:
+                # Only an exact prefix of the pending receipt beyond the
+                # committed generation can be a torn append.
+                pending = loads_finite(safe_read(directory, "create-pending.json", RECORD_BYTES))
+                if (len(old) != count or len(records) != count + 1 or records[:-1] != old
+                        or records[-1]["publication_id"] != pending
+                        or not canonical(records[-1]).startswith(partial)):
+                    raise Denied("Invalid publication branch history")
+            if count and not refresh:
+                prefix = old if old else records
+                if (len(prefix) < count or _history_digest(prefix[:count]) != histories[branch]["digest"]):
+                    raise Denied("Missing or invalid publication branch history")
+            archives[branch] = {"path": path, "records": records, "changed": records != old}
+        return archives
+
+    @classmethod
+    def _repair_histories(cls, store, entries, *, refresh=False):
+        histories, heads = {}, {}
+        for branch, archive in cls._plan_histories(store, entries, refresh=refresh).items():
+            path, rows = archive["path"], archive["records"]
+            if archive["changed"]:
+                atomic_write(path, b"".join(map(canonical, rows)))
+            histories[branch] = {"stat": _index_stat(path), "count": len(rows),
+                                 "digest": _history_digest(rows)}
+            heads[branch] = _history_entry(rows[-1])
+        return histories, heads
+
+    @classmethod
+    def _current_histories(cls, store, entries):
+        """Reuse the checked live-to-archive binding only for unchanged files."""
+        directory, _, _ = _key_index_paths(store)
+        histories, heads, live_digest = cls._previous_heads(directory)
+        if live_digest == _live_digest(entries):
+            try:
+                if all(_index_stat(directory / "branches" / _history_file_name(branch))
+                       == info["stat"] for branch, info in histories.items()):
+                    return histories, heads
+            except FileNotFoundError:
+                pass
+        return cls._repair_histories(store, entries)
+
+    @classmethod
     def _prepare_key_index(cls, store, record, kind, policy, before_stamp, raw):
         """Compute the prospective index while the caller holds its lock.
 
-        Returns ``(value, changed_branches)`` where ``changed_branches`` is
-        the incoming branch plus any branch that lost a collected receipt.
+        Return the prospective index and its checked archive append plan.
 
         ``raw`` is the exact receipt bytes: ``canonical(record)`` for a new
         write, or the bounded read of an existing receipt for a replay, so a
@@ -1197,6 +1566,7 @@ class Publication:
         An append never clears incompleteness -- only a fresh rebuild can. A
         first write durably establishes an empty inventory before exposure.
         """
+        previous = None
         try:
             index = cls._read_key_index(store, policy)
         except _InvalidCurrentIndex:
@@ -1210,7 +1580,6 @@ class Publication:
                   or _receipt_names_differ(store, policy, index)):
                 previous = index
                 index = cls._build_key_index(store, policy)
-                cls._retire_vanished_seeks(store, previous, index)
         publication_id = record["publication_id"]
         entry = {"publication_id": publication_id, "kind": kind,
                  "sha256": digest(raw), **_index_metadata(record)}
@@ -1240,140 +1609,75 @@ class Publication:
         # collects receipts nothing references under the writer's lock, with
         # each discovery scan bounded by the configured publication evidence
         # policy. A refusal still names the bound actually exceeded.
+        # Archive evidence is validated before collection may unlink full
+        # receipts: a missing or corrupt witness must fail closed first. A
+        # missing archive safely rebuilt from live full receipts is written
+        # now, before collection can reclaim any of those receipts.
+        try:
+            histories, heads = cls._current_histories(store, index["entries"])
+        except LimitExceeded as exc:
+            # Even the old heads exceed capacity. Publish only the current
+            # inventory stamp (the new lock inode may have changed it).
+            _, path, _ = _key_index_paths(store)
+            write_json(path, {**index, "stamp": _directory_stamp(store.root)})
+            raise Denied("publication heads exceed KEY_INDEX_BYTES capacity") from exc
+        if previous is not None:
+            cls._retire_vanished_seeks(store, previous, index)
+        row = None
+        if entry not in index["entries"]:
+            row = _history_record(record, kind, raw)
+            cls._validate_entries([row])
+        if row and cls.retired_entry(store.root.parent.parent, publication_id):
+            plan = None  # Re-exposure must replace the archived row, not duplicate it.
+        else:
+            plan = histories, heads, row
         from .publication_retention import collect, without_receipts
         collected = collect(store, policy, index, entries, keys,
                             {"record": record, "kind": kind, "raw": raw})
         if collected is not None:
             entries, keys = without_receipts(entries, keys, collected)
             value = {**value, "entries": entries, "keys": keys}
-        # Writer I/O stays proportional to what changed: the incoming branch
-        # plus any branch that lost a collected receipt. ``collected`` names
-        # removed publication IDs; their branches come from the prospective
-        # entries before removal (the rebuilt index view plus the new entry).
-        if collected:
-            collected_branches = set()
-            prospective = list(index["entries"])
-            prospective.append(entry)
-            for item in prospective:
-                if item["publication_id"] in collected:
-                    collected_branches.add(item["branch"])
-            changed_branches = {record["branch"]} | collected_branches
-        else:
-            changed_branches = {record["branch"]}
         if len(canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})) > KEY_INDEX_BYTES:
             # Never refresh a stale stamp over the pre-repair inventory. The
             # incoming receipt is already on disk only in the replay case.
             if collected is not None:
                 kept, groups = without_receipts(index["entries"], index["keys"], collected)
                 index = {**index, "entries": kept, "keys": groups}
-            cls._write_key_index(store, index, changed_branches)
+            cls._write_key_index(store, index, (histories, heads, None))
             raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity")
-        return value, changed_branches
+        return value, plan
 
     @classmethod
-    def _write_key_index(cls, store, value, changed_branches=None):
-        """Publish a prepared index from the writer that holds its lock.
-
-        Only branches in ``changed_branches`` are rewritten; any other
-        branch reuses its previous history and sorted-ID files when the
-        previous ``branch-heads.json`` is present with a matching checksum,
-        the entry count and head entry are unchanged, and both files still
-        carry their recorded stats. ``changed_branches=None`` repairs by
-        rewriting every branch file, as do a missing or mismatched
-        previous heads view.
-        """
+    def _write_key_index(cls, store, value, plan=None, *, refresh=False):
+        """Commit archive first, then index, then their joint generation witness."""
         directory, index_path, _ = _key_index_paths(store)
         value["stamp"] = _directory_stamp(store.root)
+        mkdir(directory / "branches")
+        if plan is None:
+            histories, heads = cls._repair_histories(store, value["entries"], refresh=refresh)
+        else:
+            histories, heads, row = plan
+            if row is not None:
+                branch = row["branch"]
+                path = directory / "branches" / _history_file_name(branch)
+                info = histories.get(branch, {"count": 0, "digest": ""})
+                if branch in heads and _entry_order(row) <= _entry_order(heads[branch]):
+                    # An insertion into recorded order is a repair, not an append.
+                    histories, heads = cls._repair_histories(store, value["entries"])
+                else:
+                    if (not info["count"] and path.exists()
+                            or info["count"] and _index_stat(path) != info["stat"]):
+                        raise Denied("Changed publication branch history")
+                    cls._append_branch_history(path, row)
+                    histories[branch] = {"stat": _index_stat(path), "count": info["count"] + 1,
+                                         "digest": _history_digest([row], info["digest"])}
+                    heads[branch] = _history_entry(row)
         write_json(index_path, value)
-        branches_dir = directory / "branches"
-        mkdir(branches_dir)
-        grouped = {}
-        for entry in value["entries"]:
-            grouped.setdefault(entry["branch"], []).append(entry)
-        # Previous heads supply the reuse witnesses. Any unreadable,
-        # oversized, invalid or checksum-mismatched view forces repair mode.
-        prev_histories = None
-        prev_heads = None
-        if changed_branches is not None:
-            try:
-                raw = safe_read(directory, BRANCH_HEADS_FILE, KEY_INDEX_BYTES)
-                prev_view = loads_finite(raw)
-                if not isinstance(prev_view, dict):
-                    raise ValueError("Invalid publication branch heads")
-                checksum = prev_view.get("checksum")
-                heads = {key: val for key, val in prev_view.items() if key != "checksum"}
-                if (not isinstance(checksum, str)
-                        or checksum != digest(canonical(heads))):
-                    raise ValueError("Mismatched publication branch heads")
-                if heads.get("schema") != KEY_INDEX_SCHEMA:
-                    raise ValueError("Unsupported publication branch heads")
-                histories_view = heads.get("histories")
-                heads_entries = heads.get("entries")
-                if (not isinstance(histories_view, dict)
-                        or not isinstance(heads_entries, list)):
-                    raise ValueError("Invalid publication branch heads")
-                parsed = {}
-                for item in heads_entries:
-                    if not isinstance(item, dict) or "branch" not in item:
-                        raise ValueError("Invalid publication branch head")
-                    if item["branch"] in parsed:
-                        raise ValueError("Duplicate publication branch head")
-                    parsed[item["branch"]] = item
-                prev_histories = histories_view
-                prev_heads = parsed
-            except Exception:
-                prev_histories = None
-                prev_heads = None
-        current_heads = _branch_heads(value["entries"])
-        histories = {}
-        expected = set()
-        for branch, branch_entries in grouped.items():
-            name = _history_file_name(branch)
-            expected.add(name)
-            branch_entries.sort(key=_entry_order)
-            reuse = False
-            if (changed_branches is not None and branch not in changed_branches
-                    and prev_histories is not None and prev_heads is not None):
-                prev_info = prev_histories.get(branch)
-                if (isinstance(prev_info, dict) and set(prev_info) == {"stat", "count"}
-                        and prev_info.get("count") == len(branch_entries)
-                        and prev_heads.get(branch) == current_heads.get(branch)):
-                    try:
-                        if _index_stat(branches_dir / name) == prev_info["stat"]:
-                            histories[branch] = prev_info
-                            reuse = True
-                    except OSError:
-                        reuse = False
-            if not reuse:
-                atomic_write(branches_dir / name,
-                             b"".join(canonical(entry) for entry in branch_entries))
-                histories[branch] = {"stat": _index_stat(branches_dir / name),
-                                     "count": len(branch_entries)}
-        try:
-            names = os.listdir(branches_dir)
-        except FileNotFoundError:
-            names = []
-        for name in names:
-            if (not (name.endswith(".jsonl") or name.endswith(".ids"))
-                    or name in expected):
-                continue
-            stale = branches_dir / name
-            try:
-                if not stat.S_ISREG(stale.lstat().st_mode):
-                    continue
-            except OSError:
-                continue
-            try:
-                stale.unlink()
-            except OSError:
-                pass
-        # A subset of entries without the (larger) key groups fits the same bound.
-        heads = {"schema": KEY_INDEX_SCHEMA, "stamp": value["stamp"],
-                 "index_stat": _index_stat(index_path), "incomplete": value["incomplete"],
-                 "entries": list(_branch_heads(value["entries"]).values()),
-                 "histories": histories}
-        write_json(directory / BRANCH_HEADS_FILE, {**heads, "checksum": digest(canonical(heads))})
-        sync_dir(branches_dir)
+        view = {"schema": KEY_INDEX_SCHEMA, "stamp": value["stamp"],
+                "index_stat": _index_stat(index_path), "incomplete": value["incomplete"],
+                "live_digest": _live_digest(value["entries"]),
+                "entries": [heads[branch] for branch in sorted(heads)], "histories": histories}
+        write_json(directory / BRANCH_HEADS_FILE, {**view, "checksum": digest(canonical(view))})
         sync_dir(directory)
 
     @classmethod
@@ -1385,9 +1689,9 @@ class Publication:
             raw = safe_read(store.root,
                             _receipt_file_name(record["publication_id"], kind),
                             RECORD_BYTES)
-            value, changed_branches = cls._prepare_key_index(
+            value, plan = cls._prepare_key_index(
                 store, record, kind, policy, before_stamp, raw)
-            cls._write_key_index(store, value, changed_branches)
+            cls._write_key_index(store, value, plan)
 
     @classmethod
     def complete_lines(cls, project_root: Path, repository: Path, *,
@@ -1420,36 +1724,50 @@ class Publication:
 
     @classmethod
     def _complete_lines(cls, root, policy, contains, write) -> dict:
-        """Report or write line assertions for one locked receipt store."""
+        """Report or write line assertions for one locked receipt store.
+
+        The durable branch archive supplies the exact recorded order,
+        including retired receipt summaries, so a live receipt is never
+        linked past an archived predecessor. Completed live receipts and
+        their archive witnesses are written together under the publication
+        lock; archived-only summaries can complete their lineage field too.
+        """
         store = cls._receipt_store(root)
         index = cls._build_key_index(store, policy)
         if index["incomplete"]:
             raise Denied("Publication evidence is incomplete")
-        grouped = {}
-        for entry in index["entries"]:
-            grouped.setdefault(entry["branch"], []).append(entry)
+        archives = cls._plan_histories(store, index["entries"])
+        live_records = {
+            entry["publication_id"]: cls.read_receipt(root, entry["publication_id"])
+            for entry in index["entries"]}
         report = {"branches": [], "undecided": [], "conflicts": [], "applied": False}
-        planned = []
-        for branch in sorted(grouped):
-            entries = sorted(grouped[branch], key=_entry_order)
+        planned_live = []
+        archive_updates = {}
+        for branch in sorted(archives):
+            entries = archives[branch]["records"]
             row = {"branch": branch, "receipts": len(entries), "completed": 0,
                    "asserted": 0, "line_starts": 0}
+            updates = {}
             previous = None
             inverted = False
             for entry in entries:
-                if inverted:
-                    break
-                record = cls.read_receipt(root, entry["publication_id"])
-                if "branch_parent" in record:
+                publication_id = entry["publication_id"]
+                record = live_records.get(publication_id)
+                if record is None:
+                    has_assertion = "branch_parent" in entry
+                    asserted = entry.get("branch_parent")
+                else:
+                    has_assertion = "branch_parent" in record
+                    asserted = record.get("branch_parent")
+                if has_assertion:
                     row["asserted"] += 1
-                    asserted = record["branch_parent"]
                     # A line start is a valid assertion; only a parent that is
                     # not the recorded predecessor is inconsistent, and it is
                     # advisory: the tool never changes it.
                     if (asserted is not None and previous is not None
                             and asserted != previous["publication_id"]):
                         report["conflicts"].append(
-                            {"publication_id": entry["publication_id"],
+                            {"publication_id": publication_id,
                              "branch_parent": asserted,
                              "reason": "asserted_parent_is_not_the_predecessor"})
                     previous = entry
@@ -1465,21 +1783,25 @@ class Publication:
                             # listing key is not a publication order here, so
                             # nothing after it can be asserted safely.
                             report["conflicts"].append(
-                                {"publication_id": entry["publication_id"],
+                                {"publication_id": publication_id,
                                  "previous": previous["publication_id"],
                                  "reason": "recorded_order_inverted"})
                             inverted = True
                             break
                     except Denied as exc:
                         report["undecided"].append(
-                            {"publication_id": entry["publication_id"],
+                            {"publication_id": publication_id,
                              "previous": previous["publication_id"],
                              "reason": str(exc)})
                         previous = entry
                         continue
                     if forward:
                         parent = previous["publication_id"]
-                planned.append((entry, record, parent))
+                updated = {**entry, "branch_parent": parent}
+                if record is not None:
+                    planned_live.append((entry, record, parent))
+                    updated["sha256"] = digest(canonical({**record, "branch_parent": parent}))
+                updates[publication_id] = updated
                 row["completed"] += 1
                 if parent is None:
                     row["line_starts"] += 1
@@ -1487,40 +1809,70 @@ class Publication:
             if inverted:
                 row["stopped"] = "recorded_order_inverted"
             report["branches"].append(row)
+            if updates:
+                archive_updates[branch] = [
+                    updates.get(entry["publication_id"], entry) for entry in entries]
         if not write:
             return report
         if report["undecided"]:
             raise Denied("Publication lines cannot be completed: undecided ancestry")
-        for entry, record, parent in planned:
+        for entry, record, parent in planned_live:
             path = Path(store.root) / _receipt_file_name(entry["publication_id"], entry["kind"])
             write_json(path, {**record, "branch_parent": parent})
-        if planned:
+        if planned_live:
             sync_dir(store.root)
+        directory, _, _ = _key_index_paths(store)
+        for branch, entries in archive_updates.items():
+            atomic_write(directory / "branches" / _history_file_name(branch),
+                         b"".join(canonical(entry) for entry in entries))
+        if archive_updates:
+            sync_dir(directory / "branches")
+        if planned_live or archive_updates:
             _, _, lock_path = _key_index_paths(store)
             with kernel_lock(lock_path):
                 index = cls._build_key_index(store, policy)
                 if index["incomplete"]:
                     raise Denied("Publication evidence is incomplete")
-                cls._write_key_index(store, index, None)
+                cls._write_key_index(store, index, refresh=True)
         report["applied"] = True
         return report
 
     @classmethod
-    def _retire_vanished_seeks(cls, store, previous, current):
-        """Retire proofs of indexed receipts that vanished out of band.
+    def retire_seek(cls, store, ci, entry):
+        """Replace a proven empty seek with an exact, durable archive witness."""
+        with kernel_lock(ci.lock):
+            cls._retire_seek_locked(store, ci, entry)
 
-        A rebuild forced by changed receipt names is the bounded moment when
-        the writer can name those receipts: they were witnesses in the old
-        index but no longer have a receipt file. This repairs a crash between
-        an unlink and its index commit without scanning the CI ledger. An
-        unreadable receipt is left pinned rather than assumed absent.
-        """
+    @classmethod
+    def _retire_seek_locked(cls, store, ci, entry):
+        """Retire a seek proof while its request writer lock is already held."""
+        directory, _, _ = _key_index_paths(store)
+        identity = entry["publication_id"]
+        for kind in ("external", "receipt"):
+            try:
+                (store.root / _receipt_file_name(identity, kind)).lstat()
+            except FileNotFoundError:
+                continue
+            return
+        if ci._seek_read(identity) != ([], False) or ci.pending_batch(identity) is not None:
+            return
+        path = directory / "retired" / (identity + ".json")
+        mkdir(path.parent)
+        write_json(path, {**entry, "checksum": digest(canonical(entry))})
+        sync_dir(directory)
+        ci._seek_retire_locked(identity)
+
+    @classmethod
+    def _retire_vanished_seeks(cls, store, previous, current):
+        """Finish interrupted retirement only with exact empty CI evidence."""
         from mizu_development.ci_requests import CiRequests
         ci = CiRequests(store.root.parent.parent)
         current_ids = {entry["publication_id"] for entry in current["entries"]}
-        for entry in previous["entries"]:
-            if entry["publication_id"] not in current_ids:
-                ci._seek_retire(entry["publication_id"])
+        vanished = [entry for entry in previous["entries"] if entry["publication_id"] not in current_ids]
+        if vanished:
+            sync_dir(store.root)
+            for entry in vanished:
+                cls.retire_seek(store, ci, entry)
 
     @classmethod
     def _write_with_key_index(cls, store, record, kind, policy, before_stamp):
@@ -1536,7 +1888,7 @@ class Publication:
         directory, _, lock_path = _key_index_paths(store)
         mkdir(directory)
         with kernel_lock(lock_path):
-            value, changed_branches = cls._prepare_key_index(
+            value, plan = cls._prepare_key_index(
                 store, record, kind, policy, before_stamp, canonical(record))
             ci = CiRequests(store.root.parent.parent)
             with kernel_lock(ci.lock):
@@ -1561,14 +1913,19 @@ class Publication:
                 sync_dir(directory.parent)
                 try:
                     ci._establish_empty_locked(publication_id)
+                    if plan is None:
+                        retired = directory / "retired" / (publication_id + ".json")
+                        retired.unlink()
+                        sync_dir(retired.parent)
                     store._write(kind, record)
                 except Exception:
                     recover(publication_id)
                     raise
-                # Publish the index while the exact pending proof still
-                # exists; only then clear it. A crash before the clear leaves
-                # the proof for the next writer to resolve.
-                cls._write_key_index(store, value, changed_branches)
+                # Publish the index and append only this new branch history
+                # record while the exact pending proof still exists; only
+                # then clear it. A crash before the clear leaves the proof
+                # for the next writer to resolve.
+                cls._write_key_index(store, value, plan)
                 pending.unlink()
                 sync_dir(directory)
 
@@ -1671,22 +2028,60 @@ class Publication:
         return _summary(record)
 
     @classmethod
+    def _branch_summary(cls, project_root, entry):
+        """Validate one live receipt or its explicit retired-receipt witness."""
+        store = cls._receipt_store(project_root)
+        publication_id, kind = entry["publication_id"], entry["kind"]
+        path = store.root / _receipt_file_name(publication_id, kind)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            retired = cls.retired_entry(project_root, publication_id)
+            if retired is None or _history_entry(entry) != retired:
+                raise Denied("Missing publication receipt and retirement witness")
+            return _history_summary(entry)
+        except OSError as exc:
+            raise Denied("Unavailable publication receipt") from exc
+        try:
+            raw = safe_read(store.root, path.name, RECORD_BYTES)
+        except (Denied, LimitExceeded, OSError) as exc:
+            raise Denied("Unavailable publication receipt") from exc
+        checksum = digest(raw)
+        if checksum != entry["sha256"]:
+            raise Denied("Publication receipt disagrees with archive witness")
+        record = cls._validated_receipt(
+            cls._receipt_store_for_id(project_root, publication_id), publication_id,
+            observed={kind: (raw, checksum)})
+        if (any(entry[field] != value for field, value in _index_metadata(record).items())
+                or _history_summary(entry) != _summary(record)):
+            raise Denied("Publication receipt disagrees with archive witness")
+        return _summary(record)
+
+    @classmethod
     def branch_pages(cls, project_root, policy):
-        """Reserve one validation per branch before sharing the history budget."""
+        """Reserve one validation per branch before sharing the history budget.
+
+        A yielded row is checked against either its live receipt bytes or an
+        exact retirement witness. Validation is lazy for older rows, while
+        complete archive stat, count and digest witnesses fail closed on a
+        changed or corrupt generation.
+        """
         store = cls._receipt_store(project_root)
         directory, path, _ = _key_index_paths(store)
         view = cls._read_inventory(directory / BRANCH_HEADS_FILE, store, policy)
         if view is None:
             return {}, False
         checksum = view.pop("checksum", None)
-        if (not {"schema", "stamp", "index_stat", "entries", "histories", "incomplete"}
-                <= set(view)
-                or set(view) - {"schema", "stamp", "index_stat", "entries", "histories",
-                                "incomplete", "ids"}
+        if (set(view) != {"schema", "stamp", "index_stat", "entries", "histories",
+                          "incomplete", "live_digest"}
                 or checksum != digest(canonical(view)) or view["incomplete"] is not False
                 or view["stamp"] != _directory_stamp(store.root)
                 or view["index_stat"] != _index_stat(path)):
             raise Denied("Incomplete or changed publication heads")
+        if (not isinstance(view["entries"], list)
+                or any(not isinstance(entry, dict) or set(entry) != _KEY_ENTRY_FIELDS
+                       for entry in view["entries"])):
+            raise Denied("Invalid publication branch head")
         cls._validate_entries(view["entries"])
         heads = {entry["branch"]: entry for entry in view["entries"]}
         if len(heads) != len(view["entries"]):
@@ -1695,9 +2090,14 @@ class Publication:
         if not isinstance(histories, dict) or set(histories) != set(heads):
             raise Denied("Invalid publication branch history")
         for branch, info in histories.items():
-            _, count = _history_stat(info)
-            if count < 1:
-                raise Denied("Invalid publication branch history")
+            stat_value, _, _ = _history_stat(info)
+            hist_path = directory / "branches" / _history_file_name(branch)
+            try:
+                current_stat = _index_stat(hist_path)
+            except OSError as exc:
+                raise Denied("Unavailable publication history") from exc
+            if current_stat != stat_value:
+                raise Denied("Incomplete or changed publication history")
         limit = min(policy.name_processing_limit, policy.record_limit)
         branches = sorted(heads)[:limit]
         remaining = limit - len(branches)
@@ -1706,12 +2106,11 @@ class Publication:
             nonlocal remaining
             for entry in entries:
                 remaining -= 1
-                yield cls._indexed_summary(project_root, entry)
+                yield cls._branch_summary(project_root, entry)
 
         def page(branch):
-            yield cls._indexed_summary(project_root, heads[branch])
             info = histories[branch]
-            count = info["count"]
+            _, count, _ = _history_stat(info)
             size = min(count, LIST_PAGE_LIMIT, remaining + 1)
             hist_path = directory / "branches" / _history_file_name(branch)
             try:
@@ -1721,10 +2120,25 @@ class Publication:
             if current_stat != info["stat"]:
                 raise Denied("Incomplete or changed publication history")
             entries, truncated = _tail_branch_history(hist_path, size)
-            if not entries or entries[0] != heads[branch]:
+            page_entries = entries[:size]
+            if len(page_entries) != size or truncated != (count > size):
                 raise Denied("Incomplete or changed publication history")
-            cls._validate_entries(entries[1:size])
-            yield older(entries[1:size]), truncated
+            cls._validate_entries(page_entries)
+            previous = None
+            for entry in page_entries:
+                if (not _HISTORY_REQUIRED_FIELDS <= set(entry)
+                        <= _HISTORY_REQUIRED_FIELDS | _HISTORY_OPTIONAL_FIELDS):
+                    raise Denied("Invalid publication branch history")
+                _validate_history_fields(entry)
+                if entry["branch"] != branch:
+                    raise Denied("Invalid publication branch history")
+                if previous is not None and _entry_order(previous) <= _entry_order(entry):
+                    raise Denied("Invalid publication branch history")
+                previous = entry
+            if _history_entry(page_entries[0]) != heads[branch]:
+                raise Denied("Incomplete or changed publication history")
+            yield cls._branch_summary(project_root, page_entries[0])
+            yield older(page_entries[1:size]), truncated
 
         return {branch: page(branch) for branch in branches}, len(heads) > limit
 

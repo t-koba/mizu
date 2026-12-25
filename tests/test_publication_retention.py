@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -791,14 +792,241 @@ class CollectionTests(RetentionFixture):
         self.assertNotIn(older["publication_id"], self.ids())
 
 
-    def test_asserted_line_keeps_every_receipt_it_names(self):
+    def test_asserted_line_retires_full_payloads_but_keeps_exact_ancestry(self):
         first = self.record(1)
         second = self.record(2, branch_parent=first["publication_id"])
+        self.assertEqual(self.ids(), {second["publication_id"]})
         third = self.record(3, branch_parent=second["publication_id"])
-        # Each write collects; the line is followed receipt by receipt.
-        self.assertEqual(self.ids(), {first["publication_id"],
-                                      second["publication_id"],
-                                      third["publication_id"]})
+        # The compact branch archive preserves every summary and its exact
+        # branch_parent assertion while only the newest full receipt remains.
+        self.assertEqual(self.ids(), {third["publication_id"]})
+        pages, omitted = Publication.branch_pages(
+            self.root, PublicationEvidence(record_limit=10))
+        self.assertFalse(omitted)
+        page = pages[BRANCH]
+        head = next(page)
+        older, truncated = next(page)
+        summaries = [head, *older]
+        self.assertFalse(truncated)
+        self.assertEqual([row["publication_id"] for row in summaries],
+                         [third["publication_id"], second["publication_id"],
+                          first["publication_id"]])
+        self.assertEqual([row.get("branch_parent") for row in summaries],
+                         [second["publication_id"], first["publication_id"], None])
+
+    def test_ci_registration_cannot_race_receipt_retirement(self):
+        import mizu.publication as module
+        self.policy = PublicationEvidence(record_limit=10)
+        original_capacity = module.KEY_INDEX_BYTES
+        module.KEY_INDEX_BYTES = 1369
+        try:
+            first = self.record(1)
+            second = self.record(2, branch_parent=first["publication_id"])
+            original_references = publication_retention._references
+            discovery = threading.Event()
+            resume = threading.Event()
+            checked_request = threading.Event()
+            request_started = threading.Event()
+            lock_attempted = threading.Event()
+            request_ident = [None]
+            results = {}
+
+            def pause_discovery(*args):
+                discovery.set()
+                if not resume.wait(5):
+                    raise AssertionError("retention discovery was not released")
+                return original_references(*args)
+
+            store = CiRequests(self.root, self.config.ci_requests)
+            identity = request_id(first["publication_id"], first["published_sha"], ["ci"])
+            marker = {**ci_binding(identity, first["publication_id"]),
+                      "sha": first["published_sha"], "workflows": ["ci"],
+                      "dispatched_at": "2026-10-20T00:00:00+00:00",
+                      "attempt": 1, "covered": []}
+            original_reject = CiRequests._reject_retired_publication
+
+            def trace_reject(request_store, publication):
+                checked_request.set()
+                return original_reject(request_store, publication)
+
+            original_lock = ci_requests.lock
+
+            def trace_lock(path, *args, **kwargs):
+                if (threading.get_ident() == request_ident[0]
+                        and Path(path) == store.lock):
+                    lock_attempted.set()
+                return original_lock(path, *args, **kwargs)
+
+            def write_new_head():
+                try:
+                    results["head"] = self.record(
+                        3, branch_parent=second["publication_id"])
+                except Exception as exc:  # captured for assertion in the test thread
+                    results["head_error"] = exc
+
+            def request_old_head():
+                request_ident[0] = threading.get_ident()
+                request_started.set()
+                try:
+                    store.mark_workflows([marker])
+                    results["request"] = "accepted"
+                except Denied:
+                    results["request"] = "retired"
+
+            with patch.object(publication_retention, "_references", side_effect=pause_discovery), \
+                    patch.object(CiRequests, "_reject_retired_publication", trace_reject), \
+                    patch.object(ci_requests, "lock", trace_lock):
+                writer = threading.Thread(target=write_new_head)
+                writer.start()
+                self.assertTrue(discovery.wait(3))
+                requester = threading.Thread(target=request_old_head)
+                requester.start()
+                self.assertTrue(request_started.wait(3))
+                try:
+                    self.assertTrue(lock_attempted.wait(3))
+                    # Collection holds ci-requests.lock across this pause. The
+                    # request cannot pass its in-lock retirement check yet.
+                    self.assertFalse(checked_request.is_set())
+                finally:
+                    resume.set()
+                writer.join(5)
+                requester.join(5)
+                self.assertFalse(writer.is_alive())
+                self.assertFalse(requester.is_alive())
+            self.assertNotIn("head_error", results)
+            self.assertEqual(results["request"], "retired")
+            self.assertNotIn(first["publication_id"], self.ids())
+            self.assertEqual(self.ids(), {results["head"]["publication_id"]})
+        finally:
+            resume.set()
+            module.KEY_INDEX_BYTES = original_capacity
+
+    def test_forward_chain_continues_past_the_old_key_index_capacity(self):
+        import mizu.publication as module
+        self.policy = PublicationEvidence(record_limit=10)
+        original = module.KEY_INDEX_BYTES
+        # The former 1,369-byte bound held only two linked full receipts.
+        module.KEY_INDEX_BYTES = 1369
+        try:
+            records = [self.record(1)]
+            for number in range(2, 16):
+                records.append(self.record(
+                    number, branch_parent=records[-1]["publication_id"]))
+            self.assertEqual(self.ids(), {records[-1]["publication_id"]})
+            index = self.index()
+            self.assertEqual(len(index["entries"]), 1)
+        finally:
+            module.KEY_INDEX_BYTES = original
+        pages, _ = Publication.branch_pages(
+            self.root, PublicationEvidence(name_processing_limit=100, record_limit=100))
+        page = pages[BRANCH]
+        head = next(page)
+        older, truncated = next(page)
+        summaries = [head, *older]
+        self.assertFalse(truncated)
+        self.assertEqual([row["publication_id"] for row in summaries],
+                         [record["publication_id"] for record in reversed(records)])
+        for newer, older_record in zip(summaries, summaries[1:]):
+            self.assertEqual(newer["branch_parent"], older_record["publication_id"])
+
+    def test_live_reference_pins_full_receipt_on_a_retired_line(self):
+        self.policy = PublicationEvidence(record_limit=10)
+        first = self.record(1)
+        self.block("line-pin", {"kind": "ci", "publication_id": first["publication_id"],
+                                "checks": ["unit"]})
+        second = self.record(2, branch_parent=first["publication_id"])
+        third = self.record(3, branch_parent=second["publication_id"])
+        fourth = self.record(4, branch_parent=third["publication_id"])
+        # The wait pins the first full receipt; its unreferenced descendants
+        # retain only their archive witnesses while exact lineage stays whole.
+        self.assertEqual(self.ids(), {first["publication_id"], fourth["publication_id"]})
+        self.assertEqual(Publication.read_receipt(self.root, first["publication_id"]), first)
+        pages, _ = Publication.branch_pages(self.root, self.policy)
+        page = pages[BRANCH]
+        head = next(page)
+        rows = [head, *next(page)[0]]
+        self.assertEqual([row["publication_id"] for row in rows],
+                         [fourth["publication_id"], third["publication_id"],
+                          second["publication_id"], first["publication_id"]])
+
+    def test_complete_lines_keeps_archived_predecessor_in_the_line(self):
+        first = self.record(1)
+        second = self.record(2)
+        self.assertEqual(self.ids(), {second["publication_id"]})
+        report = Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        self.assertTrue(report["applied"])
+        self.assertEqual(report["branches"][0]["receipts"], 2)
+        self.assertEqual(report["branches"][0]["line_starts"], 1)
+        self.assertEqual(
+            Publication.read_receipt(self.root, second["publication_id"])["branch_parent"],
+            first["publication_id"])
+        pages, _ = Publication.branch_pages(
+            self.root, PublicationEvidence(record_limit=10))
+        page = pages[BRANCH]
+        head = next(page)
+        rows = [head, *next(page)[0]]
+        self.assertEqual([row.get("branch_parent") for row in rows],
+                         [first["publication_id"], None])
+
+    def test_corrupt_archive_fails_closed_without_erasing_history(self):
+        first = self.record(1)
+        second = self.record(2, branch_parent=first["publication_id"])
+        directory = self.root / "evidence" / KEY_INDEX_DIR / "branches"
+        archive = directory / (digest(canonical({"branch": BRANCH})) + ".jsonl")
+        original = archive.read_bytes()
+        archive.write_bytes(b"{corrupt")
+        with self.assertRaises(Denied):
+            pages, _ = Publication.branch_pages(self.root, self.policy)
+            next(pages[BRANCH])
+        with self.assertRaises(Denied):
+            self.record(3, branch_parent=second["publication_id"])
+        self.assertEqual(archive.read_bytes(), b"{corrupt")
+        self.assertEqual(self.ids(), {second["publication_id"]})
+        archive.write_bytes(original)
+
+    def test_missing_archive_with_retired_history_fails_closed(self):
+        first = self.record(1)
+        second = self.record(2, branch_parent=first["publication_id"])
+        directory = self.root / "evidence" / KEY_INDEX_DIR / "branches"
+        archive = directory / (digest(canonical({"branch": BRANCH})) + ".jsonl")
+        # With an unreferenced ancestor already retired, losing its summary
+        # cannot be repaired from live receipts and must fail closed.
+        archive.unlink()
+        with self.assertRaises(Denied):
+            self.record(3, branch_parent=second["publication_id"])
+        self.assertEqual(self.ids(), {second["publication_id"]})
+
+    def test_missing_heads_and_archive_cannot_hide_retired_receipts(self):
+        first = self.record(1)
+        second = self.record(2, branch_parent=first["publication_id"])
+        directory = self.root / "evidence" / KEY_INDEX_DIR
+        archive = directory / "branches" / (digest(canonical({"branch": BRANCH})) + ".jsonl")
+        archive.unlink()
+        (directory / "branch-heads.json").unlink()
+        with self.assertRaisesRegex(Denied, "retired receipts"):
+            self.record(3, branch_parent=second["publication_id"])
+        self.assertEqual(self.ids(), {second["publication_id"]})
+
+    def test_missing_archive_rebuilds_from_live_full_receipts(self):
+        with patch("mizu.publication_retention.collect", return_value=None):
+            first = self.record(1)
+            second = self.record(2, branch_parent=first["publication_id"])
+        directory = self.root / "evidence" / KEY_INDEX_DIR / "branches"
+        archive = directory / (digest(canonical({"branch": BRANCH})) + ".jsonl")
+        archive.unlink()
+        third = self.record(3, branch_parent=second["publication_id"])
+        self.assertEqual(self.ids(), {third["publication_id"]})
+        pages, _ = Publication.branch_pages(
+            self.root, PublicationEvidence(record_limit=10))
+        page = pages[BRANCH]
+        head = next(page)
+        rows = [head, *next(page)[0]]
+        self.assertEqual([row["publication_id"] for row in rows],
+                         [third["publication_id"], second["publication_id"],
+                          first["publication_id"]])
+        self.assertEqual(rows[0]["branch_parent"], second["publication_id"])
+        self.assertEqual(rows[1]["branch_parent"], first["publication_id"])
 
 
 class FailureTests(RetentionFixture):
@@ -1029,6 +1257,26 @@ class FailureTests(RetentionFixture):
         self.assertEqual(self.seek_ids(), {sixth["publication_id"] + ".json"})
         self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
                          self.ids())
+
+    def test_interrupted_history_append_recovers_the_exact_pending_receipt(self):
+        first = self.record(1)
+        archive, = (self.index_path.parent / "branches").glob("*.jsonl")
+
+        def interrupted(path, row):
+            with path.open("ab") as stream:
+                stream.write(canonical(row)[:40])
+            raise OSError("torn append")
+
+        with patch.object(Publication, "_append_branch_history", side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, "torn append"):
+                self.record(2, branch_parent=first["publication_id"])
+        second = json.loads((self.index_path.parent / "create-pending.json").read_bytes())
+        third = self.record(3, branch_parent=second)
+        rows = [json.loads(line) for line in archive.read_bytes().splitlines()]
+        self.assertEqual([row["publication_id"] for row in rows],
+                         [first["publication_id"], second, third["publication_id"]])
+        self.assertEqual(self.ids(), {entry["publication_id"] for entry in self.index()["entries"]})
+        self.assertFalse((self.index_path.parent / "create-pending.json").exists())
 
     def test_crash_between_unlink_and_index_commit_repairs_at_the_next_write(self):
         first = self.record(1)

@@ -288,6 +288,33 @@ class CiRequestTests(PublicationFixture):
         store.mark_dispatch(identity, marker)
         return store, identity, marker
 
+    def test_retirement_witness_blocks_new_ci_and_stale_witness_does_not(self):
+        publication = self.receipt["publication_id"]
+        receipt_store = Publication._receipt_store_for_id(self.project.root, publication)
+        index = Publication._read_key_index(receipt_store, self.config.publication_evidence)
+        entry = next(row for row in index["entries"] if row["publication_id"] == publication)
+        receipt_path = receipt_store.path("receipt")
+        receipt_bytes = receipt_path.read_bytes()
+        receipt_path.unlink()
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        Publication.retire_seek(receipt_store, store, entry)
+        self.assertIsNotNone(Publication.retired_entry(self.project.root, publication))
+
+        identity = request_id(publication, SHA, ["ci"])
+        marker = {**ci_binding(identity, publication), "sha": SHA,
+                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00",
+                  "attempt": 1, "covered": []}
+        with self.assertRaisesRegex(Denied, "retired publication"):
+            store.mark_workflows([marker])
+
+        # If the deterministic receipt ID is live again, its old tombstone is
+        # not evidence about the new generation.
+        receipt_path.write_bytes(receipt_bytes)
+        with kernel_lock(store.lock):
+            store._establish_empty_locked(publication)
+        self.assertIsNone(Publication.retired_entry(self.project.root, publication))
+        store.mark_workflows([marker])
+
     def test_colliding_historical_actions_replay_separately_and_both_gate_retry(self):
         store, single, marker = self.pending_marker()
         pub = marker["publication_id"]

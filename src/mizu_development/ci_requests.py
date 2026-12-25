@@ -142,6 +142,12 @@ class CiRequests:
             raise Denied("Invalid CI request reservation journal")
         return journal["batch"] if journal else None
 
+    def _reject_retired_publication(self, publication: str) -> None:
+        """Do not create CI evidence after its receipt was safely retired."""
+        from mizu.publication import Publication
+        if Publication.retired_entry(self.project_root, publication) is not None:
+            raise Denied("Cannot create CI evidence for a retired publication")
+
     def attempt_records(self, identity: str) -> tuple[dict | None, dict | None]:
         """Read a singleton marker and its final result together for replay."""
         marker = self._read(identity, "dispatch")
@@ -449,6 +455,7 @@ class CiRequests:
         if expected_batch != batch:
             raise Denied("Invalid CI dispatch marker")
         with lock(self.lock):
+            self._reject_retired_publication(publication)
             journal, invalid = self._reserve_read(publication)
             if invalid or journal is None:
                 raise Denied("A CI workflow attempt is already recorded; replay it separately")
@@ -500,6 +507,7 @@ class CiRequests:
         """
         batch, (publication, sha, attempt) = self._validate_batch(markers)
         with lock(self.lock):
+            self._reject_retired_publication(publication)
             if self.pending_batch(publication) is not None:
                 raise Denied("An earlier CI workflow reservation is still pending")
             for marker in markers:
@@ -793,6 +801,7 @@ class CiRequests:
         if row is None:
             raise Denied("Invalid CI dispatch marker")
         publication = row["publication_id"]
+        self._reject_retired_publication(publication)
         entries = self.require_proof(publication)
         if any(value == identity for value, _ in entries):
             if (identity, row["date"]) not in entries:
@@ -1148,6 +1157,15 @@ class CiRequests:
             entries, invalid = self._seek_read(publication_id)
         except Exception:
             return [], True
+        if not journal_uncertain and not invalid and entries is None:
+            # Only an explicit, exact retirement can replace an empty seek.
+            from mizu.publication import Publication
+            try:
+                retired = Publication.retired_entry(self.project_root, publication_id)
+                if retired and retired["published_sha"] == sha:
+                    return [], False
+            except (MizuError, OSError, ValueError, RecursionError):
+                return [], True
         if invalid or entries is None:
             return [], True
         rows, invalid = self._indexed_rows(publication_id, entries, sha=sha)

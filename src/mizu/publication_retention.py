@@ -8,15 +8,15 @@ pending work-item waits (exact CI or proposal-merge publication
 ID, a publication CI wait's branch/digest, or a snapshot-bearing receipt for
 its branch and a strict descendant), every durable work-item history dependency
 on an exact receipt, a lineage observation bound to the configured promotion
-target, the newest receipt of each branch, and the receipt an asserted branch
-line continues from, transitively.
+target, and the newest receipt of each branch. Asserted branch ancestry is
+preserved by compact durable branch-history records, so an unreferenced
+ancestor's full receipt payload can be reclaimed without losing the line.
 The incoming receipt is always in that reference set.
 
 Collection removes indexed entries and key IDs and refreshes
-the stamp after an fsync'd unlink, so no format or generation changes. A
-retired receipt retires its creation-time CI seek proof as the receipt is
-unlinked, and an aborted collection retires the proofs of the receipts it
-already unlinked; proof unlink is best effort.
+the stamp after fsync'd unlinks. Only then can the writer replace each
+verified empty CI seek proof with an explicit retirement witness, including
+on a partial collection; proof unlink is best effort.
 Bounds: every discovery API is bounded by the configured
 ``publication_evidence`` policy; each victim is re-read with the 8 KiB
 no-follow bound and its saved SHA-256 and listing metadata are checked before
@@ -262,19 +262,10 @@ def _references(store, policy, candidates):
         if current is None or key > current:
             newest[entry["branch"]] = key
     pinned.update(value[1] for value in newest.values())
-    # A retained receipt keeps the receipt its line continues from: the line
-    # is followed receipt by receipt, so the pin is transitive.
-    by_id = {candidate["id"]: candidate for candidate in candidates}
-    pending_ids = list(pinned)
-    while pending_ids:
-        candidate = by_id.get(pending_ids.pop())
-        if candidate is None or not candidate["valid"]:
-            continue
-        parent = (candidate["record"] or {}).get("branch_parent")
-        if isinstance(parent, str) and parent not in pinned:
-            pinned.add(parent)
-            pending_ids.append(parent)
-
+    # ``branch_parent`` is preserved as a compact archive witness, so a
+    # retired ancestor's full receipt payload is not pinned by its children.
+    # Exact live references and every branch's newest receipt remain pinned
+    # above and below.
     snapshots = _snapshot_store(project_root)
     digests = _snapshot_digests(snapshots, policy)
     pinned.update(candidate["id"] for candidate in candidates
@@ -354,36 +345,33 @@ def collect(store, policy, index, entries, keys, incoming):
     ``store`` is the writer store holding the key index lock; ``index`` is the
     coherent current index view, ``entries``/``keys`` the prospective append
     and ``incoming`` the receipt being written (``record``, ``kind``, ``raw``).
-    The caller removes the returned IDs from its append. Nothing is
-    deleted unless the remaining index fits the byte capacity and every
-    victim still matches its indexed witness.
+    The caller removes returned IDs only after bounded reference discovery
+    and exact index/receipt revalidation. CI registration stays locked through
+    seek retirement; acceptance and declared queue references are rechecked
+    under their locks.
     """
+    root = Path(store.root).parent.parent
+    ci = _ci_store(root, policy)
     # A prior write may have committed a receipt's retirement but failed to
-    # unlink its seek proof. Retry that bounded witness before discovery so
-    # the next clean write finishes the retirement. CI availability must never
-    # deny the publication write, so uncertainty here only skips the retry.
+    # unlink its seek proof. Retry that bounded witness before discovery.
     try:
-        _ci_store(Path(store.root).parent.parent, policy).retry_retire_pending()
+        ci.retry_retire_pending()
     except (Busy, *UNCERTAIN):
         pass
     from . import publication as module
-    # The per-publication lock file may already have changed the directory
-    # stamp after the writer captured ``before_stamp``; pin the current one.
-    observed_stamp = module._directory_stamp(store.root)
-    candidates = _candidates(store, entries, incoming)
-    try:
-        pinned = _references(store, policy, candidates)
-    except Uncertain:
-        return None
-    if all(candidate["id"] in pinned for candidate in candidates):
-        return None
-    # Both publication writers already hold publication.lock and the key
-    # index lock. Never wait on another store or recover pending operations.
     from . import acceptance
     from .kernel.queues import QueueStore
-    root = Path(store.root).parent.parent
+    # Serialize CI request registration with reference discovery and unlink.
+    # A request that already owns the lock is observed and pinned; one that
+    # arrives later sees the durable retirement witness and is refused.
     with ExitStack() as locks:
         try:
+            locks.enter_context(lock(ci.lock, blocking=False))
+            observed_stamp = module._directory_stamp(store.root)
+            candidates = _candidates(store, entries, incoming)
+            pinned = _references(store, policy, candidates)
+            if all(candidate["id"] in pinned for candidate in candidates):
+                return None
             locks.enter_context(lock(root / "locks/acceptance.lock", blocking=False))
             limit = min(policy.record_limit, policy.name_processing_limit)
             pinned.update(acceptance.publication_pins(root, limit))
@@ -395,12 +383,13 @@ def collect(store, policy, index, entries, keys, incoming):
                 records = iter(range(policy.record_limit))
                 for queue in declared:
                     pinned.update(queues.publication_pins(queue, names=names, records=records))
-        except (Busy, RecursionError, *UNCERTAIN):
+        except (Busy, Uncertain, RecursionError, *UNCERTAIN):
             return None
-        return _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp)
+        return _retire(store, policy, index, entries, keys, candidates, pinned,
+                       observed_stamp, ci)
 
 
-def _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp):
+def _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp, ci):
     from . import publication as module
     victims = sorted(
         (candidate for candidate in candidates
@@ -450,7 +439,6 @@ def _retire(store, policy, index, entries, keys, candidates, pinned, observed_st
         if any(candidate["entry"][field] != expected
                for field, expected in module._index_metadata(record).items()):
             return None
-    ci = _ci_store(Path(store.root).parent.parent, policy)
     unlinked = set()
     for candidate in candidates:
         if candidate["id"] not in removed:
@@ -459,14 +447,13 @@ def _retire(store, policy, index, entries, keys, candidates, pinned, observed_st
             (Path(store.root) / candidate["name"]).unlink()
         except OSError:
             # Keep the append and any capacity refusal consistent with the
-            # removals already made. Their proofs were retired at unlink.
+            # removals already made; finish only their proofs below.
             break
         unlinked.add(candidate["id"])
-        # Retire the proof at the unlink, not in a later sweep: an interruption
-        # before the index commit must not orphan it. Surviving receipts keep
-        # their proofs and first-lookup path. _seek_retire is best effort.
-        ci._seek_retire(candidate["id"])
     if not unlinked:
         return None
     sync_dir(store.root)
+    for candidate in victims:
+        if candidate["id"] in unlinked:
+            module.Publication._retire_seek_locked(store, ci, candidate["entry"])
     return unlinked
