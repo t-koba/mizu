@@ -202,6 +202,51 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                                            event_trigger=True, prepare=False)
         self.assertEqual(after_ack["skip"]["skipped"], "no-event")
 
+    def test_worker_runtime_wakes_on_receipt_notice_with_ready_work(self):
+        snapshot = self.project.snapshots.get()
+        wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
+                "checks": self.wait["checks"]}
+        item = self.block("runtime-queue-notice", wait=wait)
+        ready = self.store.create(actor="worker", idempotency_key="notice-adjacent-ready",
+                                  title="Other ready work")["record"]["work_item"]
+        Publication.record_external(
+            self.project.root, branch="published", published_sha=SHA, approval="test",
+            code_digest=snapshot["code_digest"], snapshot_id=snapshot["id"],
+            snapshots=self.project.snapshots, projection=public_source_identity(snapshot["files"]),
+        )
+        row, = mirror_pending(self.project, limit=10, clock=lambda: STAMP)
+        detail = validate_result(row, replay_wait_event(self.project, row), holder=WORKER)
+        self.assertEqual(detail["kind"], "publication_recorded")
+
+        worker = replace(self.config.roles["worker"],
+                         capabilities=("queues", "work_items_read", "finish"),
+                         on_change=False, event_wakes=("queue",))
+        self.config = replace(self.config, roles={**self.config.roles, "worker": worker})
+        self.project.config = self.config
+        engine = Engine(self.config)
+
+        def consume(context, prompt, *_):
+            ready_items = json.loads(prompt)["ready_work"]["items"]
+            self.assertIn(ready["id"], [candidate["id"] for candidate in ready_items])
+            messages = context.handle("queue_read", {"queue": QUEUE, "limit": 10})["messages"]
+            message, = messages
+            self.assertEqual(message["id"], row["id"])
+            self.assertEqual(message["body"]["kind"], "publication_recorded")
+            context.handle("finish", {
+                "outcome": "continue", "summary": "Handled the publication notice",
+                "state": "Now: the notice was acknowledged.\nNext: Continue ready work",
+                "next_step": "Continue the ready work",
+                "ack_events": [message["ack_token"]],
+            })
+
+        engine.driver = ScriptDriver(consume)
+        result = engine.run(self.project, "worker", event_trigger=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 0)
+        self.assertEqual(self.store.get(item["id"]), item)  # notice is not wait resolution
+        self.assertEqual(self.store.get(ready["id"]), ready)
+        self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
+
     def test_declared_publisher_outcome_is_projected_as_a_queue_result(self):
         host_records = self.enable_publisher_outcomes()
         snapshot = self.project.snapshots.get()
