@@ -794,10 +794,12 @@ class PolicyTests(Fixture):
         def sealed(ctx, *args):
             calls.append(1)
             ctx.finished = dict(finish)
-            return {"engine": "pi-durable", "requests": 1}
+            return {"engine": "pi-durable", "requests": 1, "opening_head": 0}
 
         driver._run_once = sealed
         first = driver.execute(context, "work", profile=profile)
+        directory = pi_durable.session_record(context, profile, effective(self.config, context.role, profile))[0].parent
+        self.assertEqual(driver.opening_history(context, directory), first["opening_identity"])
         conn = open_store(Path(first["durable"]["store"]))
         try:
             record = load_run(conn, context.run_dir.name)
@@ -809,6 +811,20 @@ class PolicyTests(Fixture):
         self.assertEqual(context.finished, finish)
         self.assertTrue(duplicate["durable"]["duplicate"])
         self.assertEqual(len(calls), 1)
+
+        # A later interruption, even once retired, cannot reveal the older
+        # settlement as current again.
+        conn = open_store(Path(first["durable"]["store"]))
+        try:
+            begin_run(conn, run_key="next", session_key=directory.name, project="p", role="r", grant="g")
+            record_turn(conn, "next", 1, "prompt", {})
+            self.assertIsNone(driver.opening_history(context, directory))
+            complete_turn(conn, "next", 1, {}, state="cancelled")
+            complete_run(conn, "next", {}, status="cancelled")
+            prune(conn, ["next"], dry_run=False)
+            self.assertIsNone(driver.opening_history(context, directory))
+        finally:
+            conn.close()
 
     def test_completed_unsealed_duplicate_fails_closed(self):
         profile = self._durable_profile()

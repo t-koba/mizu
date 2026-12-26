@@ -11,7 +11,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { compactionSummaryOptions, meterModels } from '../adapters/pi-durable/launcher.mjs';
+import { compactionSummaryOptions, meterModels, openingHead } from '../adapters/pi-durable/launcher.mjs';
 import { createBeforeCompactHook } from '../adapters/pi-durable/compaction-summary.mjs';
 import { BACKGROUND_CONTEXT, Harness, createModels, createRegistry, defineExtension, defineTool,
   fauxAssistantMessage, fauxProvider, fauxToolCall, openNodeSqliteStorage }
@@ -95,13 +95,14 @@ test('real compaction keeps model-written summaries historical across handoffs, 
       const submission = await root.submit({ type: 'input', content, requestId }, context);
       const settled = await submission.wait(context);
       assert.equal(settled.status, 'done');
+      return openingHead(harness, root, settled, context);
     };
 
     // One long reply crosses the small context window, so the next turn starts
     // with a real blocking threshold compaction.
     const longReply = label => `${label} ${'long-context '.repeat(500)}`;
     faux.setResponses([answer('reply-1', fauxAssistantMessage(longReply('reply one')))]);
-    await submit('one', 'turn-1');
+    assert.equal(await submit('one', 'turn-1'), 0);
     assert.deepEqual(requests.map(r => r.label), ['reply-1']);
 
     // Compaction 1: a real blocking threshold compaction runs. Its first
@@ -111,7 +112,7 @@ test('real compaction keeps model-written summaries historical across handoffs, 
       answer('summary-1', fauxAssistantMessage(MODEL_SUMMARY_ONE)),
       answer('reply-2', fauxAssistantMessage(longReply('reply two'))),
     ]);
-    await submit('two', 'turn-2');
+    assert.equal(await submit('two', 'turn-2'), null);
     assert.deepEqual(requests.map(r => r.label), ['reply-1', 'summary-1', 'reply-2']);
     const summaryRequestOne = requests.find(r => r.label === 'summary-1');
     assert.equal(summaryRequestOne.model, 'model');

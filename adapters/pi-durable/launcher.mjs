@@ -35,7 +35,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ModelRuntime, serializeConversation } from '@earendil-works/pi-coding-agent';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook } from '@earendil-works/pi-durable';
+import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook, LiveDoc } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { request, typeSchema } from './bridge-client.mjs';
 import { createBeforeCompactHook, isSummaryRequest, validateCompactionSummaryInstructions } from './compaction-summary.mjs';
@@ -467,6 +467,25 @@ export function usageDelta(before, after, key) {
   return Object.keys(delta).length ? delta : null;
 }
 
+/** A rotation generation is not a compaction generation. Pi places the
+ * input before generation compacts, even if that input survives the cut.
+ * A later head therefore invalidates the entire inherited opening baseline.
+ * Never certify a moving transcript (including background compaction). */
+export async function openingHead(harness, root, settled, context) {
+  if (settled.type !== 'input' || settled.status !== 'done') return null;
+  try {
+    const live = await harness.snapshot(LiveDoc, root.id, context);
+    if (!live || live.run || live.compactions) return null;
+    const view = await root.context(context);
+    const wake = harness.wake();
+    if (wake.active || wake.at !== undefined) return null;
+    const head = view.head === undefined ? 0 : view.head.id;
+    return Number.isSafeInteger(head) && head >= 0 && head < settled.entry ? head : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Validate the current agent before unpausing recovery in the same session. */
 export async function submitWithCurrentAgent(harness, agent, input, context, onRoot = null,
   { installed = null } = {}) {
@@ -692,12 +711,11 @@ async function runOnce(cfg) {
   } });
   const registry = createRegistry();
   registry.install(defineExtension({ name: 'mizu', tools }));
+  const customHooks = extensionResources.some(ext => ext.hooks?.some(({ handlers }) =>
+    handlers.beforeRequest || handlers.beforeProviderRequest));
   registry.install(defineExtension({ name: 'mizu-compaction-summary',
     hooks: [hook(CompactionTask, { beforeCompact: createBeforeCompactHook({
-      model, thinkingLevel: cfg.thinkingLevel,
-      customHooks: extensionResources.some(ext => ext.hooks?.some(({ handlers }) =>
-        handlers.beforeRequest || handlers.beforeProviderRequest)),
-      ...summaryOptions }) })] }));
+      model, thinkingLevel: cfg.thinkingLevel, customHooks, ...summaryOptions }) })] }));
   for (const extension of extensionResources) registry.install(extension);
   // Enable the loaded extensions' tools beside the bridge tools. The map
   // matches registry composition: a later tool of the same name replaces the
@@ -761,6 +779,8 @@ async function runOnce(cfg) {
       }
     }
     return { durable_result: true, ...settlementFields(settled),
+      openingHead: cfg.observeOpening && finishCalled && !customHooks
+        ? await openingHead(harness, root, settled, context) : null,
       finish_called: finishCalled, sealed,
       requests, observed: observations,
       usage: usageDelta(usageBefore, usage, key),

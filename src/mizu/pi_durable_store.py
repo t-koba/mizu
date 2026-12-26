@@ -182,6 +182,37 @@ def open_store(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def latest_opening(path: Path, session_key: str) -> str | None:
+    """Read the last issued turn, not the last *surviving* successful turn.
+
+    The autoincrement watermark survives retention. An interrupted, pruned or
+    continued submission therefore cannot expose an older opening as current.
+    Missing or uncertain evidence is never grounds to suppress prompt content.
+    """
+    from contextlib import closing
+    from .fs import DIGEST
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
+            row = conn.execute("""
+                SELECT t.result_json FROM durable_turns t JOIN durable_runs r USING(run_key)
+                WHERE t.id=(SELECT seq FROM sqlite_sequence WHERE name='durable_turns')
+                AND t.seq=1 AND t.kind='prompt' AND t.state='completed'
+                AND r.status='completed' AND r.session_key=?
+                AND length(CAST(t.result_json AS BLOB))<=?
+            """, (session_key, MAX_PAYLOAD_BYTES)).fetchone()
+        if row:
+            result = json.loads(row[0])
+            if isinstance(result, dict) and result.get("engine") == "pi-durable":
+                identity = result.get("opening_identity")
+                if isinstance(identity, str) and DIGEST.fullmatch(identity):
+                    return identity
+    except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
+        pass
+    return None
+
+
 def _bounded_json(value: dict) -> str:
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
     if len(raw.encode()) > MAX_PAYLOAD_BYTES:

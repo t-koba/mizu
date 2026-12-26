@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join as joinPath } from 'node:path';
 import { agentChanges, assertProviderAuth, boundStatusFor, buildBridgeTools, deliverCheckSteer,
   loadExtensionResources, MAX_STEER_ID_CHARS, MAX_STEER_MESSAGE_BYTES, MAX_STEER_NOTIFICATIONS,
-  meterModels, resolveConfiguredModel, settlementFields, STEER_REQUEST_ID_CHARS,
+  meterModels, openingHead, resolveConfiguredModel, settlementFields, STEER_REQUEST_ID_CHARS,
   submitWithCurrentAgent, usageDelta }
   from '../adapters/pi-durable/launcher.mjs';
 import { ModelRuntime as PiModelRuntime }
@@ -340,7 +340,9 @@ test('two request IDs in reopened SQLite report dispatch deltas, not session tot
       { type: 'input', content: 'finish only', requestId: 'unit-t2' }, context);
     assert.notEqual(second.submission.id, first.submission.id);
     assert.deepEqual(second.usageBefore, firstTotal);
-    assert.equal((await second.submission.wait(context)).status, 'done');
+    const settled = await second.submission.wait(context);
+    assert.equal(settled.status, 'done');
+    assert.equal(await openingHead(two, second.root, settled, context), 0);
     const secondTotal = await two.usage(context);
     const secondDelta = usageDelta(second.usageBefore, secondTotal, key);
     assert.equal(calls.length, 2);

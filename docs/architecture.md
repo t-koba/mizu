@@ -1245,7 +1245,6 @@ the protocol-bounded grant. Missing, malformed, oversized, key/session-ID/
 creation-time/generation-mismatched cursors never mark details unchanged. Fingerprints are
 written only after a settled dispatch whose observed selection proves the
 persistent session/generation, alongside (without replacing) grant evidence.
-No new cursor store, compaction detection or adapter guarantee is introduced.
 The session's `prompt_state.json` cursor is exact schema 1: required
 `schema`, `snapshot`, `generation`, `created_at`, and `note_snapshot`, with only
 `broker_grant`, `row_details` and `sections` optional. It is replaced after
@@ -1329,6 +1328,16 @@ fresh conversation and retires the abandoned generation stores, while an
 undisturbed retry reuses its generation and resumes the active run.
 Ephemeral and one-shot pi-durable runs never share a store: each run gets
 a distinct key that is stable across retries of the same run.
+
+Rotation alone does not prove that an opening remains in context. Pi-durable
+reports `opening_identity` on a sealed first submission only when the settled
+conversation is idle, has no pending compaction, has no request-transforming
+hooks and its context head predates that input (or there is no head). This
+fingerprint binds the store generation, request ID, prompt digest and head ID.
+It is recorded with that turn, never copied into a separate history. The
+driver reads only the completed turn at the store's autoincrement watermark
+and its completed run. An interruption, continuation, compaction or retirement
+therefore cannot cause a search backwards to an earlier successful opening.
 
 Repeated failures pause a project. A restarting worker inspects actual files and
 previous failure evidence before further action. It does not resend the last

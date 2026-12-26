@@ -28,7 +28,7 @@ from .errors import RequestYieldExceeded
 from .errors import Cancelled, ConfigError, LimitExceeded, ProtocolError, ModelFailure, RunDeadlineExceeded, DeadlineWrapUp, DrainYieldExceeded
 from .fs import atomic_write, canonical, digest, mkdir, write_json
 from .pi_durable_store import (BACKENDS, RESUME_MODES, complete_run, complete_turn,
-                               begin_run, check_grant, grant_digest, load_run,
+                               begin_run, check_grant, grant_digest, latest_opening, load_run,
                                open_store, project_context, prune, prune_generations,
                                record_turn, retention_candidates, store_path_for)
 from .process import environment, run, stop_note
@@ -177,6 +177,10 @@ def grant_for(settings: dict, role, model: dict, goal: str) -> str:
                         options_digest=options_digest)
 
 
+def _session_key(base, generation):
+    return f"{base}-g{generation}" if generation else base
+
+
 class PiDurableDriver:
     requires_sandbox = True
     #: Local hard prompt cap: one bounded engine record (EVENT_RECORD_BYTES).
@@ -184,6 +188,12 @@ class PiDurableDriver:
 
     def __init__(self, config):
         self.config = config
+
+    def opening_history(self, context, directory):
+        """Opaque identity of the latest intact opening in this rotation."""
+        key = _session_key(directory.name, session_generation(directory))
+        return latest_opening(store_path_for(self.config.data, context.project.name,
+                                             context.role.name, key), key)
 
     def preflight_prompt(self, prompt: str) -> bytes:
         """Refuse an invalid prompt before any opening handoff credit."""
@@ -239,7 +249,7 @@ class PiDurableDriver:
         if settings.get("session") == "persistent" and not context.ephemeral:
             base_key = path.parent.name
             generation = session_generation(path.parent)
-            session_key = base_key if not generation else f"{base_key}-g{generation}"
+            session_key = _session_key(base_key, generation)
         else:
             session_key = f"run-{context.run_dir.name}"
         project_name = getattr(getattr(context, "project", None), "name", "unknown")
@@ -333,7 +343,13 @@ class PiDurableDriver:
             dispatch_attempt = context.execution_attempt
             context._durable_dispatch_usage = None
             outcome = self._run_once(context, settings, model, prompt, profile, run_key, store_path)
-            complete_turn(conn, run_key, seq, {"engine": ENGINE}, state="completed")
+            turn = {"engine": ENGINE}
+            head = outcome.pop("opening_head", None)
+            if (type(head) is int and 0 <= head < 2 ** 53 and seq == 1 and base_key
+                    and not started_record.get("resumed") and context.finished is not None):
+                opening = digest(canonical([session_key, request_id, payload["prompt_digest"], head]))
+                turn["opening_identity"] = outcome["opening_identity"] = opening
+            complete_turn(conn, run_key, seq, turn)
             if settings["session"] == "persistent" and not context.ephemeral:
                 dispatch_usage = getattr(context, "_durable_dispatch_usage", None)
                 if dispatch_usage is None:
@@ -394,6 +410,7 @@ class PiDurableDriver:
         effective_config = {
             "provider": model["provider"], "model": model["model"],
             "instructions": policy,
+            "observeOpening": settings.get("session") == "persistent" and not context.ephemeral,
             "tools": tools,
             "cwd": str(cwd), "store": str(store_path),
             "requestId": getattr(context, "_durable_request_id", run_key), "prompt": prompt,
@@ -479,7 +496,8 @@ class PiDurableDriver:
             context.check_deadlines()
             if getattr(context, 'recovery_probe', False):
                 context.model_evidence['settled'] = True
-            return {**context.model_evidence, "seconds": round(time.monotonic() - started, 3)}
+            return {**context.model_evidence, "opening_head": reported.get("openingHead"),
+                    "seconds": round(time.monotonic() - started, 3)}
 
 
 def _runtime_evidence(context, model, thinking_level, *, execution_attempt=None) -> dict | None:
