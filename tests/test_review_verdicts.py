@@ -86,6 +86,11 @@ class ReviewVerdictTests(PublishFixture):
             captured, goal=self.project.goal, state="Authored.", run=None,
             outcome="wait", summary="Authored", author="worker")
         self.project.snapshots.publish(authored)
+        with patch("mizu.delivery_settlement.finalized", side_effect=OSError("interrupted finalization")):
+            with self.assertRaises(OSError):
+                self.review()
+        self.assertEqual(self.author_notices(), [])
+        self.denied()
         result = self.review()
         receipt = self.project.snapshots.get(result["snapshot"])
         self.assertEqual(receipt["review"]["reviewed_snapshot"], authored["id"])
@@ -647,7 +652,7 @@ class ReviewVerdictTests(PublishFixture):
                 state = json.loads(builder(ctx, *args))["publication_state"]
                 self.assertEqual(state, {"cause": "review_not_configured", "verdict": None,
                                          "reviewer": None})
-    def test_bounded_and_interrupted_runs_cannot_install_approval(self):
+    def test_bounded_runs_cannot_install_approval(self):
         def work(ctx, *_):
             ctx.bound_hit = "requests"
             ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "incomplete",
@@ -656,13 +661,6 @@ class ReviewVerdictTests(PublishFixture):
         self.assertEqual(result["finish"]["outcome"], "bounded")
         self.assertNotIn("review", result["finish"])
         self.assertFalse((self.project.root / "runs" / result["run"] / "review.json").exists())
-        self.denied()
-        def completed(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review",
-                                  "review_verdict": "approve"})
-        with patch("mizu.delivery_settlement.finalized", side_effect=OSError("interrupted finalization")):
-            with self.assertRaises(OSError):
-                Engine(self.config, driver=ScriptDriver(completed)).run(self.project, "reviewer")
         self.denied()
 
     def test_cursor_owns_review_evidence_only_until_replaced(self):

@@ -718,7 +718,7 @@ class EngineRunMixin:
                     and effects["continuation"]):
                 continuations.prepare(state.project.snapshots, role=state.role_name, source_run=state.run_id,
                                       snapshot=snapshot["id"])
-        review_snapshot = reviews.record(state.context, finished)
+        review_snapshot, notify = reviews.record(state.context, finished)
         if review_snapshot is not None:
             snapshot = review_snapshot
             state.snapshot = snapshot
@@ -762,6 +762,8 @@ class EngineRunMixin:
         # succeeds: an interrupted finish must remain runnable.
         if state.role.workspace != "write" and not finished.get("wait_for_check"):
             write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
+            if notify is not None:
+                notify()
         _observe_unit(state, result, progress)
         return result
 

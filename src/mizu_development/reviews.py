@@ -64,11 +64,12 @@ def record(context, finished):
     Read-only runs normally update only their observed cursor. A review needs
     an immutable snapshot to bind the typed verdict, so this creates that single
     snapshot while retaining the ordinary reader wake/lifecycle metadata. The
-    observed cursor commits it only after finalization succeeds.
+    observed cursor commits it only after finalization succeeds. Return the
+    author notification for delivery only after that commit.
     """
     review = finished.get("review")
     if review is None or finished.get("bound"):
-        return None
+        return None, None
     review_policy.check(review)
     source = context.snapshot
     captured = {key: source[key] for key in ("files", "code_digest", "skipped", "bytes")}
@@ -84,10 +85,7 @@ def record(context, finished):
         finish_effects=effects)
     write_json(context.run_dir / "review.json",
                {"snapshot": receipt["id"], "review": review}, exclusive=True)
-    # Additive wake fact: a verdict wakes the author of the reviewed snapshot.
-    # A corrupt or unwritable fact store never changes the verdict or receipt.
-    author_notices.emit(context.project, source, receipt)
-    return receipt
+    return receipt, lambda: author_notices.emit(context.project, source, receipt)
 
 
 def observation(snapshot, receipt) -> dict:

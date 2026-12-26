@@ -635,7 +635,8 @@ When a typed review verdict, a durable publication receipt, a passing CI
 acceptance, or an exact terminal CI observation is recorded for a snapshot that
 names an `author` mapped in `vcs.author_queues`, the host appends a private
 queue message. `review` rows name the reviewer, verdict, reviewed snapshot and
-receipt; self-reviews are silent. Other facts use
+receipt. Only a committed reviewer cursor triggers a notice, not receipt
+creation alone; self-reviews are silent. Other facts use
 `<kind>:<snapshot-id>:<evidence-id>`: `published` identifies a publication
 receipt and `ci_passed` identifies a retained passing acceptance. Terminal
 `ci_succeeded` / `ci_failed` observations from the CI-wait poll instead require
