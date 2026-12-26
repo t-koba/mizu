@@ -89,6 +89,10 @@ gets no event units. Continuations, schedules and daemon loops are unaffected.
 
 ## Wake sources versus delivered inputs
 
+Admission uses the effective role for ordinary handoffs and committed successors,
+not a second lookup in project defaults. Publication still validates new yields
+against the store’s configured writer and declared outcomes.
+
 Each admission or hold probe uses one wake baseline. Publishers compare operator
 wakes and goal changes with the publication; observers compare operator wakes
 with their own completion cursor. Code and elapsed-time rules use the role’s

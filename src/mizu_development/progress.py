@@ -65,10 +65,9 @@ def requires_successor(finish) -> bool:
     return "bound" not in finish and recorded_finish_effects(finish)["continuation"]
 
 
-def continues(config, role, record):
+def continues(owner, record):
     """A continuation belongs to its sealing writer, not the workspace."""
-    owner = config.roles.get(role)
-    return (owner is not None and owner.workspace == "write" and record.get("author") == role
+    return (owner is not None and owner.workspace == "write" and record.get("author") == owner.name
             and recorded_finish_effects(record)["continuation"])
 
 

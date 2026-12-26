@@ -37,7 +37,7 @@ from .fs import canonical, digest, lock, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
-from mizu_development.finish import finish_facts, progress_record
+from mizu_development.finish import committed_handoff, finish_facts, progress_record
 from mizu_development.progress import requires_successor
 from .wake_evidence import (
     OBSERVED_CURSOR_SCHEMA, _operator_woke, _wake_generation_digest,
@@ -422,19 +422,19 @@ class EngineRunMixin:
             # ownership until settlement so no peer recovers a live start.
             continuation_owner.enter_context(lock(
                 project.root / "locks" / f"continuation-{role_name}.lock", blocking=False))
-            if continuations.ready(project.snapshots, role_name) != continuations.identity(intent):
+            if committed_handoff(project, role) != continuations.identity(intent):
                 return None, None, None, {"skipped": "stale-continuation"}
         admission_elapsed, recovery = self._admit(project, role_name, role, stack, wait=retry_busy,
                                        enqueue=enqueue_busy, observation_sink=record_admission,
                                        identity_sink=bind_admission)
         if intent is not None:
-            continuation = continuations.bind(project.snapshots, intent)
+            continuation = continuations.bind(project.snapshots, intent, role)
             if continuation is None:
                 return None, admission_elapsed, None, {"skipped": "stale-continuation"}
             return continuation, admission_elapsed, recovery, None
         # A yield may have committed while this ordinary wake queued.
         # Do not allocate a different identity for the same demand.
-        if role.workspace == "write" and continuations.ready(project.snapshots, role_name):
+        if committed_handoff(project, role):
             return None, admission_elapsed, None, {"skipped": "continuation-pending"}
         return None, admission_elapsed, recovery, None
 
@@ -514,8 +514,7 @@ class EngineRunMixin:
                            + " until " + _epoch_text(hold["wait_until"])
                            + "; no model slot acquired")
         self._check_admission(project)
-        intent = (continuations.ready(project.snapshots, role_name)
-                  if role.workspace == "write" else None)
+        intent = committed_handoff(project, role)
         lock_diagnostics.phase("editor-ingestion")
         editor.ingest(project)
         return intent

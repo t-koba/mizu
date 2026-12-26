@@ -90,10 +90,16 @@ def valid_parent(project, parent) -> bool:
     return True
 
 
-def writer_next_task(project, snapshot, role_name):
+def committed_handoff(project, role):
+    """A committed successor preempts ordinary demand only for its writer."""
+    from mizu.continuations import ready
+    return ready(project.snapshots, role.name) if role.workspace == "write" else None
+
+
+def writer_next_task(project, snapshot, role):
     """Only the author's pinned effect and typed step count, never progress or prose."""
     try:
-        if not continues(project.config, role_name, snapshot):
+        if not continues(role, snapshot):
             return None
         step = validate_next_step(snapshot.get("next_step"))
     except Denied:
@@ -149,7 +155,7 @@ class WakeBase:
 
     def self_admission(self, config, current_time=None, *, deadlines=None):
         if not self.observer:
-            return writer_next_task(self.project, self.snapshot, self.role.name), False
+            return writer_next_task(self.project, self.snapshot, self.role), False
         return None, progress_self_admits(self.cursor, config, self.role.name, current_time, deadlines=deadlines)
 
 

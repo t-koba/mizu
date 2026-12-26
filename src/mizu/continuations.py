@@ -117,7 +117,7 @@ def publication_metadata(store, pointer, snapshot, yielded_by):
         role, source = yielded_by
         if (not _matches(ID, role) or not _matches(_RUN, source)
                 or snapshot.get("run") != source or not snapshot.get("parent")
-                or not continues(store.config, role, snapshot)
+                or not continues(store.config.roles.get(role), snapshot)
                 or snapshot["outcome"] not in store.config.roles[role].finish_outcomes):
             raise Denied("Continuation requires a new writer continuation seal")
         if len(rows) >= MAX_PENDING:
@@ -146,14 +146,14 @@ def ready(store, role):
     return next((row for row in entries(pointer_at(store.root)) if row["role"] == role), None)
 
 
-def bind(store, expected):
+def bind(store, expected, role):
     """Under execution exclusions, bind a committed root to the current tree."""
     with lock(store.root / "locks" / "publication.lock"):
-        row = ready(store, expected["role"])
+        row = ready(store, role.name)
         if row != identity(expected):
             return None
         seal = store.get(row["snapshot"])
-        if seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal):
+        if seal.get("run") != row["source_run"] or not continues(role, seal):
             raise Denied("Continuation seal binding mismatch")
         current = store._history_ids()[-1]
         if current != seal["id"]:

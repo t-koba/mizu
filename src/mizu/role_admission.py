@@ -19,7 +19,7 @@ from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
-from mizu_development.finish import WakeBase, wait_deadline
+from mizu_development.finish import WakeBase, committed_handoff, wait_deadline
 from mizu_development.work_queue_store import QueueWorkStore
 
 if TYPE_CHECKING:
@@ -173,11 +173,9 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         wake_rule_due=None if role.wake_rules else False,
     )
     decision = _scheduling.evaluate(facts)
-    if decision.ready is None and not base.observer:
-        from .continuations import ready as continuation_ready
-        if continuation_ready(project.snapshots, role_name) is not None:
-            facts = dataclasses.replace(facts, continuation_ready=True)
-            decision = _scheduling.evaluate(facts)
+    if decision.ready is None and committed_handoff(project, role) is not None:
+        facts = dataclasses.replace(facts, continuation_ready=True)
+        decision = _scheduling.evaluate(facts)
     effects = None
     waits_checked = False
     while decision.ready is None:
