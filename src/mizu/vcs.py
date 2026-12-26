@@ -33,7 +33,7 @@ import stat
 from pathlib import Path
 
 from .errors import Denied
-from .fs import atomic_write, safe_read
+from .fs import atomic_write, relative_parts, safe_read
 from .kernel.drivers import exchange
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, run
 
@@ -109,6 +109,7 @@ def validate_refs(refs) -> dict:
         raise Denied("VCS adapter must return a refs object with at most 4096 entries")
     for name, sha in refs.items():
         _check_ref_name(name)
+        relative_parts(name)  # Refuse platform-reserved paths before pruning.
         # A ref file cannot also be a directory. Reject the entire mapping
         # before injection prunes anything from the previous view.
         if any(name[:i] in refs for i, char in enumerate(name) if char == "/"):
@@ -174,12 +175,10 @@ def _clear_readonly_for_windows(path: Path) -> None:
     with PermissionError. Injected refs stay read-only otherwise; this only
     makes the pending replace/remove writable on Windows.
     """
-    if os.name != "nt":
-        return
-    try:
+    if os.name == "nt":
+        if path.lstat().st_nlink != 1:
+            raise Denied("Refusing to chmod a hardlinked upstream ref")
         os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def _ensure_host_dir(path: Path) -> None:
@@ -225,18 +224,24 @@ def inject_refs(project_root: Path, refs: dict) -> dict:
         for part in name.split("/")[:-1]:
             parent = parent / part
             _ensure_host_dir(parent)
-        target = base.joinpath(*name.split("/"))
+        target = base / name
+        data = (validated[name] + "\n").encode()
         try:
-            existed = target.lstat()
+            info = target.lstat()
         except FileNotFoundError:
-            existed = None
+            pass
         except OSError as exc:
             raise Denied(f"Cannot inject upstream refs: {exc}") from exc
-        if existed is not None and stat.S_ISLNK(existed.st_mode):
-            raise Denied("Refusing to overwrite a symlink with upstream ref content")
-        if existed is not None:
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise Denied("Refusing to overwrite an unsafe upstream ref")
+            if (stat.S_IMODE(info.st_mode) == 0o444 and info.st_size == len(data)
+                    and safe_read(base, name, REF_CONTENT_MAX) == data):
+                continue
             _clear_readonly_for_windows(target)
-        atomic_write(target, (validated[name] + "\n").encode(), mode=0o444)
+        atomic_write(target, data, mode=0o444)
+        if os.name == "nt":  # atomic_write's fchmod is unavailable on Windows.
+            target.chmod(0o444)
     try:
         have = set(list_refs(project_root))
     except OSError as exc:

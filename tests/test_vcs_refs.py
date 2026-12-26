@@ -1,7 +1,6 @@
 """M1 step 3: read-only ref injection outside the working tree. Offline only."""
 import dataclasses
 import os
-import stat
 import unittest
 
 from support import Fixture
@@ -22,10 +21,8 @@ class VcsRefInjectionTests(Fixture):
         nested = self.project.root / "upstream-refs/feature/x"
         self.assertEqual(main.read_bytes(), (SHA_A + "\n").encode())
         self.assertEqual(nested.read_bytes(), (SHA_B + "\n").encode())
-        if os.name == "posix":
-            for path in (main, nested):
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o222, 0,
-                                 f"{path} must not be writable")
+        for path in (main, nested):
+            self.assertFalse(path.stat().st_mode & 0o222, f"{path} must not be writable")
         self.assertEqual(vcs.list_refs(self.project.root), ["feature/x", "main"])
         self.assertEqual(vcs.read_ref(self.project.root, "main"), SHA_A)
         # Harness state never appears in the product working tree.
@@ -58,11 +55,18 @@ class VcsRefInjectionTests(Fixture):
         self.assertEqual(vcs.list_refs(root), ["main"])
         self.assertEqual(vcs.read_ref(root, "main"), SHA_A)
 
-    def test_stale_refs_pruned_on_refresh(self):
-        vcs.inject_refs(self.project.root, {"main": SHA_A, "old": SHA_B})
-        vcs.inject_refs(self.project.root, {"main": SHA_A})
-        self.assertEqual(vcs.list_refs(self.project.root), ["main"])
-        self.assertFalse((self.project.root / "upstream-refs/old").exists())
+    def test_refresh_preserves_unchanged_refs_and_replaces_only_differences(self):
+        root = self.project.root
+        vcs.inject_refs(root, {"main": SHA_A, "old": SHA_B, "topic": SHA_A})
+        main = root / "upstream-refs/main"
+        before = main.stat()
+        vcs.inject_refs(root, {"main": SHA_A, "topic": "c" * 40})
+        self.assertEqual(vcs.list_refs(root), ["main", "topic"])
+        self.assertEqual(vcs.read_ref(root, "topic"), "c" * 40)
+        self.assertTrue(os.path.samestat(before, main.stat()))
+        main.chmod(0o600)
+        vcs.inject_refs(root, {"main": SHA_A})
+        self.assertFalse(main.stat().st_mode & 0o222)
 
     def test_flat_ref_replaced_by_nested_ref(self):
         vcs.inject_refs(self.project.root, {"topic": SHA_A})

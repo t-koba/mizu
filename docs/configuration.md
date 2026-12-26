@@ -2936,7 +2936,9 @@ additional store or adapter behavior is introduced.
 
 A refresh rejects a ref tree containing both a file and a descendant (such
 as `topic` and `topic/head`) before pruning the previous view. Both daemon
-polls and writer `sync` use the same host refresh. `inject_refs` writes validated refs as read-only (`0o444`) files
+polls and writer `sync` use the same host refresh. The injected count covers
+all validated refs, including unchanged files whose exact bytes and read-only
+mode were verified without replacement. `inject_refs` writes read-only (`0o444`) files
 under the project-local harness store `upstream-refs/*` (a sibling of
 `workspace/`, at most 4096 refs; stale entries pruned on refresh; symlink
 escapes refused), so harness state never appears in the product working
