@@ -13,10 +13,9 @@ callback resolving unchanged. Protocol bounds and grants stay unchanged.
 """
 from __future__ import annotations
 
-from mizu_development import ci_waits, vcs_proposals, vcs_responses
+from mizu_development import ci_waits, vcs_reads
 from . import host_drivers
 from . import lineage
-from . import vcs as _vcs
 from .errors import Denied, LimitExceeded
 from .fs import loads_finite, write_json
 from .publication import Publication
@@ -101,15 +100,8 @@ class ContextVcsReadToolsMixin:
             # Keep the one adapter response for diagnostics, then restore the
             # ordinary exact-SHA checks view. No extra network observation.
             settings = self.project.vcs_settings(self.config)
-            if args["op"] in {"status", "proposals"}:
-                data = vcs_responses.read_via(
-                    settings, args["op"], params, cancel=self.tools_cancelled,
-                    **({"preserve_status_rows": True} if diagnose_waits else {}))
-            elif args["op"] == "acquire":
-                data = vcs_proposals.acquire(settings, params, cancel=self.tools_cancelled)
-            else:
-                data = _vcs.read_via(settings, args["op"], params,
-                                     cancel=self.tools_cancelled)
+            data = vcs_reads.read_via(settings, args["op"], params, cancel=self.tools_cancelled,
+                                      preserve_status_rows=diagnose_waits)
         except OSError as exc:
             raise Denied(f"VCS read is unavailable: {exc}") from exc
         if diagnose_waits:

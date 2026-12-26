@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from mizu_development import vcs_branches
+from mizu_development import vcs_reads, vcs_branches
 from support import Fixture
 from mizu_development import vcs_proposals
 from mizu.errors import Denied
@@ -46,7 +46,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
         from mizu import vcs
         from mizu_development import vcs_responses
         for read in (
-            lambda: vcs.read_via(vcs_settings(), "log", {"branch": "main"},
+            lambda: vcs_reads.read_via(vcs_settings(), "log", {"branch": "main"},
                                  cancel=lambda: True),
             lambda: vcs_responses.read_via(vcs_settings(), "proposals", {},
                                            cancel=lambda: True),

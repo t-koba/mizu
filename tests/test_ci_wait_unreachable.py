@@ -3,6 +3,7 @@ import threading
 from unittest import TestCase
 from unittest.mock import patch
 
+from mizu_development import vcs_reads
 from mizu import vcs
 from mizu_development import ci_waits
 from mizu_development.ci_observation import POLL_STATE_FILE
@@ -27,21 +28,21 @@ class ReachabilityValidatorTests(TestCase):
         return data
 
     def test_acceptable_answers_normalize_the_reason(self):
-        self.assertEqual(vcs.parse_ci_reachability(self.answer(), sha=SHA),
+        self.assertEqual(vcs_reads.parse_ci_reachability(self.answer(), sha=SHA),
                          {"answer": "yes", "reason": ""})
-        self.assertEqual(vcs.parse_ci_reachability({"sha": SHA, "answer": "unknown"}, sha=SHA),
+        self.assertEqual(vcs_reads.parse_ci_reachability({"sha": SHA, "answer": "unknown"}, sha=SHA),
                          {"answer": "unknown", "reason": ""})
-        self.assertEqual(vcs.parse_ci_reachability(
+        self.assertEqual(vcs_reads.parse_ci_reachability(
             self.answer(answer="no", reason=REASON), sha=SHA),
             {"answer": "no", "reason": REASON})
 
     def test_bad_sha_echo_and_unknown_answer_are_denied(self):
         with self.assertRaisesRegex(Denied, "echo"):
-            vcs.parse_ci_reachability(self.answer(sha=OTHER), sha=SHA)
+            vcs_reads.parse_ci_reachability(self.answer(sha=OTHER), sha=SHA)
         with self.assertRaisesRegex(Denied, "answer"):
-            vcs.parse_ci_reachability(self.answer(answer="maybe"), sha=SHA)
+            vcs_reads.parse_ci_reachability(self.answer(answer="maybe"), sha=SHA)
         with self.assertRaisesRegex(Denied, "revision"):
-            vcs.parse_ci_reachability(self.answer(), sha="not-a-revision")
+            vcs_reads.parse_ci_reachability(self.answer(), sha="not-a-revision")
 
     def test_no_without_a_reason_is_denied(self):
         for reason in (None, ""):
@@ -50,26 +51,26 @@ class ReachabilityValidatorTests(TestCase):
                     answer = self.answer(answer="no")
                     if reason is not None:
                         answer["reason"] = reason
-                    vcs.parse_ci_reachability(answer, sha=SHA)
+                    vcs_reads.parse_ci_reachability(answer, sha=SHA)
 
     def test_oversized_and_terminal_control_reasons_are_denied(self):
-        for reason in ("r" * (vcs.CI_REACHABILITY_REASON_MAX + 1),
+        for reason in ("r" * (vcs_reads.CI_REACHABILITY_REASON_MAX + 1),
                        "line\nbreak", "nul\x00", "\x1b[31mred"):
             with self.subTest(reason=repr(reason)):
                 with self.assertRaisesRegex(Denied, "reason"):
-                    vcs.parse_ci_reachability(
+                    vcs_reads.parse_ci_reachability(
                         self.answer(answer="no", reason=reason), sha=SHA)
 
     def test_query_is_internal_one_adapter_call_and_not_a_role_op(self):
         settings = {"command": ["adapter"], "timeout_seconds": 5, "max_bytes": 1024}
         response = {"sha": SHA, "answer": "no", "reason": REASON}
         with patch("mizu.vcs.invoke", return_value=response) as invoke:
-            result = vcs.ci_reachable(settings, SHA)
+            result = vcs_reads.ci_reachable(settings, SHA)
         self.assertEqual(result, {"answer": "no", "reason": REASON})
         invoke.assert_called_once_with(settings, {"op": "ci_reachable", "sha": SHA})
-        self.assertEqual(vcs.CI_REACHABILITY_OP, "ci_reachable")
-        self.assertNotIn(vcs.CI_REACHABILITY_OP, vcs.READ_OPS)
-        self.assertNotIn(vcs.CI_REACHABILITY_OP,
+        self.assertEqual(vcs_reads.CI_REACHABILITY_OP, "ci_reachable")
+        self.assertNotIn(vcs_reads.CI_REACHABILITY_OP, vcs_reads.READ_OPS)
+        self.assertNotIn(vcs_reads.CI_REACHABILITY_OP,
                          DEFINITIONS["vcs_read"][1]["properties"]["op"]["enum"])
 
 
@@ -79,7 +80,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
         self.item = self.block()
 
     def answered(self, answer, reason=""):
-        return patch("mizu_development.ci_waits.vcs.ci_reachable",
+        return patch("mizu_development.vcs_reads.ci_reachable",
                      return_value={"answer": answer, "reason": reason})
 
     def live(self, item_id=None):
@@ -151,9 +152,9 @@ class UnreachableCiWaitTests(CiWaitFixture):
         for failure in (Denied("adapter refused"), OSError("offline"),
                         ValueError("bad frame"), KeyError("reason")):
             with self.subTest(failure=failure):
-                with patch("mizu_development.ci_waits.vcs.ci_reachable", side_effect=failure):
+                with patch("mizu_development.vcs_reads.ci_reachable", side_effect=failure):
                     self.assert_pending()
-        with patch("mizu_development.ci_waits.vcs.ci_reachable", return_value={"answer": "no"}):
+        with patch("mizu_development.vcs_reads.ci_reachable", return_value={"answer": "no"}):
             self.assert_pending()
 
     def test_current_evidence_or_unresolved_receipt_skips_the_query(self):
@@ -181,7 +182,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
                          ("doing", "worker", "ci"))
 
         probes, adapter = self.probing_adapter()
-        with patch("mizu.vcs.ci_reachable", side_effect=adapter):
+        with patch("mizu_development.vcs_reads.ci_reachable", side_effect=adapter):
             hints = self.store._ci_unreachable_hints(role_name="worker")
             self.assertEqual(hints.get(ci_wait_identity(held)), REASON)
             page = open_pages.page_ready(self.store, role_name="worker")
@@ -267,7 +268,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
 
     def test_page_ready_adapter_never_holds_records_lock(self):
         probes, adapter = self.probing_adapter()
-        with patch("mizu.vcs.ci_reachable", side_effect=adapter):
+        with patch("mizu_development.vcs_reads.ci_reachable", side_effect=adapter):
             row = self.live()  # unlocked diagnostic keeps the direct query
             self.assertEqual((row["state"], row["reason"]), ("impossible", REASON))
             page = open_pages.page_ready(self.store, role_name="worker")
@@ -278,7 +279,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
 
     def test_transition_adapter_never_holds_records_lock(self):
         probes, adapter = self.probing_adapter()
-        with patch("mizu.vcs.ci_reachable", side_effect=adapter):
+        with patch("mizu_development.vcs_reads.ci_reachable", side_effect=adapter):
             with self.assertRaisesRegex(Denied, "Reopening blocked work requires a reason"):
                 self.store.transition(self.item["id"], expected_rev=2, status="open", actor="worker")
             opened = self.store.transition(self.item["id"], expected_rev=2, status="open",

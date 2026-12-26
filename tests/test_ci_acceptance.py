@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from mizu_development import open_pages
 from support import Fixture, bind_delivery, forget_work_view
+from mizu_development import vcs_reads
 from mizu import acceptance, check_jobs, held_fact_events, vcs
 from mizu_development import ci_acceptance
 from mizu.cli import execute, parser
@@ -305,7 +306,7 @@ class CIAcceptanceTests(Fixture):
                 ci_acceptance.retain(
                     self.project, **{**self.selectors, 'attempt': 0})
         with self.assertRaises(Denied):
-            vcs.read_via(self.project.config.vcs, 'acceptance', {})
+            vcs_reads.read_via(self.project.config.vcs, 'acceptance', {})
 
     def test_multiple_checks_have_complete_unique_identity_and_stable_order(self):
         second = {**copy.deepcopy(self.spec['checks'][0]), 'check': 'core-macos',

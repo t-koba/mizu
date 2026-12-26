@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture
+from mizu_development import vcs_reads
 from mizu import vcs
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
@@ -24,34 +25,34 @@ class ChangesTests(unittest.TestCase):
         with patch.object(vcs, "invoke", side_effect=[page(subjects=subjects, next_cursor=cursor),
                                                     page(cursor, next_cursor=cursor)]) as invoke:
             cancel = lambda: False
-            result = vcs.read_changes_or_none(ENABLED, {}, cancel=cancel)
+            result = vcs_reads.read_changes_or_none(ENABLED, {}, cancel=cancel)
             self.assertEqual(result, {"op": "changes", "subjects": subjects,
                                       "next_cursor": cursor, "trust": "external-untrusted"})
             invoke.assert_called_once_with(ENABLED, {"op": "changes", "limit": 256}, cancel=cancel)
-            result = vcs.read_via(ENABLED, "changes", {"cursor": cursor, "limit": 1}, cancel=cancel)
+            result = vcs_reads.read_via(ENABLED, "changes", {"cursor": cursor, "limit": 1}, cancel=cancel)
             self.assertEqual(result["subjects"], [])
             self.assertEqual(result["next_cursor"], cursor)
             invoke.assert_called_with(ENABLED, {"op": "changes", "cursor": cursor, "limit": 1},
                                       cancel=cancel)
-        subjects = ["opaque"] * vcs.MAX_CHANGED_SUBJECTS
-        self.assertEqual(vcs.parse_changes(page(subjects=subjects))["subjects"], subjects)
+        subjects = ["opaque"] * vcs_reads.MAX_CHANGED_SUBJECTS
+        self.assertEqual(vcs_reads.parse_changes(page(subjects=subjects))["subjects"], subjects)
 
     def test_disabled_never_invokes_and_supported_is_opt_in(self):
-        self.assertIn("changes", vcs.READ_OPS)
+        self.assertIn("changes", vcs_reads.READ_OPS)
         with patch.object(vcs, "invoke") as invoke:
             for settings in ({}, {"change_stream_enabled": False}, {"change_stream_enabled": 1}):
-                self.assertIsNone(vcs.read_changes_or_none(settings, {}))
+                self.assertIsNone(vcs_reads.read_changes_or_none(settings, {}))
                 with self.assertRaisesRegex(Denied, "disabled"):
-                    vcs.read_via(settings, "changes", {})
+                    vcs_reads.read_via(settings, "changes", {})
             invoke.assert_not_called()
 
     def test_only_explicit_scoped_unsupported_response_falls_back(self):
         for cursor, params in ((None, {}), ("opaque", {"cursor": "opaque"})):
             with self.subTest(cursor=cursor), patch.object(vcs, "invoke", return_value={
                     "op": "changes", "cursor": cursor, "supported": False}):
-                self.assertIsNone(vcs.read_changes_or_none(ENABLED, params))
+                self.assertIsNone(vcs_reads.read_changes_or_none(ENABLED, params))
                 with self.assertRaisesRegex(Denied, "unsupported"):
-                    vcs.read_via(ENABLED, "changes", params)
+                    vcs_reads.read_via(ENABLED, "changes", params)
         for response in ({"op": "changes", "supported": False},
                          {"op": "other", "cursor": None, "supported": False},
                          {"op": "changes", "cursor": "wrong", "supported": False},
@@ -59,7 +60,7 @@ class ChangesTests(unittest.TestCase):
                          {"op": "changes", "cursor": None, "supported": False, "subjects": []}):
             with self.subTest(response=response), patch.object(vcs, "invoke", return_value=response):
                 with self.assertRaises(Denied):
-                    vcs.read_changes_or_none(ENABLED, {})
+                    vcs_reads.read_changes_or_none(ENABLED, {})
 
     def test_bad_requests_are_denied_before_invocation(self):
         cases = [None, {"branch": "main"}, {"sha": "a" * 40}, {"offset": 0}, {"check": "test"}]
@@ -68,7 +69,7 @@ class ChangesTests(unittest.TestCase):
         with patch.object(vcs, "invoke") as invoke:
             for params in cases:
                 with self.subTest(params=params), self.assertRaises(Denied):
-                    vcs.read_via(ENABLED, "changes", params)
+                    vcs_reads.read_via(ENABLED, "changes", params)
             invoke.assert_not_called()
 
     def test_malformed_pages_fail_closed_without_fallback(self):
@@ -84,10 +85,10 @@ class ChangesTests(unittest.TestCase):
         for response in cases:
             with self.subTest(response=response), patch.object(vcs, "invoke", return_value=response):
                 with self.assertRaises(Denied):
-                    vcs.read_changes_or_none(ENABLED, {})
+                    vcs_reads.read_changes_or_none(ENABLED, {})
         with patch.object(vcs, "invoke", return_value=page(subjects=["a", "b"])):
             with self.assertRaises(Denied):
-                vcs.read_changes_or_none(ENABLED, {"limit": 1})
+                vcs_reads.read_changes_or_none(ENABLED, {"limit": 1})
 
     def test_real_invocation_uses_existing_transport_bounds(self):
         code = ("import sys,json; req=json.load(sys.stdin); "
@@ -95,14 +96,14 @@ class ChangesTests(unittest.TestCase):
                 "print(json.dumps(%r))" % page(subjects=["opaque"]))
         settings = {**ENABLED, "command": [sys.executable, "-c", code],
                     "timeout_seconds": 1, "max_bytes": 1024}
-        self.assertEqual(vcs.read_changes_or_none(settings, {})["subjects"], ["opaque"])
+        self.assertEqual(vcs_reads.read_changes_or_none(settings, {})["subjects"], ["opaque"])
         for code, options in (("print('x' * 2048)", {}),
                               ("print('not-json')", {}),
                               ("import sys; sys.exit(2)", {}),
                               ("import time; time.sleep(5)", {}),
                               ("pass", {"cancel": lambda: True})):
             with self.subTest(code=code), self.assertRaises(Denied):
-                vcs.read_changes_or_none({**settings, "command": [sys.executable, "-c", code]},
+                vcs_reads.read_changes_or_none({**settings, "command": [sys.executable, "-c", code]},
                                          {}, **options)
 
 

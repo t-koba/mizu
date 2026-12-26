@@ -503,7 +503,7 @@ class ExternalPublicationTests(Fixture):
         record = self.record()
         config, role = with_caps(self, "worker", ["vcs_read"])
         ctx = make_context(self, config, role)
-        with patch("mizu.vcs.read_via") as reader:
+        with patch("mizu.vcs.invoke") as reader:
             out = ctx.handle("vcs_read", {"op": "publications"})
         reader.assert_not_called()
         self.assertEqual(out["op"], "publications")

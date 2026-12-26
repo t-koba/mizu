@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture
+from mizu_development import vcs_reads
 from mizu import vcs
 from mizu.errors import Denied
 from mizu_development import vcs_responses
@@ -64,7 +65,7 @@ class CiLogSelectorTests(Fixture):
         for payload in payloads:
             with self.subTest(payload=payload), self.assertRaisesRegex(
                     Denied, "Log response must match the requested check and sha"):
-                vcs.read_via(adapter_settings(status_code(payload)), "log", args)
+                vcs_reads.read_via(adapter_settings(status_code(payload)), "log", args)
 
     def test_log_response_bindings_are_consumed_only_for_selected_requests(self):
         payload = {"log": "selected log", "check": "unit", "sha": SHA_A,
@@ -72,7 +73,7 @@ class CiLogSelectorTests(Fixture):
         settings = adapter_settings(status_code(payload))
         for params in ({"check": "unit", "sha": SHA_A}, {"sha": SHA_A}, {}):
             with self.subTest(params=params):
-                out = vcs.read_via(settings, "log", {"branch": "main", **params})
+                out = vcs_reads.read_via(settings, "log", {"branch": "main", **params})
                 expected = ({"log": "selected log"} if "check" in params else payload)
                 self.assertEqual(out, {**expected, "trust": "external-untrusted"})
 
@@ -87,7 +88,7 @@ class CiLogSelectorTests(Fixture):
                     with self.assertRaises(Denied):
                         self.ctx.handle("vcs_read", args)
                     with self.assertRaises(Denied):
-                        vcs.read_via(self.config.vcs, "log", args)
+                        vcs_reads.read_via(self.config.vcs, "log", args)
                     with self.assertRaises(Denied):
                         vcs_responses.parse_status_checks({"checks": [
                             {"check": check, "state": "success", "sha": SHA_A}]})
@@ -105,7 +106,7 @@ class CiLogSelectorTests(Fixture):
                     with self.assertRaisesRegex(Denied, "check is only valid for log"):
                         self.ctx.handle("vcs_read", args)
                     with self.assertRaises(Denied):
-                        vcs.read_via(self.config.vcs, op, args)
+                        vcs_reads.read_via(self.config.vcs, op, args)
             invoke.assert_not_called()
 
     def test_log_preserves_optional_sha_but_selector_requires_exact_sha(self):
@@ -119,17 +120,17 @@ class CiLogSelectorTests(Fixture):
                     with self.subTest(args=args), self.assertRaises(Denied):
                         self.ctx.handle("vcs_read", args)
                     with self.assertRaises(Denied):
-                        vcs.read_via(self.config.vcs, "log", args)
+                        vcs_reads.read_via(self.config.vcs, "log", args)
             for sha in invalid_shas:
                 args = {"op": "log", "branch": "main", "sha": sha}
                 with self.subTest(args=args), self.assertRaises(Denied):
                     self.ctx.handle("vcs_read", args)
                 with self.assertRaises(Denied):
-                    vcs.read_via(self.config.vcs, "log", args)
+                    vcs_reads.read_via(self.config.vcs, "log", args)
             with self.assertRaises(Denied):
                 self.ctx.handle("vcs_read", {"op": "log", "branch": "main", "check": "unit"})
             with self.assertRaises(Denied):
-                vcs.read_via(self.config.vcs, "log", {"branch": "main", "check": "unit"})
+                vcs_reads.read_via(self.config.vcs, "log", {"branch": "main", "check": "unit"})
             invoke.assert_not_called()
         args = {"op": "log", "branch": "main"}
         self.assertEqual(self.ctx.handle("vcs_read", args)["result"], {
@@ -166,7 +167,7 @@ def ordered_publications(project, config, *shas, branch="main"):
 class CiStatusTests(Fixture):
     def test_addressed_reads_name_a_missing_branch(self):
         for op in ("status", "log", "comments"):
-            reader = vcs_responses.read_via if op == "status" else vcs.read_via
+            reader = vcs_reads.read_via
             with self.subTest(op=op):
                 with self.assertRaises(Denied) as raised:
                     reader(self.config.vcs, op, {})

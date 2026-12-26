@@ -10,6 +10,7 @@ import uuid
 
 from mizu_development import vcs_branches
 from support import Fixture, ScriptDriver, set_project_target
+from mizu_development import vcs_reads
 from mizu import vcs
 from mizu_development import vcs_approval
 from mizu.errors import ConfigError, Denied
@@ -195,7 +196,7 @@ class VcsPublishTests(PublishFixture):
         out = ctx.handle("vcs_read", {"op": "status", "branch": "main"})
         self.assertEqual(out["trust"], "external-untrusted")
         with self.assertRaisesRegex(Denied, "cannot publish"):
-            vcs.read_via(config.vcs, "push", {"branch": "main"})
+            vcs_reads.read_via(config.vcs, "push", {"branch": "main"})
         with self.assertRaisesRegex(Denied, "cannot publish"):
             vcs_branches.publish_via(config.vcs, "status", {"branch": "main", "code_digest": "a" * 64})
         # vcs_read capability alone cannot reach publish (capability gate).

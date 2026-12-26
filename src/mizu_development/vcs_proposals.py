@@ -2,9 +2,17 @@
 from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
-from mizu.vcs import _SHA, _check_repo, _reject_terminal_controls, check_branch
+from mizu.vcs import _SHA, _reject_terminal_controls, check_branch
 
 MAX_ACQUIRE_CONTENT = 524288
+
+
+def check_repo(repo) -> str:
+    if (not isinstance(repo, str) or not repo or len(repo) > 256
+            or not repo.strip()):
+        raise Denied("Invalid VCS proposal repo")
+    _reject_terminal_controls(repo, "Invalid VCS proposal repo")
+    return repo
 
 
 def check_id(identity: str) -> str:
@@ -109,7 +117,7 @@ def close_if_adopted_via(settings: dict, pins: dict, *, cancel=lambda: False,
     for key in ("head_sha", "base_sha", "target_sha"):
         if not isinstance(pins.get(key), str) or not _SHA.fullmatch(pins[key]):
             raise Denied(f"Invalid {key} for conditional close")
-    _check_repo(pins.get("target_repo"))
+    check_repo(pins.get("target_repo"))
     check_branch(pins.get("target_ref"))
 
     request = {"op": "close_if_adopted", **pins}

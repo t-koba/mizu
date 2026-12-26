@@ -12,18 +12,24 @@ import datetime as dt
 
 from mizu import lineage, vcs as _vcs
 from mizu.errors import Denied
-from .vcs_proposals import check_id
+from .vcs_proposals import check_id, check_repo
 from mizu.fs import DIGEST, canonical, digest, read_json
 
 _SHA = _vcs._SHA
 _reject_terminal_controls = _vcs._reject_terminal_controls
 check_branch = _vcs.check_branch
-check_ci_name = _vcs.check_ci_name
 _short_branch_name = _vcs._short_branch_name
-_check_repo = _vcs._check_repo
 
 #: Tool-schema maximum opaque proposal-pagination cursor characters.
 MAX_PROPOSAL_CURSOR = 256
+
+
+def check_ci_name(check) -> str:
+    """Validate a CI check name: 1-256 characters without terminal controls."""
+    if not isinstance(check, str) or not check or len(check) > 256:
+        raise Denied("Invalid CI check name")
+    _reject_terminal_controls(check, "Invalid CI check name")
+    return check
 
 
 def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
@@ -372,12 +378,12 @@ def _check_endpoint(value) -> dict:
     if not isinstance(value, dict):
         raise Denied("Invalid VCS proposal endpoint")
     if set(value) == {"deleted", "repo", "ref"} and value.get("deleted") is True:
-        repo = _check_repo(value.get("repo"))
+        repo = check_repo(value.get("repo"))
         check_branch(value.get("ref"))
         return {"deleted": True, "repo": repo, "ref": value["ref"]}
     if set(value) != {"repo", "ref", "sha"}:
         raise Denied("Invalid VCS proposal endpoint")
-    repo = _check_repo(value.get("repo"))
+    repo = check_repo(value.get("repo"))
     check_branch(value.get("ref"))
     sha = value.get("sha")
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):

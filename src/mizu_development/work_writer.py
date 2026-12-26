@@ -33,6 +33,7 @@ import re
 from pathlib import Path
 
 from mizu import vcs as _vcs
+from mizu_development.vcs_proposals import check_id, check_repo
 from mizu_development import ci_waits as _ci_waits
 from mizu.errors import Denied
 from mizu.kernel.queues import ExpectedReferenceUnavailable
@@ -76,7 +77,7 @@ def _checked_endpoint(value: object) -> dict:
     if not isinstance(value, dict) or set(value) != {"repo", "ref", "sha"}:
         raise ConversionError("invalid proposal wait endpoint")
     try:
-        repo = _vcs._check_repo(value.get("repo"))
+        repo = check_repo(value.get("repo"))
         _vcs.check_branch(value.get("ref"))
     except Denied:
         raise ConversionError("invalid proposal wait endpoint") from None
@@ -87,13 +88,10 @@ def _checked_endpoint(value: object) -> dict:
 
 
 def _checked_proposal_id(value: object) -> str:
-    if not isinstance(value, str) or not 1 <= len(value) <= 128:
-        raise ConversionError("invalid VCS proposal id for a merge wait")
     try:
-        _vcs._reject_terminal_controls(value, "Invalid VCS proposal id")
+        return check_id(value)
     except Denied:
         raise ConversionError("invalid VCS proposal id for a merge wait") from None
-    return value
 
 
 def _checked_checks(checks: object) -> list:

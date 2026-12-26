@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture
+from mizu_development import vcs_reads
 from mizu import vcs
 from mizu.config import DEFAULT_ARTIFACT_FULL_READ_CHARS, artifact_page_bytes, load
 from mizu_development import vcs_proposals
@@ -66,7 +67,7 @@ print(json.dumps({"artifact": req["artifact"], "content": content,
 
 class ArtifactValidationTests(unittest.TestCase):
     def parse(self, payload, **kwargs):
-        return vcs.parse_artifact(payload, name=NAME, **kwargs)
+        return vcs_reads.parse_artifact(payload, name=NAME, **kwargs)
 
     def test_whole_reads_preserve_character_cap_and_raw_utf8_hash(self):
         for content in ("", '"measured"\n', "é😀", "😀" * DEFAULT_ARTIFACT_FULL_READ_CHARS):
@@ -78,7 +79,7 @@ class ArtifactValidationTests(unittest.TestCase):
                 self.assertEqual(out["offset"], 0)
                 self.assertIsNone(out["next_offset"])
         self.assertEqual(DEFAULT_ARTIFACT_FULL_READ_CHARS, 524288)
-        self.assertEqual(vcs.MAX_ARTIFACT_BYTES, 2**63 - 1)
+        self.assertEqual(vcs_reads.MAX_ARTIFACT_BYTES, 2**63 - 1)
         with self.assertRaises(Denied):
             self.parse(artifact("x" * (DEFAULT_ARTIFACT_FULL_READ_CHARS + 1)))
 
@@ -122,9 +123,9 @@ class ArtifactValidationTests(unittest.TestCase):
     def test_maximum_request_and_page_bounds(self):
         page = artifact("x" * artifact_page_bytes({}))
         self.parse(page, offset=0, limit=artifact_page_bytes({}))
-        eof = {**artifact(""), "size": vcs.MAX_ARTIFACT_BYTES,
-               "offset": vcs.MAX_ARTIFACT_BYTES}
-        self.parse(eof, offset=vcs.MAX_ARTIFACT_BYTES, limit=1)
+        eof = {**artifact(""), "size": vcs_reads.MAX_ARTIFACT_BYTES,
+               "offset": vcs_reads.MAX_ARTIFACT_BYTES}
+        self.parse(eof, offset=vcs_reads.MAX_ARTIFACT_BYTES, limit=1)
         with self.assertRaises(Denied):
             self.parse(artifact("é😀"), offset=0, limit=5)  # 2 chars, 6 bytes
         with self.assertRaises(Denied):
@@ -186,7 +187,7 @@ class ArtifactValidationTests(unittest.TestCase):
         changes = [
             {"offset": 1}, {"offset": False}, {"offset": 0.0}, {"offset": -1},
             {"size": True}, {"size": 6.0}, {"size": "6"}, {"size": -1},
-            {"size": vcs.MAX_ARTIFACT_BYTES + 1}, {"size": 1},
+            {"size": vcs_reads.MAX_ARTIFACT_BYTES + 1}, {"size": 1},
             {"next_offset": None}, {"next_offset": True}, {"next_offset": 2.0},
             {"next_offset": "2"}, {"next_offset": 0}, {"next_offset": 1},
             {"next_offset": 3}, {"next_offset": 7},
@@ -214,14 +215,14 @@ class ArtifactValidationTests(unittest.TestCase):
     def test_pair_and_request_types_refused_before_dispatch(self):
         bad = [{"offset": 0}, {"limit": 1}]
         for key, values in {
-                "offset": [None, False, True, 0.0, "0", -1, vcs.MAX_ARTIFACT_BYTES + 1],
+                "offset": [None, False, True, 0.0, "0", -1, vcs_reads.MAX_ARTIFACT_BYTES + 1],
                 "limit": [None, False, True, 1.0, "1", 0, -1, artifact_page_bytes({}) + 1],
         }.items():
             bad.extend({"offset": 0, "limit": 8, key: value} for value in values)
         with patch.object(vcs, "invoke") as invoke:
             for params in bad:
                 with self.subTest(params=params), self.assertRaises(Denied):
-                    vcs.read_via({}, "artifact", {"branch": "mizu", "artifact": NAME, **params})
+                    vcs_reads.read_via({}, "artifact", {"branch": "mizu", "artifact": NAME, **params})
             invoke.assert_not_called()
 
 
@@ -294,7 +295,7 @@ class ArtifactTests(Fixture):
                 break
             offset = out["next_offset"]
         self.assertEqual(b"".join(chunks), raw[2097160:])
-        eof = vcs.read_via(settings, "artifact", {"branch": "mizu", "artifact": NAME,
+        eof = vcs_reads.read_via(settings, "artifact", {"branch": "mizu", "artifact": NAME,
                           "offset": len(raw), "limit": 1})
         self.assertIsNone(eof["next_offset"])
         self.assertEqual(eof["content"], "")
@@ -308,36 +309,36 @@ class ArtifactTests(Fixture):
             # which is tested independently below.
             with patch.object(vcs, "invoke", return_value=payload):
                 settings = {"artifact_full_read_chars": len(content)}
-                self.assertEqual(vcs.read_via(settings, "artifact", params)["content"], content)
+                self.assertEqual(vcs_reads.read_via(settings, "artifact", params)["content"], content)
                 with self.assertRaises(Denied):
-                    vcs.read_via({"artifact_full_read_chars": len(content) - 1}, "artifact", params)
+                    vcs_reads.read_via({"artifact_full_read_chars": len(content) - 1}, "artifact", params)
                 # A whole-read cap never narrows an explicitly paged read, but
                 # the intrinsic page ceiling still bounds any single page.
                 width = len(content.encode("utf-8"))
                 if width <= MAX_ARTIFACT_PAGE_BYTES:
-                    self.assertEqual(vcs.read_via({"artifact_full_read_chars": 1,
+                    self.assertEqual(vcs_reads.read_via({"artifact_full_read_chars": 1,
                                      "max_bytes": 8 * width,
                                      "artifact_page_bytes": width},
                                      "artifact", {**params, "offset": 0,
                                      "limit": width})["content"], content)
                 else:
                     with self.assertRaises(Denied):
-                        vcs.read_via({"artifact_full_read_chars": 1,
+                        vcs_reads.read_via({"artifact_full_read_chars": 1,
                                       "max_bytes": 8 * width,
                                       "artifact_page_bytes": width},
                                      "artifact", {**params, "offset": 0,
                                                   "limit": width})
         settings = adapter_settings(serving_code(artifact("é😀")))
         settings["artifact_page_bytes"] = 6
-        self.assertEqual(vcs.read_via(settings, "artifact", {**params, "offset": 0,
+        self.assertEqual(vcs_reads.read_via(settings, "artifact", {**params, "offset": 0,
                          "limit": 6})["content"], "é😀")
         with patch.object(vcs, "invoke") as invoke, self.assertRaises(Denied):
-            vcs.read_via(settings, "artifact", {**params, "offset": 0, "limit": 7})
+            vcs_reads.read_via(settings, "artifact", {**params, "offset": 0, "limit": 7})
         invoke.assert_not_called()
         settings = adapter_settings(serving_code(artifact("x" * 1000)), maximum=512)
         settings["artifact_full_read_chars"] = 2000
         with self.assertRaises(Denied):
-            vcs.read_via(settings, "artifact", params)
+            vcs_reads.read_via(settings, "artifact", params)
 
     def test_artifacts_exact_pages_and_eof(self):
         # Opaque cursor characters are not decoded or rewritten by Mizu.
@@ -351,7 +352,7 @@ class ArtifactTests(Fixture):
                 request["cursor"] = request_cursor
             payload = {"branch": "mizu", "sha": SHA_A,
                        "artifacts": rows, "next_cursor": next_cursor}
-            out = vcs.read_via(adapter_settings(serving_code(payload, request)),
+            out = vcs_reads.read_via(adapter_settings(serving_code(payload, request)),
                                "artifacts", {k: v for k, v in request.items() if k != "op"})
             self.assertEqual(out, {"op": "artifacts", "branch": "mizu", "sha": SHA_A,
                                    "artifacts": [{**r, "digest": None} for r in rows],
@@ -360,8 +361,8 @@ class ArtifactTests(Fixture):
         rows = [{"artifact": NAME}, {"artifact": "profiles/callgrind.out",
                                     "digest": "b" * 64}]
         payload = {"branch": "mizu", "artifacts": rows, "next_cursor": None}
-        out = vcs.read_via(adapter_settings(serving_code(payload,
-                           {"op": "artifacts", "branch": "mizu", "limit": vcs.MAX_ARTIFACTS})),
+        out = vcs_reads.read_via(adapter_settings(serving_code(payload,
+                           {"op": "artifacts", "branch": "mizu", "limit": vcs_reads.MAX_ARTIFACTS})),
                            "artifacts", {"branch": "mizu"})
         self.assertEqual(out["artifacts"], [
             {"artifact": NAME, "size": None, "digest": None},
@@ -371,7 +372,7 @@ class ArtifactTests(Fixture):
         narrowed = {"branch": "mizu", "sha": SHA_A,
                     "artifacts": [], "next_cursor": None}
         with self.assertRaises(Denied):
-            vcs.read_via(adapter_settings(serving_code(narrowed)), "artifacts",
+            vcs_reads.read_via(adapter_settings(serving_code(narrowed)), "artifacts",
                          {"branch": "mizu"})
 
     def test_artifacts_stale_cursor_refusal_propagates(self):
@@ -379,7 +380,7 @@ class ArtifactTests(Fixture):
         code = ("import sys,json; assert json.load(sys.stdin) == %r; "
                 "sys.exit('stale or changed inventory cursor')" % {"op": "artifacts", **params})
         with self.assertRaises(Denied):
-            vcs.read_via(adapter_settings(code), "artifacts", params)
+            vcs_reads.read_via(adapter_settings(code), "artifacts", params)
 
     def test_artifacts_bad_requests_never_invoke_adapter(self):
         changes = ([{"limit": v} for v in (None, True, 0, -1, 257, 1.5, "1")]
@@ -389,7 +390,7 @@ class ArtifactTests(Fixture):
         with patch.object(vcs, "invoke") as invoke:
             for change in changes:
                 with self.subTest(change=change), self.assertRaises(Denied):
-                    vcs.read_via({}, "artifacts", {"branch": "mizu", **change})
+                    vcs_reads.read_via({}, "artifacts", {"branch": "mizu", **change})
             invoke.assert_not_called()
 
     def test_artifacts_malformed_pages_fail_closed(self):
@@ -400,7 +401,7 @@ class ArtifactTests(Fixture):
         bad += [{**page, **change} for change in (
             {"branch": "other"}, {"branch": None}, {"sha": "b" * 40}, {"sha": None},
             {"artifacts": None}, {"artifacts": [{"artifact": NAME}] * 2},
-            {"artifacts": [{"artifact": NAME}] * (vcs.MAX_ARTIFACTS + 1)},
+            {"artifacts": [{"artifact": NAME}] * (vcs_reads.MAX_ARTIFACTS + 1)},
             {"artifacts": [{"artifact": "../escape"}]},
             {"artifacts": [{"artifact": NAME, "size": True}]},
             {"artifacts": [{"artifact": NAME, "digest": "invalid"}]},
@@ -409,14 +410,14 @@ class ArtifactTests(Fixture):
                 (True, 1, [], {}, "", "x" * 257, "a\n", "a\x1b")]
         for payload in bad:
             with self.subTest(payload=payload), self.assertRaises(Denied):
-                vcs.read_via(adapter_settings(serving_code(payload)), "artifacts",
+                vcs_reads.read_via(adapter_settings(serving_code(payload)), "artifacts",
                              {"branch": "mizu", "sha": SHA_A, "limit": 1})
 
     def test_artifact_full_read_request_compatibility_and_metadata(self):
         payload = artifact('{"bench": "é😀"}\n')
         params = {"branch": "mizu", "artifact": NAME, "sha": SHA_A}
         settings = adapter_settings(serving_code(payload, {"op": "artifact", **params}))
-        out = vcs.read_via(settings, "artifact", params)
+        out = vcs_reads.read_via(settings, "artifact", params)
         self.assertEqual(out, {"op": "artifact", "branch": "mizu", "sha": SHA_A,
                                **payload, "trust": "external-untrusted"})
 
@@ -425,7 +426,7 @@ class ArtifactTests(Fixture):
         payload = {"artifact": NAME, "digest": sha256(content), "content": content}
         params = {"branch": "mizu", "artifact": NAME}
         settings = adapter_settings(serving_code(payload, {"op": "artifact", **params}))
-        out = vcs.read_via(settings, "artifact", params)
+        out = vcs_reads.read_via(settings, "artifact", params)
         self.assertEqual(out, {"op": "artifact", "branch": "mizu",
                                "artifact": NAME, "digest": sha256(content),
                                "content": content,
@@ -439,7 +440,7 @@ class ArtifactTests(Fixture):
         params = {"branch": "mizu", "artifact": NAME, "sha": SHA_A}
         offset, chunks, digests, sizes = 0, [], set(), set()
         while True:
-            out = vcs.read_via(settings, "artifact", {**params, "offset": offset, "limit": 8192})
+            out = vcs_reads.read_via(settings, "artifact", {**params, "offset": offset, "limit": 8192})
             page = out["content"].encode("utf-8")
             self.assertEqual(out["offset"], offset)
             self.assertLessEqual(len(page), 8192)
@@ -459,20 +460,20 @@ class ArtifactTests(Fixture):
         self.assertEqual(raw.decode("utf-8"), "aé😀z" * 2000)
         self.assertEqual(sizes, {len(raw)})
         self.assertEqual(digests, {hashlib.sha256(raw).hexdigest()})
-        eof = vcs.read_via(settings, "artifact", {**params, "offset": len(raw), "limit": 1})
+        eof = vcs_reads.read_via(settings, "artifact", {**params, "offset": len(raw), "limit": 1})
         self.assertEqual(eof["content"], "")
         self.assertIsNone(eof["next_offset"])
         # Adapter-side boundary/insufficient-limit failures propagate as Denied.
         for start, limit in ((2, 8), (4, 8), (1, 1), (len(raw) + 1, 8)):
             with self.subTest(start=start, limit=limit), self.assertRaises(Denied):
-                vcs.read_via(settings, "artifact", {**params, "offset": start, "limit": limit})
+                vcs_reads.read_via(settings, "artifact", {**params, "offset": start, "limit": limit})
 
     def test_tool_schema_and_runtime_forward_pages_without_relaxing_other_ops(self):
         from mizu.fs import mkdir
         from mizu.protocol import DEFINITIONS
         from mizu.runtime import Context
         schema = DEFINITIONS["vcs_read"][1]["properties"]
-        self.assertEqual(schema["cursor"]["maxLength"], vcs.MAX_ARTIFACT_CURSOR)
+        self.assertEqual(schema["cursor"]["maxLength"], vcs_reads.MAX_ARTIFACT_CURSOR)
         self.assertEqual(schema["offset"]["maximum"], 2**63 - 1)
         self.assertEqual(schema["limit"]["maximum"], 16777216 // 8)
         settings = adapter_settings(PAGING_ADAPTER)
@@ -521,16 +522,16 @@ class ArtifactTests(Fixture):
         with patch.object(vcs, "invoke") as invoke:
             for bad in ("", "../escape", "/abs", "a\\b", "a/./b", "a//b", "x\x1b[2K"):
                 with self.subTest(bad=bad), self.assertRaises(Denied):
-                    vcs.read_via({}, "artifact", {"branch": "mizu", "artifact": bad})
+                    vcs_reads.read_via({}, "artifact", {"branch": "mizu", "artifact": bad})
             with self.assertRaises(Denied):
-                vcs.read_via({}, "artifacts", {"branch": ""})
+                vcs_reads.read_via({}, "artifacts", {"branch": ""})
             invoke.assert_not_called()
 
     def test_bad_adapter_hash_rejected_through_read_via(self):
         for change in ({"digest": "0" * 64}, {"page_digest": "0" * 64}):
             payload = {**artifact("measured\n"), **change}
             with self.subTest(change=change), self.assertRaises(Denied):
-                vcs.read_via(adapter_settings(serving_code(payload)), "artifact",
+                vcs_reads.read_via(adapter_settings(serving_code(payload)), "artifact",
                              {"branch": "mizu", "artifact": NAME})
 
     def test_largest_accepted_page_fits_bridge_frame(self):
@@ -548,10 +549,10 @@ class ArtifactTests(Fixture):
         # Anything larger is not a valid page, even with a generous budget:
         # the 1.2 MB repro page is now refused before it can reach the Bridge.
         with self.assertRaises(Denied):
-            vcs.check_artifact_range({"offset": 0, "limit": MAX_ARTIFACT_PAGE_BYTES + 1},
+            vcs_reads.check_artifact_range({"offset": 0, "limit": MAX_ARTIFACT_PAGE_BYTES + 1},
                                      {"max_bytes": 16777216})
         with self.assertRaises(Denied):
-            vcs.check_artifact_range({"offset": 0, "limit": 1258291},
+            vcs_reads.check_artifact_range({"offset": 0, "limit": 1258291},
                                      {"max_bytes": 16777216,
                                       "artifact_page_bytes": 2097152})
         # Worst-case JSON escaping: every content byte is a control needing a
@@ -566,11 +567,11 @@ class ArtifactTests(Fixture):
         from mizu.runtime import Context
         long_name = "a" * 512
         long_payload = dict(payload, artifact=long_name)
-        long_parsed = vcs.parse_artifact(long_payload, name=long_name, offset=0,
+        long_parsed = vcs_reads.parse_artifact(long_payload, name=long_name, offset=0,
                                          limit=MAX_ARTIFACT_PAGE_BYTES,
                                          settings={"max_bytes": 16777216,
                                                    "artifact_page_bytes": MAX_ARTIFACT_PAGE_BYTES})
-        vcs.check_artifact_name(long_name)
+        vcs_reads.check_artifact_name(long_name)
         branch = "b" * 256
         run = self.project.root / "runs" / "max-artifact-frame-test"
         mkdir(run)
@@ -581,7 +582,7 @@ class ArtifactTests(Fixture):
                       self.project.snapshots.get(), self.project.workspace)
         args = {"op": "artifact", "branch": branch, "artifact": long_name,
                 "offset": 0, "limit": MAX_ARTIFACT_PAGE_BYTES}
-        with patch.object(vcs, "read_via", return_value=long_parsed):
+        with patch.object(vcs_reads, "read_via", return_value=long_parsed):
             record = ctx.handle("vcs_read", args)
         self.assertEqual(record["result"], long_parsed)
         self.assertIn("evidence_id", record)

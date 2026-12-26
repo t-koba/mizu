@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from support import Fixture, with_vcs_wait_driver
+from mizu_development import vcs_reads
 from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import read_json
@@ -94,7 +95,7 @@ class ProposalReadTests(Fixture):
 
     def test_publish_ops_still_refused_on_read(self):
         with self.assertRaises(Denied):
-            vcs.read_via(self.config.vcs, "push", {"branch": "main"})
+            vcs_reads.read_via(self.config.vcs, "push", {"branch": "main"})
 
     def test_addressed_read_still_requires_branch(self):
         config = dataclasses.replace(

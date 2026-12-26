@@ -26,8 +26,8 @@ from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPoli
                              wait_page_bytes as _page_bytes)
 from mizu.publication import Publication, SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
-from mizu.vcs import _reject_terminal_controls
-from mizu_development.vcs_responses import MAX_CHECKS, parse_status_checks, parse_status_runs
+from . import vcs_reads
+from mizu_development.vcs_responses import MAX_CHECKS, check_ci_name, parse_status_checks, parse_status_runs
 from mizu_development.vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS,
                                   _vcs_poll_number)
 from mizu_development import lifecycle
@@ -480,12 +480,10 @@ class _Absences:
 
 
 def _check_names(checks):
-    if (not isinstance(checks, list) or not 1 <= len(checks) <= 64
-            or any(not isinstance(c, str) or not c or len(c) > 256
-                   for c in checks)):
-        raise Denied("CI waits require 1-64 unique nonempty check names of at most 256 characters")
+    if not isinstance(checks, list) or not 1 <= len(checks) <= 64:
+        raise Denied("CI waits require 1-64 check names")
     for check in checks:
-        _reject_terminal_controls(check, "Invalid CI wait check name")
+        check_ci_name(check)
     try:
         serialized_checks = canonical(checks)
     except UnicodeError as exc:
@@ -1110,7 +1108,7 @@ def unreachable(store, item):
             return None
         settings = (store.ci_wait_settings() if callable(getattr(store, "ci_wait_settings", None))
                     else store.vcs)
-        answer = vcs.ci_reachable(settings, wait["sha"])
+        answer = vcs_reads.ci_reachable(settings, wait["sha"])
         return answer["reason"] if answer["answer"] == "no" else None
     except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
             KeyError, OverflowError, RecursionError):
@@ -1604,8 +1602,8 @@ class _Enrollment:
 
 def _change_page(config, state, limit, changes_reader):
     """One bounded page or its durable drain; no opaque cursor arithmetic."""
-    from mizu.vcs import (check_artifacts_cursor, check_branch, parse_ci_status_subject,
-                      read_changes_or_none)
+    from mizu.vcs import check_branch
+    from .vcs_reads import check_artifacts_cursor, parse_ci_status_subject, read_changes_or_none
     from mizu_development.vcs_poll_policy import capped_vcs_settings, vcs_poll_status_timeout
     cursor = state.get("ci_changes_cursor")
     if cursor is not None:
@@ -1643,7 +1641,7 @@ def _change_page(config, state, limit, changes_reader):
         return None
     # The injected reader has the same validated-result contract as
     # read_changes_or_none. Validate again at this boundary for fake readers.
-    from mizu.vcs import parse_changes
+    from .vcs_reads import parse_changes
     if (not isinstance(page, dict)
             or set(page) - {"op", "trust", "subjects", "next_cursor"}
             or page.get("op", "changes") != "changes"):
