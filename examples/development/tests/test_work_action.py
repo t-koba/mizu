@@ -1637,7 +1637,7 @@ print((root / 'response').read_text())
         for request in (inspect, dict(pin, checks=["build"]), dict(pin, expected_event="0" * 32)):
             with self.assertRaises(Denied):
                 self.call(**request)
-        self.file.write_text(enabled.replace('publication_refs = ["publication_id"]', 'publication_refs = []'))
+        self.file.write_text(enabled.replace('receipt_refs = ["publication_id"]', 'receipt_refs = []'))
         with self.assertRaises(Denied):
             self.call(**pin)
         self.assertFalse(calls.exists())
@@ -1721,7 +1721,7 @@ print((root / 'response').read_text())
             source_digest=outcome["record_digest"]))
         policy = self.config.queues["work"]
         self.assertIn(replacement["snapshot_id"], policy.reference_ids(body))
-        self.assertIn(receipt["publication_id"], policy.reference_ids(body, publications=True))
+        self.assertIn(receipt["publication_id"], policy.reference_ids(body, receipts=True))
         self.assertEqual(body["delivery"], before[-1]["body"]["delivery"])
         # The same exact publisher proof cannot reopen an undelivered item.
         other = self.apply(**dict(CREATE, idempotency_key="undelivered"))["item"]
@@ -1991,7 +1991,7 @@ print((root / 'response').read_text())
         self.assertEqual(self.apply(action="ready")["unknown_count"], 1)
         self.assertEqual(self.thread(item)["item"]["wait"], expected)
         rows = self.messages()
-        pins = [pin for row in rows for pin in queues["work"].reference_ids(row["body"], publications=True)]
+        pins = [pin for row in rows for pin in queues["work"].reference_ids(row["body"], receipts=True)]
         self.assertEqual(pins, [key, key])
         observe("e" * 40)
         self.assertEqual(self.call(**held), result)
@@ -2030,7 +2030,7 @@ print((root / 'response').read_text())
             self.call(**block)
         original = self.file.read_text()
         granted = original.replace('"driver_tools"', '"driver_tools", "vcs_read"', 1)
-        self.file.write_text(granted.replace(', "kind=wait:body.publication_id"', ''))
+        self.file.write_text(granted.replace(', "kind=wait:body.publication_id?"', ''))
         with self.assertRaises(Denied):
             self.call(**block)
         self.file.write_text(granted)

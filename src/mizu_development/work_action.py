@@ -309,7 +309,7 @@ def pin_key(store, queue, event):
     if (policy.generic_write is not False or policy.remove or policy.replace or policy.wake
             or policy.retain_days or policy.retain_last is not None or policy.ack_queue):
         raise Denied("Wait references require immutable retained non-waking storage")
-    if queue == CI_REFS and "publication_id" not in policy.publication_refs:
+    if queue == CI_REFS and "publication_id" not in policy.receipt_refs:
         raise Denied("Missing receipt retention")
     return hashlib.sha256(work_writer.canonical([queue, event])).hexdigest()[:32]
 
@@ -1234,7 +1234,7 @@ def main(envelope):
             or policy.retain_days != 0 or policy.retain_last is not None
             or policy.generic_write is not False or "item" not in policy.query_indexes
             or not set(required.snapshot_refs).issubset(policy.snapshot_refs)
-            or not set(required.publication_refs).issubset(policy.publication_refs)
+            or not set(required.receipt_refs).issubset(policy.receipt_refs)
             or policy.fields != required.fields):
         raise ValueError
     work_records.check_work_policy(root, policy, required)

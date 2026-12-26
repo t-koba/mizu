@@ -79,25 +79,27 @@ body = {type = "string", max = 65536}
   digest. Absent or null optional fields and encoded JSON `null` cite nothing.
   In an object the member is mandatory unless marked with a trailing `?`,
   as in `wait.snapshot_id?` or `kind=wait:body.snapshot_id?` (selector syntax
-  below). Only snapshot members take `?`; do not list both forms of a path.
-  Publication declarations have no effect on this requirement.
+  below). Do not list both forms of a path.
   Present members must be 64 lowercase hex digits; malformed or
   duplicate-key JSON is refused. Normal field and message bounds apply.
   Append checks syntax, not snapshot existence or publication. Grant writes
   only to trusted producers: citations can pin storage or prevent GC. Producers
   selecting a manifest must hold publication through append, before the queue
   lock. Keep declarations in force for as long as retained rows need protection.
-- `publication_refs` (default `[]`) lists distinct exact receipt citations. As
-  above, use a digest field or `field.member`. Here the encoded value must be
-  an object: an absent member cites nothing, a present member must be a digest.
+- `receipt_refs` (default `[]`) lists distinct digest citations for receipt retention.
+  Use the same path syntax and explicit `?` for optional members. Unlike snapshot
+  references, the encoded value must be an object even for optional members.
+  A present member must always be a digest.
   Optional absent/null fields cite nothing. To reuse a field for different
   payloads, prefix the path with `tag=value:` where `tag` is a required string
   field and `value` a declared choice using field-name syntax. For example,
-  `kind=wait:body.publication_id` parses `body` only on `kind="wait"` rows.
+  `kind=wait:body.publication_id?` parses `body` only on `kind="wait"` rows.
   The same bounds, duplicate-key rejection and trusted-writer rules apply:
-  append checks syntax, not existence. Hold `publication.lock` from selecting
-  a receipt through append. Every retained body counts, even after delivery or
-  supersession. See [receipt retirement](operations.md) for scan limits.
+  append checks syntax, not existence. Every retained body counts, even after
+  delivery or supersession. The resource owner interprets the digests and
+  serializes selection through append with retirement. Development policy uses
+  publication IDs and holds `publication.lock` before the queue lock; see
+  [receipt retirement](operations.md) for scan limits.
 - `source_ref` is an exact `<32-lowercase-hex-run>:<64-lowercase-hex-fetch-receipt>`
   address. It may be a scalar schema field or a `list` item type. Only current,
   retained message bodies with a declared `source_ref` field contribute live

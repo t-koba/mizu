@@ -700,7 +700,7 @@ nothing here specially.
   lock before appending. The immutable, non-waking queue uses the `pin_merge`
   ID rule below with `work_ci_refs` instead. The sole ref is the wait event;
   `{wait_event, wait_digest, publication_id, code_digest, checks}` retains
-  the receipt via `publication_refs` and stores canonical terminal rows
+  the receipt via `receipt_refs` and stores canonical terminal rows
   (JSON string, at most 65536 characters). The work event retains the snapshot
   for publication waits. Success returns unchanged `item`, `rev`, `status`,
   `event`. Retry while current: committed pins need no adapter call; concurrent
@@ -952,7 +952,7 @@ nothing here specially.
 
     Every replay, including dependency histories and cleared waits, requires
     the grant and revalidates the receipt and stored binding. Keep
-    `publication_refs = ["publication_id", "wait.publication_id", "kind=wait:body.publication_id"]`
+    `receipt_refs = ["publication_id", "wait.publication_id?", "kind=wait:body.publication_id?"]`
     on `work` for **all** writers, including the external publication CLI. The
     installed driver requires all three paths and the optional digest field
     `publication_id` on the work schema. Resolution and wait messages

@@ -27,7 +27,7 @@ read = ["role:worker", "operator"]
 generic_write = false
 retain_days = 0
 replace = []
-publication_refs = ["publication_id"]
+receipt_refs = ["publication_id"]
 [queues.work_ci_refs.schema]
 wait_event = {type = "id", required = true}
 wait_digest = {type = "digest", required = true}

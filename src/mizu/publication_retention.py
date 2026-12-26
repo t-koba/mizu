@@ -341,13 +341,13 @@ def collect(store, policy, index, entries, keys, incoming):
             limit = min(policy.record_limit, policy.name_processing_limit)
             pinned.update(acceptance.publication_pins(root, limit))
             queues = QueueStore(root, store.queues)
-            declared = [q for q in queues.queues.values() if q.publication_refs]
+            declared = [q for q in queues.queues.values() if q.receipt_refs]
             if declared:
                 locks.enter_context(lock(root / "locks/queues.lock", blocking=False))
                 names = iter(range(policy.name_processing_limit))
                 records = iter(range(policy.record_limit))
                 for queue in declared:
-                    pinned.update(queues.publication_pins(queue, names=names, records=records))
+                    pinned.update(queues.receipt_pins(queue, names=names, records=records))
         except (Busy, Uncertain, RecursionError, *UNCERTAIN):
             return None
         return _retire(store, policy, index, entries, keys, candidates, pinned,

@@ -1557,7 +1557,7 @@ Use schema 3 and recompute `publication_id` as SHA-256 of canonical JSON:
 `source_commit` (product) or `published_sha` (external). Do not infer lineage
 or snapshot bindings. Rename records and rebuild the key inventory, CI seek
 proofs and dependent identities, including CI requests and acceptance,
-queue `publication_refs`, work waits and resolutions, and author notices.
+queue `receipt_refs`, work waits and resolutions, and author notices.
 Follow [CI evidence before installation](#ci-evidence-before-installation)
 for dispatch provenance. Preserve published SHAs and run evidence; do not
 republish or redispatch. Switch the consistent store as a unit.
@@ -1657,7 +1657,7 @@ first receipt write.
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write keeps the incoming and newest per-branch receipts, retained
 snapshot digests, pending CI requests and work-item waits, exact work-history
-dependencies, bound promotion lineage, configured queue `publication_refs` and
+dependencies, bound promotion lineage, configured queue `receipt_refs` and
 publications backing retained CI acceptance objects. Even unindexed objects
 need their publication for audit and recovery. Clearing a wait does not remove
 its queue history; once the body is removed, the next write can retire a

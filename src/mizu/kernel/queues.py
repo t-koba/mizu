@@ -21,7 +21,7 @@ Layout under the project root:
                                            mutate the predecessor and advance; ordinary
                                            appends, deliveries or reference-index updates
                                            never advance)
-  queues/<queue>/citations.sqlite3        retained publication candidate slots and coverage
+  queues/<queue>/citations.sqlite3        retained receipt candidate slots and coverage
   queues/<queue>/query-index.sqlite3      opt-in scalar candidate/live keys and per-value witnesses
   queues/<queue>/operations/<op:020d>.json  immutable versioned request facts and fingerprint
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
@@ -298,7 +298,7 @@ class Queue:
     generic_write: bool | None = None
     independent_delivery: bool = False
     snapshot_refs: tuple[str, ...] = ()
-    publication_refs: tuple[str, ...] = ()
+    receipt_refs: tuple[str, ...] = ()
     delivery_audit: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
     def pending_ack(self, actor: str) -> str | None:
@@ -326,9 +326,9 @@ class Queue:
                 raise Denied(f"field {name} is required")
         return values
 
-    def reference_ids(self, body: Mapping, *, publications=False) -> Iterator[str]:
+    def reference_ids(self, body: Mapping, *, receipts=False) -> Iterator[str]:
         # Historical events need not satisfy unrelated current schema fields.
-        for ref in self.publication_refs if publications else self.snapshot_refs:
+        for ref in self.receipt_refs if receipts else self.snapshot_refs:
             selector, _, path = ref.rpartition(":")
             if selector:
                 key, expected = selector.split("=")
@@ -343,11 +343,11 @@ class Queue:
                     obj = loads_finite(value, object_pairs_hook=_unique_retention_keys)
                 except (ValueError, RecursionError) as exc:
                     raise Denied(f"Invalid JSON for reference {ref}") from exc
-                if obj is None and not publications:
+                if obj is None and not receipts:
                     continue
                 if not isinstance(obj, dict):
                     raise Denied(f"Invalid object for reference {ref}")
-                optional = publications or member.endswith("?")
+                optional = member.endswith("?")
                 member = member.removesuffix("?")
                 if optional and member not in obj:
                     continue
@@ -382,8 +382,7 @@ def _references(spec, fields, where, option):
                     or not NAME.fullmatch(expected) or expected not in fields[key].values):
                 raise ConfigError(f"Invalid selector for {where}.{option}")
         key, dot, member = path.partition(".")
-        if option == "snapshot_refs":
-            member = member.removesuffix("?")
+        member = member.removesuffix("?")
         if (key not in fields or fields[key].type != ("string" if dot else "digest")
                 or (dot and not NAME.fullmatch(member))):
             raise ConfigError(f"{where}.{option} requires digest fields or string.member")
@@ -504,7 +503,7 @@ def _parse_queue(name, spec, raw):
                            "query_indexes", "query_live_indexes", "expire_unread",
                            "expire_with_ref_targets", "ack_queue", "until_ack", "generic_write",
                            "independent_delivery",
-                           "delivery_audit", "snapshot_refs", "publication_refs"}), where)
+                           "delivery_audit", "snapshot_refs", "receipt_refs"}), where)
     write = _principals(spec.get("write"), f"{where}.write")
     read = _principals(spec.get("read"), f"{where}.read")
     wake = _principals(spec["wake"], f"{where}.wake") if "wake" in spec else ()
@@ -535,7 +534,7 @@ def _parse_queue(name, spec, raw):
     return Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                  retain_last=retain_last,
                  snapshot_refs=_references(spec, fields, where, "snapshot_refs"),
-                 publication_refs=_references(spec, fields, where, "publication_refs"),
+                 receipt_refs=_references(spec, fields, where, "receipt_refs"),
                  fields=MappingProxyType(fields),
                  replace=replace, remove=remove, remove_wake=remove_wake,
                  removal_binding=removal_binding, operation_retain_days=operation_days,
@@ -1935,12 +1934,12 @@ class QueueStore:
         path = self.root / self._relative(declaration.name, "messages")
         info = path.lstat() if self._retire_directory(path) else None
         identity = [info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns] if info else None
-        return digest(canonical([declaration.name, head, identity, declaration.publication_refs,
+        return digest(canonical([declaration.name, head, identity, {"receipt_refs": declaration.receipt_refs},
                                  {k: dataclasses.asdict(v) for k, v in declaration.fields.items()}]))
 
     @staticmethod
     def _record_citations(db, declaration, row):
-        citations = tuple(declaration.reference_ids(row["body"], publications=True))
+        citations = tuple(declaration.reference_ids(row["body"], receipts=True))
         if citations:
             db.execute("INSERT INTO candidates VALUES (?,?)", (row["seq"], digest(canonical(row))))
         return citations
@@ -1978,8 +1977,8 @@ class QueueStore:
                 stamp = self._citation_stamp(declaration, seq if append else self._stored_head(queue))
                 db.execute("REPLACE INTO coverage VALUES (1,?,?)", (stamp, total))
 
-    def publication_pins(self, declaration, *, names, records):
-        """Caller holds queues.lock. Only a complete bounded scan can seed old stores."""
+    def receipt_pins(self, declaration, *, names, records):
+        """Caller holds queues.lock. Only a complete bounded scan can establish coverage."""
         queue = declaration.name
         history = self._history(queue)
         if history is None:
@@ -1996,7 +1995,7 @@ class QueueStore:
                     if not 1 <= seq <= head:
                         raise Denied("Invalid queue citation position")
                     row = self._retained_row(queue, seq)
-                    citations = tuple(declaration.reference_ids(row["body"], publications=True))
+                    citations = tuple(declaration.reference_ids(row["body"], receipts=True))
                     if not citations or digest(canonical(row)) != expected:
                         raise Denied("Changed queue citation")
                     yield from citations
@@ -2534,7 +2533,7 @@ class QueueStore:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
         path = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
         declaration = self.queues.get(queue)
-        citing = declaration and declaration.publication_refs
+        citing = declaration and declaration.receipt_refs
         before = None
         if citing and (seq != 1 or self._present(path.parent)):
             before = self._citation_stamp(declaration, seq - 1)
@@ -2695,8 +2694,8 @@ class QueueStore:
         values = self._body(declaration, body)
         if declaration.snapshot_refs:
             tuple(declaration.reference_ids(values))
-        if declaration.publication_refs:
-            tuple(declaration.reference_ids(values, publications=True))
+        if declaration.receipt_refs:
+            tuple(declaration.reference_ids(values, receipts=True))
         ref_ids = self._refs(refs)
         _append_guards(ref_ids, _expected_ref, _expected_tail, _expected_referrers)
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
@@ -4107,7 +4106,7 @@ class QueueStore:
             self._clear_pruned(queue, seq)
         self._invalidate_query_key(queue)
         declaration = self.queues.get(queue)
-        citing = declaration and declaration.publication_refs
+        citing = declaration and declaration.receipt_refs
         before = self._citation_stamp(declaration, self._stored_head(queue)) if citing else None
         self._unlink_synced(self._body_path(queue, seq))
         if citing or self._present(self.root / self._relative(queue, "citations.sqlite3")):

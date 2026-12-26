@@ -304,7 +304,7 @@ class QueueStoreTests(unittest.TestCase):
 
     def test_optional_snapshot_member(self):
         for receipts in ([], ["title.receipt"]):
-            spec = dict(DECLARATIONS["tasks"], publication_refs=receipts)
+            spec = dict(DECLARATIONS["tasks"], receipt_refs=receipts)
             required = parse_queues({"tasks": dict(spec, snapshot_refs=["title.id"])})["tasks"]
             optional = parse_queues({"tasks": dict(spec, snapshot_refs=["title.id?"])})["tasks"]
             with self.subTest(receipts=receipts), self.assertRaises(Denied):
@@ -314,13 +314,16 @@ class QueueStoreTests(unittest.TestCase):
                 with self.subTest(value=value), self.assertRaises(Denied):
                     list(optional.reference_ids({"title": value}))
 
-    def test_publication_refs(self):
-        for ref in ("unknown", "title.id?", "title.id.extra", "title=x:title.id", "bad=x:title.id", ":title.id"):
+    def test_receipt_refs(self):
+        for ref in ("unknown", "title.id??", "title.id.extra", "title=x:title.id", "bad=x:title.id", ":title.id"):
             with self.subTest(ref=ref), self.assertRaises(ConfigError):
-                parse_queues({"tasks": dict(DECLARATIONS["tasks"], publication_refs=[ref])})
+                parse_queues({"tasks": dict(DECLARATIONS["tasks"], receipt_refs=[ref])})
         store = QueueStore(self.root, parse_queues({
-            "tasks": dict(DECLARATIONS["tasks"], publication_refs=["title.id"])}))
-        for value in ("{", "[]", "null", '{"id":null}', '{"id":0}', '{"id":"bad"}', '{"x":1,"x":2}'):
+            "tasks": dict(DECLARATIONS["tasks"], receipt_refs=["title.id"])}))
+        optional = parse_queues({
+            "tasks": dict(DECLARATIONS["tasks"], receipt_refs=["title.id?"])})["tasks"]
+        self.assertEqual(list(optional.reference_ids({"title": "{}"}, receipts=True)), [])
+        for value in ("{}", "{", "[]", "null", '{"id":null}', '{"id":0}', '{"id":"bad"}', '{"x":1,"x":2}'):
             with self.subTest(value=value), self.assertRaises(Denied):
                 store.append("tasks", {"title": value}, "host")
 

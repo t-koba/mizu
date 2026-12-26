@@ -23,7 +23,7 @@ def _routes(queues, marker, required, payload, minimum):
         if marker not in fields:
             continue
         if ({k: f.type for k, f in fields.items() if f.required} != required
-                or decl.name != name or decl.snapshot_refs or decl.publication_refs):
+                or decl.name != name or decl.snapshot_refs or decl.receipt_refs):
             raise Denied(f"Invalid work-notice schema for {name}")
         fields["rev"].validate(2)
         fields["rev"].validate(MAX_REVISIONS)

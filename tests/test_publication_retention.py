@@ -251,14 +251,20 @@ class CollectionTests(RetentionFixture):
         queues = self.project.kernel_queues
         first = self.record(1)["publication_id"]
         queues.append("work", {"kind": "item", "body": json.dumps({"receipt": first})}, "host")
+        # An empty candidate set cannot authorize collection under a new
+        # declaration requiring a missing member.
+        required = dict(self.config.queues, work=dataclasses.replace(
+            queues.queues["work"], receipt_refs=("kind=item:body.required",)))
+        self.record(2, queues=required)
+        self.assertIn(first, self.ids())
         changed = dict(self.config.queues, work=dataclasses.replace(
-            queues.queues["work"], publication_refs=("kind=item:body.receipt",)))
-        self.record(2, queues=changed)
+            queues.queues["work"], receipt_refs=("kind=item:body.receipt",)))
+        self.record(3, queues=changed)
         self.assertIn(first, self.ids())
         path = self.root / "queues/work/citations.sqlite3"
         with contextlib.closing(sqlite3.connect(path)) as db, db:
             self.assertEqual(db.execute("DELETE FROM candidates").rowcount, 1)
-        self.record(3, queues=changed)
+        self.record(4, queues=changed)
         self.assertEqual(len(self.ids()), 3)
 
     def test_unreferenced_snapshot_receipt_does_not_pin_itself(self):
