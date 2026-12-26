@@ -16,8 +16,7 @@ from . import scheduling as _scheduling
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied
 from .fs import digest
-from .role_admission import _progress_self_admits, _wake_rule_due, wait_deadline
-from .unit_finish import _writer_next_task
+from .role_admission import self_admission, _wake_rule_due, wait_deadline
 from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
@@ -131,16 +130,7 @@ class EngineDispatchMixin:
         goal_changed = role.workspace == "write" and digest(project.goal.encode()) != snapshot["goal_digest"]
         deadline = wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
         prior_wait_expired = deadline is not None and time.time() >= deadline
-        next_task = _writer_next_task(project, snapshot, role_name) if role.workspace == "write" else None
-        if role.workspace == "write":
-            # Writers never self-admit on bare progress here: a consumed
-            # continue/progress record must not re-dispatch without a new
-            # handoff. The durable handoff arrives via ``has_next_task``;
-            # exact wait and subscribed event facts use their own gates.
-            # Derived ready-work observations never admit a writer.
-            progress_self_admits = False
-        else:
-            progress_self_admits = _progress_self_admits(cursor, self.config, role_name)
+        next_task, progress_self_admits = self_admission(project, self.config, role_name, wake_base)
         explicit_wake = operator_woke or (role.workspace == "write" and (
             goal_changed or prior_wait_expired))
         _dispatch = _scheduling.evaluate(_scheduling.DispatchFacts(

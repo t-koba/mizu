@@ -320,7 +320,8 @@ are not progress-gated, and no allowance or elapsed backoff authorizes a writer
 run. `should_run` checks the actual handoff and independent wake sources; a
 malformed step or unbound parent cannot admit a handoff. Read-only roles use
 the progress allowance/backoff policy for on-change dispatch as described
-below. No-progress session rotation on an already admitted run and missing-finish
+below. Both the diagnostic and admission require the cursor's pinned `progress`,
+`no_progress` and `continuation` effects. No-progress session rotation on an already admitted run and missing-finish
 nudges remain recovery mechanisms, not general scheduling sources.
 
 Daemon readiness follows the explicit per-role `daemon_policy` in

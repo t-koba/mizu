@@ -182,7 +182,7 @@ def progress_disposition(record: dict, config, role_name: str | None = None,
         if writer:
             return "not_applicable"
         effects = recorded_finish_effects(record)
-        if not effects["no_progress"] or not effects["continuation"]:
+        if not (effects["progress"] and effects["no_progress"] and effects["continuation"]):
             return "not_applicable"
         allowance = limits.no_progress_continuations
         # Effective per-role timer: roles.<name>.no_progress_backoff_seconds
@@ -200,6 +200,11 @@ def progress_disposition(record: dict, config, role_name: str | None = None,
         return "parked_no_progress"
     except (AttributeError, TypeError, ValueError, Denied):
         return "reevaluate"
+
+
+def progress_self_admits(record, config, role_name, current_time=None) -> bool:
+    """Reevaluation or missing evidence never schedules a unit."""
+    return progress_disposition(record, config, role_name, current_time).startswith("self_admit_")
 
 
 def no_progress_recovery_due(record: dict, config, role_name: str | None = None) -> bool:

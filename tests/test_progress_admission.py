@@ -554,6 +554,10 @@ class ProgressAdmissionTests(ProgressFixture):
                          "parked_no_progress")
         self.assertEqual(progress_disposition(self.sealed(searcher_record), config, "searcher", epoch + 3601),
                          "self_admit_backoff")
+        disabled = self.sealed(searcher_record)
+        disabled["finish_effects"]["progress"] = False
+        self.assertEqual(progress_disposition(disabled, config, "searcher", epoch + 3601),
+                         "not_applicable")
         parked = self._parked_snapshot(count=1, stamp=stamp)
         self.assertFalse(should_run(self.project, parked, current_time=epoch + 7200,
                                     role_name="worker", config=config))

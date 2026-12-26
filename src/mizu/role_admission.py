@@ -21,7 +21,7 @@ from .run_health import observed_facts
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
-from mizu_development.progress import progress_disposition
+from mizu_development.progress import progress_self_admits
 from .unit_finish import _writer_next_task
 from mizu_development.work_queue_store import QueueWorkStore
 from .wake_evidence import _operator_woke, _role_cursor
@@ -39,19 +39,11 @@ def wait_deadline(snapshot, role_name, effects):
     return None
 
 
-def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
-    """Only validated, role-specific continuation evidence can self-admit."""
-    try:
-        if not recorded_finish_effects(record)["progress"]:
-            return False
-    except Denied:
-        return False
-    progress = record.get("progress")
-    if not isinstance(progress, dict) or progress.get("role") != role_name:
-        return False
-    # Only an explicit self-admission is progress. A reevaluate disposition
-    # is an evidence gap and must never admit a run.
-    return progress_disposition(record, config, role_name, current_time).startswith("self_admit_")
+def self_admission(project, config, role_name, record, current_time=None):
+    """Return the typed handoff and progress wake for the role's finish record."""
+    if config.roles[role_name].workspace == "write":
+        return _writer_next_task(project, record, role_name), False
+    return None, progress_self_admits(record, config, role_name, current_time)
 
 
 def _role_event_kinds_due(project: Project, role_name=None, *,
@@ -309,7 +301,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 except Denied:
                     return False
                 value = effects["terminal"]
-                gate = "continuation" if role is not None and not observer else "progress"
+                gate = "continuation" if role is not None else "progress"
                 facts = dataclasses.replace(facts, progress_eligible=effects[gate])
         elif needed == "routed_events_due":
             rule_names = ([role_name] if role_name in project.roles else
@@ -341,12 +333,11 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             value = any(_wake_rule_due(project, name, current_time,
                                        event_kinds=kinds) for name in names)
         elif needed == "progress_admits":
-            if observer:
-                value = _progress_self_admits(role_record, effective, role_name, current_time)
-            elif role_name is None:
+            if role_name is None:
                 value = effects["continuation"]
             else:
-                value = bool(_writer_next_task(project, snapshot, role_name))
+                step, progress = self_admission(project, effective, role_name, role_record, current_time)
+                value = bool(step) or progress
         else:
             raise RuntimeError(f"scheduler evaluator requested unknown fact: {needed!r}")
         facts = dataclasses.replace(facts, **{needed: value})

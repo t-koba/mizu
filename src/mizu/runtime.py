@@ -83,7 +83,7 @@ from .unit_prompts import (_prompt_capture_limit,
                             _prompt_tool_surface,
                             prompt_delta_for, prompt_for, session_prompt)
 from .wake_evidence import _normalized_wake_generation
-from .role_admission import _progress_self_admits, _role_events_due, should_run
+from .role_admission import _role_events_due, should_run
 
 
 @contextlib.contextmanager

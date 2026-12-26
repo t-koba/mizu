@@ -11,7 +11,8 @@ from mizu.config import wait_writer_roles
 from mizu.engine_run import finish_progress
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import now, read_json
-from mizu.runtime import (Engine, _progress_self_admits, prompt_for, should_run)
+from mizu.runtime import Engine, prompt_for, should_run
+from mizu_development.progress import progress_self_admits
 from mizu_development.open_pages import _writer_wait_liveness
 from mizu_development import open_pages
 from mizu_development.waits import liveness as _live
@@ -180,10 +181,10 @@ class WriterWaitTests(Fixture):
             role = dataclasses.replace(self.role(), workspace=workspace)
             config = dataclasses.replace(
                 self.config, roles={**self.config.roles, 'worker': role})
-            self.assertFalse(_progress_self_admits(snapshot, config, 'worker', due))
-        self.assertFalse(_progress_self_admits(
+            self.assertFalse(progress_self_admits(snapshot, config, 'worker', due))
+        self.assertFalse(progress_self_admits(
             {**snapshot, 'progress': {}}, self.config, 'worker', due))
-        self.assertFalse(_progress_self_admits(
+        self.assertFalse(progress_self_admits(
             {**snapshot, 'outcome': 'continue', 'progress': {}}, self.config, 'worker', due))
         for key in ('truncated', 'coverage_complete'):
             status = open_pages.blocked_liveness(
