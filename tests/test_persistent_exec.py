@@ -246,7 +246,7 @@ class PersistentExecTests(Fixture):
         self.call(':')
         session = self.ctx.exec_session
         with self.assertRaisesRegex(Denied, 'no next_step was given'):
-            self.ctx._op_finish({'summary': 'done', 'outcome': 'continue'})
+            self.ctx._op_finish({'summary': 'done', 'outcome': 'continue', 'state': 'Command session open'})
         self.assertIs(self.ctx.exec_session, session)
         self.assertFalse(session.closed)
         self.ctx.sandbox.config = dataclasses.replace(self.ctx.config, limits=dataclasses.replace(self.ctx.config.limits, command_seconds=1))
@@ -343,9 +343,8 @@ class PersistentLifecycleTests(Fixture):
         children = []
         def callback(ctx, *_):
             if ctx.role.name == 'worker':
-                for op, args in [('consult', {'roles': ['consult'], 'request': 'check'}),
-                                 ('delegate', {'roles': ['helper'], 'request': 'check'})]:
-                    result = ctx.handle(op, args)
+                for mode, role in (('consult', 'consult'), ('delegate', 'helper')):
+                    result = ctx.handle('child', {'mode': mode, 'roles': [role], 'request': 'check'})
                     self.assertIsInstance(result, dict)
             else:
                 session = Mock()
