@@ -245,7 +245,9 @@ class ContextTests(Fixture):
                                                        "expected_rev": current["rev"],
                                                        "status": "doing"})
         self.assertEqual((result["rev"], result["status"], result["actor"]), (2, "doing", "worker"))
-        self.assertEqual(self.project.work_items.get(item["id"]), result)
+        stored = self.project.work_items.get(item["id"])
+        self.assertEqual(result, {key: stored[key] for key in result})
+        self.assertNotIn("title", result)
 
     def test_work_items_transition_refuses_retired_deadline_wait(self):
         item = self._accepted_work_item()
@@ -328,7 +330,8 @@ class ContextTests(Fixture):
                                                           "status": "done",
                                                           "snapshot_id": snapshot["id"]})
         self.assertEqual(completed["snapshot_id"], snapshot["id"])
-        self.assertEqual(completed["verification"], verification)
+        self.assertNotIn("verification", completed)
+        self.assertEqual(self.project.work_items.get(item["id"])["verification"], verification)
         # The delivery tree is taken from the exact bound immutable manifest.
         self.assertEqual(completed["delivered_tree"], captured["code_digest"])
 

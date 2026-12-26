@@ -138,7 +138,7 @@ ITEM_TOOLS = {
                                      "reason": {"type": "string", "minLength": 1, "maxLength": 4000}},
                                     ("id", "expected_rev", "reason"))),
     "work_items_transition": ("Move a work item to a new state or update scope, smoke pins or delivery in place. "
-                              "Transitions are audited under your role; terminal "
+                              "Returns a revision receipt, not the full record. Transitions are audited under your role; terminal "
                               "changes may wake subscribers but do not assign or schedule work.\n\n"
                               "Use current expected_rev; re-read if stale. "
                               "Only its holder can transition an automatically reopened item; moving to open releases the holder. "

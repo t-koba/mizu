@@ -869,7 +869,11 @@ exact prior binding on `done` under the default contract), and optional inline
 example role alone holds this grant; `work_items_read` does not imply it, and
 consultation/delegation roles are explicitly forbidden from holding it. The
 runtime binds `actor` to the role name and accepts no model-supplied actor. It
-returns the store's bounded record plus `ci_request_state` on receipt-pinned
+returns a receipt (`id`, `rev`, `status`, `actor`, `holder`, `updated_at`,
+`wait`, `delivery`, `snapshot_id`, `delivered_tree` and, when recorded,
+`completion_policy`). Use a separately authorized by-ID history read for the
+full revision, including scope, pins and verification. The receipt adds
+`ci_request_state` on receipt-pinned
 `kind=ci` waits. The fact is derived read-only in tool orchestration with the
 configured `CiRequestEvidence` policy for each response, never persisted; the
 direct store record is unchanged. A pending or invalid reservation journal,

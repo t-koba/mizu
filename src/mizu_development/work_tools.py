@@ -100,7 +100,11 @@ def transition(context, args: dict) -> dict:
         evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
         scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
         source_refs=args.get("source_refs"))
-    return work_rows.with_request_state(completed, store, getattr(context, "config", None))
+    # A write acknowledges the committed revision, not its entire history payload.
+    receipt = {key: completed[key] for key in (
+        "id", "rev", "status", "actor", "holder", "updated_at", "wait", "delivery",
+        "snapshot_id", "delivered_tree", "completion_policy") if key in completed}
+    return work_rows.with_request_state(receipt, store, getattr(context, "config", None))
 
 
 def reopen(context, args: dict) -> dict:

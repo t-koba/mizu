@@ -1440,7 +1440,8 @@ class AcceptanceTests(Fixture):
         self.assertEqual(acceptance.effective(self.project, ctx.snapshot)['receipt_id'], raw['acceptance_receipt_id'])
         completed = ctx.handle('work_items_transition', request)
         self.assertEqual(completed['status'], 'done')
-        self.assertEqual(completed['verification']['receipt_id'], raw['acceptance_receipt_id'])
+        stored = self.project.work_items.get(item['id'])
+        self.assertEqual(stored['verification']['receipt_id'], raw['acceptance_receipt_id'])
         self.project.settings['acceptance']['allow_nonempty_cache'] = False
         self.assertIsNone(acceptance.effective(self.project, ctx.snapshot))
         # A later empty-input producer gets its own slot, independent of the

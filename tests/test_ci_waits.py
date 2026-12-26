@@ -3388,9 +3388,6 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     """Receipt-pinned kind=ci request state on all three surfaces."""
 
 
-    def _without_state(self, record):
-        return {k: v for k, v in record.items() if k != "ci_request_state"}
-
     def _block(self, seed_id, *, wait=None, config=None):
         ctx = self.context()
         if config is not None:
@@ -3423,7 +3420,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(item["ci_request_state"],
                          {"state": "not_requested", "request_ids": [], "truncated": False})
         stored = self.store.get(item["id"])
-        self.assertEqual(stored, self._without_state(item))
+        self.assertEqual(stored["wait"], item["wait"])
         self.assertNotIn("ci_request_state", stored)
         self.assertNotIn("ci_request_state", canonical(stored).decode())
         # Direct store records never carry the derived fact.
@@ -3437,7 +3434,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(item["ci_request_state"],
                          {"state": "unresolved", "request_ids": [identity], "truncated": False})
         stored = self.store.get(item["id"])
-        self.assertEqual(stored, self._without_state(item))
+        self.assertEqual(stored["wait"], item["wait"])
         self.assertNotIn("ci_request_state", stored)
 
     def test_invalid_request_evidence_reports_unknown_read_only_on_transition_and_status(self):
@@ -3446,7 +3443,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             seed = self.store.create(actor="worker", idempotency_key="t-bad", title="T")["record"]["work_item"]
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
-        self.assertEqual(self.store.get(item["id"]), self._without_state(item))
+        before = self.store.get(item["id"])
+        self.assertNotIn("ci_request_state", before)
         seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
         with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu_development.vcs_responses.read_via_driver", side_effect=AssertionError("no adapter")):
@@ -3456,7 +3454,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
         self.assertEqual(sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir()), seek_before)
         # Status never writes, transitions, or acknowledges.
-        self.assertEqual(self.store.get(item["id"]), self._without_state(item))
+        self.assertEqual(self.store.get(item["id"]), before)
         self.assertFalse(ci_waits._path(self.store, item).exists())
 
     def test_transition_read_only_does_not_establish_missing_index(self):
@@ -3470,13 +3468,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         self.assertFalse(seek.exists())
         stored = self.store.get(item["id"])
-        self.assertEqual(stored, self._without_state(item))
+        self.assertEqual(stored["wait"], item["wait"])
 
     def test_transition_non_ci_has_no_request_state(self):
         seed = self.store.create(actor="worker", idempotency_key="plain", title="Plain")["record"]["work_item"]
         record = self._block(seed["id"], wait={"kind": "code_change"})
         self.assertNotIn("ci_request_state", record)
-        self.assertEqual(self.store.get(seed["id"]), record)
+        self.assertEqual(self.store.get(seed["id"])["wait"], record["wait"])
         # Direct store transitions also carry no derived fact.
         seed2 = self.store.create(actor="worker", idempotency_key="plain2", title="Plain2")["record"]["work_item"]
         direct = self.store.transition(seed2["id"], expected_rev=1, status="blocked", actor="worker",

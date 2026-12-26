@@ -307,8 +307,10 @@ class CompletionContractTests(Fixture):
         done = ctx.handle("work_items_transition", args)
         self.assertEqual(done["actor"], "worker")
         self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
-        self.assertEqual(done["completion_evidence"], args["evidence"])
-        self.assertEqual(ctx.handle("work_items_read", {"id": doing["id"]})["history"][-1], done)
+        self.assertNotIn("completion_evidence", done)
+        stored = ctx.handle("work_items_read", {"id": doing["id"]})["history"][-1]
+        self.assertEqual(stored["completion_evidence"], args["evidence"])
+        self.assertEqual(done, {key: stored[key] for key in done})
 
     def reload(self, text):
         self.file.write_text(text, encoding="utf-8")
@@ -378,9 +380,10 @@ class CompletionContractTests(Fixture):
         with self.assertRaisesRegex(Denied, "review_notes_v1: ordinary completion requires the current holder"):
             self.change(doing, "done", actor="reviewer",
                         evidence={"summary": "Checked", "review": "ok"})
-        done = self.context().handle("work_items_transition", {
+        self.context().handle("work_items_transition", {
             "id": doing["id"], "expected_rev": doing["rev"], "status": "done",
             "evidence": {"summary": "Checked", "review": "ok"}})
+        done = self.project.work_items.get(doing["id"])
         self.assertEqual(done["completion_policy"], "review_notes_v1")
         for key in ("snapshot_id", "verification", "delivered_tree", "verification_scope"):
             self.assertIsNone(done[key])
