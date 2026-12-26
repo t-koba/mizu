@@ -294,7 +294,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             raise Denied("Too many CI branches per poll")
         if branches is None:
             try:
-                names = sorted(_vcs.list_refs(project.root))
+                names = _vcs.list_refs(project.root)
             except OSError as exc:
                 raise Denied(f"CI polling is unavailable: {exc}") from exc
             branches_total = len(names)

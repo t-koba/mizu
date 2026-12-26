@@ -26,7 +26,6 @@ copy.
 """
 from __future__ import annotations
 
-import errno
 import os
 import re
 import stat
@@ -40,10 +39,8 @@ from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, run
 #: Virtual tool prefix for injected upstream refs. Model ``files``/``read``
 #: paths use this prefix; on disk the store lives outside the product
 #: working tree (see ``REF_STORE_NAME``) so harness state never appears
-#: in the product tree. ``REF_PREFIX`` is kept for the virtual path and
-#: the reserved-prefix rule used by snapshot capture and workspace reads.
-REF_PREFIX = ("refs", "remotes", "upstream")
-REF_PREFIX_PATH = "/".join(REF_PREFIX)
+#: in the product tree.
+REF_PREFIX_PATH = "refs/remotes/upstream"
 #: On-disk harness store for injected refs: ``<project-root>/upstream-refs``,
 #: a sibling of ``workspace/``. Never inside the product working tree.
 REF_STORE_NAME = "upstream-refs"
@@ -136,25 +133,41 @@ def _store_base(project_root: Path) -> Path:
     return project_root.joinpath(REF_STORE_NAME)
 
 
-def split_ref_path(path: str) -> str | None:
-    """Return the ref name for a virtual tool path under the ref prefix.
+def reserved_path(path: str) -> bool:
+    """Reserve the entire virtual namespace, including malformed ref names."""
+    return path == REF_PREFIX_PATH or path.startswith(REF_PREFIX_PATH + "/")
 
-    Schema: ``refs/remotes/upstream/<name>`` with a valid ref name, else
-    ``None``. Bounds: name rules from ``_check_ref_name``. Trust: pure path
-    syntax, no filesystem access. Failure: never raises.
-    """
-    if not isinstance(path, str):
-        return None
-    parts = path.split("/")
-    prefix_len = len(REF_PREFIX)
-    if parts[:prefix_len] != list(REF_PREFIX) or len(parts) <= prefix_len:
-        return None
-    name = "/".join(parts[prefix_len:])
+
+def virtual_paths(root: Path):
+    return (REF_PREFIX_PATH + "/" + name for name in list_refs(root))
+
+
+def read_virtual(root: Path, workspace: Path, path: str) -> str:
+    """Read only a reserved ref with no colliding workspace entry."""
+    name = path.removeprefix(REF_PREFIX_PATH + "/")
+    if name == path:
+        raise Denied("Not an upstream ref path")
+    _check_ref_name(name)
+    # A link in any component is a collision, not permission to probe
+    # the link target for the remaining suffix.
+    target = workspace
     try:
-        _check_ref_name(name)
-    except Denied:
-        return None
-    return name
+        for part in relative_parts(path):
+            target /= part
+            info = target.lstat()
+            if stat.S_ISLNK(info.st_mode) or _reparse(info):
+                break
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        raise Denied("Cannot check upstream ref collision") from exc
+    else:
+        raise Denied("Path collides with the reserved virtual upstream-ref prefix; "
+                     f"relocate genuine files out of {REF_PREFIX_PATH}/")
+    try:
+        return read_ref(root, name)
+    except OSError as exc:
+        raise Denied(f"Upstream refs are unavailable: {exc}") from exc
 
 
 def _clear_readonly_for_windows(path: Path) -> None:
@@ -170,6 +183,10 @@ def _clear_readonly_for_windows(path: Path) -> None:
         os.chmod(path, 0o600)
 
 
+def _reparse(info):
+    return getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
 def _ensure_host_dir(path: Path) -> None:
     """Create a host-side directory level, refusing symlinks and files."""
     try:
@@ -179,7 +196,7 @@ def _ensure_host_dir(path: Path) -> None:
         return
     except OSError as exc:
         raise Denied(f"Cannot inject upstream refs: {exc}") from exc
-    if stat.S_ISLNK(info.st_mode):
+    if stat.S_ISLNK(info.st_mode) or _reparse(info):
         raise Denied("Refusing to inject refs through a symlink")
     if not stat.S_ISDIR(info.st_mode):
         raise Denied("Upstream ref path is blocked by a non-directory")
@@ -241,65 +258,65 @@ def inject_refs(project_root: Path, refs: dict) -> dict:
             "trust": "external-untrusted"}
 
 
+def _inventory(base: Path):
+    """Require complete enumeration before pruning or claiming branch absence."""
+    files, directories = [], []
+    pending = [base]
+    while pending:
+        here = pending.pop()
+        with os.scandir(here) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                # DirEntry.stat may omit the link count on Windows.
+                info = path.lstat()
+                if _reparse(info):
+                    raise Denied("Unsafe upstream ref path")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                    directories.append(path)
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    files.append(path.relative_to(base).as_posix())
+                    if len(files) > MAX_REFS:
+                        raise Denied("Too many injected upstream refs")
+                else:
+                    raise Denied("Unsafe upstream ref path")
+    return files, directories
+
+
 def _prune_stale(base: Path, wanted: set[str]) -> None:
     """Remove stale files and empty unneeded directories without following links."""
     needed_dirs = set()
     for name in wanted:
         parts = name.split("/")
         needed_dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
-    for directory, _, files in os.walk(base, topdown=False, followlinks=False):
-        here = Path(directory)
-        for entry in sorted(files):
-            target = here / entry
-            try:
-                if target.is_symlink():
-                    raise Denied("Refusing to prune a symlinked upstream ref")
-            except OSError as exc:
-                raise Denied(f"Cannot prune upstream refs: {exc}") from exc
-            rel = target.relative_to(base).as_posix()
-            if rel not in wanted:
-                try:
-                    _clear_readonly_for_windows(target)
-                    target.unlink()
-                except OSError as exc:
-                    raise Denied(f"Cannot prune upstream refs: {exc}") from exc
-
-        if here != base and here.relative_to(base).as_posix() not in needed_dirs:
-            try:
+    try:
+        files, directories = _inventory(base)
+        for name in files:
+            if name not in wanted:
+                target = base / name
+                _clear_readonly_for_windows(target)
+                target.unlink()
+        for here in reversed(directories):
+            if here.relative_to(base).as_posix() not in needed_dirs:
                 here.rmdir()
-            except OSError as exc:
-                if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                    raise Denied(f"Cannot prune upstream refs: {exc}") from exc
+    except OSError as exc:
+        raise Denied(f"Cannot prune upstream refs: {exc}") from exc
 
 
 def list_refs(project_root: Path) -> list[str]:
-    """List injected ref names (relative to the virtual ref prefix).
-
-    Schema: sorted names; missing store reads as empty. Bounds: at most
-    4096 entries or ``Denied``. Trust: host files; entries failing name
-    validation (model-planted garbage) are skipped, never served. Failure:
-    ``Denied`` when the store overflows; ``OSError`` only for host I/O.
-    """
+    """Sorted ref names. Only a missing store means an empty initial view."""
     base = _store_base(project_root)
-    if not base.is_dir() or base.is_symlink():
+    try:
+        info = base.lstat()
+    except FileNotFoundError:
         return []
-    out: list[str] = []
-    for directory, dirs, files in os.walk(base, followlinks=False):
-        here = Path(directory)
-        dirs[:] = sorted(d for d in dirs if not (here / d).is_symlink())
-        for entry in sorted(files):
-            target = here / entry
-            if target.is_symlink():
-                continue
-            rel = target.relative_to(base).as_posix()
-            try:
-                _check_ref_name(rel)
-            except Denied:
-                continue
-            out.append(rel)
-    if len(out) > MAX_REFS:
-        raise Denied("Too many injected upstream refs")
-    return sorted(out)
+    if not stat.S_ISDIR(info.st_mode) or _reparse(info):
+        raise Denied("Unsafe upstream ref store")
+    names, _ = _inventory(base)
+    for name in names:
+        _check_ref_name(name)
+    names.sort()
+    return names
 
 
 def read_ref(project_root: Path, name: str) -> str:

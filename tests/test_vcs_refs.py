@@ -2,6 +2,7 @@
 import dataclasses
 import os
 import unittest
+from unittest.mock import patch
 
 from support import Fixture
 from mizu_development import vcs
@@ -111,11 +112,28 @@ class VcsRefInjectionTests(Fixture):
         with self.assertRaises(Denied):
             vcs.validate_refs({"../escape": SHA_A})
 
+    def test_unreadable_ref_subtree_is_not_an_empty_branch_inventory(self):
+        root = self.project.root
+        vcs.inject_refs(root, {"topic/head": SHA_A})
+        scan = os.scandir
+
+        def fail_topic(path):
+            if os.fspath(path) == os.fspath(root / "upstream-refs/topic"):
+                raise PermissionError("unreadable ref subtree")
+            return scan(path)
+
+        with patch("os.scandir", side_effect=fail_topic):
+            with self.assertRaises((Denied, OSError)):
+                vcs.list_refs(root)
+            with self.assertRaises(Denied):
+                vcs.inject_refs(root, {})
+
     def test_symlink_escape_refused(self):
         (self.project.root / "upstream-refs").symlink_to("/tmp")
         with self.assertRaises(Denied):
             vcs.inject_refs(self.project.root, {"main": SHA_A})
-        self.assertEqual(vcs.list_refs(self.project.root), [])
+        with self.assertRaises(Denied):
+            vcs.list_refs(self.project.root)
         # Workspace paths remain untouched; host refs stay in their own store.
         (self.project.root / "upstream-refs").unlink()
         (self.project.workspace / "refs").mkdir(exist_ok=True)
@@ -123,6 +141,8 @@ class VcsRefInjectionTests(Fixture):
         receipt = vcs.inject_refs(self.project.root, {"main": SHA_A})
         self.assertEqual(receipt["injected"], 1)
         self.assertTrue((self.project.workspace / "refs" / "remotes").is_symlink())
+        with self.assertRaisesRegex(Denied, "collides with the reserved virtual"):
+            self.context("worker").handle("read", {"path": "refs/remotes/upstream/main"})
 
     def test_symlink_target_refused(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -197,13 +217,16 @@ class VcsRefInjectionTests(Fixture):
         result = worker.handle("read", {"path": "refs/remotes/upstream/main"})
         self.assertEqual(result["text"], SHA_A)
 
-    def test_split_ref_path(self):
-        self.assertEqual(vcs.split_ref_path("refs/remotes/upstream/main"), "main")
-        self.assertEqual(vcs.split_ref_path("refs/remotes/upstream/a/b"), "a/b")
-        for path in ("refs/remotes/upstream", "refs/remotes", "refs",
-                     "app.py", "refs/remotes/upstream/../x", "refs/remotes/upstream/",
-                     "refs/remotes/upstream/a:bad", ""):
-            self.assertIsNone(vcs.split_ref_path(path), msg=path)
+    def test_virtual_namespace_has_an_exact_component_boundary(self):
+        worker = self.context("worker")
+        prefix = "refs/remotes/upstream"
+        neighbor = self.project.workspace / (prefix + "-notes")
+        neighbor.parent.mkdir(parents=True, exist_ok=True)
+        neighbor.write_bytes(b"notes")
+        self.assertEqual(worker.handle("read", {"path": prefix + "-notes"})["text"], "notes")
+        for suffix in ("", "/../x", "/", "/a:bad"):
+            with self.assertRaises(Denied):
+                worker.handle("read", {"path": prefix + suffix})
 
     def test_files_and_read_views_show_refs_readonly(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})

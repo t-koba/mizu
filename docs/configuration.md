@@ -2857,13 +2857,16 @@ mode were verified without replacement. `inject_refs` writes read-only (`0o444`)
 under the project-local harness store `upstream-refs/*` (a sibling of
 `workspace/`, at most 4096 refs; stale entries pruned on refresh; symlink
 escapes refused), so harness state never appears in the product working
-tree and product tooling (e.g. Git) never sees it. The `files`/`read`
+tree and product tooling (e.g. Git) never sees it. A missing store starts
+empty. An unreadable subtree, link or special file makes the inventory
+unavailable, not a partial list of live branches. Refresh checks the whole
+inventory before pruning; repair unsafe entries offline. The `files`/`read`
 tools serve the store read-only under the virtual prefix
 `refs/remotes/upstream/*` (read roles included; `none` sees none);
 snapshots capture the workspace only, so host refs never affect `code_digest`.
 The same workspace path is a reserved virtual namespace: captures report and
 omit entries there (`reserved`), plain-directory import refuses them, and
-`read` refuses collisions. Mizu does not import or delete workspace copies.
+`read` refuses collisions, including links in parent components. Mizu does not import or delete workspace copies.
 Before using the virtual refs, operators must remove obsolete in-workspace
 cache files offline and relocate genuine project files out of the reserved
 prefix. Content stays `external-untrusted` until merged and verified.

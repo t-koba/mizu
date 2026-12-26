@@ -22,7 +22,7 @@ from .fs import DIGEST, ID, PREVIEW_BYTES, PRIVATE_EVIDENCE_TREES, atomic_write,
 from .distribution import is_private_name
 from .startup import HOST_STATE_FILES
 from .snapshot_manifest import decoded_path_limit, file_member_limit, read_manifest
-from mizu_development.vcs import REF_PREFIX
+from mizu_development.vcs import reserved_path
 
 
 def _validate_record_fields(record: dict) -> None:
@@ -117,19 +117,6 @@ class Snapshots:
             mkdir(root / "snapshots")
 
     @staticmethod
-    def _reserved_prefix(name: str) -> bool:
-        """Whether a workspace path falls under the reserved virtual-ref prefix.
-
-        The ``refs/remotes/upstream/**`` path is the current virtual VCS
-        namespace, backed by refs stored outside the workspace. Workspace
-        entries there are reported as reserved and omitted from captures;
-        plain-directory import and colliding reads refuse them. This
-        reservation is distinct from operator-selected excludes.
-        """
-        parts = name.split("/")
-        return len(parts) >= len(REF_PREFIX) and tuple(parts[:len(REF_PREFIX)]) == REF_PREFIX
-
-    @staticmethod
     def _private_evidence(name: str) -> bool:
         """Whether a directory path is a tree reserved for private evidence.
 
@@ -166,7 +153,7 @@ class Snapshots:
         return is_private_name(name.rsplit("/", 1)[-1])
 
     def excluded(self, name: str) -> bool:
-        if self._reserved_prefix(name):
+        if reserved_path(name):
             return True
         match = _exclude_matcher(tuple(self.excludes))
         return any(match(part) for part in name.split("/"))
@@ -224,7 +211,7 @@ class Snapshots:
             visible_dirs = []
             for d in sorted(dirs):
                 rel = (relative / d).as_posix()
-                if self._reserved_prefix(rel):
+                if reserved_path(rel):
                     if stat.S_ISLNK(os.stat(d, dir_fd=directory_fd, follow_symlinks=False).st_mode):
                         reserved.append(rel)
                     else:
@@ -239,7 +226,7 @@ class Snapshots:
             dirs[:] = visible_dirs
             for name in sorted(names):
                 path = (relative / name).as_posix()
-                if self._reserved_prefix(path):
+                if reserved_path(path):
                     reserved.append(path)
                     continue
                 if self.excluded(path) or self._host_state(path) or self._private(path):
@@ -264,7 +251,7 @@ class Snapshots:
             for d in sorted(dirs):
                 rel = (relative / d).as_posix()
                 full = Path(directory) / d
-                if self._reserved_prefix(rel):
+                if reserved_path(rel):
                     if full.is_symlink() or bool(getattr(full.lstat(), "st_file_attributes", 0) & 0x400):
                         reserved.append(rel)
                     else:
@@ -279,7 +266,7 @@ class Snapshots:
             dirs[:] = visible_dirs
             for name in sorted(names):
                 rel = (relative / name).as_posix()
-                if self._reserved_prefix(rel):
+                if reserved_path(rel):
                     reserved.append(rel)
                     continue
                 if self.excluded(rel) or self._host_state(rel) or self._private(rel):

@@ -566,9 +566,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 self.message_acks.handoff(self.message_acks.result(self, op, result))
             return result
 
-    def _injected_ref_paths(self) -> list[str]:
-        return workspace_reads.injected_ref_paths(self)
-
     def _op_read(self, args: dict) -> dict:
         return workspace_reads.op_read(
             self, args, max_identities=MAX_READ_IDENTITIES)
