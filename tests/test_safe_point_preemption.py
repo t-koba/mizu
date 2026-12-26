@@ -34,7 +34,7 @@ class SafePointPreemptionTests(Fixture):
         self.addCleanup(project.close)
         return config, project
 
-    def test_continue_yield_prepares_before_publication_and_commits_once(self):
+    def test_continue_yield_commits_once_with_publication(self):
         config, project = self.configured("seal-continue")
         with patch("mizu.engine_execution.has_live_demand", return_value=True) as demand:
             result = Engine(config).run(project, "worker")
@@ -63,7 +63,7 @@ class SafePointPreemptionTests(Fixture):
         self.assertEqual(successor["finish"]["outcome"], "wait")
         self.assertIsNone(ready(restarted.snapshots, "worker"))
 
-    def test_unpublished_prepared_intent_is_not_runnable(self):
+    def test_failed_publication_creates_no_intent(self):
         config, project = self.configured("seal-continue")
         before = project.snapshots.get()["id"]
         with patch("mizu.engine_execution.has_live_demand", return_value=True), \
@@ -73,10 +73,6 @@ class SafePointPreemptionTests(Fixture):
         self.assertEqual(project.snapshots.get()["id"], before)
         intent = ready(project.snapshots, "worker")
         self.assertIsNone(intent)
-        from mizu.continuations import pending
-        prepared = pending(project.snapshots, "worker")
-        self.assertIsNotNone(prepared)
-        self.assertEqual(prepared["state"], "prepared")
 
     def test_failed_finish_only_seal_does_not_prepare_or_publish_handoff(self):
         config, project = self.configured("seal-failed")
@@ -282,17 +278,15 @@ class SafePointPreemptionTests(Fixture):
             with self.assertRaisesRegex(RuntimeError, 'admitted other writer'):
                 other.run(restarted, 'other')
 
-    def test_unpublished_continue_recovery_replaces_only_uncommitted_intent(self):
+    def test_only_published_recovery_creates_a_successor(self):
         from mizu import safe_point
-        from mizu.continuations import pending
         config, project, marker = self.fail_dirty_seal(scenario='seal-continue', publication=True)
-        old_intent = pending(project.snapshots, 'worker')
-        self.assertEqual(old_intent['state'], 'prepared')
+        self.assertIsNone(ready(project.snapshots, 'worker'))
         config, project = self.configured('recover-continue')
         result = Engine(config).run(project, 'worker')
         intent = ready(project.snapshots, 'worker')
         self.assertEqual(intent['source_run'], result['run'])
-        self.assertNotEqual(intent['successor'], old_intent['successor'])
+        self.assertNotEqual(intent['source_run'], marker['run'])
         self.assertEqual(intent['state'], 'committed')
         self.assertIsNone(safe_point.read(project.snapshots))
         self.assert_dirty(project)
@@ -350,7 +344,7 @@ class SafePointPreemptionTests(Fixture):
 
     def test_malformed_fence_or_missing_commitment_never_authorizes_takeover(self):
         from mizu import safe_point
-        from mizu.fs import read_json, write_json
+        from mizu.fs import write_json
         config, project, marker = self.fail_dirty_seal(scenario='seal-continue', publication=True)
         write_json(project.root / safe_point.NAME, {**marker, 'run': 'bad'})
         with self.assertRaisesRegex(Denied, 'Malformed'):
@@ -360,9 +354,6 @@ class SafePointPreemptionTests(Fixture):
         project.snapshots.publish(snapshot)
         # Valid publication without the required atomic continuation commitment
         # is ambiguous, even if a finish and snapshot are present.
-        pointer = read_json(project.root / 'current.json')
-        pointer['continuations']['entries'] = []
-        write_json(project.root / 'current.json', pointer)
         other = self.other_writer(config, project)
         with self.assertRaisesRegex(Denied, 'commitment is unconfirmed'):
             other.run(project, 'other')
@@ -392,12 +383,12 @@ class SafePointPreemptionTests(Fixture):
                 other.run(project, "other", event_trigger=True)
         self.assertEqual(admitted, ["enter", "exit"])
 
-    def test_preparation_failure_recovers_even_when_quantum_is_later_disabled(self):
+    def test_commit_failure_recovers_even_when_quantum_is_later_disabled(self):
         from mizu import safe_point
         config, project = self.configured('seal-continue')
         with patch('mizu.engine_execution.has_live_demand', return_value=True), \
-             patch('mizu.continuations.prepare', side_effect=OSError('prepare failed')):
-            with self.assertRaisesRegex(OSError, 'prepare failed'):
+             patch('mizu.continuations.publication_metadata', side_effect=OSError('commit failed')):
+            with self.assertRaisesRegex(OSError, 'commit failed'):
                 Engine(config).run(project, 'worker')
         self.assertIsNotNone(safe_point.read(project.snapshots)['snapshot'])
         config, project = self.configured('recover-wait', quantum=0)

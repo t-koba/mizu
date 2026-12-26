@@ -11,7 +11,7 @@ from . import continuations
 from mizu_development.progress import continues, matches_seal
 from .config import BOUND_OUTCOME, is_outcome_name
 from .errors import Denied
-from .fs import DIGEST, ID, lock, publish_pointer, read_json, sync_dir, write_json
+from .fs import DIGEST, ID, lock, read_json, sync_dir, write_json
 
 NAME = 'safe-point.json'
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
@@ -95,10 +95,8 @@ def _inspect(store, row, pointer):
         raise Denied('Workspace head moved with an unresolved safe-point fence')
     if row['snapshot'] is not None:
         _target(store, row)
-    matching = [r for r in rows if r['source_run'] == row['run']]
-    if any(r['role'] != row['role'] or r['snapshot'] != row['snapshot']
-           or r['state'] != 'prepared' for r in matching):
-        raise Denied('Ambiguous unpublished safe-point continuation')
+    if any(r['source_run'] == row['run'] for r in rows):
+        raise Denied('Unexpected unpublished safe-point continuation')
     return False
 
 
@@ -154,8 +152,6 @@ def abandon(context):
 def recover(store, row, run):
     """Begin a new finish-only attempt, without resetting any workspace files.
 
-    A prepared continuation of an exactly bound unpublished attempt may be
-    retired under the same publication exclusion. It was never runnable.
     The old run/finish/error records remain unchanged.
     """
     with lock(store.root / 'locks/publication.lock'):
@@ -165,13 +161,10 @@ def recover(store, row, run):
         if _inspect(store, row, pointer):
             raise Denied('Safe-point seal already published; retry admission')
         rows = continuations.entries(pointer)
-        remaining = [r for r in rows if r['source_run'] != row['run']]
         # An interrupted continuation successor must first be reconciled by
         # its existing exactly-once admission owner, never bypassed here.
-        if any(r['role'] == row['role'] for r in remaining):
+        if any(r['role'] == row['role'] for r in rows):
             raise Denied('Pending continuation must settle before safe-point recovery')
-        if rows != remaining:
-            publish_pointer(store.root, continuations._with_entries(pointer, remaining), name='current.json')
         write_json(store.root / NAME, {**row, 'run': run, 'snapshot': None})
 
 

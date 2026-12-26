@@ -89,8 +89,7 @@ gets no event units. Continuations, schedules and daemon loops are unaffected.
 `should_run` (`src/mizu/role_admission.py`, re-exported from `mizu.runtime`) is the writer-daemon readiness gate. It
 first rejects unarmed/paused/draining control (and deferred sandbox-check
 waits). For an enabled writer, an exact committed/reserved internal continuation
-then supplies readiness, subject to the producer veto. Prepared intents never
-supply readiness; see [the registry](#internal-writer-continuation-registry).
+then supplies readiness, subject to the producer veto. See [the registry](#internal-writer-continuation-registry).
 Otherwise it checks changed goal digest and operator wake-generation, then a
 new exact item-wait fact, an observer-only lazy queue-consumer wake, owned check-result
 wake / receipt-pinned CI wait, and pending role-readable queue messages in
@@ -1494,22 +1493,22 @@ cache measurement; a choice observation alone cannot attribute a cache benefit.
 
 ## Internal writer-continuation registry
 
-`mizu.continuations` provides preparation, atomic commit proof and single-use
+`mizu.continuations` provides atomic commit proof and single-use
 Engine admission for an **internal host-owned intent**. Ordinary finishes,
 drain/deadline wrap-up and model arguments never create intents.
 
 1. At a cooperative safe point, while owning the writer's role/workspace
    exclusions, create the immutable seal. For an unbounded continuation
-   (default `continue`), call `prepare` before publishing. A new intent
+   (default `continue`), the host passes `yielded_by=(role, run)` to `Snapshots.publish`. A new intent
    requires a role-selectable outcome with the pinned continuation effect.
    Its `started.json` must name the writer and current input snapshot; the
-   new snapshot must name that source run and current parent. Already-published
-   seals and mismatched input identities are refused.
-2. Normal `Snapshots.publish` changes the matching entry from `prepared` to
-   `committed` in **the same atomic `current.json` replacement** that commits
+   new snapshot must name that source run and current parent. Re-publishing the
+   current snapshot cannot add a successor. Mismatched starts, terminal results
+   and source errors are refused.
+2. Publication adds the `committed` successor in **the same atomic `current.json` replacement** that commits
    the snapshot/history pointer. A prepared result, existing manifest or
    orphan history generation is not commit evidence. A crash before pointer
-   replacement leaves preparation only; a crash after replacement retains
+   replacement leaves only the workspace fence for recovery; a crash after replacement retains
    commit proof even when the caller never observed success.
 3. Every subsequent publication carries the pending entries forward. Commit
    proof therefore survives restart and later writers advancing/truncating
@@ -1532,8 +1531,7 @@ drain/deadline wrap-up and model arguments never create intents.
    intent after queueing skips without allocating a random successor. Racing
    consumers that find their exact intent already settled likewise skip.
 5. The enabled writer's committed/reserved intent admits daemon readiness even
-   when ordinary progress policy parks the published head; `prepared` is never
-   readiness. Armed, paused, draining, check-wait and producer gates remain in
+   when ordinary progress policy parks the published head. Armed, paused, draining, check-wait and producer gates remain in
    force. Event/on-change dispatch also recognizes this exact intent, without
    turning ordinary `continue` into an unconditional wake.
 6. Before executing, Engine verifies that the workspace is the then-current
@@ -1564,11 +1562,11 @@ drain/deadline wrap-up and model arguments never create intents.
 
 ### One bounded next-yield child
 
-An executing continuation successor can prepare one same-role child intent.
+An executing continuation successor can publish one same-role child intent.
 The parent row must be `reserved`, its `successor` must equal the child's
 `source_run`, and its durable `started.json` must carry the parent's exact
 continuation identity. The child still needs a new continuation seal based on
-its own started input and the current head. Unrelated same-role preparation
+its own started input and the current head. Unrelated same-role publication of an intent
 is refused; a second child or deeper pending chain is refused.
 
 Reads and reservation select the root first, regardless of on-disk row order.
@@ -1576,58 +1574,14 @@ A committed child is not independently ready, reservable, startable, recoverable
 or settleable while its parent remains. Recovery reconciles the parent first,
 without provider replay. Only validated parent terminal evidence permits atomic
 parent retirement; that same pointer replacement exposes the child as the new
-root. A still-prepared child remains non-runnable after parent retirement.
+root.
 Settlement matches the full identity, not merely the role: replaying settlement
 of an already-retired parent cannot consume its child or later same-role rows.
-Once the child is the reserved, executing root, it may prepare its own one child;
+Once the child is the reserved, executing root, it may publish its own child;
 there are never more than two pending rows for that role. This is bounded
 chaining support only, not a yield producer or a change to ordinary `continue`.
 
-### Abandoned preparation proof
-
-`reconcile_prepared(store, role)` is an internal cleanup attempt, not a wake
-source or workspace repair. The caller owns the role/workspace exclusions
-**before** taking the publication lock. An ordinary writer attempts it after
-normal admission, before allocating its run; ineligible cleanup does not prevent
-normal progress. `prepare` also attempts it before refusing a conflicting row.
-Only that role's exact current-pointer row in state `prepared` can be retired,
-including a prepared child behind a reserved parent. Cleanup preserves the
-parent and all run evidence; ambiguous child failure remains pinned even after
-parent recovery/retirement. Committed/reserved rows use the successor settlement
-protocol above instead.
-
-Retirement requires all of the following positive evidence:
-
-- Bounded, link-safe source `started.json`, `result.json` and `error.json` reads
-  (1 MiB per record), with the exact source run and role, validated together by
-  the existing `storage_runs._terminal` lifecycle validator. Other terminal
-  sidecars must not contradict that envelope. A lone error or merely prepared
-  result is insufficient. The validator currently permits an interrupted
-  result/error pair, not a bounded pair.
-- The terminal failure result identifies the row's exact snapshot and a valid
-  `finish` with outcome `continue`. Its error matches `error.json`, whose status
-  is terminal interrupted/bounded, `publication` is `not_published`, and
-  `durability` is `confirmed`.
-- The immutable seal still names that source run and `continue`, with its parent
-  bound to the source's started input. Under the publication lock the current
-  pointer/history generation must be consistent and must not contain the seal.
-  The atomic row must still be prepared: publication commits it in the same
-  pointer replacement, and later publications carry that proof forward.
-- No active source pointer, successor start, or unbound successor-run files
-  contradict abandonment (only the same safe pre-start temporary forms allowed
-  by `start` may remain).
-
-Missing, malformed, unsafe, unreadable, active, contradictory, or
-durability-unconfirmed evidence leaves preparation pinned and non-runnable.
-Absence from the current head or a truncated history is **never** proof; no
-age, timeout, or orphan history generation authorizes cleanup. Later
-publications therefore neither authorize cleanup on their own nor invalidate
-an exact confirmed failure. Cleanup atomically removes only the row, preserving
-other roles, run/error evidence, manifests and the unsealed workspace. It is
-idempotent after restart or an uncertain cleanup write. A new source may prepare
-after retirement; an exact retry of a terminal failed source cannot recreate
-its intent. There is still no yield producer, preemption setting, reset, or
-change to drain/deadline semantics.
+### Ownership and bounds
 
 An invocation-lifetime, nonblocking `locks/continuation-<role>.lock` owns the
 identity from reservation through settlement, including selector retry waits
@@ -1641,18 +1595,18 @@ The optional pointer member is exactly
 `continuations = {version: 1, entries: [...]}`. Each row contains `role`
 (a normal bounded role ID), `source_run` (32 lowercase hex), `snapshot`
 (64 lowercase hex), `successor` (32 lowercase hex), and `state`
-(`prepared`, `committed`, or `reserved`). The successor is the first 32 hex
+(`committed` or `reserved`). The successor is the first 32 hex
 characters of SHA-256 over canonical JSON
 `["writer-continuation-v1", role, source_run, snapshot]`; validation recomputes
 it. Source runs and successors must each be unique. A role has one root and
 at most one immediate child (two pending rows); the parent must be reserved,
-the child prepared/committed, and the exact successor/source link must hold.
+the child committed, and the exact successor/source link must hold.
 Unrelated, cross-role, malformed or deeper chains fail closed. There are at
 most 64 rows per project; pointer reads are bounded to 64 KiB and source
 run-envelope reads to 1 MiB. Missing metadata means no
 intent. Malformed, oversized, unsafe or unreadable local state fails closed;
 there is no repair-by-guessing or provider/network input. Registry overflow or
-a conflicting pending role is `Busy`. Identical preparation/reservation is
+a conflicting pending role is `Busy`. Identical current publication or reservation is
 idempotent, including after restart. All mutations use the existing publication
 lock after execution exclusions, never before admission. The pointer and run
 records are already covered by project backup/restore.
@@ -1669,9 +1623,7 @@ default-disabled by `[limits].safe_point_yield_quantum = 0`. A nonzero quantum
 permits an opportunity only at a supported, quiescent driver checkpoint when a
 live FIFO waiter is observed; the observation does not admit or prioritize any
 request. The host obtains one finish-only seal and preserves its chosen outcome.
-Only an unbounded continuation seal gets an intent, prepared
-before normal snapshot publication and committed by that publication's atomic
-pointer update. Failed seals or preparations never authorize a handoff; prepared
-but unpublished entries remain unrunnable and pinned, and this design provides
-no lossy repair/cancel API. Non-continuation outcomes are not requeued. Ordinary
+Only an unbounded continuation seal gets an intent, committed in the atomic
+snapshot pointer update. No registry entry exists for an unpublished yield.
+Non-continuation outcomes are not requeued. Ordinary
 `continue`, FIFO admission, drain and deadline behavior remain unchanged.

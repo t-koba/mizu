@@ -1964,10 +1964,14 @@ semantics. Validation, byte bounds and corrupt-state refusals still apply.
 
 ### Failed cooperative safe-point seals
 
+Before installing, drain any pending yields under the running version. The
+`current.json` successor registry accepts only committed or reserved entries;
+an unpublished intent there stops admission. Resolve it under the producing
+version rather than deleting rows or claiming a publication from a manifest.
+
 When configured safe-point preemption attempts its finish-only seal, the host
 first durably creates `safe-point.json` under the writer/workspace exclusions.
-After the checkpoint claim succeeds, a seal, continuation-preparation, or
-publication failure leaves that fence and all workspace files intact; the
+After the checkpoint claim succeeds, a seal or publication failure leaves that fence and all workspace files intact; the
 original run's terminal evidence is retained. If stop, authority, or a deadline
 wins before the claim succeeds, the host removes only that unsealed marker and
 keeps the existing path. Ordinary failures outside this optional handoff do not
@@ -1986,10 +1990,9 @@ stop, authority, budget and deadline checks still apply. A disabled quantum does
 not erase an existing fence or authorize ordinary work in its place.
 
 Recovery publishes the model's normal finish outcome; existing run-bound policy
-may record `bounded` instead. Only `continue` prepares a new continuation through
+may record `bounded` instead. Only `continue` commits a new continuation through
 existing exactly-once admission; `wait`, `blocked`, `done`, and `bounded` do not
-force re-entry (`done` still requires passing verification). An exact
-unpublished prepared continuation can be retired while starting recovery; a
+force re-entry (`done` still requires passing verification). An unpublished yield leaves no successor row. A
 previously reserved successor is first reconciled by its existing admission
 owner, never replayed. It may therefore take a subsequent ordinary wake to begin
 recovery. No failed attempt's original evidence is rewritten by recovery.

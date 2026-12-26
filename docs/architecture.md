@@ -226,7 +226,7 @@ existing finish validation, check waits/releases, writable verification and
 capture bounds still apply; a claim alone cannot bypass model admission with
 a direct finish call. The helper returns the driver evidence only after an
 existing durable finish and proven quiescent teardown. It neither chooses
-`continue` nor prepares/publishes a continuation. Existing spend-bound finish
+`continue` nor publishes a continuation. Existing spend-bound finish
 normalization remains unchanged. Stop/cancellation, failed or missing seals,
 and failed settlement propagate without retry; they never reopen ordinary work
 or authorize handoff. The latch is not undone. Tokens are host-local and
@@ -248,12 +248,10 @@ uses normal FIFO admission. Drain, deadline, stop, authority, and unsupported
 driver/tool paths remain outside this trigger.
 
 When demand is observed, the host consumes the checkpoint through exactly one
-finish-only seal. The model's chosen outcome is authoritative. Only `continue`
-creates a continuation: after the immutable snapshot is created, the exact
-intent is prepared before publication, and the existing atomic snapshot
-pointer publication commits that intent. A prepared-but-unpublished row is
-not runnable and follows strict reconciliation; a failed seal or preparation
-never authorizes handoff. Final and wait outcomes are published normally with
+finish-only seal. The model's chosen outcome is authoritative. For an unbounded continuation
+outcome (default `continue`), the atomic snapshot pointer publication also
+commits the successor. Before that commit, the workspace fence protects the
+unpublished seal; there is no successor to reconcile. Final and wait outcomes are published normally with
 no continuation, and ordinary model-selected `continue` remains unchanged.
 The default keeps the mechanism inert; enabling it remains an explicit
 operator configuration choice, not a role-name or cache-affinity preference.

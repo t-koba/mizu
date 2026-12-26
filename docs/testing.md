@@ -444,28 +444,15 @@ never run paid smoke as part of offline acceptance.
 
 ### Internal continuation protocol
 
-`tests/test_continuations.py` exercises the host-owned preparation, atomic
+`tests/test_continuations.py` exercises the host-owned atomic
 publication proof, FIFO reservation and single-use Engine admission/recovery.
 Fault injection before/after publication, start and active-pointer writes, and
-registry retirement distinguishes preparation, accepted execution and terminal
+registry retirement distinguishes publication, accepted execution and terminal
 reconciliation. Tests reopen projects, advance beyond the history window, and
 exercise real admission locks/capacity/FIFO. Engine tests use `ScriptDriver`
 only: they prove local admission, not live-provider/session replay or actual
 power-loss filesystem durability. A start without a terminal result is reported
 interrupted, never re-executed. Terminal-result recovery preserves stored bytes.
-
-Prepared-intent reconciliation regressions use exact interrupted source
-result/error envelopes and the production bounded `storage_runs._terminal`
-validator. They cover confirmed non-publication, later/truncated publications,
-restart and before/after retirement-pointer faults, idempotent cleanup and new
-preparation, and refusal to recreate a terminal failed source. Missing/crashed
-or prepared-only results, malformed/oversized/unreadable or mismatched evidence,
-unconfirmed durability, active sources, contradictory successor starts,
-inconsistent history, and committed/reserved rows remain pinned. The tests
-assert unrelated rows, failure evidence and dirty workspace bytes are unchanged.
-Normal Engine admission is exercised with real role/workspace locks: eligible
-cleanup runs after admission; ambiguous preparation still permits ordinary work.
-These are deterministic local fault tests, not power-loss durability claims.
 
 Regressions cover committed-only no-progress readiness, control/producer/check
 holds, deterministic identity/current input, duplicate/stale wakes, refused
@@ -476,7 +463,7 @@ Run-retirement and snapshot-audit checks pin pending evidence. Ordinary
 quantum and stub live FIFO demand; they do not exercise scheduler timing. The
 feature remains default-disabled. All tests are offline; none calls a provider.
 
-`tests/test_safe_point_preemption.py` also injects failed finish, preparation and
+`tests/test_safe_point_preemption.py` also injects failed finish and
 publication boundaries using synthetic Claude protocol peers. It checks dirty
 and untracked file preservation, rejection after normal admission but before
 another writer dispatches, read/finish-only same-role recovery, restart after

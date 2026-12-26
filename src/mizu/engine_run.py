@@ -438,12 +438,6 @@ class EngineRunMixin:
         # Do not allocate a different identity for the same demand.
         if role.workspace == "write" and continuations.ready(project.snapshots, role_name):
             return None, admission_elapsed, {"skipped": "continuation-pending"}
-        if role.workspace == "write" and safe_point.read(project.snapshots) is None:
-            # Admission already owns role/workspace exclusions. Cleanup
-            # takes publication last; ambiguous evidence cannot hold up
-            # this ordinary writer or discard its unsealed workspace.
-            with contextlib.suppress(MizuError, OSError, ValueError):
-                continuations.reconcile_prepared(project.snapshots, role_name)
         return None, admission_elapsed, None
 
     def _prepare_execution(self, project: Project, role, role_name: str, run_dir, snapshot) -> tuple:
@@ -644,9 +638,14 @@ class EngineRunMixin:
         """Publish the run's snapshot; generic queue delivery owns event wakes."""
         if state.role.workspace != "write":
             return
-        state.project.snapshots.publish(snapshot)
-        if state.context.safe_point_yield_requested:
-            safe_point.guard(state.project.snapshots, state.role_name)
+        if not state.context.safe_point_yield_requested:
+            state.project.snapshots.publish(snapshot)
+            return
+        finished = state.context.finished
+        yielded_by = ((state.role_name, state.run_id) if "bound" not in finished
+                      and recorded_finish_effects(finished)["continuation"] else None)
+        state.project.snapshots.publish(snapshot, yielded_by=yielded_by)
+        safe_point.guard(state.project.snapshots, state.role_name)
 
     def _write_result(self, state):
         """Build and persist the prepared result record."""
@@ -665,7 +664,6 @@ class EngineRunMixin:
 
     def _settle_finish(self, state) -> dict:
         """Publish, record and settle a finished unit; return its result record."""
-        from . import continuations
         from .runtime import now, publish, write_json
         snapshot = state.snapshot
         if state.context.host_cancelled():
@@ -708,10 +706,6 @@ class EngineRunMixin:
             state.snapshot = snapshot
             if state.context.safe_point_yield_requested:
                 safe_point.target(state.project.snapshots, state.run_id, snapshot["id"])
-            if (state.context.safe_point_yield_requested and "bound" not in finished
-                    and effects["continuation"]):
-                continuations.prepare(state.project.snapshots, role=state.role_name, source_run=state.run_id,
-                                      snapshot=snapshot["id"])
         review_snapshot, notify = reviews.record(state.context, finished)
         if review_snapshot is not None:
             snapshot = review_snapshot

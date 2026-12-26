@@ -413,7 +413,7 @@ class Snapshots:
         write_json(self.root / "snapshots" / f"{record['id']}.json", record, exclusive=True)
         return record
 
-    def publish(self, snapshot: dict) -> None:
+    def publish(self, snapshot: dict, *, yielded_by: tuple[str, str] | None = None) -> None:
         """Publish under one store-scoped fs.lock, after validating stored data.
 
         Every record carries an exact parent (including an initial None) that
@@ -430,7 +430,6 @@ class Snapshots:
             from .continuations import pointer_at, publication_metadata
             pointer = pointer_at(self.root)
             record = self.get(snapshot["id"])
-            metadata = publication_metadata(self, pointer, record)
             history = self._history_ids()
             current = history[-1] if history else None
             if current == record["id"]:
@@ -439,6 +438,7 @@ class Snapshots:
                 raise SnapshotConflict("Snapshot parent is no longer current")
             if record["parent"] is not None:
                 self.get(record["parent"])
+            metadata = publication_metadata(self, pointer, record, yielded_by)
             # This pointer is the commit point. The manifest and history exist
             # before they can be visible; keep the existing durability order.
             if record["id"] not in history:
