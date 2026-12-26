@@ -57,7 +57,7 @@ TOOLS = {
                     "Name the target by branch (its current published head, re-resolved once "
                     "if the head moves before dispatch), by publication_id, or by snapshot_id "
                     "when unique. "
-                    "Covered work can wait only after successful dispatch. Returned runs are checked "
+                    "Covered work (2048 UTF-8 bytes of canonical JSON) waits only after successful dispatch. Returned runs are checked "
                     "against the published SHA. "
                     "Attempt defaults to 1. Keep the same request and attempt on retry: a resolved "
                     "request replays; an unresolved one queries reconcile_runs without dispatching. "

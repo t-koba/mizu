@@ -144,7 +144,7 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
         if not has_runs:
             return {"registered": [], "waiting": [], "moved": [], "refused": [],
                     "not_applied": [entry["id"] for entry in covered]}
-        state = _coverage_state(context, _recorded_coverage(record, owner), owner, register=True)
+        state = _coverage_state(context, _bind_coverage(record["covered"], owner, receipt), owner, register=True)
         recorded = {entry["id"] for entry in record["covered"]}
         state["not_applied"] = [entry["id"] for entry in covered if entry["id"] not in recorded]
         return state
@@ -330,24 +330,30 @@ def _covered_waits(context, raw, receipt, request_id):
     if raw and not (context.config.vcs.get("poll_enabled") and context.config.vcs.get("command")
                     and context.config.vcs.get("wait_driver")):
         raise Denied("Covering work items requires automatic VCS polling and a host wait driver")
-    from mizu_development.ci_waits import normalize as normalize_ci_wait
-    waits = []
+    from mizu_development.ci_waits import _check_names
+    records = []
     seen = set()
     for entry in raw:
         item_id = entry["id"]
         if item_id in seen:
             raise Denied("Duplicate covered work item")
         seen.add(item_id)
-        request_wait = {"kind": "ci", "publication_id": receipt["publication_id"],
-                        "checks": entry["checks"], "request_id": request_id}
-        wait = normalize_ci_wait(context.project.root, request_wait)
-        covered_record = {"id": item_id, "rev": entry["rev"],
-                          **{key: wait[key] for key in
-                             ("kind", "publication_id", "branch", "sha", "checks")}}
-        waits.append({"id": item_id, "rev": entry["rev"], "wait": wait,
-                      "input": request_wait, "record": covered_record})
-    if len(canonical([entry["record"] for entry in waits])) > MAX_COVERED_BYTES:
+        _check_names(entry["checks"])
+        records.append({"id": item_id, "rev": entry["rev"], "checks": sorted(entry["checks"])})
+    if len(canonical(records)) > MAX_COVERED_BYTES:
         raise Denied(f"The covered work-item set exceeds {MAX_COVERED_BYTES} UTF-8 bytes")
+    return _bind_coverage(records, request_id, receipt)
+
+
+def _bind_coverage(records, request_id, receipt):
+    """Bind validated new or replayed decisions to the already-read receipt."""
+    waits = []
+    for record in records:
+        value = {"kind": "ci", "publication_id": receipt["publication_id"],
+                 "checks": record["checks"], "request_id": request_id}
+        wait = {**value, "branch": receipt["branch"], "sha": receipt["published_sha"]}
+        waits.append({"id": record["id"], "rev": record["rev"], "wait": wait,
+                      "input": value, "record": record})
     return waits
 
 
@@ -390,16 +396,3 @@ def _coverage_state(context, waits, identity, *, register):
         context.project.work_items.require_writes_allowed()
     return {"registered": registered, "waiting": waiting,
             "moved": moved, "refused": refused, "not_applied": []}
-
-
-def _recorded_coverage(recorded, request_id):
-    """The waits a recorded request covered, rebuilt from its own record."""
-    waits = []
-    for entry in recorded["covered"]:
-        wait = {key: entry[key]
-                for key in ("kind", "publication_id", "branch", "sha", "checks")}
-        wait["request_id"] = request_id
-        waits.append({"id": entry["id"], "rev": entry["rev"], "wait": wait,
-                      "input": {"kind": "ci", "publication_id": wait["publication_id"],
-                                "checks": wait["checks"], "request_id": request_id}})
-    return waits

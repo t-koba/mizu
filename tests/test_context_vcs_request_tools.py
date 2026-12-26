@@ -1,6 +1,6 @@
 """Coverage refusals before provider dispatch."""
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from mizu_development.ci_requests import request_id
 from mizu_development import vcs_request_tool
@@ -36,26 +36,17 @@ class InvalidCoveredItemsTests(unittest.TestCase):
              "Covering work items requires automatic VCS polling and a host wait driver"),
         )
         for context, raw, message in cases:
-            with self.subTest(message=message), \
-                    patch("mizu_development.ci_waits.normalize") as normalize:
-                with self.assertRaisesRegex(Denied, message):
-                    vcs_request_tool._covered_waits(context, raw, RECEIPT, REQUEST)
-                normalize.assert_not_called()
+            with self.subTest(message=message), self.assertRaisesRegex(Denied, message):
+                vcs_request_tool._covered_waits(context, raw, RECEIPT, REQUEST)
 
     def test_duplicate_and_oversized_coverage_are_refused(self):
-        wait = {"kind": "ci", "publication_id": PUB, "branch": "published",
-                "sha": SHA, "checks": [], "request_id": REQUEST}
         context = _coverage_context()
-        one = {"id": "wi_" + "0" * 32, "rev": 1, "checks": []}
-        with patch("mizu_development.ci_waits.normalize", return_value=wait) as normalize:
-            with self.assertRaisesRegex(Denied, "Duplicate covered work item"):
-                vcs_request_tool._covered_waits(context, [one, one], RECEIPT, REQUEST)
-            normalize.assert_called_once()
-        # Sixteen items whose records push the canonical set past the moved bound.
-        bulky = [{"id": "wi_%032d" % i, "rev": "r" * 200, "checks": []} for i in range(16)]
-        with patch("mizu_development.ci_waits.normalize", return_value=wait):
-            with self.assertRaisesRegex(Denied, "The covered work-item set exceeds 2048 UTF-8 bytes"):
-                vcs_request_tool._covered_waits(context, bulky, RECEIPT, REQUEST)
+        one = {"id": "wi_" + "0" * 32, "rev": 1, "checks": ["unit"]}
+        with self.assertRaisesRegex(Denied, "Duplicate covered work item"):
+            vcs_request_tool._covered_waits(context, [one, one], RECEIPT, REQUEST)
+        bulky = [{"id": "wi_%032d" % i, "rev": 1, "checks": ["x" * 100]} for i in range(16)]
+        with self.assertRaisesRegex(Denied, "The covered work-item set exceeds 2048 UTF-8 bytes"):
+            vcs_request_tool._covered_waits(context, bulky, RECEIPT, REQUEST)
 
 
 def _state_context(items):
