@@ -35,7 +35,7 @@ import tomllib
 from pathlib import Path
 
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
-from mizu.fs import canonical, digest, lock, safe_read, sync_dir
+from mizu.fs import canonical, digest, is_digest, lock, safe_read, sync_dir
 
 from . import lifecycle, lineage
 
@@ -61,6 +61,87 @@ def _project_lineage_target(project_root: Path):
         return lineage.project_target(settings)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError, ConfigError) as exc:
         raise Uncertain from exc
+
+
+def audit_roots(project, manifests, skipped_references):
+    """Keep the work-history and publication audit failure categories distinct."""
+    ids, waits, resolutions, skipped = work_snapshot_roots(project)
+    try:
+        receipts, proofs = snapshot_roots(project, manifests, waits, resolutions)
+    except (Busy, *UNCERTAIN):
+        receipts, proofs = set(), set()
+        skipped_references.add(project.root / "evidence" / "publication-keys")
+    return ids, skipped, receipts, proofs
+
+
+def _live_wait(head):
+    wait = head.get("wait") or {}
+    if head["status"] in lifecycle.HOLDING and wait.get("kind") == "publication_ci":
+        return wait
+    return None
+
+
+def work_snapshot_roots(project):
+    """Pin historical snapshots, resolved proofs and live branch anchors.
+
+    Read-only queue replay: no locks, no recovery, no writes. Any corrupt,
+    gapped or unreadable history fails closed into ``skipped`` so reclaim
+    cannot authorize a removal that hides a reference.
+    """
+    from .completion import snapshot_completion
+    from .work_history import HISTORY_QUEUE
+
+    ids: set[str] = set()
+    pending: dict[str, set[str]] = {}
+    resolved: dict[str, set[str]] = {}
+    skipped: set[Path] = set()
+    store = project.work_items
+    queue_path = project.root / "queues" / HISTORY_QUEUE
+    try:
+        histories = store.revision_sets()
+    except (Busy, *UNCERTAIN):
+        return ids, pending, resolved, {queue_path}
+    for item_id, revisions in histories:
+        try:
+            references = set()
+            retirement: dict = {}
+            current = None
+            proofs = []
+            for record in store._iter_chain(item_id, history_revisions=revisions,
+                                            retirement=retirement):
+                evidence = (record.get("wait_resolution") or {}).get("evidence", {})
+                if "snapshot_id" in evidence:
+                    references.add(evidence["snapshot_id"])
+                    if ("publication_id" in evidence and current and current.get("delivery")
+                            and (current.get("wait") or {}).get("kind") == "publication_ci"):
+                        proofs.append((evidence["publication_id"], current["wait"]["snapshot_id"],
+                                       current["delivery"]["snapshot_id"]))
+                wait = record.get("wait") or {}
+                if wait.get("kind") == "publication_ci":
+                    references.add(wait["snapshot_id"])
+                if record.get("delivery"):
+                    references.add(record["delivery"]["snapshot_id"])
+                if snapshot_completion(record):
+                    snapshot = record.get("snapshot_id")
+                    if not is_digest(snapshot):
+                        raise Denied("Invalid completed snapshot reference")
+                    references.add(snapshot)
+                current = record
+            current = retirement["head"]
+            for publication, anchor, delivery in proofs:
+                resolved.setdefault(publication, set()).update((anchor, delivery))
+            if wait := _live_wait(current):
+                anchors = pending.setdefault(wait["branch"], set())
+                anchors.add(wait["snapshot_id"])
+                if current.get("delivery"):
+                    anchors.add(current["delivery"]["snapshot_id"])
+            ids.update(references)
+        except (Busy, *UNCERTAIN):
+            skipped.add(queue_path)
+            # A corrupt chain must not contribute partial references, but a
+            # single bad item must not hide the failure either.
+            continue
+    return ids, pending, resolved, skipped
 
 
 def snapshot_roots(project, manifests, waits, resolutions):
@@ -120,8 +201,7 @@ def _work_item_refs(items, policy, candidates):
     """
     pinned, anchors, remaining = set(), set(), policy.record_limit
     try:
-        for item_id, _, revisions in items._iter_items(
-                recover=False, name_limit=policy.name_processing_limit):
+        for item_id, revisions in items.revision_sets(name_limit=policy.name_processing_limit):
             remaining -= 1 + len(revisions)  # seed and ordinary revisions
             if remaining < 0:
                 raise Uncertain
@@ -132,9 +212,7 @@ def _work_item_refs(items, policy, candidates):
                 for value in (current.get("wait"), evidence):
                     if isinstance(value, dict) and value.get("publication_id") in candidates:
                         pinned.add(value["publication_id"])
-            live = retirement["head"]
-            wait = live.get("wait") or {}
-            if live["status"] in lifecycle.HOLDING and wait.get("kind") == "publication_ci":
+            if wait := _live_wait(retirement["head"]):
                 anchors.add((wait["branch"], wait["code_digest"], wait["snapshot_id"]))
     except (Busy, *UNCERTAIN) as exc:
         raise Uncertain from exc

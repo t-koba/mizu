@@ -24,7 +24,6 @@ from pathlib import Path
 from .delegation_jobs import DelegationJobs
 from .admission import check_slot_exclusions, role_exclusions
 from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_BYTES
-from mizu_development.completion import snapshot_completion
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, read_json,
@@ -32,7 +31,6 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
 from . import acceptance, lock_diagnostics
 from .project import (Project, _check_project_paths, _directory_identity,
                       _discard_project_stage, _project_parents, check_project_settings, read_goal)
-from mizu_development import lifecycle
 from .snapshot import open_store
 
 #: Fixed archive-member read chunk; restore(max_bytes, max_members) separately bound totals/work.
@@ -962,67 +960,6 @@ def _snapshot_ancestry(manifests: dict[str, dict], roots: set[str],
     return protected, incomplete
 
 
-def _work_item_references(project: Project):
-    """Pin immutable history, but only project live waits onto receipt ancestry.
-
-    Read-only queue replay: no locks, no recovery, no writes. Any corrupt,
-    gapped or unreadable history fails closed into ``skipped`` so reclaim
-    cannot authorize a removal that hides a reference.
-    """
-    from mizu_development.work_history import HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, history_inventory
-
-    ids: set[str] = set()
-    pending: dict[str, set[str]] = {}
-    resolved: dict[str, set[str]] = {}
-    skipped: set[Path] = set()
-    store = project.work_items
-    queue_path = project.root / "queues" / HISTORY_QUEUE
-    try:
-        inventory = history_inventory(project.root, project.config.queues)
-    except (Denied, LimitExceeded, OSError, ValueError):
-        return ids, pending, resolved, {queue_path}
-    for item_id in sorted(inventory):
-        try:
-            references = set()
-            retirement: dict = {}
-            current = None
-            revisions = set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
-            for record in store._iter_chain(item_id, history_revisions=revisions,
-                                            retirement=retirement):
-                evidence = (record.get("wait_resolution") or {}).get("evidence", {})
-                if "snapshot_id" in evidence:
-                    references.add(evidence["snapshot_id"])
-                    if ("publication_id" in evidence and current and current.get("delivery")
-                            and (current.get("wait") or {}).get("kind") == "publication_ci"):
-                        resolved.setdefault(evidence["publication_id"], set()).update(
-                            (current["wait"]["snapshot_id"], current["delivery"]["snapshot_id"]))
-                wait = record.get("wait") or {}
-                if wait.get("kind") == "publication_ci":
-                    references.add(wait["snapshot_id"])
-                if record.get("delivery"):
-                    references.add(record["delivery"]["snapshot_id"])
-                if snapshot_completion(record):
-                    snapshot = _audit_digest(record.get("snapshot_id"))
-                    if snapshot is None:
-                        raise Denied("Invalid completed snapshot reference")
-                    references.add(snapshot)
-                current = record
-            current = retirement["head"]
-            wait = current.get("wait") or {}
-            if current["status"] in lifecycle.HOLDING and wait.get("kind") == "publication_ci":
-                anchors = pending.setdefault(wait["branch"], set())
-                anchors.add(wait["snapshot_id"])
-                if current.get("delivery"):
-                    anchors.add(current["delivery"]["snapshot_id"])
-            ids.update(references)
-        except (Denied, LimitExceeded, OSError, ValueError):
-            skipped.add(queue_path)
-            # A corrupt chain must not contribute partial references, but a
-            # single bad item must not hide the failure either.
-            continue
-    return ids, pending, resolved, skipped
-
-
 def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> dict:
     """Full reference-aware collection; internal helper for audit/reclaim.
 
@@ -1243,8 +1180,6 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             continue
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
-    (work_item_ids, publication_waits, publication_resolutions,
-     work_item_skipped_paths) = _work_item_references(project)
     # Permanent declared host records retain exact candidate/replacement manifests.
     # A malformed source cannot authorize reclamation by hiding its references.
     from .host_records import store as host_record_store
@@ -1282,13 +1217,9 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             skipped_references.add(root / "shared-records" / "host")
     except (Denied, LimitExceeded, OSError, ValueError):
         skipped_references.add(root / "shared-records" / "host")
-    from mizu_development.publication_retention import snapshot_roots
-    try:
-        receipt_ids, receipt_proof_ids = snapshot_roots(
-            project, manifests, publication_waits, publication_resolutions)
-    except (Denied, LimitExceeded, OSError, ValueError):
-        receipt_ids, receipt_proof_ids = set(), set()
-        skipped_references.add(root / "evidence" / "publication-keys")
+    from mizu_development.publication_retention import audit_roots
+    (work_item_ids, work_item_skipped_paths, receipt_ids,
+     receipt_proof_ids) = audit_roots(project, manifests, skipped_references)
     queue_ids: set[str] = set()
     for declaration in project.config.queues.values():
         if not declaration.snapshot_refs:

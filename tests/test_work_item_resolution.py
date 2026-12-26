@@ -378,8 +378,8 @@ class WaitResolutionTests(Fixture):
         fresh = Project(self.config, 'sample')
         self.assertEqual(fresh.work_items.explain(identity['id'])['history'][-1], opened)
         self.assertTrue(queue_facts.due(fresh, 'worker'))
-        from mizu.storage import _work_item_references
-        self.assertIn(after['id'], _work_item_references(fresh)[0])
+        from mizu_development.publication_retention import work_snapshot_roots
+        self.assertIn(after['id'], work_snapshot_roots(fresh)[0])
 
     def test_blocked_request_preserves_distinct_holder_and_rejects_collisions(self):
         item = self.store.create(actor='worker', idempotency_key='held', title='Held')['record']['work_item']

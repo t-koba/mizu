@@ -197,10 +197,10 @@ def receipt_messages(items, routes, heads, project):
 def receipt_heads(items, selected, resolutions):
     """Yield current heads needing live notices. No receipt import or inheritance."""
     if selected is None:
-        histories = items._iter_items(recover=False)
+        histories = items.revision_sets()
     else:
-        histories = [(selected, None, items._history_revisions_locked(selected, recover=False))]
-    for key, _, revisions in histories:
+        histories = [(selected, items._history_revisions_locked(selected, recover=False))]
+    for key, revisions in histories:
         retirement = {}
         for _ in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
             pass

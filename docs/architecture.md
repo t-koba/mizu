@@ -103,6 +103,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `editor.py` | Snapshot export and read/propose MCP | Code editing |
 | `report.py` | Escaped static artifact (Markdown + evidence) with atomic latest pointer | Presentation, retention policy |
 | `services.py` | Render OS service definitions (systemd / launchd / Task Scheduler) | Implicitly start or arm |
+| `mizu_development/publication_retention.py` | Receipt retirement and snapshot roots from work history, live publication waits and resolved ancestry proofs | Snapshot deletion and backup |
 | `storage.py` | Paused backup, bounded restore, conservative pruning | Evidence retention policy |
 | `budget.py` | Shared day request budget (configured timezone) and retention reaping | Monetary spending caps |
 | `usage.py` | Aggregated token usage facts from completed run records | Billing rates or currency pricing |

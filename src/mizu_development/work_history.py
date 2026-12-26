@@ -306,15 +306,11 @@ class WorkItems:
             if index == 0 and record != seed:
                 raise Denied("Conflicting work-item seed replay")
 
-    def _iter_items(self, *, recover: bool = False, name_limit: int | None = None):
-        if recover:
-            self._recover_history()
+    def revision_sets(self, *, name_limit: int | None = None):
+        """Inventory physical coverage now; each chain replay validates its own seed."""
         inventory = history_inventory(self.root, self.queues, name_limit=name_limit)
-        for item_id in sorted(inventory):
-            creation = self._creation_record(item_id)
-            if creation is None:
-                raise Denied(f"Work-item history has no immutable seed for {item_id}")
-            yield item_id, creation, set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
+        return ((key, set(inventory[key]) - {1, HISTORY_RETIREMENT_ORDINAL})
+                for key in sorted(inventory))
 
     def _seed(self, item_id: str) -> dict:
         if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:

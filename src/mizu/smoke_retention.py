@@ -614,14 +614,10 @@ def native_owners(metadata: Metadata, root: Path):
     from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL
     store = ReferenceItems(root, snapshots,
                            queues={HISTORY_QUEUE: _HISTORY_MAX_DECL})
-    for item_id, _, revisions in store._iter_items(recover=False):
-        item = None
+    for item_id, revisions in store.revision_sets():
         retirement = {}
-        for item in store._iter_chain(item_id, history_revisions=revisions,
-                                      retirement=retirement):
+        for _ in store._iter_chain(item_id, history_revisions=revisions, retirement=retirement):
             pass
-        if item is None:
-            raise Denied("Missing work-item chain")
         item = retirement["head"]
         refs = validate_refs(item.get("smoke_refs", []))
         wait_refs = validate_refs((item.get("wait") or {}).get("smoke_refs", []))
