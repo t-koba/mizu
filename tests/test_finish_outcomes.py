@@ -35,7 +35,7 @@ class FinishOutcomeTests(Fixture):
         self.assertEqual(role.finish_outcomes, ("continue", "wait", "blocked", "done"))
         [finish] = [t for t in tool_definitions(("finish",), role=role) if t["operation"] == "finish"]
         self.assertEqual((finish["description"], finish["inputSchema"]),
-                         finish_definition(role.finish_outcomes, review_verdict=False, role=role))
+                         finish_definition(role.finish_outcomes, role=role))
         self.assertNotIn("review_verdict", finish["inputSchema"]["properties"])
         fields = finish["inputSchema"]["properties"]
         self.assertEqual(fields["outcome"]["enum"], ["continue", "wait", "blocked", "done"])

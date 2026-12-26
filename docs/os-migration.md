@@ -136,7 +136,8 @@ Wait grammar, registration, validation and readiness (transferred):
   The host retains adapter execution and one-shot mutation evidence.
 
 - Typed verdicts and publication readiness: `mizu_development.reviews`
-  validates host-sealed receipts and counts only selected, currently trusted
+  supplies the granted finish fields, binds verdicts to host identity and
+  input, validates receipts and counts only selected, currently trusted
   holders. Role grants and the publication quorum are independent.
 
 - Human publication and merge approvals: `mizu_development.vcs_approval`

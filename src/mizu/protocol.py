@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from mizu_development import review_policy, reviews, vcs_protocol, work_protocol
+from mizu_development import reviews, vcs_protocol, work_protocol
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -226,9 +226,10 @@ EVIDENCE_READ_FIELDS = {"run": text(32), "evidence_id": text(32),
                         "limit": {"type": "integer", "minimum": 1, "maximum": READ_PAGE_CHARS}}
 
 
-def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
+def finish_definition(outcomes: tuple[str, ...], *,
                       config: Config | None = None, role: Role | None = None) -> tuple[str, dict]:
-    """Describe finish; the typed verdict is advertised only to its holders."""
+    """Build the same seal contract for advertisement and dispatch."""
+    extra_text, extra_fields = reviews.finish_contract(config, role)
     waiting = outcome_effects(config, role).waiting
     can_wait = any(outcome in waiting for outcome in outcomes)
     description = (
@@ -241,14 +242,11 @@ def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
         + work_protocol.FINISH_WAIT_TEXT
         + "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."
-        + (" With review_verdict, seal approve or changes_requested for this run's input snapshot; the host binds "
-           "review identity and snapshot. Only configured reviewers' verdicts count for publication. "
-           "A summary cannot approve." if review_verdict else ""))
+        + extra_text)
     properties = {
         "outcome": {"type": "string", "enum": list(outcomes)},
         "summary": text(12000), "state": text(32000),
-        **({"review_verdict": {"type": "string", "enum": list(review_policy.VERDICTS)}}
-           if review_verdict else {}),
+        **extra_fields,
         "wait_for_check": {**text(64), "description": (
             "Selects a check job owned by this unit; requires check_job.")},
         "release_checks": array(text(64), 32),
@@ -612,8 +610,7 @@ GRANTED_MANUALS = {
 def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict]:
     """Describe an operation using only options the receiving grants permit."""
     if name == "finish" and role is not None:
-        can_review = config is not None and reviews.authorized(role)
-        return finish_definition(role.finish_outcomes, review_verdict=can_review, config=config, role=role)
+        return finish_definition(role.finish_outcomes, config=config, role=role)
     if name in work_protocol.TOOLS:
         description, schema = work_protocol.definition(name, config, role)
     else:

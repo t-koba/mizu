@@ -23,15 +23,6 @@ class UnitFinishTests(Fixture):
         return self.project.work_items.create(idempotency_key=key, title="Ready work",
                                               actor="worker")["record"]["work_item"]
 
-    def refusal(self, ctx=None, **args):
-        ctx = ctx or self.context()
-        with self.assertRaises(Denied) as caught:
-            ctx._op_finish({"outcome": "continue", "summary": "Checked the inputs",
-                            "state": "Inputs checked", "next_step": "Inspect the inputs", **args})
-        self.assertIsNone(ctx.finished)
-        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
-        return str(caught.exception)
-
     def assert_finish_denied(self, message, **args):
         ctx = self.context()
         with self.assertRaisesRegex(Denied, message) as caught:
@@ -42,10 +33,10 @@ class UnitFinishTests(Fixture):
         return str(caught.exception)
 
     def test_finish_effects_cannot_be_supplied_by_model(self):
-        self.assertIn("host-recorded", self.refusal(finish_effects=outcome_effects(self.config).pin("continue")))
+        self.assert_finish_denied("finish_effects", finish_effects=outcome_effects(self.config).pin("wait"))
 
     def test_disallowed_outcome(self):
-        self.assert_finish_denied("does not allow finish outcome", outcome="bounded")
+        self.assert_finish_denied("Unsupported value for arguments.outcome", outcome="bounded")
 
     def test_empty_summary(self):
         self.assert_finish_denied("nonempty work summary", summary=" ")

@@ -1,7 +1,6 @@
 from dataclasses import replace
 import json
 
-from mizu_development import reviews
 from mizu.config import load
 from mizu.errors import ConfigError
 from mizu.protocol import DEFINITIONS, finish_definition, tool_definitions
@@ -9,14 +8,6 @@ from support import Fixture, HOLDER_ATTESTATION, completion_table
 
 
 class ToolEffectTests(Fixture):
-    @staticmethod
-    def expected_finish(role, config):
-        # A bound role only sees the typed verdict when a host config
-        # authorizes its review seal; an unbound listing keeps the full manual.
-        return finish_definition(role.finish_outcomes,
-                                 review_verdict=config is not None and reviews.authorized(role),
-                                 config=config, role=role)
-
     def test_appends_verbatim_only_to_the_named_tool(self):
         statement = '  Warm the café cache for "offline" builds.  '
         with self.file.open('a', encoding='utf-8') as stream:
@@ -42,7 +33,7 @@ class ToolEffectTests(Fixture):
                                  (replace(self.config, completion_evidence=override), HOLDER_ATTESTATION)):
             for tool in tool_definitions(tuple(DEFINITIONS), role=role, config=config):
                 name = tool["operation"]
-                description, schema = (self.expected_finish(role, config) if name == "finish"
+                description, schema = (finish_definition(role.finish_outcomes, config=config, role=role) if name == "finish"
                                        else DEFINITIONS[name])
                 with self.subTest(policy=selected, name=name):
                     actual = tool["description"]
@@ -61,7 +52,7 @@ class ToolEffectTests(Fixture):
         role = replace(self.config.roles["consult"], finish_outcomes=("done",))
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=load(self.file))
                     if t["operation"] == "finish"]
-        description, schema = self.expected_finish(role, load(self.file))
+        description, schema = finish_definition(role.finish_outcomes, config=load(self.file), role=role)
         self.assertEqual(finish["description"], description + "\n\n" + statement)
         self.assertEqual(finish["inputSchema"], schema)
 

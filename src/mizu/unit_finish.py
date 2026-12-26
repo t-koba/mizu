@@ -6,7 +6,7 @@ from mizu_development import reviews, work_wait_results
 from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
 from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json
-from .protocol import _writer_continuation_contract
+from .protocol import _writer_continuation_contract, finish_definition, validate
 from .shared_records import ack_handle
 from mizu_development.progress import validate_next_step
 
@@ -160,10 +160,8 @@ class ContextFinishMixin:
             raise Denied(self._handoff_refusal("next_step is malformed")) from None
 
     def _op_finish(self, args: dict) -> dict:
-        if "finish_effects" in args:
-            raise Denied("finish_effects is host-recorded at seal, not model-supplied")
-        if args["outcome"] not in self.role.finish_outcomes:
-            raise Denied(f"Role {self.role.name} does not allow finish outcome {args['outcome']!r}")
+        _, schema = finish_definition(self.role.finish_outcomes, config=self.config, role=self.role)
+        validate(args, schema)
         if not args["summary"].strip():
             raise Denied("A nonempty work summary is required")
         effects = outcome_effects(self.config, self.role)
@@ -172,7 +170,7 @@ class ContextFinishMixin:
                 or (self.role.workspace == "write"
                     and args["outcome"] in effects.continuation)):
             validate_next_step(args.get("next_step"))
-        review = reviews.finish(self, args["review_verdict"]) if "review_verdict" in args else None
+        receipt = reviews.finish(self, args)
         raw_handles = args.get("ack_events", [])
         routed_failures = {event["ack_token"]: event
                            for event in getattr(self, "failure_events", ())}
@@ -275,8 +273,7 @@ class ContextFinishMixin:
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.
         finished = {"state": "", **args, "wait_seconds": wait, "recorded_at": now()}
-        if review is not None and self.bound_hit is None:
-            finished["review"] = review
+        finished.update(receipt)
         write_json(self.run_dir / "finish-intent.json", finished)
         self.finished = finished
         return {"sealed": True}

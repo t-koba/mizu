@@ -38,11 +38,24 @@ def prompt(context) -> dict:
             "publication_state": publication_state(context)}
 
 
-def finish(context, verdict):
+def finish_contract(config, role):
+    """The unbound reference manual includes every field; bound tools need a grant."""
+    if role is not None and (config is None or not authorized(role)):
+        return "", {}
+    return (" With review_verdict, seal approve or changes_requested for this run's input snapshot; the host binds "
+            "review identity and snapshot. Only configured reviewers' verdicts count for publication. "
+            "A summary cannot approve.",
+            {"review_verdict": {"type": "string", "enum": list(review_policy.VERDICTS)}})
+
+
+def finish(context, args):
+    if "review_verdict" not in args:
+        return {}
     if not context_authorized(context):
         raise Denied("Review verdict requires the configured independent reviewer")
-    return review_policy.check({"verdict": verdict, "reviewed_snapshot": context.snapshot["id"],
-                                "role": context.role.name, "run": context.run_dir.name})
+    review = review_policy.check({"verdict": args["review_verdict"], "reviewed_snapshot": context.snapshot["id"],
+                                  "role": context.role.name, "run": context.run_dir.name})
+    return {"review": review} if context.bound_hit is None else {}
 
 
 def record(context, finished):

@@ -573,15 +573,17 @@ class ReviewVerdictTests(PublishFixture):
     def test_identity_snapshot_and_authorization_are_not_caller_parameters(self):
         for name in ("worker", "searcher"):
             ctx = self.context(name)
-            with self.assertRaisesRegex(Denied, "configured independent reviewer"):
+            with self.assertRaisesRegex(Denied, "review_verdict"):
                 ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "state": "Saved", "summary": "approve",
                                       "review_verdict": "approve"})
             self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
         ctx = self.context("reviewer")
         for extra in ({"reviewed_snapshot": self.project.snapshots.get()["id"]},
                       {"reviewer_role": "reviewer"}, {"review": {"verdict": "approve"}}):
-            with self.assertRaises(Denied):
-                ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review", **extra})
+            for call in (ctx.handle, ctx.dispatch):
+                with self.assertRaises(Denied):
+                    call("finish", {"outcome": "wait", "summary": "review", **extra})
+                self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
         for verdict in ("approved", "APPROVE", "approve\n", None, True, {}, []):
             with self.assertRaises(Denied):
                 ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review", "review_verdict": verdict})
