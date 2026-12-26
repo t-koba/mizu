@@ -4,7 +4,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from .config import ASYNC_GRANTS, ConfigError, check_consult_role, check_delegate_role
+from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Denied
 from .fs import canonical, loads_finite
@@ -14,32 +14,6 @@ if TYPE_CHECKING:
 
 
 class EngineDelegationMixin:
-    def _child_role(self, role_name, *, lender=None, asynchronous=False):
-        """Bind the checked role and answer seal before capturing or reserving input."""
-        kind = "Consultation" if lender is None else "Delegation"
-        if role_name is None:
-            role_name = self.config.consult_role if lender is None else self.config.delegate_role
-        if not role_name:
-            raise Denied(f"{kind} needs an explicit role or a configured default")
-        if lender is not None and role_name == lender.name:
-            raise Denied("A role cannot delegate to itself")
-        role = self.config.roles.get(role_name)
-        if role is None:
-            raise ConfigError(f"{kind} role is not configured: {role_name}")
-        if lender is None:
-            check_consult_role(role_name, role)
-        else:
-            check_delegate_role(role_name, role)
-        # Check before removing caller-only operations: a configured consult
-        # grant is not eligible for the file-only runner.
-        if asynchronous and (set(role.capabilities) - ASYNC_GRANTS - {"check_job"}
-                             or role.engine_tools or role.persistent_exec):
-            raise Denied("Async delegation child requires a file-only role without native tools")
-        return dataclasses.replace(
-            role, workspace=role.workspace if lender is None else lender.workspace,
-            finish_outcomes=(), capabilities=tuple(
-                c for c in dict.fromkeys((*role.capabilities, "finish")) if c not in ("check_job", "consult")))
-
     def _child_profile(self, project, role, snapshot):
         if role.selector:
             # Same trusted, config-only preview as synchronous delegation;
@@ -77,11 +51,12 @@ class EngineDelegationMixin:
         spend_role = self.config.roles[owner]
         if spend_role.workspace != "write":
             raise Denied("Delegation owner requires the project workspace")
-        if "delegate" not in spend_role.capabilities:
-            raise Denied("Delegation owner lacks the delegation grant")
+        ASYNC_CHILD.require(spend_role)
+        if parent is not None:
+            ASYNC_CHILD.require(parent.role)
         snapshot = project.snapshots.get(request["source_snapshot"])
         role = self._child_profile(
-            project, self._child_role(request["role"], lender=spend_role, asynchronous=True), snapshot)
+            project, ASYNC_CHILD.target(self.config, spend_role, request["role"]), snapshot)
         if request["profile"] is not None and request["profile"] != role.profile:
             raise Denied("Delegation profile differs from resolved role")
         settings = effective(self.config, role, role.profile)

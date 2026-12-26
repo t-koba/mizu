@@ -98,20 +98,19 @@ def observe_child(parent: Context, result: dict, *, job_id=None):
 class EngineCollaborationMixin:
     def request_child(self, parent: Context, operation: str, args: dict) -> dict:
         """Serialize even direct requests with lease revocation and workspace handoff."""
+        from .config import child_mode
         from .runtime import Busy, DEFINITIONS, Denied, delegation_gates, validate
 
-        if operation not in ("consult", "delegate"):
-            raise Denied("Unknown child operation")
         with parent.mutex:
-            validate(args, DEFINITIONS[operation][1])
-            live = operation == "delegate"
-            if live:
+            mode = child_mode(operation, isinstance(args, dict) and args.get("async_mode") is True)
+            validate(args, DEFINITIONS[mode.grant][1])
+            if mode.live:
                 delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
             else:
                 delegation_gates.check_access(parent._reservation_view, parent.role.name,
                                               parent.snapshot, operation, args)
-            task = args["task" if live else "request"]
-            if live and not task.strip():
+            task = args["task" if mode.live else "request"]
+            if mode.live and not task.strip():
                 raise Denied("Delegation needs a self-contained task")
             if "roles" in args:
                 if "role" in args:
@@ -121,13 +120,14 @@ class EngineCollaborationMixin:
                     raise Denied("Consultation requires unique answering roles")
             else:
                 names = [args.get("role")]
-            roles = [self._child_role(name, lender=parent.role if live else None) for name in names]
+            roles = [mode.target(self.config, parent.role, name) for name in names]
             if not parent._slot_lease or parent.closed or parent.finished is not None:
                 raise Busy(f"{operation} requires a live admitted caller execution slot")
-            if parent.config is not self.config or operation not in parent.role.capabilities:
-                raise Denied(f"Child invocation requires the admitted caller's {operation} grant")
-            if live:
-                return self._lend_workspace(parent, roles[0], task, args.get("async_mode", False))
+            if parent.config is not self.config:
+                raise Denied("Child invocation requires the admitting configuration")
+            mode.require(parent.role)
+            if mode.live:
+                return self._lend_workspace(parent, roles[0], task, mode.asynchronous)
             return self._isolated_children(parent, roles, task, args.get("source_snapshot"))
 
     def _isolated_children(self, parent, roles, task, source):
@@ -155,11 +155,8 @@ class EngineCollaborationMixin:
 
     def _lend_workspace(self, parent, role, task, asynchronous):
         if asynchronous:
-            from .errors import Denied
             from .delegation_async import start
 
-            if "delegate_join" not in parent.role.capabilities:
-                raise Denied("Async delegation requires the delegate_join capability")
             return start(self, parent, parent.run_dir.name, role.name, task, parent.snapshot)
         snap = _capture_input(parent, "Delegation")
         with delegate_guard(parent, role):

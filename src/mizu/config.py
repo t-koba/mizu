@@ -2042,12 +2042,63 @@ def check_delegate_role(role_name: str, role: Role) -> None:
         raise ConfigError(f"Delegation role {role_name} cannot hold {sorted(extra)}")
 
 
-def _child_default(data, key, roles, check):
+@dataclasses.dataclass(frozen=True)
+class ChildMode:
+    grant: str
+    live: bool
+    asynchronous: bool = False
+
+    def require(self, caller: Role) -> None:
+        if self.grant not in caller.capabilities:
+            raise Denied(f"Child invocation requires the admitted caller's {self.grant} grant")
+        if self.asynchronous and "delegate_join" not in caller.capabilities:
+            raise Denied("Async delegation requires the delegate_join capability")
+
+    def checked(self, roles, name: str) -> Role:
+        if name not in roles:
+            raise ConfigError(f"{self.grant} target is not a configured role: {name}")
+        role = roles[name]
+        if self.live:
+            check_delegate_role(name, role)
+        else:
+            check_consult_role(name, role)
+        # Check configured authority before stripping non-transferable grants.
+        if self.asynchronous and (set(role.capabilities) - ASYNC_GRANTS - {"check_job"}
+                                  or role.engine_tools or role.persistent_exec):
+            raise Denied("Async delegation child requires a file-only role without native tools")
+        return role
+
+    def target(self, config: Config, caller: Role, name: str | None) -> Role:
+        if name is None:
+            name = config.delegate_role if self.live else config.consult_role
+        if not name:
+            raise Denied(f"{self.grant} needs an explicit role or a configured default")
+        if self.live and name == caller.name:
+            raise Denied("A role cannot delegate to itself")
+        role = self.checked(config.roles, name)
+        return dataclasses.replace(
+            role, workspace=caller.workspace if self.live else role.workspace,
+            finish_outcomes=(), capabilities=tuple(
+                c for c in dict.fromkeys((*role.capabilities, "finish")) if c not in ("check_job", "consult")))
+
+
+ISOLATED_CHILD = ChildMode("consult", live=False)
+LIVE_CHILD = ChildMode("delegate", live=True)
+ASYNC_CHILD = ChildMode("delegate", live=True, asynchronous=True)
+
+
+def child_mode(operation: str, asynchronous: bool) -> ChildMode:
+    if operation == LIVE_CHILD.grant:
+        return ASYNC_CHILD if asynchronous else LIVE_CHILD
+    if operation == ISOLATED_CHILD.grant and not asynchronous:
+        return ISOLATED_CHILD
+    raise Denied("Unknown child operation")
+
+
+def _child_default(data, key, roles, mode):
     name = string(data.get(key, ""), key)
     if name:
-        if name not in roles:
-            raise ConfigError(f"{key} is not a configured role: {name}")
-        check(name, roles[name])
+        mode.checked(roles, name)
     return name
 
 
@@ -2084,8 +2135,8 @@ def load(file: Path) -> Config:
         roles[name] = _role(name, role, profiles, selectors, file)
     if not roles:
         raise ConfigError("At least one role is required")
-    consult_role = _child_default(data, "consult_role", roles, check_consult_role)
-    delegate_role = _child_default(data, "delegate_role", roles, check_delegate_role)
+    consult_role = _child_default(data, "consult_role", roles, ISOLATED_CHILD)
+    delegate_role = _child_default(data, "delegate_role", roles, LIVE_CHILD)
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
     from mizu_development import consumers, work_protocol

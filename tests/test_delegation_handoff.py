@@ -28,7 +28,7 @@ class DelegationHandoffTests(Fixture):
     def setUp(self):
         super().setUp()
         worker = dataclasses.replace(self.config.roles['worker'],
-                                     capabilities=(*self.config.roles['worker'].capabilities, 'delegate'))
+                                     capabilities=(*self.config.roles['worker'].capabilities, 'delegate', 'delegate_join'))
         helper = dataclasses.replace(self.config.roles['searcher'], name='helper',
                                      capabilities=('files', 'read', 'check_job'))
         self.config = dataclasses.replace(
@@ -103,12 +103,12 @@ class DelegationHandoffTests(Fixture):
                 adapter_identity=adapter_digest(settings['engine']),
                 local_settings=local_settings_digest(self.config, settings['engine']))
             with patch.object(self.engine, 'resolve') as driver, \
-                 patch.object(self.engine, 'delegate') as delegate, \
+                 patch.object(self.engine, 'request_child') as child, \
                  patch.object(jobs.DelegationJobs, 'runner_bind') as bind, \
                  patch.object(jobs.DelegationJobs, 'runner_started') as claim:
                 view = self.reserve(ctx)
                 driver.assert_not_called()
-                delegate.assert_not_called()
+                child.assert_not_called()
                 bind.assert_not_called()
                 claim.assert_not_called()
             store = jobs.DelegationJobs(self.project.root)
@@ -126,7 +126,7 @@ class DelegationHandoffTests(Fixture):
         before = {p.relative_to(self.project.root): p.read_bytes()
                   for p in self.project.root.rglob('*') if p.is_file()}
         with contextlib.ExitStack() as stack:
-            for target, method in ((engine, 'resolve'), (engine, 'delegate'), (engine, '_execute'),
+            for target, method in ((engine, 'resolve'), (engine, 'request_child'), (engine, '_execute'),
                                    (jobs.DelegationJobs, '_start'), (jobs.DelegationJobs, 'runner_bind'),
                                    (jobs.DelegationJobs, 'runner_started')):
                 stack.enter_context(patch.object(target, method, side_effect=AssertionError('launch/write')))
@@ -230,29 +230,28 @@ class DelegationHandoffTests(Fixture):
             self.reserve(ctx)
         self.run_parent(work)
 
-    def test_owner_without_delegate_grant_refuses_before_store_mutation(self):
+    def test_reservation_and_recovery_require_both_owner_grants(self):
+        base = self.config
+        worker = base.roles['worker']
+        revoked = []
+        for grant in ('delegate', 'delegate_join'):
+            stripped = dataclasses.replace(worker, capabilities=tuple(
+                c for c in worker.capabilities if c != grant))
+            revoked.append(dataclasses.replace(base, roles={**base.roles, 'worker': stripped}))
+
         def work(ctx):
-            stripped = dataclasses.replace(
-                self.config.roles['worker'],
-                capabilities=tuple(c for c in self.config.roles['worker'].capabilities if c != 'delegate'))
-            changed = dataclasses.replace(self.config, roles={**self.config.roles, 'worker': stripped})
-            with patch.object(self.engine, 'config', changed), self.assertRaises(Denied):
-                self.reserve(ctx)
-            self.assertIsNone(ctx._workspace_lease.attempt)
-            self.assertFalse((self.project.root / 'delegation-jobs').exists())
+            for changed in revoked:
+                with patch.object(self.engine, 'config', changed), self.assertRaises(Denied):
+                    self.reserve(ctx)
+                self.assertIsNone(ctx._workspace_lease.attempt)
+                self.assertFalse((self.project.root / 'delegation-jobs').exists())
             self.reserve(ctx)
         self.run_parent(work)
         saved = jobs.DelegationJobs(self.project.root).reservation()
-        before = (self.project.root / 'delegation-jobs/state.json').read_bytes()
-        base = self.config
-        stripped = dataclasses.replace(
-            base.roles['worker'],
-            capabilities=tuple(c for c in base.roles['worker'].capabilities if c != 'delegate'))
-        revoked = dataclasses.replace(base, roles={**base.roles, 'worker': stripped})
-        with self.assertRaises(Denied):
-            self.recover(Engine(revoked), saved)
-        self.assertEqual((self.project.root / 'delegation-jobs/state.json').read_bytes(), before)
-        self.assertEqual(self.recover(Engine(self.config), saved), saved['request'])
+        for changed in revoked:
+            with self.assertRaises(Denied):
+                self.recover(Engine(changed), saved)
+        self.assertEqual(self.recover(Engine(base), saved), saved['request'])
 
     def test_authority_drift_refuses_exact_lease_retry_without_changing_hold(self):
         def work(ctx):

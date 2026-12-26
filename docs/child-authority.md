@@ -49,7 +49,7 @@ Selector state or config drift that changes resolution also refuses.
 
 The goal comes from that manifest, workspace from the project, and accounting
 role from the owner's current trusted configuration. The owner must retain the
-`delegate` grant; a missing or revoked grant refuses before any store mutation,
+`delegate` and `delegate_join` grants; a missing or revoked grant refuses before any store mutation,
 for both initial reservation and recovery. Admission additionally
 checks that its actual parent goal/workspace/shared-spend authority reproduces
 this binding; an unreconstructible invocation refuses before reservation. No raw
