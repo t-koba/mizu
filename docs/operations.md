@@ -342,8 +342,7 @@ incomplete scan never fails the requested run, still performs reference-independ
 cleanup (event-log compression and removal) while refusing run removal, and is
 recorded with its reason; an I/O failure is recorded as unavailable. Neither
 deletes uncertain state. The latest bounded result is `maintenance/automatic-prune.json`,
-also reported by `mizu status` under `automatic_prune`; shared smoke bundles use their
-independent cadence. Snapshot GC shares this per-project
+also reported by `mizu status` under `automatic_prune`. Snapshot GC shares this per-project
 due check but has a separate retention policy (below).
 `[limits].run_retention_days` defaults to 31 (integer 0–3650;
 0 keeps indefinitely). Only terminal, valid, old connected run components
@@ -454,32 +453,14 @@ candidates cross the `.committed` boundary, one at a time, after a fresh policy
 check. Reference-bearing record writes validate and commit under only their
 project lock: a write already in progress makes retention return `Busy`, while
 a later write sees a pending/missing pair and refuses. Restore keeps the shared
-gate through restored-reference validation and root publication. Busy returns
-without consuming the automatic cadence.
+gate through restored-reference validation and root publication.
 
-A bounded automatic sweep also runs without pause: when
-`[limits].automatic_smoke_retention_interval_seconds` (default 86,400; 0 disables,
-0–2,678,400) is due, the next top-level role execution attempts one
-best-effort sweep before it acquires admission/execution locks, alongside
-run-retention maintenance. The apply lock serializes cadence
-and expiry across projects; the shared gate is held only for the short global
-operations above. With expiry enabled, automatic sweeps check fresh published
-pairs for structure and report size only, not payload integrity. Use manual
-preview to verify all retained reports. Quarantine and age candidates still
-receive full report checks. The scan takes lifecycle and project record locks one project
-at a time, never workspace or role-execution locks. Malformed, incomplete or
-uncertain reference state refuses expiry and never fails the requested run;
-snapshots/objects remain untouched. The latest bounded result is
-`data_dir/maintenance/automatic-smoke-retention.json`. Preview, `--set-days` and
-`--apply` remain distinct; preview neither creates lock files nor recovers
-quarantine and is advisory. Apply recomputes its complete plan, never trusting
-a preview. Output lists are sampled to 100 IDs with full counts and digests.
-Refused plans consume the cadence; any Busy contention does not. Malformed or
-unsafe cadence state returns `unavailable` without automatic repair. The fixed-
-size result contains only timestamp, status, completion counts/policy or an
-error class. A failed result write may leave no new cadence record; normal
-quarantine recovery handles interrupted sweeps. There is no background timer:
-the next safe boundary retries when due.
+Only explicit `mizu smoke-retention --apply` expires shared evidence. Preview
+is read-only and advisory; apply recomputes the plan and recovers quarantine.
+Output lists sample up to 100 IDs with full counts and digests. Role runs do
+not trigger a scan. On upgrade remove `automatic_smoke_retention_interval_seconds`
+from `[limits]` and discard the obsolete `data_dir/maintenance/automatic-smoke-retention.json`
+cadence record. Schedule the command separately if periodic expiry is needed.
 
 Work writes, smoke retention and restore refuse project roots marked with
 `smoke-ownership.json`, including unsafe marker entries. Do not remove a

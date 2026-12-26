@@ -82,11 +82,10 @@ class ReservationGateTests(Fixture):
                 if corrupt:
                     state.write_bytes(b'{')
                 with patch('mizu.storage.maintain_automatic_prune') as prune, \
-                     patch('mizu.smoke_retention.maintain_automatic_smoke_retention') as smoke, \
                      patch('mizu.probes.service_due') as probes:
                     with self.assertRaises(Denied):
                         Engine(self.config).run(self.project, 'worker')
-                    for operation in (prune, smoke, probes):
+                    for operation in (prune, probes):
                         operation.assert_not_called()
 
     def test_stale_reservation_fences_admission_and_storage(self):

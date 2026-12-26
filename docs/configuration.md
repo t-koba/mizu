@@ -588,14 +588,13 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `host_record_reference_scan_entries` | Raw entries examined across the permanent host partition and flat legacy root while resolving snapshot references (default 5,000; positive TOML signed-64-bit integer). Reaching the budget, including exact EOF, marks the host reference scan incomplete; `mizu storage --apply` refuses reclamation rather than infer omitted records are absent. Raise the limit when a larger complete scan is required. This budget is independent of other storage scans. |
 | `run_retention_days` | Completed, unreferenced per-project run-component retention (default 31 days; 0 keeps indefinitely; integer 0–3,650). Uses validated `started_at`, not mtime; whole connected components expire only when every member is terminal and strictly older than the window. See the retention contract below |
 | `snapshot_retention_days` | Automatic retention for unreferenced snapshot manifests and superseded immutable history generations (default 31 days; integer 0–3,650; 0 disables snapshot GC). The current pointer/history window and durable citations never expire by this clock. See [automatic snapshot retention](#automatic-snapshot-retention) |
-| `automatic_prune_interval_seconds` | Shared per-project cadence for automatic run pruning and snapshot GC at safe execution boundaries (default 86,400 seconds / one day; integer 0–2,678,400; 0 disables both automatic passes while manual commands stay available). No background timer; busy contention does not consume the cadence. Latest bounded result: `maintenance/automatic-prune.json`. Run pruning still uses `prune(project, apply=True, keep_artifacts=0)`; count-based artifact deletion is never enabled implicitly. Shared smoke expiry has its own cadence |
-| `automatic_smoke_retention_interval_seconds` | Opt-out cadence applying the shared smoke retention at safe execution boundaries (default 86,400 seconds / one day; 0 disables automatic sweeps while manual `mizu smoke-retention` stays; integer 0–2,678,400). Due checks run before a top-level execution acquires admission/execution locks, alongside run-retention maintenance; there is no background timer. On due the same validated pending-first implementation as `run(data, apply=True)` runs, except automatic sweeps check fresh published reports without reading payloads and, with no expiry-eligible pair, skip the per-project reference scan after recovery/validation (manual apply still reports pins when expiry is enabled). Sweeps and cadence serialize on `data_dir/locks/smoke-retention-apply.lock`; `smoke-retention.lock` protects only short pair/policy/restore/admission/commit boundaries, not project scans. Each project is scanned under nonblocking lifecycle then record locks with one aggregate reference budget. Busy contention never consumes the cadence; malformed/incomplete references refuse expiry without failing the requested run. Snapshots/objects stay untouched. Latest bounded result is `maintenance/automatic-smoke-retention.json` under `data_dir` |
+| `automatic_prune_interval_seconds` | Shared per-project cadence for automatic run pruning and snapshot GC at safe execution boundaries (default 86,400 seconds / one day; integer 0–2,678,400; 0 disables both automatic passes while manual commands stay available). No background timer; busy contention does not consume the cadence. Latest bounded result: `maintenance/automatic-prune.json`. Run pruning still uses `prune(project, apply=True, keep_artifacts=0)`; count-based artifact deletion is never enabled implicitly. |
 | `smoke_retention_projects` | Shared smoke-retention scan budget for project roots (1–9,223,372,036,854,775,807; default 5,000). A bounded synthetic scan measured ~0.6 ms per root; lower it for a smaller host or project set |
 | `smoke_retention_pairs` | Shared smoke-retention scan budget for published-plus-pending pairs and quarantine entries, each (1–9,223,372,036,854,775,807; default 5,000). Report payload reads are validated separately, charged to the report-byte budget and not charged to the metadata budget |
 | `smoke_retention_refs` | Shared smoke-retention scan budget for live reference occurrences (1–9,223,372,036,854,775,807; default 20,000); exceeding it refuses the whole expiry apply |
 | `smoke_retention_entries` | Shared smoke-retention scan budget for metadata entries plus record reads, including empty directories (1–9,223,372,036,854,775,807; default 100,000). Enumeration is bounded before sorting |
 | `smoke_retention_metadata_bytes` | Shared smoke-retention scan budget for cumulative reference, manifest, policy and audit metadata bytes (1–9,223,372,036,854,775,807; default 67,108,864 / 64 MiB). Report payloads are charged to the separate report-byte budget |
-| `smoke_retention_report_bytes` | Shared smoke-retention scan budget for distinct report payload paths read (1–9,223,372,036,854,775,807; default 83,886,080,000 / 80,000 MiB, equivalent to 5,000 reports at the 16 MiB per-report safety cap). A scan can legally read up to 5,000 published-plus-pending reports and up to 5,000 quarantine reports, so this deliberately smaller aggregate budget may refuse a scan before the full entry bounds; exhaustion refuses expiry. Automatic sweeps do not read or charge fresh published payloads; manual scans, age candidates and quarantine retain full report checks. A measured scan read near-16 MiB reports at about 11.5 s/GiB; lower it for histories with large reports |
+| `smoke_retention_report_bytes` | Shared smoke-retention scan budget for distinct report payload paths read (1–9,223,372,036,854,775,807; default 83,886,080,000 / 80,000 MiB, equivalent to 5,000 reports at the 16 MiB per-report safety cap). A scan can legally read up to 5,000 published-plus-pending reports and up to 5,000 quarantine reports, so this deliberately smaller aggregate budget may refuse a scan before the full entry bounds; exhaustion refuses expiry. A measured scan read near-16 MiB reports at about 11.5 s/GiB; lower it for histories with large reports |
 | `event_log_compress_days` | Compress per-run engine logs and bounded dispatch measurements (`*-events.jsonl`, `diagnostics.txt`, `dispatch-attempts.json`) at or beyond N days old to `.gz` (0 disables; 0–3,650; default 7) |
 | `event_log_retention_days` | Drop those raw/compressed logs and dispatch measurements at or beyond M days old (0 disables; 0–3,650; default 31). Lifecycle records are not candidates for this log clock; whole runs use `run_retention_days`. Snapshot/object GC uses `snapshot_retention_days`, not this log clock; sessions and permanent ledgers are never pruned |
 | `event_stream_bytes` | Per-run engine event-stream retention in bytes (1 MiB–256 MiB; default 4 MiB). Bytes past the budget are dropped from `*-events.jsonl` with an explicit `*-events-truncated.json` marker while parsing and the run continue, so diagnostic volume can never discard sealed work. The per-record transport bound stays fixed mechanism |
@@ -703,7 +702,7 @@ failure behavior. A valid finish seal remains separate from adapter settlement
 and all final integrity/verification/publication checks still apply.
 
 
-All limits are positive integers except the string settings `failure_pause_scope` and `failure_pause_end_role` and the numeric settings `lock_timeout_seconds`, `queue_observations`, `delegate_wrap_up_requests`, `delegate_wrap_up_tools`, `daily_requests`, `shared_daily_requests`, `max_failures`, `failure_pause_retry_seconds`, `busy_retry_seconds`, `admission_wait_seconds`, `no_progress_continuations`, `no_progress_backoff_seconds`, `missing_finish_followups`, `safe_point_yield_quantum`, `free_disk_mb`, `retention_days`, `run_retention_days`, `snapshot_retention_days`, `automatic_prune_interval_seconds`, `automatic_smoke_retention_interval_seconds`, `event_log_compress_days`, `event_log_retention_days`, `session_max_tokens`, `session_max_age_seconds`, and adapter `diagnostic_bytes`, which may be zero. `missing_finish_counts_as_failure`, `drain_yield`, and `lock_diagnostics` are booleans; `session_max_cost_usd` is a number (integer or float) which may be zero.
+All limits are positive integers except the string settings `failure_pause_scope` and `failure_pause_end_role` and the numeric settings `lock_timeout_seconds`, `queue_observations`, `delegate_wrap_up_requests`, `delegate_wrap_up_tools`, `daily_requests`, `shared_daily_requests`, `max_failures`, `failure_pause_retry_seconds`, `busy_retry_seconds`, `admission_wait_seconds`, `no_progress_continuations`, `no_progress_backoff_seconds`, `missing_finish_followups`, `safe_point_yield_quantum`, `free_disk_mb`, `retention_days`, `run_retention_days`, `snapshot_retention_days`, `automatic_prune_interval_seconds`, `event_log_compress_days`, `event_log_retention_days`, `session_max_tokens`, `session_max_age_seconds`, and adapter `diagnostic_bytes`, which may be zero. `missing_finish_counts_as_failure`, `drain_yield`, and `lock_diagnostics` are booleans; `session_max_cost_usd` is a number (integer or float) which may be zero.
 
 ### Operator-invoked run retention
 
@@ -959,54 +958,6 @@ There is no unbounded path list or new append-only GC ledger. As with existing
 maintenance, process cancellation releases locks; failed result writes may leave
 no new cadence record. Run and shared-smoke retention policies are unchanged.
 
-### Automatic shared smoke retention
-
-`[limits].automatic_smoke_retention_interval_seconds` (default 86,400; integer 0–2,678,400)
-schedules the same validated shared-smoke expiry without requiring pause. `0` disables
-automatic sweeps while manual `mizu smoke-retention` (preview, `--set-days`, `--apply`)
-stays available. The per-project `automatic_prune_interval_seconds` state must not drive
-this global sweep. A due check is attempted before a top-level role execution acquires
-admission/execution locks, alongside run-retention maintenance; there
-is no background timer. On due the smoke-retention-owned `maintain_automatic_smoke_retention`
-uses the same reference-aware apply implementation as `run(data, apply=True)`, so expiry still fails closed on
-malformed, incomplete or uncertain reference state and snapshots/objects stay untouched.
-Cadence and expiry serialize on the nonblocking
-`data_dir/locks/smoke-retention-apply.lock`. The shared
-`data_dir/locks/smoke-retention.lock` is held only for policy/pair snapshots,
-pending admission or rollback, restore publication, and irreversible commit;
-it is released during the full project scan. Each project uses its nonblocking
-lifecycle lock followed by its record lock, and one reference-occurrence
-accumulator enforces the aggregate budget across roots. An active project write
-makes the scan Busy; admitted candidates are rolled back before returning, or
-recovered on the next apply if rollback is also contended. Reference-bearing
-writes use only their project lock and validate the pair before committing.
-Busy contention returns `busy` without consuming the cadence. Malformed due
-state returns `unavailable`; a refused plan or I/O failure is recorded as
-`refused`/`unavailable` without deleting uncertain state and without failing
-the requested run. The latest bounded result is
-`data_dir/maintenance/automatic-smoke-retention.json` (`checked_at` Unix seconds,
-`status`, bounded `days`/`retired_total`/`recovered_total` on completion, and an
-`error` class on refusal). A refused plan consumes the interval to bound retry
-cost; Busy does not. `disabled`, `not-due`, `busy` and `unavailable` are
-return-only statuses and leave cadence unchanged. State reads are limited to
-4 KiB, reject duplicate/unknown fields and future or non-integer timestamps,
-and require either a `completed` record with integer `days` (0–36,500) and both
-counts (non-negative integers within TOML's signed-64-bit range, further bounded
-by the 4 KiB state read), or a `refused` record with a bounded error-class name
-(1–64 characters, never an exception message). Unsafe linked directories,
-linked or special state files refuse before expiry; reads/writes use the
-no-follow safe-file primitives (POSIX component pinning; portable reparse/
-identity checks, not a claim of Windows TOCTOU pinning). Data and lock
-directories retain the shared-smoke owner's path validation. State is atomically
-replaced only after an attempt, not an append-only audit. I/O failures can leave
-no new cadence result; quarantine recovery governs interrupted expiry. Repair
-malformed state explicitly; maintenance never silently resets it. A later
-boundary retries when due; cancellation/process exit propagates normally. There
-is no background worker or separate cancellation/evidence stream. The one-day
-default bounds complete scans independently of the number of projects;
-per-project prune cadence would multiply those scans and is deliberately not
-reused.
-
 Snapshot retention reads pin a regular, non-hardlinked file with the same
 no-follow/stability checks as other safe reads. Each scan recomputes the goal,
 code and content-addressed manifest digests; no stat-only content cache is used.
@@ -1247,43 +1198,25 @@ former implicit report bound:
 
 Each key accepts `1` through the TOML signed-64-bit maximum. The former literal
 is a default, not an eventual maximum: an operator with a larger host or
-history may raise it, and a smaller host may lower it. Manual and automatic
-scans read the loaded `[limits]` values; direct `run(data)` calls keep the
-defaults. The automatic sweep is machine-wide but runs at the boundary of
-whichever project triggers it, so its six `smoke_retention_*` budgets come
-from that project's loaded config `[limits]`. Projects sharing one `data_dir`
-must set identical scan budgets; a budget refusal records the shared
-`refused` state and consumes the cadence for every project until the interval
-passes.
-
-`[limits].automatic_smoke_retention_interval_seconds` controls only
-sweep cadence (default 86,400 seconds; range 0–2,678,400), not these budgets or
-the data-dir `days` policy.
+history may raise it, and a smaller host may lower it. The smoke-retention
+command uses the loaded budgets across the whole data directory. Role
+execution does not scan or expire shared smoke evidence.
 
 Fixed bounds remain: each metadata record is at most 128 KiB (`MAX_RECORD`, a
 per-record safety read bound); the stored expiry age is validated at 0–36,500
 days (`MAX_DAYS`, a data-dir policy validation maximum); and the maintenance
 audit keeps at most 128 events (`AUDIT_LIMIT`, the bound of its validated
 record read; a larger history is not part of the maintenance-audit contract).
-The automatic due-state read is at most 4 KiB; its `days` is
-0–36,500 and its `retired_total`/`recovered_total` are non-negative integers
-within TOML's signed-64-bit range.
-
 The pair manifest (4 KiB), policy file (1 KiB), report payload (16 MiB), and
 per-WorkItem directory (260 entries, derived from the existing 256-revision
 history bound plus its record files) are individual record/history bounds,
 not scan-budget settings.
 Enumeration is bounded before sorting; no links are followed. Linked metadata,
 unknown schemas, missing live owners/pairs and exhausted budgets refuse the
-entire new-expiry apply. With expiry enabled, automatic sweeps classify
-published pairs by manifest completion time. For pairs not strictly older
-than the cutoff they check pair structure, digest syntax and the exact size
-of a regular single-link report without reading or charging its contents.
-Same-size corruption can therefore go undetected until a manual scan or
-age eligibility. Manual scans, all age candidates (even if later pinned)
-and quarantine validation check report contents and digest. Payload reads are charged
+entire new-expiry apply. With expiry enabled, scans validate report
+contents and digests even for fresh pairs. Payload reads are charged
 to the report-byte budget and not charged to the metadata budget. Scans do not
-take project workspace/role locks. Apply recomputes under the shared lock;
+take project workspace/role locks. Apply serializes on the apply lock;
 dry-run is strictly read-only and never performs recovery. With 0 days, only
 policy, audit and recognized quarantine recovery are examined.
 

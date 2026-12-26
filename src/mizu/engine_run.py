@@ -379,8 +379,6 @@ class EngineRunMixin:
         """Run the due background maintenance a top-level run owns before admission."""
         from .storage import maintain_automatic_prune
         maintain_automatic_prune(project)  # Due run retention; best-effort, never fails the run.
-        from .smoke_retention import maintain_automatic_smoke_retention
-        maintain_automatic_smoke_retention(project)  # Due shared-smoke sweep; best-effort, never fails the run.
 
     def _service_probes(self, project: Project) -> None:
         """Service due recovery probes once, best-effort, never failing the run."""

@@ -141,9 +141,8 @@ class PausedProjectIdleTests(Fixture):
         self.project.set_control(paused=True)
         with (patch("mizu.runtime.check_jobs.deferral") as deferral,
               patch("mizu.storage.maintain_automatic_prune") as prune,
-              patch("mizu.smoke_retention.maintain_automatic_smoke_retention") as smoke,
               patch("mizu.probes.service_due") as probes):
             with self.assertRaisesRegex(Denied, "Project is unarmed or paused"):
                 Engine(self.config).run(self.project, "worker")
-        for fake in (deferral, prune, smoke, probes):
+        for fake in (deferral, prune, probes):
             fake.assert_not_called()

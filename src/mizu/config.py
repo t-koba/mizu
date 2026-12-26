@@ -585,12 +585,6 @@ class Limits:
     #: run/snapshot retention at safe execution boundaries; 0 disables both automatic
     #: passes while manual ``mizu prune`` and ``mizu storage`` stay available (0–2678400; default 86400).
     automatic_prune_interval_seconds: int = 86400
-    #: Opt-out cadence (seconds) for automatic application of the shared
-    #: smoke retention at safe execution boundaries; 0 disables automatic
-    #: sweeps while manual ``mizu smoke-retention`` stays available
-    #: (0–2678400; default 86400). Per-project state must not drive
-    #: this global sweep; cadence lives under ``data_dir``.
-    automatic_smoke_retention_interval_seconds: int = 86400
     #: Shared smoke-retention scan budgets. The scan traverses the
     #: machine-wide data dir, so its project, pair, reference, entry,
     #: metadata-byte and report-byte ceilings are host/history policy, not
@@ -659,7 +653,7 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "delegate_wrap_up_tools": (0, 4),
                  "run_retention_scan_runs": (1, MAX_STORAGE_RUN_ENTRIES),
                  "host_record_reference_scan_entries": (1, TOML_INTEGER_MAX),
-                 "retention_days": (0, 3650), "run_retention_days": (0, 3650), "snapshot_retention_days": (0, 3650), "automatic_prune_interval_seconds": (0, 2678400), "automatic_smoke_retention_interval_seconds": (0, 2678400),
+                 "retention_days": (0, 3650), "run_retention_days": (0, 3650), "snapshot_retention_days": (0, 3650), "automatic_prune_interval_seconds": (0, 2678400),
                  "smoke_retention_projects": (1, TOML_INTEGER_MAX),
                  "smoke_retention_pairs": (1, TOML_INTEGER_MAX),
                  "smoke_retention_refs": (1, TOML_INTEGER_MAX),
