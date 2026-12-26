@@ -470,7 +470,10 @@ choices.
 
 The resident `signals` daemon evaluates readiness only when it wakes — on a
 writer-published state change or an exact deadline (cooldown, delayed delivery,
-check wait or explicit wake) — rather than on a fixed idle tick. A wake is only
+check wait, failure retry or explicit wake) — rather than on a fixed idle tick.
+A `unit_failure` subscriber watches its own delivery record. When an attempted
+handoff did not deliver a generation, the same admission read supplies the
+earliest configured retry time; zero spacing arms no retry. A wake is only
 a reason to recheck: admission still reads durable state and decides whether a
 role may run. A negative admission result is reused while the state fingerprint
 and configuration are unchanged and no deadline has lapsed. A unit that ends

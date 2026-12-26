@@ -14,7 +14,7 @@ from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
 from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
-from .config import failure_reaction, recorded_finish_effects
+from .config import recorded_finish_effects
 from .errors import Denied
 from .fs import digest
 from mizu_development.finish import self_admission
@@ -53,15 +53,8 @@ class EngineDispatchMixin:
         queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
         work_items = project.work_items
-        subscribed_failures = "unit_failure" in role.event_wakes
-        retry = failure_reaction(self.config).get("retry_seconds", 0)
-        if type(retry) is not int or retry < 0:
-            retry = 0
         failure_page = failure_events.delivery(
-            role_name, failure_events.pending(
-                project, role_name, roles=tuple(self.config.roles),
-                subscribed=subscribed_failures, current_time=time.time(),
-                retry_seconds=retry))
+            role_name, failure_events.for_role(project, self.config, role, time.time()))
         failure_events_rows = failure_page["events"]
         wait_events, wait_manifests = work_wait_results.freeze_shared(
             work_items, role_name, limit=project.config.limits.wait_events_limit)

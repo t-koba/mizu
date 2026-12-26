@@ -312,6 +312,38 @@ class DaemonRuntimeOwnershipTests(Fixture):
             daemon_runtime.daemon(self.config, "sample", "worker")
         self.assertEqual(engine.call_count, 1)
 
+    def test_undelivered_failure_retry_wakes_without_a_file_change(self):
+        from mizu import failure_events
+        from mizu.run_health import emit_failure_event
+        config = self._settled_daemon_project()
+        worker = dataclasses.replace(config.roles["worker"], event_wakes=("unit_failure",))
+        config = dataclasses.replace(config, roles={**config.roles, "worker": worker},
+                                     limits=dataclasses.replace(config.limits, failure_pause_retry_seconds=60))
+        emit_failure_event(self.project, "reviewer", "r1", ValueError("failed"))
+        page = failure_events.delivery("worker", failure_events.pending(self.project, "worker"))
+        failure_events.record_attempt(self.project, "worker", page["events"], at="2026-01-01T00:00:00Z")
+        clock = [1767225600.0]
+
+        def wait(stop, root, baseline, deadline, **kwargs):
+            if clock[0] == 1767225600.0:
+                self.assertEqual(deadline, 160.0)
+                clock[0] += 60
+                return "deadline"
+            stop.set()
+            return "stop"
+
+        with (patch.object(daemon_runtime, "load", return_value=config),
+              patch.object(daemon_runtime.signal, "signal"),
+              patch.object(daemon_runtime.daemon_wake, "wait", side_effect=wait),
+              patch.object(daemon_runtime.time, "time", side_effect=lambda: clock[0]),
+              patch.object(daemon_runtime.time, "monotonic", return_value=100.0),
+              patch.object(vcs_poll, "next_delay", return_value=None),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch("mizu.runtime.Engine") as engine, patch("builtins.print")):
+            engine.return_value.run.return_value = {"status": "done"}
+            daemon_runtime.daemon(config, "sample", "worker")
+        engine.return_value.run.assert_called_once()
+
     def test_settled_daemon_sleeps_without_rescanning_backlog(self):
         # With no fixed idle tick, ledger churn must not spin the daemon, and
         # retained backlog must not be rescanned on each idle deadline.

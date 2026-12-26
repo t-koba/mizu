@@ -18,7 +18,7 @@ from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
-from .config import failure_reaction, recorded_finish_effects
+from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
 from mizu_development.finish import self_admission
@@ -39,7 +39,7 @@ def wait_deadline(snapshot, role_name, effects):
 
 
 def _role_event_kinds_due(project: Project, name: str, *, waits_checked=False,
-                          first_only=False) -> frozenset[str]:
+                          first_only=False, current_time=None, deadlines=None) -> frozenset[str]:
     """Return only this role's due events, without probing sibling stores."""
     role = project.config.roles.get(name)
     if role is None or name not in project.roles:
@@ -52,22 +52,20 @@ def _role_event_kinds_due(project: Project, name: str, *, waits_checked=False,
             kinds.add("wait")
             if first_only:
                 return frozenset(kinds)
-        if "unit_failure" in role.event_wakes:
-            retry = failure_reaction(project.config).get("retry_seconds", 0)
-            if type(retry) is not int or retry < 0:
-                retry = 0
-            if failure_events.pending(project, name, roles=tuple(project.config.roles),
-                                      subscribed=True, current_time=time.time(),
-                                      retry_seconds=retry)["events"]:
-                kinds.add("unit_failure")
+        if failure_events.SOURCE in role.event_wakes and failure_events.for_role(
+                project, project.config, role, time.time() if current_time is None else current_time,
+                deadlines=deadlines)["events"]:
+            kinds.add(failure_events.SOURCE)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
         # Unavailable evidence cannot establish a wake.
         pass
     return frozenset(kinds)
 
 
-def _role_events_due(project: Project, role_name: str, *, waits_checked=False) -> bool:
-    return bool(_role_event_kinds_due(project, role_name, waits_checked=waits_checked, first_only=True))
+def _role_events_due(project: Project, role_name: str, *, waits_checked=False,
+                     current_time=None, deadlines=None) -> bool:
+    return bool(_role_event_kinds_due(project, role_name, waits_checked=waits_checked, first_only=True,
+                                      current_time=current_time, deadlines=deadlines))
 
 
 def _wake_rule_due(project: Project, name: str, current_time: float, *,
@@ -141,7 +139,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
     event_kinds = {rule.event for rule in rules if rule.event is not None}
     events = set()
     if event_kinds.intersection({"wait", "unit_failure"}):
-        events.update(_role_event_kinds_due(project, name))
+        events.update(_role_event_kinds_due(project, name, current_time=current_time))
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
     cursor = _role_cursor(project, name)
@@ -158,7 +156,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
 
 
 def should_run(project: Project, snapshot: dict, role_name: str, *,
-               current_time: float | None = None, config=None) -> bool:
+               current_time: float | None = None, config=None, deadlines=None) -> bool:
     """Collect daemon signals lazily, following the pure due evaluator's order.
 
     The evaluator names one next fact at a time. This preserves the
@@ -228,7 +226,8 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
                 value = effects["terminal"]
                 facts = dataclasses.replace(facts, progress_eligible=effects["continuation"])
         elif needed == "routed_events_due":
-            value = _role_events_due(project, role_name, waits_checked=waits_checked)
+            value = _role_events_due(project, role_name, waits_checked=waits_checked,
+                                     current_time=current_time, deadlines=deadlines)
         elif needed == "wait_expired":
             deadline = None if observer else wait_deadline(snapshot, role_name, effects)
             value = deadline is not None and current_time >= deadline

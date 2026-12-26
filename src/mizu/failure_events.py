@@ -40,7 +40,7 @@ _ROW_KEYS = frozenset({"event", "source", "role", "unit", "error_class", "error"
 _TOKEN_KEYS = frozenset({*_ROW_KEYS, "ack_token"})
 
 
-def _ack_path(project, observer):
+def observer_path(project, observer):
     return project.root / "health" / "events" / "acks" / f"{identifier(observer)}.json"
 
 
@@ -117,7 +117,7 @@ def _read_acks(project, observer, roles=None, *, check_attempted=True):
     """One validated generation of an observer's map, or an empty new map."""
     identifier(observer)
     try:
-        value = read_json(_ack_path(project, observer), None, max_bytes=MAX_ACK_BYTES)
+        value = read_json(observer_path(project, observer), None, max_bytes=MAX_ACK_BYTES)
     except FileNotFoundError:
         value = None
     if value is None:
@@ -152,21 +152,37 @@ def _as_datetime(value):
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=dt.timezone.utc)
 
 
-def _retry_due(attempt, current_time, retry_seconds):
+def _retry_due(attempt, current_time, retry_seconds, deadlines):
     """Whether an explicitly configured spacing has elapsed for one attempt."""
     if (type(retry_seconds) is not int or retry_seconds <= 0
             or type(current_time) not in (int, float)):
         return False
     try:
-        return (math.isfinite(current_time)
-                and _as_datetime(current_time)
-                >= _as_datetime(attempt["at"]) + dt.timedelta(seconds=retry_seconds))
+        if not math.isfinite(current_time):
+            return False
+        due = _as_datetime(attempt["at"]) + dt.timedelta(seconds=retry_seconds)
+        if _as_datetime(current_time) >= due:
+            return True
+        if deadlines is not None:
+            deadlines.append(due.timestamp())
+        return False
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return False
 
 
+def for_role(project, config, role, current_time, *, deadlines=None):
+    """Use one subscription and retry policy for dispatch and daemon probes.
+
+    Collect at most one future retry per configured source in the same read.
+    """
+    from .config import failure_reaction
+    return pending(project, role.name, roles=tuple(config.roles),
+                   subscribed=SOURCE in role.event_wakes, current_time=current_time,
+                   retry_seconds=failure_reaction(config)["retry_seconds"], deadlines=deadlines)
+
+
 def pending(project, observer, *, roles=None, subscribed=True, current_time=None,
-            retry_seconds=0):
+            retry_seconds=0, deadlines=None):
     """One latest unacknowledged fact per configured source role.
 
     ``subscribed`` reflects ``roles.<name>.event_wakes``: an unsubscribed
@@ -209,7 +225,7 @@ def pending(project, observer, *, roles=None, subscribed=True, current_time=None
                     or len(attempt["at"]) > MAX_UNIT_CHARS):
                 continue  # Malformed pacing state: no event from this source.
             if (attempt["generation"] >= generation
-                    and not _retry_due(attempt, current_time, retry_seconds)):
+                    and not _retry_due(attempt, current_time, retry_seconds, deadlines)):
                 continue
         rows.append(_row(fact))
     return {**page, "events": rows}
@@ -318,7 +334,7 @@ def record_attempt(project, observer, events, *, at=None):
                 changed = True
             if changed:
                 _validate_acks(state, observer)
-                path = _ack_path(project, observer)
+                path = observer_path(project, observer)
                 mkdir(path.parent)
                 write_json(path, state)
     except Exception:
@@ -356,7 +372,7 @@ def record_delivery(project, observer, events):
                 changed = True
         if changed:
             _validate_acks(state, observer)
-            path = _ack_path(project, observer)
+            path = observer_path(project, observer)
             mkdir(path.parent)
             write_json(path, state)
 
@@ -387,7 +403,7 @@ def acknowledge(project, observer, events):
             changed = True
         if changed:
             _validate_acks(state, observer)
-            path = _ack_path(project, observer)
+            path = observer_path(project, observer)
             mkdir(path.parent)
             write_json(path, state)
 

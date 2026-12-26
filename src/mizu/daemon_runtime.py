@@ -8,7 +8,7 @@ import signal
 import threading
 import time
 
-from . import admission, check_jobs, daemon_wake, editor, queue_facts
+from . import admission, check_jobs, daemon_wake, editor, failure_events, queue_facts
 from .config import (
     DAEMON_POLICIES, Config, load, recorded_finish_effects,
     role_daemon_spacing_seconds,
@@ -47,7 +47,7 @@ def _wait_already_met(project, role_name):
 
 def _wake_deadline(config, project, name, role_name, ordinary_after,
                    baseline=(), delivery_cache=None,
-                   pause_wake_cache=None, one_shot=None) -> float | None:
+                   pause_wake_cache=None, one_shot=None, retry_at=None) -> float | None:
     """Earliest monotonic instant at which a quiet daemon re-checks state.
 
     Every deadline comes from a real fact with no watched-file write: cooldown,
@@ -143,6 +143,8 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     if delivery_at is not None:
         wake(now_mono + max(0.1, delivery_at - now_wall), fact=True)
     if project is not None and control.get("armed") and not control.get("paused"):
+        if retry_at is not None:
+            wake(now_mono + max(0, retry_at - now_wall), fact=True)
         try:
             rule_at = wake_rule_deadline(project, role_name, now_wall)
             if rule_at is not None:
@@ -237,6 +239,8 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 input_files = tuple(config.input_files) or (config_path,)
                 if project is not None:
                     role_config = config.roles[role_name]
+                    if failure_events.SOURCE in role_config.event_wakes:
+                        input_files += (failure_events.observer_path(project, role_name),)
                     input_files += tuple(project.root / "queues" / queue
                                          for queue in sorted({rule.queue
                                                               for rule in role_config.wake_rules
@@ -290,11 +294,12 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                             if readiness_memo.get("key") == memo_key:
                                 ready = False
                             else:
+                                deadlines = []
                                 ready = should_run(project, project.snapshots.get(),
-                                                   role_name=role_name)
+                                                   role_name=role_name, deadlines=deadlines)
                                 readiness_memo.clear()
                                 if not ready:
-                                    readiness_memo["key"] = memo_key
+                                    readiness_memo.update(key=memo_key, retry_at=min(deadlines, default=None))
                         else:
                             ready = not control.get("draining")
                     if ready and time.monotonic() >= ordinary_after:
@@ -331,7 +336,8 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 one_shot_at: list[float] = []
                 deadline = _wake_deadline(config, project, name, role_name,
                                           ordinary_after, baseline, delivery_cache,
-                                          pause_wake_cache, one_shot=one_shot_at)
+                                          pause_wake_cache, one_shot=one_shot_at,
+                                          retry_at=readiness_memo.get("retry_at"))
                 fallback_poll = role_event_poll_seconds(config.roles[role_name])
                 reason = daemon_wake.wait(stop, root, baseline, deadline,
                                           config_file=config_path,
