@@ -31,7 +31,7 @@ def _config_stamp(config) -> tuple:
         return ()
 
 
-def _wait_already_met(project, role_name):
+def _wait_already_met(project, role_name, deadlines):
     """Whether a wake fact for the role is already true when its unit ends.
 
     Only facts another writer produces count: an unseen terminal check result
@@ -40,7 +40,7 @@ def _wait_already_met(project, role_name):
     """
     try:
         return bool(check_jobs.wake_ready(project, role_name)
-                    or queue_facts.due(project, role_name))
+                    or queue_facts.due(project, role_name, deadlines=deadlines))
     except (MizuError, OSError, ValueError, TypeError, KeyError):
         return False
 
@@ -77,8 +77,8 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
         if fact and one_shot is not None:
             one_shot.append(at)
 
-    if ordinary_after > now_mono:
-        candidates.append(ordinary_after)
+    if held or ordinary_after > now_mono:
+        candidates.append(max(now_mono, ordinary_after))
     control = {}
     if project is not None:
         try:
@@ -121,9 +121,9 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 wake(now_mono + max(0.1, pause_at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
-    # Negative signals admission already sampled queue deadlines. A hold
-    # can also follow positive admission, so it needs its own probe.
-    if admission_checked and not held:
+    # Negative signals admission and post-unit holds both sample queue
+    # deadlines in their readiness probe.
+    if admission_checked or held:
         cached, delivery_at = True, None
     elif delivery_cache is not None:
         cached = delivery_cache.get("baseline") == baseline
@@ -256,7 +256,8 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     input_files += (admission.queue_state_path(config),)
                 baseline = daemon_wake.fingerprint(root, config_path,
                                                    config_files=input_files)
-                if hold_fingerprint is not None and baseline != hold_fingerprint:
+                if hold_fingerprint is not None and (
+                        baseline != hold_fingerprint or time.monotonic() >= ordinary_after):
                     ordinary_after = min(ordinary_after, spacing_after)
                     hold_fingerprint = None
                 try:
@@ -325,10 +326,15 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                             # probe; later ones invalidate this exact baseline.
                             after_unit = daemon_wake.fingerprint(
                                 project.root, config_path, config_files=input_files)
-                            if not _wait_already_met(project, role_name):
+                            deadlines = []
+                            if not _wait_already_met(project, role_name, deadlines):
                                 hold_fingerprint = after_unit
-                                bound = max(0.1, result["next_evaluation_at"] - time.time())
-                                ordinary_after = time.monotonic() + bound
+                                now_wall = time.time()
+                                now_mono = time.monotonic()
+                                ordinary_after = now_mono + max(0.1, result["next_evaluation_at"] - now_wall)
+                                if deadlines:
+                                    delivery = now_mono + (min(deadlines) - now_wall)
+                                    ordinary_after = min(ordinary_after, max(spacing_after, delivery))
                 except (MizuError, OSError, ValueError) as exc:
                     admission_wait = isinstance(exc, Busy)
                     queue_file = admission.queue_state_path(config)

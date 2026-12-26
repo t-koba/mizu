@@ -47,27 +47,18 @@ class WaitingHoldTests(Fixture):
         clock = StopClock(limit=3)
         project = Mock()
         project.control.return_value = {"armed": True}
-        if vcs_poll:
-            from mizu_development.ci_observation import POLL_STATE_FILE
-            from mizu.fs import write_json
-            project.root = self.root
-            project.snapshots.get.return_value = {}
-            write_json(self.root / POLL_STATE_FILE,
-                       {"last_fetch": clock.now, "last_poll": clock.now,
-                        "last_ci_wait_poll": clock.now})
         dispatched_at = []
         state = {"generation": 0}
         deliveries = iter(() if delivery_at is None else (delivery_at,))
-
-        def next_delivery(*args, **kwargs):
-            return next(deliveries, None)
 
         def run(*args, **kwargs):
             dispatched_at.append(clock.now)
             # The unit waits for something a day away.
             return {"status": "waiting", "next_evaluation_at": clock.now + 86400}
 
-        def probe(*args):
+        def probe(*args, deadlines=None):
+            if deadlines is not None and (at := next(deliveries, None)) is not None:
+                deadlines.append(at)
             if met == "during-probe":
                 # Completion immediately after the probe sampled a negative.
                 state["generation"] = 1
@@ -97,17 +88,17 @@ class WaitingHoldTests(Fixture):
             enter(patch("mizu.daemon_runtime.Project", return_value=project))
             enter(patch("mizu.runtime.editor.ingest"))
             enter(patch("mizu.daemon_runtime.should_run", return_value=True))
-            enter(patch("mizu_development.vcs_poll.vcs_poll_enabled", return_value=vcs_poll))
+            enter(patch("mizu_development.vcs_poll.tick", return_value=[]))
+            enter(patch("mizu_development.vcs_poll.next_delay", return_value=300.0 if vcs_poll else None))
             enter(patch("mizu.daemon_runtime.recorded_finish_effects",
                         return_value={"waiting": False}))
-            enter(patch("mizu_development.vcs_poll.vcs_poll_interval", return_value=300.0))
-            enter(patch("mizu_development.vcs_poll.vcs_poll_proposals_enabled", return_value=False))
             enter(patch("mizu.probes.service_due", return_value=None))
             enter(patch("mizu.probes.next_deadline", return_value=None))
-            enter(patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery))
+            enter(patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None))
             enter(patch("mizu.daemon_runtime.daemon_wake.fingerprint", side_effect=fingerprint))
             enter(patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=wait))
-            enter(patch("mizu.daemon_runtime._wait_already_met", side_effect=probe))
+            enter(patch("mizu.daemon_runtime.check_jobs.wake_ready", return_value=False))
+            enter(patch("mizu.daemon_runtime.queue_facts.due", side_effect=probe))
             enter(patch("mizu.runtime.time.monotonic", side_effect=lambda: clock.now))
             enter(patch("mizu.runtime.time.time", side_effect=lambda: clock.now))
             engine = enter(patch("mizu.runtime.Engine"))
@@ -135,11 +126,11 @@ class WaitingHoldTests(Fixture):
             self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
 
     def test_an_earlier_deadline_after_the_unit_lifts_the_bound(self):
-        # A queued message becomes due ten minutes later without any watched
-        # file changing: the bound is a wake deadline, not a dispatch gate, so
-        # the role runs at its cooldown instead of a day later.
-        dispatched_at = self._run(change_at=None, delivery_at=1030.0)
-        self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
+        # The probe sees the edge but a subsequent deadline scan would miss
+        # it. Dispatch still respects spacing and a later edge survives polls.
+        for at in (1030.0, 1450.0):
+            dispatched_at = self._run(change_at=None, delivery_at=at, vcs_poll=True)
+            self.assertEqual(dispatched_at[:2], [1000.0, max(1060.0, at)])
 
     def test_a_periodic_poll_deadline_does_not_lift_the_bound(self):
         # A VCS poll deadline fires without any state change: it is a hint to

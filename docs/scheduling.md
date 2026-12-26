@@ -484,8 +484,9 @@ barriers that can hide replies), future publisher waits and timed wake rules
 stay with that negative decision: if one expires before sleep, admission
 is rechecked immediately rather than waiting for a file change. A unit that ends
 `waiting` or `deferred` holds the role's next dispatch until its
-`next_evaluation_at` only while nothing changes: the first change to the
-watched state after that unit (a message, a check result, an operator wake)
+`next_evaluation_at` only while nothing changes. The post-unit queue probe
+caps that hold at the next possible delivery, respecting ordinary spacing.
+The first change to the watched state after that unit (a message, a check result, an operator wake)
 lifts the hold, and the role may run again once its ordinary spacing has
 passed. The daemon watches for changes before checking for already completed
 checks and due messages, so an arrival during that check also lifts the hold.
