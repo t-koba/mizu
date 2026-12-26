@@ -37,7 +37,7 @@ import time
 from mizu import host_drivers, prompt_sections, queue_facts
 from mizu.errors import MizuError
 from .ci_dispatch import MAX_CI_WORKFLOWS
-from . import ci_conclusions
+from . import ci_conclusions, work_review
 from .ci_wake import event_facts
 from mizu_development import ci_observation
 from mizu_development.ci_observation import (
@@ -148,16 +148,19 @@ def opening(context, *, requester=False):
     caps = context.role.capabilities
     head = "vcs_request" in caps and "ci_head_state" in config.drivers
     summary = "ci" in prompt_sections.included(context.role) and "ci_summary" in config.drivers
-    raw = _read_poll(project) if head or summary else None
+    review = "work_order" in caps and ci_observation.effective_ci_wake_branches(config)
+    raw = _read_poll(project) if head or summary or review else None
     heads = ci_head_state_facts(project, config, raw=raw) if head else []
     aggregates = ci_summary_facts(project, config, raw=raw) if summary else []
     if head or summary:
         context.queues = queue_facts.opening(project, context.role.name)
     can_read = "vcs_read" in caps
-    return {"external_check_wake": _external_check_wake(context, can_read, requester),
-            "ci_branch": (config.vcs.get("ci_branch") or None) if can_read else None,
-            "ci_head_state": heads, "ci_summary": aggregates,
-            "publish_gap": publish_gap_fact(context, raw=raw)}
+    fields = {"external_check_wake": _external_check_wake(context, can_read, requester),
+              "ci_branch": (config.vcs.get("ci_branch") or None) if can_read else None,
+              "ci_head_state": heads, "ci_summary": aggregates,
+              "publish_gap": publish_gap_fact(context, raw=raw)}
+    # Freeze the review only after driver observations enter the displayed queues.
+    return fields, work_review.capture_opening(context, poll=raw)
 
 
 def _observe(project, config, driver, request, key):

@@ -382,7 +382,7 @@ def _ci_summary_observation(raw, config=None, *, branches=None) -> tuple[list, l
     return rows, facts[:MAX_CI_WAKE_ROWS]
 
 
-def wake_ci_observation(project, config=None) -> tuple[list, list]:
+def wake_ci_observation(project, config=None, *, raw=None) -> tuple[list, list]:
     """Read one coherent cache snapshot into selected wake rows and frozen facts.
 
     Facts are sorted by (subject, exact revision), capped by MAX_CI_WAKE_ROWS,
@@ -398,7 +398,8 @@ def wake_ci_observation(project, config=None) -> tuple[list, list]:
         branches = effective_ci_wake_branches(config)
         if not branches:
             return [], []
-        raw = read_json(project.root / POLL_STATE_FILE, {})
+        if raw is None:
+            raw = read_json(project.root / POLL_STATE_FILE, {})
         return _ci_summary_observation(raw, config, branches=branches)
     except Exception:
         return [], []
@@ -413,9 +414,9 @@ def wake_ci_failures(project, config=None) -> list:
     return wake_ci_observation(project, config)[0]
 
 
-def wake_ci_facts(project, config=None) -> list:
+def wake_ci_facts(project, config=None, *, raw=None) -> list:
     """Bounded per-subject/revision external-check wake facts (never raises)."""
-    return wake_ci_observation(project, config)[1]
+    return wake_ci_observation(project, config, raw=raw)[1]
 
 
 def _valid_ci_summary_fact(value) -> bool:

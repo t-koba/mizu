@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages, work_review, work_rows
+from mizu_development import open_pages, work_rows
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules
@@ -484,7 +484,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                    grant_transition=grant_transition, prior_rows=prior_rows)
 
 
-def _render(context, ci, *, delta=False, grant_transition=None, prior_rows=None):
+def _render(context, captured, *, delta=False, grant_transition=None, prior_rows=None):
     """Use one section contract for both forms; keep run identity and clock last.
 
     Queue bodies and operator previews are budgeted separately before the
@@ -492,7 +492,7 @@ def _render(context, ci, *, delta=False, grant_transition=None, prior_rows=None)
     inventory errors propagate rather than masquerading as an empty page.
     """
     caps = set(context.role.capabilities)
-    opening = work_review.capture_opening(context)
+    ci, opening = captured
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context), prior_rows)
     acceptance = list(context.project.verify) if "verify" in caps else []
@@ -605,7 +605,6 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
 
     context.previous_state_session_dir = session_dir
     try:
-        work_review.capture_opening(context)
         last = read_prompt_state(session_dir)
         prior_rows = session_row_details(context, last, saved, session_dir)
         transition = session_grant_transition(context, last, saved, session_dir)
@@ -613,9 +612,9 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
         return full(key, directory=session_dir)
     # Observing a driver writes queue evidence. A display fallback must not
     # repeat the observation or switch to a different poll generation.
-    ci = ci_opening.opening(context, requester=True)
+    captured = ci_opening.opening(context, requester=True)
     try:
-        prompt = _render(context, ci, delta=True, grant_transition=transition, prior_rows=prior_rows)
+        prompt = _render(context, captured, delta=True, grant_transition=transition, prior_rows=prior_rows)
         return prompt, "delta", key, None, session_dir
     except Exception:
-        return _render(context, ci), "full", key, None, session_dir
+        return _render(context, captured), "full", key, None, session_dir

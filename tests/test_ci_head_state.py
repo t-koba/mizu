@@ -785,6 +785,15 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(payload["ci_summary"][0]["non_passing_checks"], 1)
         self.assertEqual(payload["publish_gap"]["branches"][0]["observed_checks"], checks)
 
+        # Work-order review must bind the displayed failure and the queues
+        # refreshed by those observations, not the concurrently written pass.
+        from mizu_development.work_review import fresh_generation
+        generation = payload["work_order"]["opening_generation"]
+        role = self.config.roles["worker"]
+        self.assertNotEqual(fresh_generation(self.project, role), generation)
+        self.cache(failures={"main": [{"sha": SHA, "check": "unit"}]})
+        self.assertEqual(fresh_generation(self.project, role), generation)
+
     def test_prompt_keeps_observation_as_readable_fact_without_waking(self):
         from mizu.runtime import Context
         self.receipt(SHA)

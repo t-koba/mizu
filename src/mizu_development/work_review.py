@@ -117,7 +117,7 @@ def _pages(store, config, role, *, review: bool) -> dict:
             "ready_signature": signature}
 
 
-def capture_opening(context) -> dict:
+def capture_opening(context, *, poll=None) -> dict:
     """Share one capture across prompt variants and reads, including hash failures.
 
     Display failures propagate uncached so fallback sees the original cause.
@@ -128,23 +128,23 @@ def capture_opening(context) -> dict:
         return cached
     if getattr(context, "_work_order_generation", False) is None:
         raise Denied("Work-order review is unavailable")
-    from mizu_development.ci_observation import wake_ci_facts
     from mizu_development.work_history import HISTORY_QUEUE
     goal = validate_generation(getattr(context, "goal_digest", None))
-    review = "work_order" in set(getattr(context.role, "capabilities", ()))
+    caps = set(getattr(context.role, "capabilities", ()))
+    review = "work_order" in caps
     event_signature = None
     store = QueueWorkStore(context.project)
-    if (context.role.workspace != "write"
-            and "work_items_transition" in set(getattr(context.role, "capabilities", ()))):
+    if context.role.workspace != "write" and "work_items_transition" in caps:
         event_signature = open_pages.ready_work_event_signature(store, HISTORY_QUEUE)
     inputs = _pages(store, context.config, context.role, review=review)
     context.ready_work_signature = inputs["ready_signature"]
     context.ready_work_event_signature = event_signature
-    inputs.update(_captured=True, goal_digest=goal,
-                  ci_current_summary=wake_ci_facts(context.project, context.config),
-                  queues=list(getattr(context, "queues", []) or []),
-                  wait_events=list(getattr(context, "wait_events", []) or []))
+    inputs.update(_captured=True, wait_events=list(getattr(context, "wait_events", []) or []))
     if review:
+        from .ci_observation import wake_ci_facts
+        inputs.update(goal_digest=goal,
+                      ci_current_summary=wake_ci_facts(context.project, context.config, raw=poll),
+                      queues=list(getattr(context, "queues", []) or []))
         try:
             generation = generation_from_captured(inputs)
         except Exception:
