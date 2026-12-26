@@ -2,7 +2,7 @@
 import dataclasses
 from unittest.mock import ANY, patch
 
-from mizu import held_fact_events
+from mizu_development import held_fact_events
 from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract

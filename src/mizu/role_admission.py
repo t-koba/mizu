@@ -11,9 +11,9 @@ import datetime as dt
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, failure_events, held_fact_events,
+from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development import work_wait_results
+from mizu_development import held_fact_events, work_wait_results
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -51,9 +51,7 @@ def _held_fact_due(project: Project, role_name, config) -> bool:
         if name in effective.roles and effective.roles[name].workspace == "write"]
     for name in names:
         role = effective.roles.get(name)
-        if role is None or not getattr(role, "held_fact_wake", True):
-            continue
-        if "held_fact" not in role.event_wakes:
+        if role is None or "held_fact" not in role.event_wakes:
             continue
         try:
             if held_fact_events.pending(

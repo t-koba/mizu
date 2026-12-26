@@ -1,7 +1,7 @@
 """Publication, proposal disposition and branch retirement under host grants."""
 from __future__ import annotations
 
-from mizu import held_fact_events
+from mizu_development import held_fact_events
 from mizu.errors import Denied, MizuError
 from mizu.fs import lock
 from mizu.publication import Publication, repository_contains, source_commit

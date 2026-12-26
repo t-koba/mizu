@@ -1,7 +1,8 @@
 """Own unit-finish validation, acknowledgement selection and writer handoff."""
 from __future__ import annotations
 
-from . import check_jobs, failure_events, held_fact_events
+from . import check_jobs, failure_events
+from mizu_development import held_fact_events
 from mizu_development import ci_waits, proposal_waits, reviews
 from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
 from .errors import Busy, Denied, LimitExceeded

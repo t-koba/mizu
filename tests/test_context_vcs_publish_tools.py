@@ -187,7 +187,7 @@ class ContextVcsPublishWakeTests(Fixture):
         return publish_via
 
     def facts(self, observer="worker"):
-        from mizu import held_fact_events
+        from mizu_development import held_fact_events
         return held_fact_events.delivery(observer, held_fact_events.pending(
             self.project, observer, roles=tuple(self.config.roles)))["events"]
 

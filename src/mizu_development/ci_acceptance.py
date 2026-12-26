@@ -168,7 +168,8 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
     No build/CI dispatch or retries. Cache guard precedes acceptance.lock, just
     as for local producers. A retry first resolves the exact immutable index.
     """
-    from mizu import acceptance, held_fact_events, vcs
+    from mizu import acceptance, vcs
+    from mizu_development import held_fact_events
     from mizu.check_jobs import cache_guard
     from mizu.publication import Publication
     if not _text(run) or type(attempt) is not int or not 1 <= attempt <= 2147483647:

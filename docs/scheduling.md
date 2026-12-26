@@ -79,8 +79,8 @@ rules are unchanged.
 `operator`, `ready_work`, `code`, `unit_failure`, `held_fact`) may admit a
 standalone `--event` dispatch of a role; cached CI events use `queue`, and
 receipt-backed CI waits use `wait`. The default is all kinds except the opt-in
-`unit_failure` failure fact. `held_fact` is on by default but can be refused
-per role with `held_fact_wake = false`. The runtime
+`unit_failure` failure fact. Omitting `held_fact` from an explicit list also
+disables author fact delivery on scheduled runs. The runtime
 masks unlisted kinds in the facts passed to `evaluate_dispatch`, so a masked
 wake exits as `no-event` and consumes nothing, and a role with an empty list
 gets no event units. Continuations, schedules and daemon loops are unaffected.

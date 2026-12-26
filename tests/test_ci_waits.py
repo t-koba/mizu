@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 
 from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
                      with_vcs_wait_driver)
-from mizu import acceptance, delivery_settlement, held_fact_events, vcs
+from mizu import acceptance, delivery_settlement, vcs
+from mizu_development import held_fact_events
 from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu.config import PublicationEvidence
 from mizu.kernel import Driver

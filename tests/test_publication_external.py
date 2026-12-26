@@ -11,7 +11,8 @@ from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from support import Fixture, set_project_target, with_vcs_wait_driver
-from mizu import held_fact_events, publication
+from mizu import publication
+from mizu_development import held_fact_events
 from mizu.cli import execute, parser
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied, MissingPublicationReceipt

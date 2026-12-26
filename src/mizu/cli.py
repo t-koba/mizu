@@ -605,7 +605,7 @@ def _cmd_publication_record(config, project, args):
     ancestry from a branch head. Failure: ``Denied`` for invalid input or
     a conflicting receipt.
     """
-    from . import held_fact_events
+    from mizu_development import held_fact_events
     from .errors import LimitExceeded
     from .fs import loads_finite
     from .publication import LINEAGE_JSON_BYTES, Publication

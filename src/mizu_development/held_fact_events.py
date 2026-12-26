@@ -21,14 +21,14 @@ unit are paced without delivery.
 """
 from __future__ import annotations
 
-import os
 import re
 
 from mizu_development import review_policy
-from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, identifier, mkdir, now, read_json, sync_dir, write_json
-from .smoke_refs import record_lock
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import DIGEST, canonical, digest, identifier, mkdir, now, read_json, sync_dir, write_json
+from mizu.smoke_refs import record_lock
 
+_MISSING = object()
 SOURCE = "held_fact"
 SCHEMA = 1
 #: Ceiling for one author's generation counter and for generated identities.
@@ -79,6 +79,16 @@ def _validate_generation(value):
         raise Denied("Malformed held-fact generation")
 
 
+def _detail_kind(detail):
+    match = _DETAIL.fullmatch(detail) if isinstance(detail, str) else None
+    if match is None:
+        return None
+    kind = match.group(1)
+    if kind not in FACT_KINDS or (kind in CI_CONCLUSIONS) != (match.group(4) is not None):
+        return None
+    return kind
+
+
 def _validate_row(row, author):
     if not isinstance(row, dict) or set(row) not in (_ROW_KEYS, _FACT_KEYS):
         raise Denied("Malformed held-fact row")
@@ -93,12 +103,7 @@ def _validate_row(row, author):
     if "verdict" in row:
         review_policy.check_verdict(row["verdict"], row["reviewer"], row["reviewed_snapshot"])
         return generation
-    if (not isinstance(row["kind"], str) or row["kind"] not in FACT_KINDS
-            or not isinstance(row["detail"], str)):
-        raise Denied("Malformed held-fact fact row")
-    match = _DETAIL.fullmatch(row["detail"])
-    if (match is None or match.group(1) != row["kind"]
-            or (row["kind"] not in CI_CONCLUSIONS and match.group(4) is not None)):
+    if not isinstance(row["kind"], str) or row["kind"] != _detail_kind(row["detail"]):
         raise Denied("Malformed held-fact detail")
     return generation
 
@@ -111,9 +116,7 @@ def _validate_facts(value, author):
             or len(value["facts"]) > MAX_FACTS):
         raise Denied("Malformed held-fact record")
     if "last_ci" in value:
-        detail = value["last_ci"]
-        match = _DETAIL.fullmatch(detail) if isinstance(detail, str) else None
-        if match is None or match.group(1) not in CI_CONCLUSIONS:
+        if _detail_kind(value["last_ci"]) not in CI_CONCLUSIONS:
             raise Denied("Malformed held-fact CI replay key")
     _validate_generation(value["generation"])
     previous = -1
@@ -126,22 +129,12 @@ def _validate_facts(value, author):
         raise Denied("Malformed held-fact generation")
 
 
-def _read_facts(project, author, *, retry_io=False):
-    """One validated author fact file, or None when absent or unusable."""
-    try:
-        value = read_json(_event_path(project, author), None, max_bytes=MAX_FACT_BYTES)
-    except OSError:
-        if retry_io:
-            raise
+def _read_facts(project, author):
+    """Return None only for absence; invalid evidence cannot reset delivery."""
+    value = read_json(_event_path(project, author), _MISSING, max_bytes=MAX_FACT_BYTES)
+    if value is _MISSING:
         return None
-    except (Denied, LimitExceeded, ValueError, TypeError, RecursionError):
-        return None
-    if value is None:
-        return None
-    try:
-        _validate_facts(value, identifier(author))
-    except (Denied, LimitExceeded):
-        return None
+    _validate_facts(value, identifier(author))
     return value
 
 
@@ -150,11 +143,7 @@ def _write(project, author, build, *, duplicate=None):
     path = _event_path(project, author)
     terminal = duplicate is not None and duplicate[0] in CI_CONCLUSIONS
     with record_lock(project.root):
-        current = {}
-        if os.path.lexists(path):
-            current = _read_facts(project, author, retry_io=terminal)
-            if current is None:
-                return None
+        current = _read_facts(project, author) or {}
         generation = current.get("generation", -1) + 1
         retained = current.get("facts", [])
         last_ci = current.get("last_ci")
@@ -273,17 +262,15 @@ def terminal_fact_confirmed(project, author, detail):
         if not isinstance(author, str) or not isinstance(detail, str):
             return False
         author = identifier(author)
-        match = _DETAIL.fullmatch(detail)
-        if match is None or match.group(1) not in CI_CONCLUSIONS:
+        if _detail_kind(detail) not in CI_CONCLUSIONS:
             return False
-        current = _read_facts(project, author, retry_io=True)
+        current = _read_facts(project, author)
         if current is None:
             return False
         last_ci = current.get("last_ci")
         retained = current.get("facts", [])
         if last_ci != detail and not any(
-                isinstance(row, dict) and row.get("kind") == match.group(1)
-                and row.get("detail") == detail for row in retained):
+                row.get("detail") == detail for row in retained):
             return False
         path = _event_path(project, author)
         sync_dir(path.parent)
@@ -298,19 +285,12 @@ def terminal_fact_confirmed(project, author, detail):
 
 def _retained_event_ids(project, observer):
     """Return current exact event identities; None means retention is unknown."""
-    path = _event_path(project, observer)
     try:
-        facts = read_json(path, None, max_bytes=MAX_FACT_BYTES)
-    except FileNotFoundError:
-        return set()
+        facts = _read_facts(project, observer)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
         return None
     if facts is None:
-        return None if os.path.lexists(path) else set()
-    try:
-        _validate_facts(facts, observer)
-    except (Denied, LimitExceeded):
-        return None
+        return set()
     return {row["event"] for row in facts["facts"]}
 
 
@@ -348,11 +328,8 @@ def _validate_state(value, observer):
 def _read_state(project, observer):
     """One validated observer state, or a new empty state when absent."""
     identifier(observer)
-    try:
-        value = read_json(_ack_path(project, observer), None, max_bytes=MAX_ACK_BYTES)
-    except FileNotFoundError:
-        value = None
-    if value is None:
+    value = read_json(_ack_path(project, observer), _MISSING, max_bytes=MAX_ACK_BYTES)
+    if value is _MISSING:
         return _new_state(observer)
     _validate_state(value, observer)
     return value
@@ -365,57 +342,33 @@ def _write_state(project, value):
     write_json(path, value)
 
 
-def pending(project, observer, *, roles=None, subscribed=True):
-    """Unacknowledged facts for one author role, one row per exact identity.
-
-    ``subscribed`` combines the role's held-fact declaration and its
-    ``event_wakes`` filter. Reads touch only the named observer's fact and
-    acknowledgement files; a role outside ``roles``, a self-review and a
-    generation already delivered, attempted or acknowledged yield no event.
-    """
+def _pending_rows(project, observer, roles, subscribed):
     identifier(observer)
-    page = {"role": observer, "subscribed": (SOURCE,) if subscribed else (), "events": []}
-    if not subscribed:
-        return page
-    names = tuple(project.roles if roles is None else roles)
-    for name in names:
-        identifier(name)
-    if observer not in names:
-        return page
-    facts = _read_facts(project, observer)
+    if not subscribed or observer not in (project.roles if roles is None else roles):
+        return []
+    try:
+        facts = _read_facts(project, observer)
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+        return None
     if facts is None:
-        return page  # Unreadable state contributes no event.
+        return []
     state = _read_state(project, observer)
     done = set(state["acked"]) | set(state["seen"]) | set(state["attempted"])
-    rows = [row for row in facts["facts"]
+    return [row for row in facts["facts"]
             if row["event"] not in done and row.get("reviewer") != observer]
-    return {**page, "events": rows}
+
+
+def pending(project, observer, *, roles=None, subscribed=True):
+    """Unreadable facts cannot authorize delivery; damaged acks refuse the route."""
+    return {"role": observer, "subscribed": (SOURCE,) if subscribed else (),
+            "events": _pending_rows(project, observer, roles, subscribed) or []}
 
 
 def pending_count(project, observer, *, roles=None, subscribed=True) -> int | None:
-    """Count pending facts from one author's bounded files, or return unknown.
-
-    Unlike event delivery, which safely treats unreadable files as no event,
-    this diagnostic must not turn an evidence gap into a false zero.
-    """
+    """Report unknown rather than inventing a zero from missing evidence."""
     try:
-        observer = identifier(observer)
-        names = tuple(project.roles if roles is None else roles)
-        if not subscribed or observer not in names:
-            return 0
-        for name in names:
-            identifier(name)
-        try:
-            facts = read_json(_event_path(project, observer), None, max_bytes=MAX_FACT_BYTES)
-        except FileNotFoundError:
-            return 0
-        if facts is None:
-            return 0
-        _validate_facts(facts, observer)
-        state = _read_state(project, observer)
-        done = set(state["acked"]) | set(state["seen"]) | set(state["attempted"])
-        return min(MAX_FACTS, sum(row["event"] not in done and row.get("reviewer") != observer
-                                  for row in facts["facts"]))
+        rows = _pending_rows(project, observer, roles, subscribed)
+        return None if rows is None else len(rows)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError, RecursionError):
         return None
 

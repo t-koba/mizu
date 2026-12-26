@@ -11,10 +11,9 @@ import json
 import time
 
 from support import Fixture, ScriptDriver
-from mizu import held_fact_events as routing
+from mizu_development import held_fact_events as routing
 from mizu.shared_records import ack_handle
-from mizu.config import DEFAULT_EVENT_WAKE_KINDS, EVENT_WAKE_KINDS, load
-from mizu.errors import ConfigError, Denied, LimitExceeded, ProtocolError
+from mizu.errors import Denied, LimitExceeded, ProtocolError
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.role_admission import _held_fact_due
 from mizu.runtime import Engine, should_run
@@ -176,8 +175,9 @@ class HeldFactRoutingTests(Fixture):
         self.assertEqual(count(), routing.MAX_FACTS)
         # Malformed author state is unknown, never an invented zero or an
         # exception in the finish path.
-        write_json(self.project.root / "held-facts" / "events" / "worker.json", {"bad": True})
-        self.assertIsNone(count())
+        for invalid in (None, {"bad": True}):
+            write_json(self.project.root / "held-facts" / "events" / "worker.json", invalid)
+            self.assertIsNone(count())
 
     def test_a_role_does_not_receive_its_own_review_of_its_own_snapshot(self):
         self.emit(reviewer="worker")
@@ -201,6 +201,9 @@ class HeldFactRoutingTests(Fixture):
         self.emit()
         path = self.ack_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, None)
+        with self.assertRaises(Denied):
+            self.page("worker")
         write_json(path, {"schema": 1, "role": "worker", "acked": ["held_fact:worker:00"],
                           "seen": [], "attempted": []})
         with self.assertRaises(Denied):
@@ -223,28 +226,6 @@ class HeldFactRoutingTests(Fixture):
         fact_path.write_text("not json")
         self.assertEqual(self.page("worker")["events"], [])
 
-    def test_default_and_config_gates(self):
-        self.assertIn("held_fact", EVENT_WAKE_KINDS)
-        self.assertIn("held_fact", DEFAULT_EVENT_WAKE_KINDS)
-        self.emit()
-        original = self.file.read_text()
-        for extra, expected in (("held_fact_wake = false", 0),
-                                ("held_fact_wake = true", 1),
-                                ('event_wakes = ["wait"]', 0)):
-            with self.subTest(extra=extra):
-                self.file.write_text(original.replace(
-                    "[roles.worker]", "[roles.worker]\n" + extra))
-                config = load(self.file)
-                role = config.roles["worker"]
-                subscribed = (getattr(role, "held_fact_wake", True)
-                              and "held_fact" in role.event_wakes)
-                self.assertEqual(len(self.page("worker", subscribed=subscribed)["events"]),
-                                 expected)
-        self.file.write_text(original.replace(
-            "[roles.worker]", "[roles.worker]\nheld_fact_wake = \"false\""))
-        with self.assertRaises(ConfigError):
-            load(self.file)
-
     def test_event_dispatch_admits_only_a_subscriber_with_a_new_fact(self):
         roles = {name: dataclasses.replace(
             role, daemon=False, interval_seconds=0, calendar="", on_change=False,
@@ -265,7 +246,7 @@ class HeldFactRoutingTests(Fixture):
         self.assertEqual(engine._dispatch_state(
             self.project, "worker", self.config.roles["worker"],
             event_trigger=True)["_dispatch"].admission, "held_fact")
-        roles["worker"] = dataclasses.replace(roles["worker"], held_fact_wake=False)
+        roles["worker"] = dataclasses.replace(roles["worker"], event_wakes=("queue",))
         self.config = dataclasses.replace(self.config, roles=roles)
         self.assertEqual(engine._dispatch_state(
             self.project, "worker", self.config.roles["worker"],
@@ -298,7 +279,7 @@ class HeldFactRoutingTests(Fixture):
         snapshot = self.project.snapshots.get()
         self.assertTrue(should_run(self.project, snapshot, role_name="worker",
                                    config=self.config))
-        opt_out = dataclasses.replace(event_role, held_fact_wake=False)
+        opt_out = dataclasses.replace(event_role, event_wakes=("queue",))
         watches_config = dataclasses.replace(self.config,
                                              roles={**roles, "worker": opt_out})
         self.assertNotIn(hint, event_watches(watches_config, self.project).get("worker", []))
@@ -458,7 +439,8 @@ class HeldSnapshotFactTests(Fixture):
         self.assertEqual([row["event"] for row in self.page()["events"]],
                          [row["event"] for row in facts])
         self.assertEqual(self.page("reviewer")["events"], [])
-        for broken in (None, facts[1]["detail"], "ci_failed:unbound"):
+        unbound = f"ci_failed:{snapshot['id']}:{evidence_id}"
+        for broken in (None, facts[1]["detail"], "ci_failed:unbound", unbound):
             write_json(self.path(), {**state, "last_ci": broken})
             self.assertEqual(self.page()["events"], [])
 
@@ -541,7 +523,7 @@ class HeldSnapshotFactTests(Fixture):
         state = read_json(self.path())
         for mutate in (
                 lambda row: row.update(kind="unknown"),
-                lambda row: row.update(kind="ci_failed"),
+                lambda row: row.update(kind="ci_failed", detail=f"ci_failed:{snapshot['id']}:" + "b" * 64),
                 lambda row: row.update(detail="published:not-a-digest:" + "b" * 64),
                 lambda row: row.update(generation=7),
                 lambda row: row.update(reviewer="reviewer"),

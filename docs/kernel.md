@@ -634,9 +634,10 @@ acceptance, or an exact terminal CI observation is recorded for a snapshot that
 names an `author`, the trusted producer writes a bounded wake fact for that
 role. Review rows name the reviewer and verdict. Other facts use
 `<kind>:<snapshot-id>:<evidence-id>`: `published` identifies a publication
-receipt, `ci_passed` identifies a retained passing acceptance, and
-`ci_succeeded` / `ci_failed` identify terminal observations from the existing
-CI-wait poll. The latter do not grant acceptance. An authorless snapshot has
+receipt and `ci_passed` identifies a retained passing acceptance. Terminal
+`ci_succeeded` / `ci_failed` observations from the CI-wait poll instead require
+`<kind>:<snapshot-id>:<publication-id>:<evidence-id>` in both event rows and
+the `last_ci` replay key. These observations do not grant acceptance. An authorless snapshot has
 no subscriber. The local `mizu publication record` command emits `published`
 only when the durable receipt names an exact retained snapshot and its
 whole-capture code digest matches. It uses that snapshot's author without
@@ -645,7 +646,7 @@ receipts are silent, and failure to record the fact does not invalidate the
 receipt. Publication facts are separate from later CI poll results.
 
 By default a held fact can wake its author in a standalone event dispatch.
-The role may refuse the route with `held_fact_wake = false` or by omitting
+The role may refuse the route by omitting
 `held_fact` from `event_wakes`. Each fact has an exact identity and an
 observer-bound token: opening delivery records it once, and a completed unit
 acknowledges it explicitly. The per-author file retains a bounded recent window;

@@ -861,8 +861,7 @@ class ServiceSettings:
 EVENT_WAKE_KINDS = ("queue", "wait", "operator", "ready_work",
                     "code", "unit_failure", "held_fact")
 #: The failure-fact wake is opt-in: a deployment must name it to receive routed
-#: failure events. Held verdict facts are on by default and can be refused per
-#: role with ``held_fact_wake = false``.
+#: failure events. Held verdict facts are on by default.
 DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failure")
 
 
@@ -895,9 +894,6 @@ class Role:
     allowed_wait_kinds: tuple[str, ...] | None = None
     #: One automatic dispatch per owned terminal result; inert without check_job.
     check_result_wake: bool = True
-    #: Whether a recorded review verdict wakes the author of the reviewed
-    #: snapshot. This is a wake subscription, never review or publish authority.
-    held_fact_wake: bool = True
     #: Direct exec shell state is confined to one role unit; never acceptance.
     persistent_exec: bool = False
     #: Per-role per-run spend overrides. None keeps the project `[limits]`
@@ -1998,7 +1994,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue"}, f"roles.{name}")
+                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue"}, f"roles.{name}")
     profile = string(role.get("profile", ""), f"roles.{name}.profile")
     selector = string(role.get("selector", ""), f"roles.{name}.selector")
     if ("profile" in role) == ("selector" in role):
@@ -2047,8 +2043,6 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         raise ConfigError("Choose one scheduling method per role")
     check_result_wake = boolean(role.get("check_result_wake", True),
                                 f"roles.{name}.check_result_wake")
-    held_fact_wake = boolean(role.get("held_fact_wake", True),
-                             f"roles.{name}.held_fact_wake")
     finish_outcomes = _outcome_names(role.get("finish_outcomes", list(FINISH_OUTCOMES)),
                                      f"roles.{name}.finish_outcomes", required=True)
     persistent_exec = boolean(role.get("persistent_exec", False), f"roles.{name}.persistent_exec")
@@ -2139,7 +2133,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     return Role(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
-                       check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
+                       check_result_wake=check_result_wake,
                        finish_outcomes=finish_outcomes,
                        persistent_exec=persistent_exec,
                        no_progress_backoff_seconds=role_backoff,

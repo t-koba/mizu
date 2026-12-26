@@ -8,7 +8,8 @@ import unittest
 from support import ScriptDriver
 from test_vcs_publish import (PublishFixture, PUSH_OK, adapter_settings, approve,
                               current_digest, make_context, with_caps)
-from mizu import held_fact_events, storage, storage_runs
+from mizu import storage, storage_runs
+from mizu_development import held_fact_events
 from mizu_development import reviews
 from mizu.config import load
 from mizu.errors import Denied, LimitExceeded

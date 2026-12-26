@@ -14,7 +14,8 @@ import os
 import uuid
 from time import time
 
-from mizu import delivery_settlement, held_fact_events, lineage, vcs
+from mizu import delivery_settlement, lineage, vcs
+from mizu_development import held_fact_events
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_BYTES, CiRequests
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded

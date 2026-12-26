@@ -9,9 +9,9 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, failure_events, held_fact_events,
+from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
-from mizu_development import reviews, work_wait_results
+from mizu_development import held_fact_events, reviews, work_wait_results
 from . import scheduling as _scheduling
 from mizu_development.ci_conclusions import deliverable
 from .config import failure_reaction, recorded_finish_effects
@@ -63,11 +63,8 @@ class EngineDispatchMixin:
                 subscribed=subscribed_failures, current_time=time.time(),
                 retry_seconds=retry))
         failure_events_rows = failure_page["events"]
-        # A held verdict wakes the trusted author of the reviewed snapshot by
-        # default; both the role declaration and its wake-kind filter can
-        # refuse it. Unsubscribed roles read no fact files.
-        subscribed_held = (bool(getattr(role, "held_fact_wake", True))
-                           and "held_fact" in role.event_wakes)
+        # Unsubscribed roles read no author fact files.
+        subscribed_held = "held_fact" in role.event_wakes
         held_fact_unavailable = False
         try:
             held_page = held_fact_events.delivery(

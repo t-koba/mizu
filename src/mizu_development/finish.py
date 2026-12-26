@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from mizu import held_fact_events
+from mizu_development import held_fact_events
 from mizu.config import recorded_finish_effects
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
@@ -99,8 +99,7 @@ def record_held_facts(context, role, roles):
     context.finish_ready_work = None
     context.finish_ready_inventory = {"status": "unknown"}
     context._finish_ready_recorded = True
-    subscribed_held = (bool(getattr(role, "held_fact_wake", True))
-                       and "held_fact" in (getattr(role, "event_wakes", ()) or ()))
+    subscribed_held = "held_fact" in getattr(role, "event_wakes", ())
     context.parked_with_undelivered_facts = held_fact_events.pending_count(
         context.project, context.role.name, roles=tuple(roles), subscribed=subscribed_held)
 

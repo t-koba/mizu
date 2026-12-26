@@ -756,7 +756,7 @@ class BareWaitExternalInflightTests(Fixture):
             self._bare(self.context("worker"))
 
     def test_one_request_terminal_result_does_not_settle_another_batch(self):
-        from mizu import held_fact_events
+        from mizu_development import held_fact_events
         from mizu_development.ci_requests import CiRequests
 
         self._configure("refuse", True)

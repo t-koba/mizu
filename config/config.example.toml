@@ -791,10 +791,11 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "queues", "work_i
 # so only a changed code digest arms a new review.
 on_change = true
 interval_seconds = 900
-# A recorded verdict, durable publication receipt or passing CI conclusion
+# A recorded verdict, durable publication receipt or CI conclusion
 # wakes the authored snapshot's role by default; this wake fact grants no
 # review or publication authority.
-# held_fact_wake = false
+# To opt out, omit held_fact from event_wakes, for example:
+# event_wakes = ["queue", "wait", "operator", "ready_work", "code"]
 
 [roles.reporter]
 # Optional event batching (60-2678400 seconds; unset keeps current triggers).

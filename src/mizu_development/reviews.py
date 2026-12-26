@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import time
 
-from mizu import config, held_fact_events
+from mizu import config
+from mizu_development import held_fact_events
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.wake_evidence import is_current_observed_cursor
 from mizu.fs import DIGEST, loads_finite, safe_read, write_json
