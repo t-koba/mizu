@@ -176,7 +176,7 @@ def opening(context, *, requester=False):
               **({"ci_summary": aggregates} if "ci" in sections else {}),
               "publish_gap": publish_gap_fact(context, raw=raw)}
     # Freeze the review only after driver observations enter the displayed queues.
-    return sections, fields, work_review.capture_opening(context, poll=raw)
+    return sections, fields, work_review.capture_opening(context, poll=raw, sections=sections)
 
 
 def _observe(project, config, driver, request, key):

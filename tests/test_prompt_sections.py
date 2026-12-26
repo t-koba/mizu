@@ -45,8 +45,10 @@ class PromptSectionTests(Fixture):
 
     def test_hidden_sections_are_not_read_or_credited(self):
         from mizu import check_jobs, queue_facts
+        from mizu_development.work_queue_store import QueueWorkStore
         ctx = self.judge(context_exclude=("check_jobs", "queues"))
-        with patch.object(check_jobs, "prompt_projection", wraps=check_jobs.prompt_projection) as checks, \
+        with patch.object(QueueWorkStore, "page_open", side_effect=AssertionError("hidden inventory")), \
+                patch.object(check_jobs, "prompt_projection", wraps=check_jobs.prompt_projection) as checks, \
                 patch.object(queue_facts, "operator_messages", wraps=queue_facts.operator_messages) as previews:
             for builder in (prompt_for, prompt_delta_for):
                 keys = self.keys(ctx, builder)

@@ -1,6 +1,7 @@
 """Development work review: one bounded display and v8 identity per opening."""
 from __future__ import annotations
 
+from mizu import prompt_sections
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
@@ -95,23 +96,27 @@ def generation_from_captured(inputs: dict) -> str:
                              inputs["queues"], ci_current_summary, inputs["wait_events"]]))
 
 
-def _pages(store, config, role, *, review: bool) -> dict:
+def _pages(store, config, role, *, review: bool, sections=()) -> dict:
     limit = config.limits.work_items_prompt
-    if review:
-        opened, inventory = open_pages.page_order(store, limit=limit)
-    else:
-        opened, inventory = store.page_open(limit=limit), None
-    _check_open(opened)
-    opened = work_rows.decorate_open(opened, store, config, role.name)
+    inputs = {}
+    if review or "open_work_items" in sections:
+        if review:
+            opened, inputs["_order_inventory"] = open_pages.page_order(store, limit=limit)
+        else:
+            opened = store.page_open(limit=limit)
+        _check_open(opened)
+        inputs["open_work_items"] = work_rows.decorate_open(opened, store, config, role.name)
+    # Even with both displays disabled, progress needs the ready-set signature.
     ready = open_pages.page_ready(store, limit=limit, role_name=role.name)
     signature = validate_generation(ready.get("signature") if isinstance(ready, dict) else None,
                         "Invalid ready signature")
-    return {"open_work_items": opened, "_order_inventory": inventory,
-            "ready_work": open_pages.ready_work_projection(ready),
-            "ready_signature": signature}
+    inputs["ready_signature"] = signature
+    if review or "ready_work" in sections:
+        inputs["ready_work"] = open_pages.ready_work_projection(ready)
+    return inputs
 
 
-def capture_opening(context, *, poll=None) -> dict:
+def capture_opening(context, *, poll=None, sections=None) -> dict:
     """Share one capture across prompt variants and reads, including hash failures.
 
     Display failures propagate uncached so fallback sees the original cause.
@@ -133,7 +138,9 @@ def capture_opening(context, *, poll=None) -> dict:
         # Admission compares configured roles, before profile selection.
         if consumer and consumer.authorized(context.project, context.config, name, context.config.roles.get(name)):
             event_signature = open_pages.ready_work_event_signature(store, consumer.history.name)
-    inputs = _pages(store, context.config, context.role, review=review)
+    if sections is None:
+        sections = prompt_sections.included(context.role)
+    inputs = _pages(store, context.config, context.role, review=review, sections=sections)
     context.ready_work_signature = inputs["ready_signature"]
     context.ready_work_event_signature = event_signature
     inputs.update(_captured=True, wait_events=list(getattr(context, "wait_events", []) or []))
