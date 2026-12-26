@@ -10,7 +10,7 @@ from .snapshot import pointer_at
 from .pending_units import PendingUnits
 from mizu_development.progress import matches_seal, requires_successor
 from .errors import Denied
-from .fs import DIGEST, ID, lock, read_json, sync_dir, write_json
+from .fs import DIGEST, ID, canonical, lock, read_json, sync_dir, write_json
 
 NAME = 'safe-point.json'
 _FIELDS = {'version', 'role', 'profile', 'source_run', 'run', 'base', 'snapshot'}
@@ -60,14 +60,14 @@ def _target(store, row):
             or target.get('author') != row['role']
             or target.get('run') != row['run'] or target.get('parent') != row['base']):
         raise Denied('Safe-point seal binding mismatch')
-    return requires_successor(finish)
+    return finish
 
 
 def _inspect(store, row, current, pending):
     for run in {row['source_run'], row['run']}:
         writer_start(store, run, row['role'], row['base'])
     if row['snapshot'] == current['id']:
-        required = _target(store, row)
+        required = requires_successor(_target(store, row))
         matching = pending.sources.get(row['run'])
         if required:
             if (matching is None or matching['role'] != row['role']
@@ -153,12 +153,19 @@ def recover(store, row, run):
         write_json(store.root / NAME, {**row, 'run': run, 'snapshot': None})
 
 
-def target(store, run, snapshot):
+def publish(store, role, run, snapshot, finished):
+    """Pin the prepared seal and derive the same obligation as crash recovery."""
     with lock(store.root / 'locks/publication.lock'):
         row = read(store)
-        if row is None or row['run'] != run or row['snapshot'] is not None:
+        if (row is None or row['role'] != role or row['run'] != run
+                or row['snapshot'] is not None):
             raise Denied('Safe-point publication lost its workspace fence')
-        writer_start(store, run, row['role'], row['base'])
-        candidate = {**row, 'snapshot': snapshot}
-        _target(store, candidate)
+        writer_start(store, run, role, row['base'])
+        candidate = {**row, 'snapshot': snapshot['id']}
+        intent = _target(store, candidate)
+        if canonical(intent) != canonical(finished):
+            raise Denied('Safe-point finish intent changed before publication')
+        yielded_by = (role, run) if requires_successor(intent) else None
         write_json(store.root / NAME, candidate)
+    store.publish(snapshot, yielded_by=yielded_by)
+    guard(store, role)

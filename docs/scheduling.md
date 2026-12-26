@@ -1549,7 +1549,10 @@ Engine admission for an **internal host-owned intent**. Ordinary finishes,
 drain/deadline wrap-up and model arguments never create intents.
 
 1. At a cooperative safe point, while owning the writer's role/workspace
-   exclusions, create the immutable seal. For an unbounded continuation
+   exclusions, create the immutable seal. After preparing the result, the host
+   checks the full durable finish intent against the finish used for preparation
+   before pinning the fence target. Publication and recovery both derive the
+   successor obligation from that intent. For an unbounded continuation
    (default `continue`), the host passes `yielded_by=(role, run)` to `Snapshots.publish`. A new intent
    requires a role-selectable outcome with the pinned continuation effect.
    Development handoff policy checks selectability only at commitment: later

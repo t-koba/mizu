@@ -130,6 +130,29 @@ class SafePointPreemptionTests(Fixture):
         self.assertIsNone(safe_point.read(project.snapshots))
         self.assertIsNone(ready(project.snapshots, "worker"))
 
+    def test_changed_finish_intent_blocks_publication_before_commit(self):
+        from mizu import safe_point
+        from mizu.fs import write_json
+
+        config, project = self.configured("seal-continue")
+        engine = Engine(config)
+        head = project.snapshots.get()["id"]
+        prepare = engine._write_result
+
+        def change_intent(state):
+            result = prepare(state)
+            # A field not copied into the snapshot still belongs to the seal.
+            write_json(state.run_dir / "finish-intent.json", {**result["finish"], "wait_seconds": 42})
+            return result
+
+        with patch("mizu.engine_execution.has_live_demand", return_value=True), \
+             patch.object(engine, "_write_result", side_effect=change_intent):
+            with self.assertRaises(Denied):
+                engine.run(project, "worker")
+        self.assertEqual(project.snapshots.get()["id"], head)
+        self.assertIsNone(ready(project.snapshots, "worker"))
+        self.assertIsNotNone(safe_point.read(project.snapshots))
+
     def test_wait_outcome_is_not_forced_into_continuation(self):
         config, project = self.configured("seal-wait")
         with patch("mizu.engine_execution.has_live_demand", return_value=True) as demand:

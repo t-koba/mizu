@@ -37,7 +37,6 @@ from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
 from mizu_development.finish import committed_handoff, writer_progress
-from mizu_development.progress import requires_successor
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context, Project
@@ -608,17 +607,6 @@ class EngineRunMixin:
                 sections=sorted(prompt_sections.included(state.context.role)),
                 row_details=session_row_evidence(state.context, state.session_dir, grant))
 
-    def _publish_snapshot(self, state, snapshot):
-        """Publish the run's snapshot; generic queue delivery owns event wakes."""
-        if state.role.workspace != "write":
-            return
-        if not state.context.safe_point_yield_requested:
-            state.project.snapshots.publish(snapshot)
-            return
-        yielded_by = (state.role_name, state.run_id) if requires_successor(state.context.finished) else None
-        state.project.snapshots.publish(snapshot, yielded_by=yielded_by)
-        safe_point.guard(state.project.snapshots, state.role_name)
-
     def _write_result(self, state):
         """Build and persist the prepared result record."""
         from .runtime import now, write_json
@@ -675,8 +663,6 @@ class EngineRunMixin:
                 finish_effects=effects,
                 parent=state.context.snapshot["id"])
             state.snapshot = snapshot
-            if state.context.safe_point_yield_requested:
-                safe_point.target(state.project.snapshots, state.run_id, snapshot["id"])
         review_snapshot, notify = reviews.record(state.context, finished, wake_at)
         if review_snapshot is not None:
             snapshot = review_snapshot
@@ -685,7 +671,12 @@ class EngineRunMixin:
             from .selection import State
             State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
         result = self._write_result(state)
-        self._publish_snapshot(state, snapshot)
+        if state.role.workspace == "write":
+            store = state.project.snapshots
+            if state.context.safe_point_yield_requested:
+                safe_point.publish(store, state.role_name, state.run_id, snapshot, finished)
+            else:
+                store.publish(snapshot)
         # Advisory hint: a failed routing write must not flip an
         # already-published unit to interrupted, like the other
         # best-effort post-publication records below.
