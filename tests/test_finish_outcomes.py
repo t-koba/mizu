@@ -50,7 +50,7 @@ class FinishOutcomeTests(Fixture):
                          fields["wait_seconds"]["description"])
         self.assertEqual(fields["next_step"],
                          {"type": "string", "minLength": 1, "maxLength": 4096,
-                          "description": "Recorded in this unit's snapshot; applies no handoff here."})
+                          "description": "Recorded with the finish; applies no handoff here."})
         self.assertNotIn("next_step", finish["inputSchema"]["required"])
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         self.assertIn("\n\n" + contract + "\n\n", finish["description"])

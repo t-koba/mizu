@@ -16,7 +16,8 @@ from . import scheduling as _scheduling
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied
 from .fs import digest
-from .role_admission import self_admission, _wake_rule_due, wait_deadline
+from mizu_development.finish import self_admission
+from .role_admission import _wake_rule_due, wait_deadline
 from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:

@@ -42,6 +42,19 @@ class ObsoleteProgressRecord(Denied):
     """A retired progress schema or field requires external rewrite."""
 
 
+def continues(config, role, record):
+    """A continuation belongs to its sealing writer, not the workspace."""
+    owner = config.roles.get(role)
+    return (owner is not None and owner.workspace == "write" and record.get("author") == role
+            and recorded_finish_effects(record)["continuation"])
+
+
+def carries_handoff(role, outcomes, effects) -> bool:
+    """Only publishers can declare a handoff. None describes the generic tool."""
+    return ((role is None or getattr(role, "workspace", None) == "write")
+            and any(name in effects.continuation for name in outcomes))
+
+
 def validate_next_step(value) -> str:
     """Validate the typed writer handoff; legacy prose is never an input."""
     if (not isinstance(value, str) or not 1 <= len(value) <= 4096

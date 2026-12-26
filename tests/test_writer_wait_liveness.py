@@ -695,7 +695,6 @@ class WriterParkingTests(Fixture):
         self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
 
     def test_next_step_handoff_permits_ready_work_without_progress_gate(self):
-        from mizu.runtime import _writer_next_task
         self.ready("handoff")
         def run(ctx, *_):
             (ctx.workspace / "new.py").write_text("VALUE = 1\n")
@@ -703,7 +702,7 @@ class WriterParkingTests(Fixture):
         self.assertEqual(Engine(self.config, driver=ScriptDriver(run)).run(
             self.project, "worker")["status"], "completed")
         snapshot = self.project.snapshots.get()
-        self.assertEqual(_writer_next_task(self.project, snapshot, "worker"), "Inspect the remaining work")
+        self.assertEqual(snapshot["next_step"], "Inspect the remaining work")
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
         # Repeating the exact step remains a valid handoff even after more code changes.
         ctx = self.context()

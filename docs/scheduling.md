@@ -304,11 +304,14 @@ subscribed event wakes and default/maximum wait durations are unchanged; a timer
 fallback is not an event subscription. The `idle_with_open_work` status remains
 the recorded-at-finish diagnostic, not a live scheduler verdict.
 
-The published parent pair retains readiness across daemon restarts and repeated
-readiness probes. A successful successor publication consumes it; repeating the
-same `next_step`, even after work, does not renew it. When this is the dispatch cause,
+The development finish policy uses the same retained parent check at seal and
+admission. A missing ID never selects the current head implicitly. The published
+pair retains readiness across daemon restarts and repeated probes. A successor
+publication consumes it and may establish a fresh handoff with the same `next_step`.
+When the handoff is the dispatch cause,
 admission is `next_task`, and both full and resumed/delta unit openings carry
-the exact step as the first `task` field. Persistent session identity, stable
+the exact step in `continuation_step`. A read-only unit records a supplied step
+with its finish, not as a handoff. Persistent session identity, stable
 system context and cache remain unchanged. Independent events keep precedence;
 `--event` probes still require their existing subscribed event, not `next_step` alone.
 

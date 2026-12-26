@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
-from .continuations import continues
 from mizu_development import reviews, work_wait_results
 from .config import BOUND_OUTCOME, outcome_effects
-from .errors import Busy, Denied, LimitExceeded
+from .errors import Denied, LimitExceeded
 from .fs import now, write_json
 from .protocol import _writer_continuation_contract, finish_definition, validate
 from .shared_records import ack_handle
-from mizu_development.progress import validate_next_step
+from mizu_development.progress import carries_handoff, validate_next_step
 
 
 def _resolve_ack_handles(context, selections, delivered) -> list[str]:
@@ -50,36 +49,6 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
     return resolved
 
 
-def _writer_next_task(project, snapshot, role_name) -> str | None:
-    """Resolve a typed writer handoff without judging its progress.
-
-    Returns the pinned continuation step for valid structure, or None for
-    malformed/unbound structure. Repeated steps and progress signals do not
-    gate readiness; the daemon enforces its declared spacing between runs.
-    Reads at most one parent and changes no authority.
-    """
-    try:
-        if not continues(project.config, role_name, snapshot):
-            return None
-    except Denied:
-        return None
-    step_value = snapshot.get("next_step")
-    if step_value is None:
-        return None
-    try:
-        step = validate_next_step(step_value)
-    except (Denied, OSError, ValueError):
-        return None
-    parent_id = snapshot.get("parent")
-    if not parent_id or parent_id == snapshot.get("id"):
-        return None
-    try:
-        project.snapshots.get(parent_id)
-    except (Denied, OSError, ValueError):
-        return None
-    return step
-
-
 class ContextFinishMixin:
     def _handoff_refusal(self, reason: str) -> str:
         """Name the invalid handoff and the resolved finish-effect contract."""
@@ -100,11 +69,8 @@ class ContextFinishMixin:
 
         finish.record_author_notices(self)
         if "next_step" in finished and finished["finish_effects"]["continuation"]:
-            try:
-                self.project.snapshots.get(self.snapshot["id"])
-            except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
-                    KeyError, AttributeError, RecursionError):
-                raise Denied(self._handoff_refusal("published parent snapshot is missing or malformed")) from None
+            if not finish.valid_parent(self.project, self.snapshot.get("id")):
+                raise Denied(self._handoff_refusal("published parent snapshot is missing or malformed"))
         finish.record_parking_facts(self, finished)
 
     def _op_finish(self, args: dict) -> dict:
@@ -124,7 +90,7 @@ class ContextFinishMixin:
         # change which effects apply, but cannot invent a declaration.
         if "next_step" in args:
             validate_next_step(args["next_step"])
-        elif self.role.workspace == "write" and args["outcome"] in effects.continuation:
+        elif carries_handoff(self.role, (args["outcome"],), effects):
             raise Denied(self._handoff_refusal("no next_step was given"))
         receipt = reviews.finish(self, args)
         raw_handles = args.get("ack_events", [])

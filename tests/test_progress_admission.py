@@ -8,9 +8,9 @@ from mizu.config import DEFAULT_PROGRESS_SIGNALS, load, outcome_effects, role_no
 from mizu.errors import ConfigError, Denied
 from mizu.explain import explain
 from mizu.fs import canonical, digest, now, read_json, write_json
-from mizu.runtime import Engine, _is_observational_operation, _writer_next_task, should_run
+from mizu.runtime import Engine, _is_observational_operation, should_run
 from mizu.wake_evidence import _operator_woke
-from mizu_development.finish import progress_record as _progress_record
+from mizu_development.finish import progress_record as _progress_record, writer_next_task
 from mizu_development.progress import PROGRESS_SIGNALS, no_progress_recovery_due, progress_disposition, validate_next_step, validate_progress
 
 
@@ -158,12 +158,12 @@ class ProgressAdmissionTests(ProgressFixture):
             ctx.handle('finish', {'outcome': 'continue', 'summary': 'Worked',
                                   "next_step": 'Add the test.', 'state': 'Now: worked.\nNext: Add the test.'})
         snapshot = self._recorded_run(work)
-        self.assertEqual(_writer_next_task(self.project, snapshot, 'worker'), 'Add the test.')
-        self.assertIsNone(_writer_next_task(self.project, snapshot, 'reviewer'))
+        self.assertEqual(writer_next_task(self.project, snapshot, 'worker'), 'Add the test.')
+        self.assertIsNone(writer_next_task(self.project, snapshot, 'reviewer'))
         for outcome in ('wait', 'blocked', 'done'):
-            self.assertIsNone(_writer_next_task(self.project, {**snapshot, 'outcome': outcome}, 'worker'))
+            self.assertIsNone(writer_next_task(self.project, {**snapshot, 'outcome': outcome}, 'worker'))
         missing_parent = {**snapshot, 'parent': '0' * 64}
-        self.assertIsNone(_writer_next_task(self.project, missing_parent, 'worker'))
+        self.assertIsNone(writer_next_task(self.project, missing_parent, 'worker'))
 
     def test_only_sealing_writer_self_admits_and_receives_the_step(self):
         peer = dataclasses.replace(self.config.roles["worker"], name="peer")
@@ -174,7 +174,7 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertFalse(should_run(self.project, snapshot, role_name="peer"))
         state = Engine(config)._dispatch_state(self.project, "peer", peer, event_trigger=False)
         self.assertIsNone(state["next_task"])
-        self.assertIsNone(_writer_next_task(self.project, {**snapshot, "author": None}, "worker"))
+        self.assertIsNone(writer_next_task(self.project, {**snapshot, "author": None}, "worker"))
 
         def park(ctx, _):
             ctx.handle("finish", {"outcome": "wait", "summary": "pause", "state": "waiting", "wait_seconds": 60})
@@ -191,17 +191,17 @@ class ProgressAdmissionTests(ProgressFixture):
         snapshot = self._recorded_run(work)
         legacy = {k: v for k, v in snapshot.items() if k != 'next_step'}
         legacy['state'] = 'Next: Add the test.'
-        self.assertIsNone(_writer_next_task(self.project, legacy, 'worker'))
+        self.assertIsNone(writer_next_task(self.project, legacy, 'worker'))
         candidate = {**snapshot, 'parent': snapshot['id'], 'state': 'Different prose'}
-        self.assertIsNone(_writer_next_task(self.project, candidate, 'worker'))
+        self.assertIsNone(writer_next_task(self.project, candidate, 'worker'))
         candidate.update(parent=snapshot['parent'], next_step='Run the test.', state=snapshot['state'])
-        self.assertEqual(_writer_next_task(self.project, candidate, 'worker'), 'Run the test.')
+        self.assertEqual(writer_next_task(self.project, candidate, 'worker'), 'Run the test.')
         legacy_parent = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state='Next: Add the test.', run=None,
             outcome='continue', summary='Legacy snapshot')
         candidate.update(parent=legacy_parent['id'], next_step='Add the test.')
-        self.assertEqual(_writer_next_task(self.project, candidate, 'worker'), 'Add the test.')
+        self.assertEqual(writer_next_task(self.project, candidate, 'worker'), 'Add the test.')
 
     def test_repeated_typed_step_is_a_valid_handoff_without_progress(self):
         base = self._baseline()
@@ -214,7 +214,7 @@ class ProgressAdmissionTests(ProgressFixture):
         snapshot = {"author": "worker", "outcome": "continue", "next_step": "Add the test.",
                     "parent": parent["id"],
                     "finish_effects": outcome_effects(self.project.config, self.project.config.roles["worker"]).pin("continue")}
-        self.assertEqual(_writer_next_task(self.project, snapshot, "worker"),
+        self.assertEqual(writer_next_task(self.project, snapshot, "worker"),
                          "Add the test.")
 
     def test_next_handoff_is_independent_of_progress_signals(self):
@@ -230,7 +230,7 @@ class ProgressAdmissionTests(ProgressFixture):
                     roles["worker"], progress_signals=signals)
                 self.project.config = dataclasses.replace(self.config, roles=roles)
                 with self.subTest(signals=signals):
-                    self.assertEqual(_writer_next_task(self.project, snapshot, "worker"),
+                    self.assertEqual(writer_next_task(self.project, snapshot, "worker"),
                                      "Add the test.")
         finally:
             self.project.config = original
@@ -249,7 +249,7 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertNotIn("state", snapshot["progress"]["selected"])
         self.assertFalse(snapshot["progress"]["has_progress"])
         self.assertEqual(snapshot["progress"]["no_progress_count"], 1)
-        self.assertEqual(_writer_next_task(self.project, snapshot, "worker"), "Add the test.")
+        self.assertEqual(writer_next_task(self.project, snapshot, "worker"), "Add the test.")
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
 
     def test_no_signal_writer_progress_diagnostic_does_not_determine_handoff_readiness(self):

@@ -21,8 +21,7 @@ from .run_health import observed_facts
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
-from mizu_development.progress import progress_self_admits
-from .unit_finish import _writer_next_task
+from mizu_development.finish import self_admission
 from mizu_development.work_queue_store import QueueWorkStore
 from .wake_evidence import _operator_woke, _role_cursor
 
@@ -37,13 +36,6 @@ def wait_deadline(snapshot, role_name, effects):
             and type(at) in (int, float) and math.isfinite(at)):
         return at
     return None
-
-
-def self_admission(project, config, role_name, record, current_time=None):
-    """Return the typed handoff and progress wake for the role's finish record."""
-    if config.roles[role_name].workspace == "write":
-        return _writer_next_task(project, record, role_name), False
-    return None, progress_self_admits(record, config, role_name, current_time)
 
 
 def _role_event_kinds_due(project: Project, role_name=None, *,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from mizu_development import reviews, vcs_protocol, work_protocol
+from mizu_development.progress import carries_handoff
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -79,14 +80,6 @@ def _wait_deadline_fact(config, role, *, field: bool) -> str:
             "an ordinary wait resumes only on a wake and never parks on a default delay.")
 
 
-def _next_step_carries_handoff(outcomes: tuple[str, ...], config: Config | None = None,
-                               role: Role | None = None) -> bool:
-    """True only when this unit can actually hand off through next_step."""
-    writer = role is None or getattr(role, "workspace", None) == "write"
-    continuation = outcome_effects(config, role).continuation
-    return writer and any(outcome in continuation for outcome in outcomes)
-
-
 def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | None = None,
                                   role: Role | None = None) -> str:
     """State the resolved scheduler effects of the available finish outcomes."""
@@ -123,7 +116,7 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
             parts.append("wait_for_check selects a check job owned by this unit.")
     if "continuation" in used:
         parts.append("next_step carries the continuation handoff."
-                     if _next_step_carries_handoff(outcomes, config, role)
+                     if carries_handoff(role, outcomes, effects)
                      else "next_step is recorded but applies no handoff here.")
     if writer and "continuation" in used:
         parts.append("An immediate writer handoff requires a configured continuation "
@@ -233,8 +226,8 @@ def finish_definition(outcomes: tuple[str, ...], *,
         return ("End this child unit and return your summary to the caller. This does not publish, "
                 "schedule another unit or release the caller's workspace. A successful seal ends tool access.",
                 obj({"summary": text(12000)}, ("summary",)))
-    waiting = outcome_effects(config, role).waiting
-    can_wait = any(outcome in waiting for outcome in outcomes)
+    effects = outcome_effects(config, role)
+    can_wait = any(outcome in effects.waiting for outcome in outcomes)
     extra_text, extra_fields = reviews.finish_contract(config, role, can_wait=can_wait)
     description = (
         "End this work unit and release its model slot and workspace lock. A successful seal ends tool access.\n\n"
@@ -259,8 +252,8 @@ def finish_definition(outcomes: tuple[str, ...], *,
                          "description": _wait_deadline_fact(config, role, field=True)},
         "next_step": {**text(4096), "minLength": 1,
                       "description": ("Carries the continuation handoff."
-                                      if _next_step_carries_handoff(outcomes, config, role)
-                                      else "Recorded in this unit's snapshot; applies no handoff here.")},
+                                      if carries_handoff(role, outcomes, effects)
+                                      else "Recorded with the finish; applies no handoff here.")},
         "next_profile": text(63), "next_reason": text(256),
     }
     if not can_wait:

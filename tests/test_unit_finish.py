@@ -108,10 +108,10 @@ class UnitFinishTests(Fixture):
         self.assertFalse(progress["has_progress"])
 
     def test_refusal_names_missing_parent_snapshot(self):
-        for bound in (None, "tools"):
+        for bound, parent in ((None, "f" * 64), ("tools", None)):
             ctx = self.context()
             ctx.bound_hit = bound
-            ctx.snapshot = {**ctx.snapshot, "id": "f" * 64}
+            ctx.snapshot = {**ctx.snapshot, "id": parent}
             with self.assertRaisesRegex(Denied, "published parent snapshot is missing"):
                 ctx._op_finish({"outcome": "continue", "summary": "Checked the inputs",
                                 "state": "Inputs checked", "next_step": "Inspect the inputs"})

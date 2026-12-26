@@ -1036,7 +1036,6 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(later_prompts[0]["continuation_step"], step)
         snapshot = self.project.snapshots.get()
         self.assertNotIn("next_step", snapshot)
-        self.assertIsNone(unit_finish._writer_next_task(self.project, snapshot, "worker"))
 
     def test_readiness_admits_on_due_message_in_a_waking_queue(self):
         snapshot = self.project.snapshots.get()

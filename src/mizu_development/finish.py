@@ -19,7 +19,7 @@ from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
-                       validate_progress, validate_ready_inventory)
+                       continues, progress_self_admits, validate_next_step, validate_progress, validate_ready_inventory)
 
 
 #: Progress records keep their ``obligations_digest`` field: the digest of an
@@ -73,6 +73,39 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     else:
         record["ready_work_event_signature"] = ready_work_event_signature
     return validate_progress(record)
+
+
+def valid_parent(project, parent) -> bool:
+    """The handoff needs a retained, integrity-checked parent, never implicit head."""
+    if not parent:
+        return False
+    try:
+        project.snapshots.get(parent)
+    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
+            KeyError, AttributeError, RecursionError):
+        return False
+    return True
+
+
+def writer_next_task(project, snapshot, role_name):
+    """Only the author's pinned effect and typed step count, never progress or prose."""
+    try:
+        if not continues(project.config, role_name, snapshot):
+            return None
+        step = validate_next_step(snapshot.get("next_step"))
+    except Denied:
+        return None
+    parent = snapshot.get("parent")
+    if parent != snapshot.get("id") and valid_parent(project, parent):
+        return step
+    return None
+
+
+def self_admission(project, config, role_name, record, current_time=None):
+    """Select exactly one route: publisher handoff or observer cursor progress."""
+    if config.roles[role_name].workspace == "write":
+        return writer_next_task(project, record, role_name), False
+    return None, progress_self_admits(record, config, role_name, current_time)
 
 
 def finish_facts(context) -> dict:

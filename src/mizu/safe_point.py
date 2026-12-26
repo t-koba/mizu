@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from . import continuations
+from mizu_development.progress import continues
 from .config import BOUND_OUTCOME, is_outcome_name, recorded_finish_effects
 from .errors import Denied
 from .fs import DIGEST, ID, lock, publish_pointer, read_json, sync_dir, write_json
@@ -86,7 +87,7 @@ def _inspect(store, row, pointer):
     if row['snapshot'] == current['id']:
         target, bounded = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
-        if not bounded and continuations.continues(store.config, row['role'], target):
+        if not bounded and continues(store.config, row['role'], target):
             if (len(matching) != 1 or matching[0]['role'] != row['role']
                     or matching[0]['snapshot'] != target['id'] or matching[0]['state'] != 'committed'):
                 raise Denied('Safe-point continuation commitment is unconfirmed')

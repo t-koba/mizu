@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .errors import Denied, Busy, MizuError
 from .config import recorded_finish_effects
+from mizu_development.progress import continues
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
 
 MAX_PENDING = 64
@@ -25,13 +26,6 @@ _FIELDS = {"role", "source_run", "snapshot", "successor", "state"}
 
 def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
-
-
-def continues(config, role, record):
-    """A continuation belongs to its sealing writer, not the workspace."""
-    owner = config.roles.get(role)
-    return (owner is not None and owner.workspace == "write" and record.get("author") == role
-            and recorded_finish_effects(record)["continuation"])
 
 
 def _successor(role, source_run, snapshot):

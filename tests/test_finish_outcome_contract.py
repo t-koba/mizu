@@ -232,7 +232,7 @@ class FinishOutcomeContractTests(Fixture):
 
     def test_next_step_field_description_tracks_continuation(self):
         carries = "Carries the continuation handoff."
-        recorded = "Recorded in this unit's snapshot; applies no handoff here."
+        recorded = "Recorded with the finish; applies no handoff here."
         role = self.config.roles["consult"]
         writer = replace(role, workspace="write")
 

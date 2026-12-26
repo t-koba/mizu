@@ -77,7 +77,7 @@ from .web_worker import sandbox_decoder
 from .context_protocol import INFRA_WAIT, is_deferred, is_infra_wait
 from .role_state_ops import _reject_constant  # preserve the established runtime seam
 from .context_lifecycle import (ContextLifecycleMixin, WRAP_UP_OPS)
-from .unit_finish import ContextFinishMixin, _writer_next_task
+from .unit_finish import ContextFinishMixin
 from .unit_prompts import (_prompt_capture_limit,
                             _prompt_clock, _prompt_research_state, _prompt_run_identity,
                             _prompt_tool_surface,
