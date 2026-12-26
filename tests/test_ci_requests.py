@@ -755,6 +755,13 @@ class CiRequestTests(PublicationFixture):
             record.update(outcome="not_dispatched", reason_code="provider_rejected",
                           runs=[], requested_at="2026-10-21T00:00:00+00:00")
             store.record_outcome(identity, record)
+        # A missing sibling history must also prevent reserving the eligible workflow.
+        before = self.request_records()
+        with patch("mizu.kernel.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "'lint'.*preceding"):
+                self.request(self.context({}), workflows=("ci", "lint"), attempt=3)
+            invoke.assert_not_called()
+        self.assertEqual(self.request_records(), before)
         payload = {"outcome": "not_dispatched", "request_id": third,
                    "attempt": 3, "reason_code": "provider_rejected"}
         tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
