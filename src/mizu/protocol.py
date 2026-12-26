@@ -191,13 +191,15 @@ def finish_definition(outcomes: tuple[str, ...], *,
                 obj({"summary": text(12000)}, ("summary",)))
     effects = outcome_effects(config, role)
     can_wait = any(outcome in effects.waiting for outcome in outcomes)
+    checks = role is None or "check_job" in role.capabilities
     extra_text, extra_fields = reviews.finish_contract(config, role, can_wait=can_wait)
     description = (
         "End this work unit and release its model slot and workspace lock. A successful seal ends tool access.\n\n"
         + _writer_continuation_contract(outcomes, config, role)
-        + "\n\nUse release_checks to cancel obsolete check subscriptions on a successful finish; "
-        "other subscribers are unaffected. "
-        "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
+        + "\n\n"
+        + ("Use release_checks to cancel obsolete check subscriptions on a successful finish; "
+           "other subscribers are unaffected. " if checks else "")
+        + "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
         "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
         + (work_protocol.parking_contract(role) if can_wait else "")
         + work_protocol.FINISH_WAIT_TEXT
@@ -220,9 +222,16 @@ def finish_definition(outcomes: tuple[str, ...], *,
                                       else "Recorded with the finish; applies no handoff here.")},
         "next_profile": text(63), "next_reason": text(256),
     }
+    required = ("outcome", "summary")
+    if role is not None and role.workspace == "write":
+        required += ("state",)
+    if not checks:
+        del properties["release_checks"]
+    if not can_wait or not checks:
+        del properties["wait_for_check"]
     if not can_wait:
-        del properties["wait_for_check"], properties["wait_seconds"]
-    return description, obj(properties, ("outcome", "summary"))
+        del properties["wait_seconds"]
+    return description, obj(properties, required)
 
 
 #: Trailing manual text that names an option or a tool guarded by another

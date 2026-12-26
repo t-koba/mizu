@@ -2239,6 +2239,9 @@ Both kinds of child call `mizu_finish` with **only** a nonblank `summary`
 scheduler outcome, even when it inherits workspace write access. It cannot
 acknowledge events, schedule a continuation, park or publish through the seal.
 The named role's configured `finish_outcomes` apply to its top-level runs.
+Only top-level writers must provide nonblank `state`. The finish schema
+allows `release_checks` only with `check_job`, and `wait_for_check` also
+requires a configured waiting outcome.
 The host records any bound reached; cancellation and delivery failure can
 still interrupt the join. Workspace capture and publication remain the caller's
 responsibility.

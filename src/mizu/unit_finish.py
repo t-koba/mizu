@@ -93,15 +93,13 @@ class ContextFinishMixin:
                 failure_events.acknowledgement_payload(
                     self.role.name, routed_failures[token])
         if args.get('wait_for_check'):
-            if 'check_job' not in self.role.capabilities or args['outcome'] not in effects.waiting:
-                raise Denied('Check wait requires check_job and a configured waiting outcome')
+            if args['outcome'] not in effects.waiting:
+                raise Denied('Check wait requires a configured waiting outcome')
             job = check_jobs.read(self.project, args['wait_for_check'])
             if self.role.name != job['role']:
                 raise Denied('Check wait belongs to another role')
         releases = args.get('release_checks', [])
         if releases:
-            if 'check_job' not in self.role.capabilities:
-                raise Denied('Releasing checks requires check_job')
             if args.get('wait_for_check') in releases:
                 raise Denied('Cannot wait for a released check')
             for job_id in releases:
@@ -117,7 +115,7 @@ class ContextFinishMixin:
         if reason is not None:
             args["next_reason"] = reason
         if self.role.workspace == "write":
-            if not args.get("state", "").strip():
+            if not args["state"].strip():
                 raise Denied("Writable roles must provide the updated short state")
             if (args["outcome"] in effects.terminal or seal in effects.terminal) and not (
                     self.verification and self.verification["passed"]):

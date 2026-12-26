@@ -21,7 +21,7 @@ def parking_contract(role) -> str:
     requirement = "complete" if policy == "allow" else "complete and empty (including unheld items)"
     return (f"Bare wait requires a {requirement} ready inventory, no approved publication "
             "awaiting harvest and complete terminal evidence for dispatched CI on this code. "
-            "A bare wait names neither wait_seconds nor wait_for_check.\n\n")
+            "A bare wait specifies neither a deadline nor a check.\n\n")
 
 
 SMOKE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 32, "maxLength": 32,

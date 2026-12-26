@@ -39,10 +39,11 @@ class FinishOutcomeTests(Fixture):
         self.assertNotIn("review_verdict", finish["inputSchema"]["properties"])
         fields = finish["inputSchema"]["properties"]
         self.assertEqual(fields["outcome"]["enum"], ["continue", "wait", "blocked", "done"])
-        self.assertIn("wait_for_check", fields)
+        self.assertNotIn("wait_for_check", fields)
         self.assertIn("wait_seconds", fields)
-        self.assertIn("check job", fields["wait_for_check"]["description"])
-        self.assertIn("requires check_job", fields["wait_for_check"]["description"])
+        self.assertNotIn("release_checks", fields)
+        self.assertNotRegex(finish["description"], "wait_for_check|release_checks")
+        self.assertNotIn("state", finish["inputSchema"]["required"])
         self.assertIn("Sets a wake deadline", fields["wait_seconds"]["description"])
         self.assertNotIn(str(self.config.limits.default_wait_seconds),
                          fields["wait_seconds"]["description"])
@@ -76,11 +77,13 @@ class FinishOutcomeTests(Fixture):
         self.assertIn("wait_for_check selects a check job owned by this unit.",
                       finish["description"])
         fields = finish["inputSchema"]["properties"]
+        self.assertIn("release_checks", fields)
         self.assertIn("requires check_job", fields["wait_for_check"]["description"])
 
     def test_writable_done_states_the_verification_fact(self):
         role = self.config.roles["worker"]
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
+        self.assertIn("state", finish["inputSchema"]["required"])
         self.assertIn("Writable units accept done only after configured verification passes.",
                       finish["description"])
 
@@ -218,7 +221,7 @@ class FinishOutcomeTests(Fixture):
                     if item["operation"] == "finish"]
         fields = finish["inputSchema"]["properties"]
         self.assertEqual(fields["outcome"]["enum"], ["fetch_next", "parked", "shipped"])
-        self.assertIn("wait_for_check", fields)
+        self.assertNotIn("wait_for_check", fields)
         self.assertIn("wait_seconds", fields)
         description = finish["description"]
         self.assertIn("fetch_next=[progress, no_progress, continuation, idle]", description)
