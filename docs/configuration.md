@@ -2648,11 +2648,14 @@ advertised descriptions, not tool availability, input schemas, or behavior.
 ### Work tool contracts
 
 `[work_tools]` binds the development tools to the exact immutable history
-queue. Omission keeps the shipped defaults. When `work_tools` is configured,
-the same configuration must declare the host-produced `work_wait_results`
+queue. Omission keeps the shipped tool defaults, including wait registration.
+With `work_history`, a `worker` role, either result queue declaration or an
+explicit `[work_tools]` table requires the host-produced `work_wait_results`
 queue and host acknowledgement queue with the shipped exact result fields,
 `wait_event` indexes, worker read/wake access, `until_ack = true`, and
-removal binding. These queue contracts are required for receipt-backed CI, publication-notice,
+removal binding and no replacement. The result schema must accept every
+result kind, 35-character work IDs, revisions 1–256 and the full 131072-byte
+detail without requiring additional fields. These contracts cover CI, publication-notice,
 publisher-outcome and proposal wait delivery; removing or weakening them fails
 configuration loading. To customize generated config, keep its `source` and
 add subtables, for example:

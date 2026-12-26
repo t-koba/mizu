@@ -28,9 +28,19 @@ class WorkToolContracts(Fixture):
                 load(self.file)
         queue_start = text.index('[queues.work_wait_results]')
         queue_end = text.index('[queues.notices]', queue_start)
-        self.file.write_text(text[:queue_start] + text[queue_end:])
-        with self.assertRaisesRegex(ConfigError, 'work_wait_results'):
-            load(self.file)
+        for default in (False, True):
+            missing = text[:queue_start] + text[queue_end:]
+            if default:
+                missing = missing.replace(text[start:end], '')
+            self.file.write_text(missing)
+            with self.subTest(default=default), self.assertRaisesRegex(ConfigError, 'work_wait_results'):
+                load(self.file)
+        route = text[queue_start:queue_end]
+        for old, new in (('max = 256', 'max = 2'), ('kind = {', 'kind = {max = 2, '),
+                         ('detail = {', 'extra = {type = "id", required = true}\ndetail = {')):
+            self.file.write_text(text[:queue_start] + route.replace(old, new, 1) + text[queue_end:])
+            with self.subTest(narrowing=new), self.assertRaisesRegex(ConfigError, 'work_wait_results'):
+                load(self.file)
         for bad in ('help = " "', 'command = []', 'optional = ["actor"]',
                     'required = ["id", "id"]', 'optional = []\nrequired = ["limit"]',
                     'enums.status = []', 'enums.status = ["open"]', 'enums.limit = ["1"]'):

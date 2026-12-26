@@ -230,53 +230,15 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     from mizu.config import keys, strings, _prompt_statement
     from mizu.errors import ConfigError
     from mizu_development.work_history import HISTORY_QUEUE
+    from . import work_wait_results
 
-    if "work_tools" not in data:
+    if "work_tools" not in data and HISTORY_QUEUE not in queues:
         return ()
-    raw = data["work_tools"]
+    raw = data.get("work_tools", {"source": HISTORY_QUEUE})
     keys(raw, set(TOOLS) | {"source"}, "work_tools")
     if raw.get("source") != HISTORY_QUEUE or HISTORY_QUEUE not in queues:
         raise ConfigError("work_tools.source must name the declared work_history queue")
-
-    from mizu.kernel.queues import allows
-    results = queues.get("work_wait_results")
-    acknowledgements = queues.get("work_wait_result_acks")
-    if (results is None or acknowledgements is None or results.ack_queue != "work_wait_result_acks"
-            or results.until_ack is not True or not results.removal_binding
-            or results.retain_days != 0 or results.retain_last is not None
-            or results.write != ("host",) or results.generic_write
-            or not allows(results.read, "role:worker") or not allows(results.wake, "role:worker")
-            or not allows(results.remove, "host")
-            or acknowledgements.until_ack or acknowledgements.ack_queue is not None
-            or not acknowledgements.removal_binding or acknowledgements.retain_days != 0
-            or acknowledgements.retain_last is not None
-            or acknowledgements.write != ("host",) or acknowledgements.generic_write
-            or not allows(acknowledgements.read, "host") or not allows(acknowledgements.remove, "host")
-            or "wait_event" not in results.query_indexes
-            or "wait_event" not in results.query_live_indexes
-            or "source_id" not in acknowledgements.query_indexes):
-        raise ConfigError("work_tools require host-produced, until-ack work_wait_results and its host acknowledgement queue")
-    result_fields = {
-        "kind": "string", "work_item": "string", "wait_event": "id",
-        "wait_rev": "integer", "holder": "principal", "wait_digest": "digest",
-        "source_digest": "digest", "observed_at": "instant", "detail": "string",
-    }
-    if any(name not in results.fields or results.fields[name].type != field_type
-           or not results.fields[name].required for name, field_type in result_fields.items()):
-        raise ConfigError("work_wait_results schema does not match the receipt-backed result contract")
-    if (results.fields["kind"].values != ("ci", "ci_cancelled", "publication_recorded", "publication_outcome", "proposal_merged")
-            or results.fields["detail"].max is None or results.fields["detail"].max < 131072):
-        raise ConfigError("work_wait_results kind or detail bounds do not match the result contract")
-    ack_fields = {
-        "source_queue": "string", "source_id": "id", "source_digest": "digest",
-        "source_refs_digest": "digest", "ack_token": "digest", "principal": "principal",
-    }
-    if (any(name not in acknowledgements.fields
-            or acknowledgements.fields[name].type != field_type
-            or not acknowledgements.fields[name].required
-            for name, field_type in ack_fields.items())
-            or acknowledgements.fields["source_queue"].values != ("work_wait_results",)):
-        raise ConfigError("work_wait_result_acks schema does not match the exact source binding contract")
+    work_wait_results.validate_queues(queues, data["roles"], explicit="work_tools" in data)
 
     def subset(values, allowed, path):
         names = strings(values, path)

@@ -32,10 +32,48 @@ _PAGE_SIZE = 16
 _MAX_PAGES = 16
 _QUERY_FIELDS = frozenset({"seq", "queue", "id", "author", "removed", "message"})
 _ACK_QUERY_FIELDS = _QUERY_FIELDS | {"at", "deliver_at"}
-_FIELDS = {"kind", "work_item", "wait_event", "wait_rev", "holder", "wait_digest",
-           "source_digest", "observed_at", "detail"}
+_RESULT_TYPES = {
+    "kind": "string", "work_item": "string", "wait_event": "id",
+    "wait_rev": "integer", "holder": "principal", "wait_digest": "digest",
+    "source_digest": "digest", "observed_at": "instant", "detail": "string",
+}
 _ACK_FIELDS = {"source_queue", "source_id", "source_digest", "source_refs_digest", "ack_token", "principal"}
 _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "body"}
+
+
+def validate_queues(queues, roles, *, explicit):
+    """Default work tools can register the same worker waits as customized ones."""
+    from mizu.errors import ConfigError
+    from mizu.kernel.queues import allows
+
+    if not explicit and _ROLE not in roles and QUEUE not in queues and ACK_QUEUE not in queues:
+        return
+    results, acks = queues.get(QUEUE), queues.get(ACK_QUEUE)
+    # The kernel checks host access and the acknowledgement wire schema
+    # for every ack_queue pair. Require the dedicated, durable result route.
+    if (not results or not acks or results.ack_queue != ACK_QUEUE or not results.until_ack
+            or not allows(results.read, _HOLDER) or not allows(results.wake, _HOLDER)
+            or any(q.write != ("host",) or q.generic_write or q.replace or not q.removal_binding
+                   or q.retain_days or q.retain_last is not None or not allows(q.remove, "host")
+                   for q in (results, acks))
+            or "wait_event" not in results.query_live_indexes or "source_id" not in acks.query_indexes):
+        raise ConfigError("work_tools require immutable, until-ack work_wait_results and its host acknowledgement queue")
+    if not acks.fields or acks.fields["source_queue"].values != (QUEUE,):
+        raise ConfigError("work_wait_result_acks must bind only work_wait_results")
+    fields = results.fields
+    if {name: field.type for name, field in fields.items() if field.required} != _RESULT_TYPES:
+        raise ConfigError("work_wait_results schema does not match the receipt-backed result contract")
+    kinds = {kind for group in _RESULT_KINDS.values() for kind in group}
+    if (set(fields["kind"].values) != kinds or fields["work_item"].values or fields["detail"].values
+            or fields["detail"].max is None or fields["detail"].max < MAX_DETAIL):
+        raise ConfigError("work_wait_results kind or detail bounds do not match the result contract")
+    try:
+        fields["kind"].validate(max(kinds, key=len))
+        fields["work_item"].validate("wi_" + "0" * 32)
+        fields["wait_rev"].validate(1)
+        fields["wait_rev"].validate(work_records.MAX_REVISIONS)
+    except Denied as exc:
+        raise ConfigError(f"work_wait_results cannot represent a producer value: {exc}") from exc
 
 
 def shared_events(store, role, *, limit):
@@ -165,7 +203,7 @@ def validate_result(row: object, wait_event: dict, *, holder: str) -> dict:
             or row.get("removed", False) is not False):
         raise ValueError("result requires an authenticated host row in work_wait_results")
     body = row.get("body")
-    if not isinstance(body, dict) or set(body) != _FIELDS:
+    if not isinstance(body, dict) or set(body) != _RESULT_TYPES.keys():
         raise ValueError("invalid wait result fields")
     binding = _binding(body["kind"], wait_event, holder)
     if (row.get("refs") != [binding["wait_event"]] or type(body["wait_rev"]) is not int
