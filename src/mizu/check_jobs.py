@@ -74,6 +74,8 @@ PURPOSE_MAX = 64
 MAX_CHECK_JOB_ROLE_ID_SUFFIX_CHARS = 24
 #: Bound each public check-job summary projection.
 MAX_CHECK_JOB_PROJECTION_ROWS = 32
+#: Aggregate UTF-8 JSON envelope for both check pages and discovery metadata.
+MAX_CHECK_PROMPT_BYTES = 65536
 #: Bound one in-unit steer batch, independent of the model-visible job page.
 MAX_CHECK_STEER_NOTIFICATIONS = 8
 #: Bound one incremental completion-change read and the carried candidate set.
@@ -1535,17 +1537,29 @@ def prompt_projection(context):
                                  include_acknowledged=False, discovery=discovery, wake_first=True,
                                  opening_snapshot=context.snapshot)),
         ('shared_checks', shared))
-    result['check_discovery']['summaries_omitted'] = sum(len(values) for _, values in views)
-    if len(json.dumps(result, ensure_ascii=False).encode('utf-8')) > 65536:
+
+    encoder = json.JSONEncoder(ensure_ascii=False)
+
+    def size(value):
+        return len(encoder.encode(value).encode('utf-8'))
+
+    omitted = sum(len(values) for _, values in views)
+    result['check_discovery']['summaries_omitted'] = omitted
+    remaining = MAX_CHECK_PROMPT_BYTES - size(result)
+    if remaining < 0:
         result['check_continuation'] = None
         result['check_discovery']['continuation_omitted'] = True
+        remaining = MAX_CHECK_PROMPT_BYTES - size(result)
+    # Charge the changing decimal counter separately from the fixed envelope.
+    remaining += len(str(omitted))
     for key, values in views:
         for value in values:
-            result[key].append(value)
-            result['check_discovery']['summaries_omitted'] -= 1
-            if len(json.dumps(result, ensure_ascii=False).encode('utf-8')) > 65536:
-                result[key].pop()
-                result['check_discovery']['summaries_omitted'] += 1
+            cost = size(value) + (len(encoder.item_separator) if result[key] else 0)
+            if cost + len(str(omitted - 1)) <= remaining:
+                result[key].append(value)
+                remaining -= cost
+                omitted -= 1
+    result['check_discovery']['summaries_omitted'] = omitted
     return result
 
 
