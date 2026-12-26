@@ -441,7 +441,7 @@ else:
         engine=Engine(config,driver=ScriptDriver(work),stop=stop)
         def caller(ctx,*_):
             nonlocal result
-            result=engine.request_child(ctx, "consult",{'request':'review'})
+            result = engine.request_child(ctx, "consult", {"role": "consult", "request": "review"})
         with self.assertRaises(Cancelled):
             Engine(config,driver=ScriptDriver(caller),stop=stop).run(self.project,'reporter')
         self.assertIn('error',result['answers'][0])
