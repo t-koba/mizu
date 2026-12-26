@@ -122,6 +122,41 @@ class CiWaitFixture(Fixture):
 
 
 class CiWaitTests(CiWaitFixture):
+    def test_shared_completion_preserves_each_revision_and_refusal(self):
+        ctx = self.context("worker")
+        snapshot = self.descendant("Delivery", verified=True)
+        publication, _ = self.published(code_digest=snapshot["code_digest"], files=snapshot["files"])
+        self.wait["publication_id"] = publication.id
+        targets = []
+        for i in range(6):
+            seed = self.store.create(actor="worker", take=True, idempotency_key=str(i),
+                                     title="Verify result")["record"]["work_item"]
+            self.store.transition(seed["id"], expected_rev=1, actor="worker", status="doing",
+                                  snapshot_id=snapshot["id"])
+            self.store.transition(seed["id"], expected_rev=2, actor="worker", status="blocked",
+                                  wait=self.wait)
+            targets.append({"id": seed["id"], "expected_rev": 3})
+        _, reader = self.poll()
+        reader.assert_called_once()
+        self.assertTrue(ci_waits.pending(self.store, "worker"))
+        targets[2]["expected_rev"] = 2
+        args = dict(targets[0], status="done", snapshot_id=snapshot["id"], also=targets[1:])
+        with self.assertRaisesRegex(Denied, "distinct"):
+            ctx.handle("work_items_transition", dict(args, also=targets))
+        result = ctx.handle("work_items_transition", args)["results"]
+        self.assertEqual([r["id"] for r in result], [t["id"] for t in targets])
+        for i, row in enumerate(result):
+            view = self.store.explain(row["id"])
+            if i == 2:
+                self.assertIn("re-read", row["error"])
+                self.assertEqual(view["history_total"], 3)
+            else:
+                self.assertEqual((row["rev"], row["status"]), (4, "done"))
+                self.assertEqual(view["history"][-1]["snapshot_id"], snapshot["id"])
+        ctx.progress_tool = False
+        ctx.handle("work_items_transition", args)
+        self.assertFalse(ctx.progress_tool)
+
     def _idle_writer_snapshot(self):
         def timed_wait(ctx, *_):
             ctx.handle("finish", {"outcome": "wait", "summary": "Idle parked wait",

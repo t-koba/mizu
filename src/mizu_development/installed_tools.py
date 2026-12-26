@@ -20,10 +20,12 @@ def _vcs(operation, handler):
 
 
 def is_observational(operation: str, result) -> bool:
-    """Reads and exact creation retries do not advance work."""
+    """Reads, unsuccessful batches and exact creation retries do not advance work."""
     return (operation in ("vcs_read", "ready_work_read", "work_order_read", "work_items_read")
             or (operation == "work_items_create" and isinstance(result, dict)
-                and result.get("created") is False))
+                and result.get("created") is False)
+            or (operation == "work_items_transition" and isinstance(result, dict)
+                and "results" in result and not any("rev" in row for row in result["results"])))
 
 
 HANDLERS = {

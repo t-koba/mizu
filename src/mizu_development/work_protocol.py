@@ -41,6 +41,12 @@ WORK_ITEM_WAIT_SCHEMA = obj({
 
 ITEM_ID = {"type": "string", "minLength": 35, "maxLength": 35, "pattern": "^wi_[0-9a-f]{32}$"}
 
+TARGET = {"id": ITEM_ID, "expected_rev": {"type": "integer", "minimum": 1}}
+SNAPSHOT = {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+BATCH_TEXT = (" Use also for one decision on multiple distinct items. Each additional id/expected_rev "
+              "inherits all fields except an optional snapshot_id override. Results are independent, "
+              "primary first; re-read errors or uncertain writes before retrying.")
+
 FINISH_WAIT_TEXT = (
     "CI/proposal waits: success records receipts only for selected tokens; bounds and check waits suppress "
     "receipts. Acknowledgement checks frozen record digests, not later item changes, and never transitions "
@@ -193,16 +199,17 @@ ITEM_TOOLS = {
                               "responder's live due direct reply counts. Queue wakes apply; the wait "
                               "consumes no messages and changes no status. Reopen with a reason if the "
                               "target is gone."
-                              + TRANSITION_REOPEN_TEXT,
-                               obj({"id": text(64), "expected_rev": {"type": "integer", "minimum": 1},
+                              + TRANSITION_REOPEN_TEXT + BATCH_TEXT,
+                               obj({**TARGET,
+                                    "also": dict(array(obj({**TARGET, "snapshot_id": SNAPSHOT},
+                                                           tuple(TARGET)), 15), minItems=1),
                                     "status": {"type": "string", "enum": list(lifecycle.STATUSES)},
                                     "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                                     "wait": WORK_ITEM_WAIT_SCHEMA,
                                     "scope": NOTE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,
                                     "source_refs": SOURCE_REFS_SCHEMA,
                                     "evidence": {"type": "object", "additionalProperties": True},
-                                    "snapshot_id": {"type": "string", "minLength": 64, "maxLength": 64,
-                                                    "pattern": "^[0-9a-f]{64}$"}},
+                                    "snapshot_id": SNAPSHOT},
                                    ("id", "expected_rev", "status"))),
 }
 
@@ -324,6 +331,13 @@ def definition(name, config=None, role=None):
     schema = json.loads(encoded)
     if name == "work_items_create" and "take" not in schema["properties"]:
         manual = manual.replace(TAKE_TEXT, "")
+    if name == "work_items_transition":
+        fields = schema["properties"]
+        if "also" not in fields:
+            manual = manual.replace(BATCH_TEXT, "")
+        elif "snapshot_id" not in fields:
+            fields["also"]["items"]["properties"].pop("snapshot_id", None)
+            manual = manual.replace(" except an optional snapshot_id override", "")
     if name == "work_items_transition" and role is not None:
         allowed = getattr(role, "allowed_wait_kinds", None)
         if allowed is not None:

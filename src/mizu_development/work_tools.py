@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import work_order
-from mizu.errors import Denied
+from mizu.errors import Busy, Cancelled, Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu_development.work_history import HISTORY_QUEUE, _history_decl
@@ -100,17 +100,40 @@ def transition(context, args: dict) -> dict:
         name = wait.get("queue")
         if not isinstance(name, str) or context.config.queues.get(name) != store.queues.get(name):
             raise Denied("Queue-reply declaration changed")
-    completed = store.transition(
+    if "also" not in args:
+        completed = _transition(context, args)
+        # A write acknowledges the committed revision, not its entire history payload.
+        receipt = {key: completed[key] for key in (
+            "id", "rev", "status", "actor", "holder", "updated_at", "wait", "delivery",
+            "snapshot_id", "delivered_tree", "completion_policy") if key in completed}
+        return work_rows.with_request_state(receipt, store, getattr(context, "config", None))
+    primary = {k: v for k, v in args.items() if k != "also"}
+    targets = [primary, *args["also"]]
+    if len({target["id"] for target in targets}) != len(targets):
+        raise Denied("Work transition targets must be distinct")
+    results = []
+    for target in targets:
+        if context.tools_cancelled():
+            raise Cancelled("Work transition interrupted; re-read targets before retrying")
+        try:
+            receipt = _transition(context, {**primary, **target})
+        except (Busy, Denied) as exc:
+            # Cleanup may fail after append. Do not promise rollback.
+            results.append({"id": target["id"], "error": str(exc)[:256]})
+        else:
+            results.append({key: receipt[key] for key in ("id", "rev", "status", "snapshot_id")
+                            if key in receipt})
+    return {"results": results}
+
+
+def _transition(context, args):
+    store = context.project.work_items
+    return store.transition(
         args["id"], expected_rev=args["expected_rev"], status=args["status"],
-        actor=context.role.name, reason=args.get("reason"), wait=wait,
+        actor=context.role.name, reason=args.get("reason"), wait=args.get("wait"),
         evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
         scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
         source_refs=args.get("source_refs"))
-    # A write acknowledges the committed revision, not its entire history payload.
-    receipt = {key: completed[key] for key in (
-        "id", "rev", "status", "actor", "holder", "updated_at", "wait", "delivery",
-        "snapshot_id", "delivered_tree", "completion_policy") if key in completed}
-    return work_rows.with_request_state(receipt, store, getattr(context, "config", None))
 
 
 def reopen(context, args: dict) -> dict:

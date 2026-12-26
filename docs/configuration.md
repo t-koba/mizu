@@ -243,6 +243,24 @@ after valid transitions or origin revision changes; they validate stored history
 without rechecking the live origin. Changed requests with the same key are denied,
 and retries do not count as tool progress. First commits preflight the seed and refuse nonempty or unsafe item slots,
 including existing queue history; no existing `work_history` record is overwritten.
+For a shared `work_items_transition` decision, supply the first `id` and
+`expected_rev` normally and `also` with 1–15 more `{id, expected_rev}` targets.
+Each may override `snapshot_id` when that field is enabled, for example to
+close items delivered by different snapshots after one CI run. Other fields,
+including status and evidence, apply to every item. The wire limit of 16
+bounds the number of independent ledger writes in a call. Omit `also` from
+an explicit optional-field allowlist to disable batching.
+
+Invalid request shape or duplicate IDs reject the whole call before writes.
+With `also`, `results` lists the primary then additional items in order, each
+with `id` and either a committed `rev` and `status` (plus `snapshot_id` when
+present) or `error` (first 256 characters). Stale revisions, busy locks and
+policy denials do not stop later targets. Each write keeps its own checks and
+history; there is no group rollback. Cleanup errors can follow an append;
+cancellation, limits or storage failure can interrupt a batch. Re-read any
+uncertain items before retrying. A batch with no successful receipts does
+not count as tool progress.
+
 An origin is opaque provenance and never acquires an inferred submitter for
 terminal routing.
 See [the runtime and persistence contract](architecture.md) for validation,
