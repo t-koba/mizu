@@ -442,7 +442,20 @@ before/after CPU receipts for this change are retained path-free in
 `docs/evidence/native-wake-cpu-evidence.json`; verify them with
 `scripts/verify-stage4-cpu-evidence.py --record docs/evidence/native-wake-cpu-evidence.json --repo <checkout>`.
 
-The stage-5 cutover that moves fixed `ci_head_state` prompt facts to an
+### Stage 5: driver boundary
+
+The host composes the shipped development drivers. It owns the bounded
+exchange, locks, durable writes, receipt identity and replay. The drivers
+interpret external evidence, select the observation queues and decide which
+acknowledgements need additional settlement. In particular, the host replays
+frozen message selections without naming the result queue. The development
+driver retires exact wait results and uses the ordinary acknowledgement
+append for other queues. Review verdicts and receipt metadata also belong to
+the driver; the snapshot store seals the resulting record without interpreting
+it. A reviewer must match the receipt author, and author notification follows
+successful settlement and cursor installation.
+
+The cutover that moves fixed `ci_head_state` prompt facts to an
 operator observation driver was measured on the same settled shape and
 harness digest before and after; both receipts report `proc-per-pid`
 `steady_state_observed=true` idle medians of 0.0 s and one-change medians of
@@ -487,6 +500,17 @@ whose unconfigured observation is restricted to the declared `origin` /
 `refs/heads/main` values; it is validated only transiently. Durable lineage
 facts accept schema 2 bound to the configured `[vcs.lineage_target]`, and
 schema-1 data is not accepted as stored evidence.
+
+The whole-source comparison used archived trees `30e1cbaf` and `0f77df2e`
+(the driver checkpoint before the acknowledgement routing cleanup), both
+with the latter's `scripts/daemon-cpu.py --settled --projects 2 --messages 50
+--window 2 --repeats 3`. Linux per-PID sampling observed steady state in
+all windows. Idle CPU was below sampling resolution throughout. One-change
+CPU samples were 0.09, 0.06, 0.06 seconds before and 0.07, 0.03, 0.01 after.
+The ranges overlap; these short synthetic runs do not establish a speedup
+or measure remote polling latency.
+
+### Stage boundaries
 
 | Stage | Kernel work | Moves to userland | Deleted when done |
 |---|---|---|---|
@@ -546,8 +570,8 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
 
 ## End-state acceptance criteria
 
-These are migration goals, not claims that all stages have landed. Stage 3 is
-delivered; Stage 5 remains incomplete as described above. Stage 4 provides
+These are migration goals, not claims that all stages have landed. The driver
+cutover does not cover child units, writer policy or prompt text. Stage 4 provides
 additive rules over recorded facts while retaining native schedule and recovery
 settings as a distinct service concern, rather than adding a second recurring
 calendar/timer grammar.

@@ -245,8 +245,6 @@ def _pending_messages(row):
 
 
 def _append_messages(store, row, *, project=None):
-    from mizu_development import work_wait_results
-
     effects = row['effects']['messages']
     entries = message_acks.manifest(row['role'], row['manifests']['messages'])
     changed = False
@@ -255,10 +253,7 @@ def _append_messages(store, row, *, project=None):
             if effects[token] != 'unresolved':
                 continue
             source = entries[token]
-            if source.queue == work_wait_results.QUEUE:
-                applied = work_wait_results.settle_ack(project, store, source, row['role'], token)
-            else:
-                applied = source.append(store, row['role'], token)
+            applied = work_wait_results.settle_ack(project, store, source, row['role'], token)
             effects[token] = 'succeeded' if applied else 'source-unavailable'
             changed = True
     finally:

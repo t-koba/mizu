@@ -1003,7 +1003,9 @@ def replay_wait_event(project, result: dict) -> dict:
 
 
 def settle_ack(project, store: QueueStore, source: Source, role: str, token: str) -> bool:
-    """Finish or replay one frozen selection; false means the source is unavailable."""
+    """Ordinary selections need only the append; wait results also retire evidence."""
+    if source.queue != QUEUE:
+        return source.append(store, role, token)
     if project is None:
         raise Denied("Work wait result acknowledgement replay needs the project")
     try:
