@@ -34,10 +34,9 @@ from contextlib import ExitStack
 import tomllib
 from pathlib import Path
 
-from . import lineage
 from .config import CiRequestEvidence
-from .errors import Busy, Denied, LimitExceeded
-from mizu_development import lifecycle
+from .errors import Busy, ConfigError, Denied, LimitExceeded
+from mizu_development import lifecycle, lineage
 from .fs import canonical, digest, lock, safe_read, sync_dir
 
 #: Any of these means a reference could not be established: pin, never delete.
@@ -59,16 +58,9 @@ def _project_lineage_target(project_root: Path):
         raise Uncertain from exc
     try:
         settings = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return lineage.project_target(settings)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, ConfigError) as exc:
         raise Uncertain from exc
-    if not isinstance(settings, dict):
-        raise Uncertain
-    vcs = settings.get("vcs")
-    if vcs is None:
-        return None
-    if not isinstance(vcs, dict):
-        raise Uncertain
-    return lineage.check_target(vcs.get("lineage_target"))
 
 
 def snapshot_roots(project, manifests, waits, resolutions):
@@ -296,11 +288,7 @@ def _references(store, policy, candidates, ci):
                 fact = lineage.validate(record["lineage"], record["published_sha"])
             except UNCERTAIN as exc:
                 raise Uncertain from exc
-            if (fact is not None and fact["schema"] == lineage.BOUND_SCHEMA
-                    and fact["expected_repository"] == target["repository"]
-                    and fact["expected_remote"] == target["remote"]
-                    and fact["expected_target_ref"] == target["target_ref"]
-                    and fact["expected_version"] == target["version"]):
+            if fact is not None and lineage.matches(fact, target):
                 pinned.add(candidate["id"])
     return pinned
 

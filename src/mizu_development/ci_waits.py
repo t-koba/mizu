@@ -14,7 +14,8 @@ import os
 import uuid
 from time import time
 
-from mizu import lineage, vcs
+from mizu_development import lineage
+from mizu import vcs
 from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_BYTES, CiRequests

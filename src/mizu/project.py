@@ -13,7 +13,7 @@ from pathlib import Path
 
 from mizu_development import consumers, open_pages, published_waits, wait_resolutions
 from .budget import Budget
-from .config import (Config, ProjectImport, _lineage_target, keys, strings,
+from .config import (Config, ProjectImport, keys, strings,
                      wait_writer_roles)
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import ID, SCRIPT_MAX, atomic_write, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
@@ -479,11 +479,8 @@ def check_project_settings(
     from mizu_development.ci_acceptance import configured
     configured(settings, verify)
     recorded_batches = check_recorded_batches(settings.get("recorded_batches"))
-    project_vcs = settings.get("vcs", {})
-    keys(project_vcs, {"lineage_target"}, "project.vcs")
-    lineage_target = (_lineage_target(project_vcs["lineage_target"], "project.vcs.lineage_target")
-                      if "lineage_target" in project_vcs else None)
-    return roles, verify, recorded_batches, lineage_target
+    from mizu_development.lineage import project_target
+    return roles, verify, recorded_batches, project_target(settings)
 
 
 def read_goal(path: Path, complaint: str, max_bytes: int) -> str:

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from mizu_development import ci_waits, vcs_reads
-from mizu import host_drivers, lineage
+from mizu import host_drivers
+from mizu_development import lineage
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import loads_finite, write_json
 from mizu.publication import Publication

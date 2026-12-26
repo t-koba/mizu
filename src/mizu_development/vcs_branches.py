@@ -1,7 +1,8 @@
 """Approved branch publication and guarded retirement through the VCS adapter."""
 import datetime as dt
 
-from mizu import lineage, vcs
+from mizu_development import lineage
+from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import DIGEST
 from mizu.vcs import _SHA, _check_ref_name, _short_branch_name, check_branch

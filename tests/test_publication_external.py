@@ -1302,7 +1302,7 @@ class LineageTargetExternalTests(Fixture):
                          ("stale", "descriptor_mismatch"))
 
     def test_unbound_lineage_is_not_current_durable_evidence(self):
-        from mizu import lineage as lineage_module
+        from mizu_development import lineage as lineage_module
         expected = self.target()
         current = lineage_module.bind(self.fact(), SHA, expected)
         self.assertIsNotNone(current)
@@ -1350,7 +1350,7 @@ class LineageTargetExternalTests(Fixture):
         self.assertEqual(path.read_bytes(), canonical(obsolete))
 
     def test_self_asserted_binding_without_config_is_refused(self):
-        from mizu import lineage as lineage_module
+        from mizu_development import lineage as lineage_module
         bound = lineage_module.bind(self.fact(), SHA, self.target())
         self.assertIsNotNone(bound)
         with self.assertRaises(Denied):

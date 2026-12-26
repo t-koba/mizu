@@ -834,7 +834,7 @@ class PublicationLineageTests(PublishFixture):
                     self.assertIsNone(outcome["observation"])
 
     def test_lineage_ref_control_and_timestamp_length_bounds(self):
-        from mizu import lineage
+        from mizu_development import lineage
         for code, valid in ((0x1f, False), (0x20, False), (0x21, True),
                             (0x7f, False), (0x80, False), (0x9f, False), (0xa0, True)):
             with self.subTest(code=code):
@@ -1035,7 +1035,7 @@ class LineageTargetConfiguredTests(PublishFixture):
         self.assertEqual(out["result"]["lineage"]["status"], "unknown")
 
     def test_unconfigured_adapter_cannot_self_bind_a_future_target(self):
-        from mizu import lineage as lineage_module
+        from mizu_development import lineage as lineage_module
         target = self.target()
         self_bound = lineage_module.bind(self.fact(), "b" * 40, target)
         self.assertIsNotNone(self_bound)

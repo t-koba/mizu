@@ -27,6 +27,34 @@ TARGET_REMOTE_MAX = 256
 _TARGET_FIELDS = {"repository", "remote", "target_ref", "version"}
 
 
+def project_target(settings):
+    """Absence disables promotion tracking; malformed settings never do."""
+    from mizu.config import keys
+    from mizu.errors import ConfigError
+
+    vcs = settings.get("vcs", {})
+    keys(vcs, {"lineage_target"}, "project.vcs")
+    if "lineage_target" not in vcs:
+        return None
+    name = "project.vcs.lineage_target"
+    value = vcs["lineage_target"]
+    keys(value, _TARGET_FIELDS, name)
+    missing = _TARGET_FIELDS - value.keys()
+    if missing:
+        raise ConfigError(f"Missing keys in {name}: {', '.join(sorted(missing))}")
+    target = check_target(value)
+    if target is None:
+        raise ConfigError(f"{name} must hold a 64-hex repository, a safe remote name, "
+                          "a valid full refs/heads/<branch> ref and a version in "
+                          f"[{TARGET_VERSION_MIN}, {TARGET_VERSION_MAX}]; no implicit origin/main")
+    return target
+
+
+def matches(fact, target):
+    """Compare a validated binding to the entire configured descriptor."""
+    return all(fact[f"expected_{field}"] == target[field] for field in _TARGET_FIELDS)
+
+
 def _valid_remote(value) -> bool:
     """Accept a bounded remote name, not a URL or option-like string."""
     if not isinstance(value, str) or len(value) > TARGET_REMOTE_MAX:
@@ -160,9 +188,7 @@ def bind(value, published_oid, expected):
         return None
     existing = validate(value, published_oid)
     if existing is not None:
-        if any(existing[key] != target[field] for key, field in (
-                ("expected_repository", "repository"), ("expected_remote", "remote"),
-                ("expected_target_ref", "target_ref"), ("expected_version", "version"))):
+        if not matches(existing, target):
             return None
         return existing
     fact = _valid_raw(value, published_oid)
@@ -213,23 +239,13 @@ def status(receipt, current, reason, expected=None):
     saved = validate(raw_saved, receipt["published_sha"])
     if saved is None:
         return project("unknown", "receipt_missing_or_invalid")
-    binding = ("expected_repository", "expected_remote", "expected_target_ref",
-               "expected_version")
-    if any(saved[key] != target[field] for key, field in zip(
-            binding, ("repository", "remote", "target_ref", "version"))):
+    if not matches(saved, target):
         return project("unknown", "descriptor_mismatch", "stale", "descriptor_mismatch")
     if current is None:
         return project("unknown", reason)
     observed = validate(current, receipt["published_sha"])
-    if observed is None or observed["schema"] != BOUND_SCHEMA:
+    if observed is None or not matches(observed, target):
         return project("unknown", "observation_invalid")
-    if any(observed[key] != target[field] for key, field in zip(
-            binding, ("repository", "remote", "target_ref", "version"))):
-        return project("unknown", "observation_invalid")
-    if (saved["repository"] != observed["repository"]
-            or saved["remote"] != observed["remote"]
-            or saved["target_ref"] != observed["target_ref"]):
-        return project("unknown", "target_mismatch")
     if saved["target_oid"] != observed["target_oid"]:
         state, why = (("ready", "target_ancestor") if observed["target_is_ancestor"]
                       else ("unknown", "not_ancestor"))

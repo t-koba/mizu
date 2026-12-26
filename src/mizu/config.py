@@ -253,23 +253,6 @@ def strings(value: Any, name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _lineage_target(value, name):
-    """Validate the optional expected promotion-target descriptor."""
-    from .lineage import check_target
-    if not isinstance(value, dict):
-        raise ConfigError(f"{name} must be a table")
-    allowed = {"repository", "remote", "target_ref", "version"}
-    unknown = set(value) - allowed
-    if unknown:
-        raise ConfigError(f"Unknown keys in {name}: {', '.join(sorted(unknown))}")
-    missing = allowed - set(value)
-    if missing:
-        raise ConfigError(f"Missing keys in {name}: {', '.join(sorted(missing))}")
-    if check_target(value) is None:
-        raise ConfigError(f"{name} must hold a 64-hex repository, a safe remote name, a valid full refs/heads/<branch> ref and a version in [1, 1073741824]; no implicit origin/main")
-    return {"repository": value["repository"], "remote": value["remote"], "target_ref": value["target_ref"], "version": value["version"]}
-
-
 def boolean(value: Any, name: str) -> bool:
     if type(value) is not bool:
         raise ConfigError(f"{name} must be boolean")

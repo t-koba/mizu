@@ -772,6 +772,16 @@ class CollectionTests(RetentionFixture):
             waits.stored(self.project.work_items,
                 open_pages.page(self.project.work_items, limit=1, cursor=None, readonly=True)["items"][0]["wait"]))
 
+    def test_invalid_target_cannot_release_promotion_receipts(self):
+        target = _target()
+        set_project_target(self, target)
+        pinned = self.record(1, lineage=_fact(f"{1:040x}"), lineage_target=target)
+        path = self.root / "project.toml"
+        path.write_text(path.read_text().replace("version = 1", "version = 0"))
+        self.record(2)
+        self.record(3)
+        self.assertIn(pinned["publication_id"], self.ids())
+
     def test_promotion_candidate_pins_a_bound_lineage_receipt(self):
         target = _target()
         set_project_target(self, target)

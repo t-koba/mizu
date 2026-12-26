@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from mizu import lineage, vcs as _vcs
+from mizu_development import lineage
+from mizu import vcs as _vcs
 from mizu.errors import Denied
 from .vcs_proposals import check_id, check_repo
 from mizu.fs import DIGEST, canonical, digest, read_json

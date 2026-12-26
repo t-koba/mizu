@@ -51,7 +51,8 @@ from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 
-from . import lineage, process
+from . import process
+from mizu_development import lineage as lineage_module
 from .config import PublicationEvidence
 from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
@@ -463,11 +464,10 @@ def _check_stored_lineage_version(record: dict) -> None:
     """Reject a versioned stored lineage fact outside the current bound format."""
     value = record.get("lineage")
     if isinstance(value, dict) and type(value.get("schema")) is int:
-        from .lineage import BOUND_SCHEMA
         found = value["schema"]
-        if found != BOUND_SCHEMA:
+        if found != lineage_module.BOUND_SCHEMA:
             raise Denied(f"Unsupported stored lineage schema version {found}; "
-                         f"expected {BOUND_SCHEMA}")
+                         f"expected {lineage_module.BOUND_SCHEMA}")
 
 
 def _external_record(record, publication_id: str) -> dict:
@@ -1083,7 +1083,6 @@ class Publication:
         if snapshot_id is not None:
             _check_snapshot_id(snapshot_id)
             identity["snapshot_id"] = snapshot_id
-        from . import lineage as lineage_module
         validated = None
         if lineage is not None:
             target = lineage_module.check_target(lineage_target)
@@ -2394,7 +2393,7 @@ class Publication:
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied(f"Invalid published SHA: {self.id}")
         receipt = {**intent, "published_sha": published_sha}
-        bound = lineage.bind(observation, published_sha, lineage_target)
+        bound = lineage_module.bind(observation, published_sha, lineage_target)
         if bound is not None:
             receipt["lineage"] = bound
         before_stamp = _directory_stamp(self.root)
