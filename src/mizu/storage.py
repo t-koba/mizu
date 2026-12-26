@@ -24,7 +24,7 @@ from pathlib import Path
 from .delegation_jobs import DelegationJobs
 from .admission import check_slot_exclusions, role_exclusions
 from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_BYTES
-from .run_activity import RUN_RECORDS
+from .run_records import RUN_RECORDS
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, read_json,

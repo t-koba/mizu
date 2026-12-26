@@ -5,20 +5,19 @@ Recovery reports interruption rather than replaying a provider session.
 """
 from __future__ import annotations
 
-import re
 import stat
 import time
 from datetime import datetime
 
 from .errors import Denied, Busy
 from .snapshot import pointer_at
+from .run_records import RUN_ID, valid_envelopes
 from mizu_development.progress import handoff_step, matches_seal, requires_successor
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 MAX_PENDING = 64
 MAX_PER_ROLE = 2  # One executing root plus its immediate, not-yet-eligible child.
 RUN_BYTES = 1024 * 1024
-_RUN = re.compile(r"[0-9a-f]{32}\Z")
 _FIELDS = {"role", "source_run", "snapshot", "successor"}
 
 
@@ -56,9 +55,9 @@ def entries(pointer):
     for row in value["entries"]:
         if (not isinstance(row, dict) or set(row) != _FIELDS
                 or not _matches(ID, row["role"])
-                or not _matches(_RUN, row["source_run"])
+                or not _matches(RUN_ID, row["source_run"])
                 or not _matches(DIGEST, row["snapshot"])
-                or not _matches(_RUN, row["successor"])
+                or not _matches(RUN_ID, row["successor"])
                 or row["successor"] != _successor(row["role"], row["source_run"], row["snapshot"])
                 or row["source_run"] in sources
                 or row["successor"] in successors):
@@ -96,6 +95,7 @@ def require_writer_start(store, run, role, base, predecessor=None):
     if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != run
             or started.get("role") != role or started.get("snapshot") != base):
         raise Denied("Publication requires an exact started writer")
+    return started
 
 
 def publication_metadata(store, rows, snapshot, yielded_by):
@@ -107,7 +107,7 @@ def publication_metadata(store, rows, snapshot, yielded_by):
     """
     if yielded_by is not None:
         role, source = yielded_by
-        if (not _matches(ID, role) or not _matches(_RUN, source)
+        if (not _matches(ID, role) or not _matches(RUN_ID, source)
                 or snapshot.get("run") != source or snapshot.get("author") != role
                 or not snapshot.get("parent")):
             raise Denied("Continuation source binding mismatch")
@@ -117,12 +117,12 @@ def publication_metadata(store, rows, snapshot, yielded_by):
         chain = [row for row in rows if row["role"] == role]
         if chain and (len(chain) >= MAX_PER_ROLE or chain[0]["successor"] != source):
             raise Busy("Writer already has a pending continuation")
-        require_writer_start(store, source, role, snapshot["parent"], chain[0] if chain else None)
+        started = require_writer_start(store, source, role, snapshot["parent"], chain[0] if chain else None)
         directory = store.root / "runs" / source
         result, error = _writer_records(directory)
         if (error is not None
-                or (result is not None and (result.get("status") != "prepared"
-                    or result.get("run") != source or result.get("role") != role
+                or (result is not None and (
+                    not valid_envelopes(source, started, {"result.json": result}, time.time(), prepared=True)
                     or result.get("snapshot") != snapshot["id"]
                     or not matches_seal(snapshot, result.get("finish"))
                     or not requires_successor(result["finish"])))):
@@ -234,14 +234,13 @@ def _terminal(store, records, row, started):
             raise Denied("Continuation result binding mismatch")
         if ("continuation" in result and result["continuation"] != identity(row)):
             raise Denied("Continuation result identity mismatch")
+        _result_snapshot(store, result, started, row)
         if result.get("status") == "prepared":
-            _result_snapshot(store, result, started, row)
+            if not valid_envelopes(row["successor"], started, {"result.json": result}, time.time(), prepared=True):
+                raise Denied("Invalid prepared continuation evidence")
             if error is not None:
                 _validate_lifecycle(row, started, None, error)
             return None
-        if result.get("status") not in ("completed", "waiting", "bounded", "interrupted"):
-            raise Denied("Invalid continuation result state")
-        _result_snapshot(store, result, started, row)
     if result is None and error is None:
         return None
     _validate_lifecycle(row, started, result, error)
@@ -250,9 +249,8 @@ def _terminal(store, records, row, started):
 
 def _validate_lifecycle(row, started, result, error):
     """Reuse the existing bounded run-envelope validator before settlement."""
-    from .storage_runs import _terminal as valid_run_terminal
     records = {"result.json": result, "error.json": error}
-    if not valid_run_terminal(row["successor"], started, records, time.time()):
+    if not valid_envelopes(row["successor"], started, records, time.time()):
         raise Denied("Invalid continuation terminal evidence")
 
 

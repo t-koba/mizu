@@ -6,7 +6,6 @@ are roots. Unknown run envelopes are retained, never interpreted as completion.
 """
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import os
 import re
@@ -18,31 +17,21 @@ from array import array
 from bisect import bisect_left
 from pathlib import Path
 
-from .config import MAX_STORAGE_RUN_ENTRIES, is_outcome_name
-from .run_activity import RUN_RECORDS
+from .config import MAX_STORAGE_RUN_ENTRIES
+from .run_records import RUN_ID, RUN_RECORDS, run_id as _run, stamp as _stamp, valid_envelopes
 from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, identifier, loads_finite, read_json, safe_read, sync_dir, write_json
+from .fs import DIGEST, canonical, digest, loads_finite, read_json, safe_read, sync_dir, write_json
 
 MAX_ENTRIES = MAX_STORAGE_RUN_ENTRIES
 MAX_BYTES = 64 * 1024 * 1024
 RECORD_BYTES = 1024 * 1024
 PREVIEW_ROWS = 100
 MAX_DEPTH = 8
-RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
 def _directory(path):
     info = path.lstat()
     return stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
-
-
-def _stamp(value):
-    if not isinstance(value, str):
-        raise ValueError("missing timestamp")
-    value = dt.datetime.fromisoformat(value)
-    if value.tzinfo is None:
-        raise ValueError("naive timestamp")
-    return value.timestamp()
 
 
 class Scan:
@@ -130,92 +119,6 @@ class Scan:
                     raise LimitExceeded("Run-reference subtree byte bound exceeded")
             else:
                 raise Denied("Unsafe run-reference subtree entry")
-
-
-def _run(value):
-    if not isinstance(value, str) or RUN_ID.fullmatch(value) is None:
-        raise Denied("Invalid local run reference")
-    return value
-
-
-
-def _terminal(run, started, records, clock):
-    """Validate lifecycle envelopes, not delivery effects or opaque payloads.
-
-    plan separately roots unresolved delivery_settlement records; this status
-    predicate is never evidence that a SharedRecords receipt effect settled.
-    """
-    try:
-        if (not started or started.get("run") != run or not RUN_ID.fullmatch(run)
-                or not isinstance(started.get("snapshot"), str)
-                or not DIGEST.fullmatch(started["snapshot"])):
-            return False
-        identifier(started["role"])
-        stamp = _stamp(started["started_at"])
-        if stamp > clock:
-            return False
-        child = "parent_run" in started
-        if child and _run(started["parent_run"]) == run:
-            return False
-        envelopes = {name: record for name, record in records.items() if record is not None}
-        if len(envelopes) > 1:
-            # Runtime may record an error then rewrite its result by merging
-            # that same error. No other pair of terminal envelopes is emitted
-            # by a consistent successful or interrupted lifecycle.
-            if set(envelopes) != {"result.json", "error.json"} or child:
-                return False
-            error, result = envelopes["error.json"], envelopes["result.json"]
-            if (error.get("status") != "interrupted" or result.get("status") != "interrupted"
-                    or any(key not in result or result[key] != value for key, value in error.items())):
-                return False
-        found = False
-        for name, record in records.items():
-            if record is None:
-                continue
-            if (record.get("run") != run or record.get("role") != started["role"]
-                    or not stamp <= _stamp(record.get("finished_at")) <= clock):
-                return False
-            if child:
-                if (name == "result.json" or record.get("parent_run") != started["parent_run"]
-                        or record.get("snapshot") != started["snapshot"]):
-                    return False
-            elif name == "child.json" or "parent_run" in record:
-                return False
-            status = record.get("status")
-            if name == "error.json" or (name == "result.json" and status in ("interrupted", "bounded")):
-                if status not in ("interrupted", "bounded") or not isinstance(record.get("error"), str):
-                    return False
-            elif name == "child.json":
-                if status == "bounded":
-                    if record.get("bound") not in ("deadline", "drain", "requests", "tools"):
-                        return False
-                elif status != "completed" or "bound" in record:
-                    return False
-                if not isinstance(record.get("answer"), str):
-                    return False
-            elif name == "result.json" and status in ("completed", "waiting"):
-                # Prepared is recoverable intermediate evidence: publication
-                # and post-processing have not yet completed.
-                finish = record.get("finish")
-                if finish is not None:
-                    if (not isinstance(record.get("snapshot"), str)
-                            or not DIGEST.fullmatch(record["snapshot"])):
-                        return False
-                    if (not isinstance(finish, dict) or not is_outcome_name(finish.get("outcome"))
-                            or not isinstance(finish.get("summary"), str)
-                            or not isinstance(finish.get("state"), str)):
-                        return False
-                elif not (status == "waiting" and isinstance(record.get("selection"), dict)
-                          and "profile" in record["selection"]
-                          and record["selection"]["profile"] in (None, "")):
-                    return False
-            else:
-                return False
-            found = True
-        return found
-    except (ValueError, KeyError, TypeError, Denied, OverflowError):
-        return False
-
 
 
 def _live_source_refs(project):
@@ -536,7 +439,7 @@ def _run_facts(scan, directory, clock):
                 if not isinstance(answer, dict):
                     raise Denied("Malformed child link")
                 refs.append(answer.get("run"))
-    terminal = _terminal(directory.name, started, records, clock)
+    terminal = valid_envelopes(directory.name, started, records, clock)
     return {"refs": refs, "terminal": terminal,
             "stamp": _stamp(started["started_at"]) if terminal else None,
             "fingerprint": fingerprint}

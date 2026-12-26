@@ -747,8 +747,8 @@ class EngineTests(Fixture):
         started = read_json(child_dir / "started.json")
         records = {name: read_json(child_dir / name) if (child_dir / name).exists() else None
                    for name in ("result.json", "error.json", "child.json")}
-        from mizu.storage_runs import _terminal
-        self.assertTrue(_terminal(answer["run"], started, records,
+        from mizu.run_records import valid_envelopes
+        self.assertTrue(valid_envelopes(answer["run"], started, records,
                                   dt.datetime.now(dt.timezone.utc).timestamp() + 1))
 
     def test_consult_config_only_gate_applies_to_selector_and_fixed(self):

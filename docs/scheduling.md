@@ -1581,7 +1581,10 @@ drain/deadline wrap-up and model arguments never create intents.
    provider session. Under execution exclusions, return its existing terminal
    `result.json` unchanged (`completed`, `waiting`, `bounded`, `interrupted`).
    Without a terminal result, write/report `interrupted`; a `prepared` result
-   is not terminal and does not authorize re-publication. Input snapshot and
+   is not terminal and does not authorize re-publication. Before committing
+   a successor or recovering a prepared result, the host checks the same run,
+   role and timestamp bounds as for terminal evidence and requires a matching
+   output seal. Input snapshot and
    exact continuation binding are validated before reconciliation. Mismatched,
    malformed, unsafe or unreadable evidence fails closed, retaining the row.
    Writer evidence excludes child starts and `child.json`. Recovery rechecks

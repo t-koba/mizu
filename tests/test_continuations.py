@@ -654,10 +654,18 @@ class EngineContinuationTests(ContinuationFixture):
             goal=self.store.get(snapshot["id"])["goal"], state="state",
             run=original["successor"], outcome="continue", summary="prepared",
             author="worker", parent=snapshot["id"])
-        write_json(directory / "result.json", {"run": original["successor"], "role": "worker",
+        prepared = {"run": original["successor"], "role": "worker",
             "status": "prepared", "snapshot": output["id"], "finished_at": now(),
             "finish": {"outcome": "continue", "summary": "prepared", "state": "state",
-                       "finish_effects": output["finish_effects"]}})
+                       "finish_effects": output["finish_effects"]}}
+        path = directory / "result.json"
+        write_json(path, {**prepared, "finished_at": "not a timestamp"})
+        before = path.read_bytes()
+        with self.assertRaises(Denied):
+            self.engine.run(self.project, "worker")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(c.ready(self.store, "worker"), original)
+        write_json(path, prepared)
         head = self.store.get()["id"]
         self.assertEqual(self.engine.run(self.project, "worker")["status"], "interrupted")
         self.assertEqual(self.store.get()["id"], head)
