@@ -201,7 +201,10 @@ class EngineCollaborationMixin:
             if not started:
                 attempt = child_start(parent, role, snap, run_dir, live=live)
                 if role.selector:
-                    role = self._child_profile(parent.project, role, snap)
+                    # Fresh captures identify files, not published routing
+                    # recommendations. A reservation pins its own source.
+                    route = snap if parent._reservation_view is not None else parent.snapshot
+                    role = self._child_profile(parent.project, role, route)
                     identity["profile"] = role.profile
                     write_json(run_dir / "started.json", {**attempt, "profile": role.profile})
             if not live:
