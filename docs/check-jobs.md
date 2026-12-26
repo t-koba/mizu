@@ -1,23 +1,16 @@
 # Asynchronous sandbox checks
 
-Grant `check_job` to a role to opt in. `verify` then submits the configured
-acceptance commands against a frozen copy and returns a job ID without waiting
-for the commands. Ordinary `experiment` and `exec` calls run directly on the
-existing synchronous path even with `check_job`; only an explicit `mode=async`
-submits those calls as jobs. `verify` and explicit `check_job` starts are
-unchanged. Detached `exec` and `experiment` commands run read-only on a frozen
-copy of the workspace; the caller cannot keep modifying their inputs.
+`check_job` enables subscriptions, not command execution authority. Starting
+jobs requires visible source and the grant for the selected operation:
 
-Ordinary `exec` and `experiment` calls accept an optional `mode` of `sync` or
-`async`. Omitting `mode` runs the existing direct synchronous path even with
-`check_job`, under the same role grants and workspace restrictions. `mode=sync`
-selects the same direct path as omission, without bypassing workspace denial
-or changing sandbox permissions. `mode=async` requires the `check_job` grant
-and runs on a frozen read-only snapshot, so any role with that grant may detach
-`exec`; `source_receipt` experiments are refused instead of detached, and `verify`
-behavior is unchanged (queued and frozen when `check_job` is granted); explicit
-`check_job` starts (including named recorded batches) are unchanged. Mode alone
-does not change queue identity or sharing.
+- `verify` and `check_job action=start` without custom input submit the
+  configured acceptance commands with the `verify` grant. The call returns a
+  job ID without waiting for execution and may reuse a matching result.
+- `action=start` with one of `script`, `commands` or `batch_name` requires
+  `experiment`. Custom results are never acceptance proof.
+- `exec` and `experiment` keep their own grants and run directly by default
+  (`mode=sync`). With `check_job`, `mode=async` submits the command on a frozen
+  read-only workspace snapshot. Experiments with `source_receipt` cannot detach.
 
 ## Delegated invocation ownership
 

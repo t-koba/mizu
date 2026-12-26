@@ -240,23 +240,18 @@ def finish_definition(outcomes: tuple[str, ...], *,
 DELEGATE_ASYNC_TEXT = (
     " Pass async_mode=true to start one bounded child and get a durable job id "
     "promptly; join it with mizu_delegate_join. Without it delegation stays synchronous.")
-EXEC_ASYNC_TEXT = (
-    " mode=async requires check_job and queues the command on a frozen read-only "
-    "snapshot of the workspace; any role with that grant may detach. Collect it "
-    "with check_job action=result.")
-EXPERIMENT_ASYNC_TEXT = (
-    " mode=async requires check_job, forbids source_receipt and "
-    "queues frozen inputs; collect with check_job action=result. Only async "
-    "experiments without source_receipt may select configured disk-backed "
-    "scratch_paths under /work/<name>; those results are neither shared nor "
-    "acceptance proof.")
-EXEC_GATED_TEXT = "Omit mode or use mode=sync to receive the result directly." + EXEC_ASYNC_TEXT
-EXEC_NARROW_TEXT = " The command runs directly in this call."
-EXPERIMENT_GATED_TEXT = "Omit mode or use mode=sync for a direct result." + EXPERIMENT_ASYNC_TEXT
-EXPERIMENT_NARROW_TEXT = " The experiment runs directly in this call."
+EXEC_GATED_TEXT = (
+    "Default mode=sync returns directly. mode=async submits a check_job on a "
+    "frozen read-only workspace snapshot.")
+EXEC_NARROW_TEXT = "The command runs directly in this call."
+EXPERIMENT_GATED_TEXT = (
+    "Default mode=sync returns directly. mode=async submits frozen inputs to "
+    "check_job and excludes source_receipt. Only async experiments support configured "
+    "disk-backed scratch_paths under /work/<name>; those results are not shared.")
+EXPERIMENT_NARROW_TEXT = "The experiment runs directly in this call."
 VERIFY_QUEUED_TEXT = (
-    " With check_job this queues frozen inputs and returns immediately; collect with check_job "
-    "action=result, continue independent work, or finish with the returned wait recipe.")
+    " Returns immediately with a check_job subscription on frozen inputs, "
+    "which may reuse a matching result.")
 
 RESERVATION_READS = vcs_protocol.RESERVATION_READS
 
@@ -342,27 +337,21 @@ DEFINITIONS = {
                    obj({"script": text(SCRIPT_MAX), "question": text(2000), "comparison": text(2000),
                         "measure": text(2000), "source_receipt": text(64), "mode": MODE_SCHEMA,
                         "scratch_paths": SCRATCH_PATHS_SCHEMA}, ("script",))),
-    "check_job": ("Queue or join a sandbox check on frozen inputs so you can work while it runs. To "
-                  "pause instead, use the returned finish recipe; completion wakes your role "
-                  "without polling.\n\n"
-                  "Use action=start with no script, commands or batch_name for acceptance, or "
-                  "supply one for a custom check. fresh=true bypasses reuse. A purpose (1–64 "
-                  "printable characters, no path separators) replaces unfinished work with that "
-                  "purpose for your role only; superseded work leaves the queue and its evidence "
-                  "stays readable. Configured scratch_paths are for custom starts only; those "
-                  "results are neither shared nor acceptance proof.\n\n"
-                  "Use action=list to find your jobs, joinable shared checks and batch names; join "
-                  "with id to subscribe without rerunning a check. Use result with id to collect "
-                  "and acknowledge completion; it reads the current state immediately, never "
-                  "waits or holds the model slot. To pause, use the wait recipe when offered; "
-                  "completion wakes the role "
-                  "without polling. A steered result counts as read; use result for more detail. "
-                  "Passing acceptance is imported only if source and "
-                  "environment still match. Queued or failed jobs do not pass. Use cancel with id "
-                  "to request cancellation of your subscription; other subscribers act "
-                  "independently.\n\n"
-                  "Use logs with id to get up to 32 evidence IDs and page requests, or add "
-                  "evidence_id to read a command record. Continue with content_id.",
+    "check_job": ("Queue or join a sandbox check on frozen inputs.\n\n"
+                  "action=start requires visible source. With no script, commands or batch_name "
+                  "it runs acceptance (requires verify); exactly one selects a custom check "
+                  "(requires experiment, never acceptance). Configured scratch_paths are custom "
+                  "only and disable sharing. fresh=true bypasses reuse. A purpose (1–64 printable "
+                  "characters, no path separators) supersedes unfinished subscriptions with the "
+                  "same purpose for this role only.\n\n"
+                  "list shows owned jobs, joinable checks and batch names. Other actions take id: "
+                  "join subscribes without rerunning; cancel requests cancellation of this "
+                  "subscription only. An offered finish recipe parks until completion or another wake.\n\n"
+                  "result reads current state without waiting. A terminal result read or confirmed "
+                  "steered result counts toward acknowledgement at successful finish. Passing "
+                  "acceptance imports only with verify and matching source, commands and environment. "
+                  "logs lists up to 32 evidence IDs and page requests; evidence_id selects a "
+                  "command record, content_id pins further pages.",
                   obj({"action": {"type": "string", "enum": ["start", "list", "result", "cancel", "logs", "join"]}, "fresh": {"type": "boolean"}, "purpose": text(64), "scratch_paths": SCRATCH_PATHS_SCHEMA, "id": text(64), "script": text(SCRIPT_MAX), "commands": CHECK_COMMANDS_SCHEMA, "batch_name": text(63), "evidence_id": text(32), "content_id": text(64), "offset": PAGE_FIELDS["offset"], "limit": {"type": "integer", "minimum": 1, "maximum": 8192}}, ("action",))),
     "verify": ("Run configured acceptance checks to obtain a result bound to your code digest."
                + VERIFY_QUEUED_TEXT, obj()),

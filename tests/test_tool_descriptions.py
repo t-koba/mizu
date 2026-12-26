@@ -13,7 +13,7 @@ PURPOSE_PREFIXES = {
     "experiment_evidence_read": "Inspect a retained experiment record without rerunning the experiment.",
     "exec": "Run a shell script in your sandbox, not on the host.",
     "experiment": "Test a hypothesis in disposable /work without editing /workspace.",
-    "check_job": "Queue or join a sandbox check on frozen inputs so you can work while it runs.",
+    "check_job": "Queue or join a sandbox check on frozen inputs.",
     "verify": "Run configured acceptance checks to obtain a result bound to your code digest.",
     "fetch": (
         "Fetch allowlisted HTTPS text and receive an external-untrusted result with a replay "
