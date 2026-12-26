@@ -388,20 +388,19 @@ class JobTests(CheckJobFixture):
             check_jobs.logs(self.context('reviewer'), job['id'])
         self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
 
-    def test_runner_uses_only_compute_slot_locks(self):
+    def test_runner_skips_busy_owner_and_respects_compute_slots(self):
         _, first = self.submit()
         later = check_jobs.submit(self.context('reviewer'), 'printf later', kind='exec')
         owner = check_jobs.root(self.project) / first['id'] / 'owner.lock'
-        with lock(self.project.root / 'locks/run-worker.lock'), \
-             lock(self.project.root / 'locks/workspace.lock'), \
-             lock(self.project.root / 'locks/check-cache.lock'), lock(owner):
-            result = self.run_job()
-        self.assertEqual(result['id'], later['id'])
-        self.assertEqual(result['status'], 'completed')
-        self.assertEqual(check_jobs.read(self.project, first['id'])['status'], 'queued')
-        self.assertTrue(FakeSandbox.calls[0][2].startswith('check-'))
-        with lock(self.project.root / 'locks/check-cache.lock'):
+        locks = self.project.root / 'locks'
+        with lock(locks / 'run-worker.lock'), lock(locks / 'workspace.lock'), lock(locks / 'check-cache.lock'):
+            with lock(owner):
+                result = self.run_job()
+            self.assertEqual(result['id'], later['id'])
+            self.assertEqual(result['status'], 'completed')
+            self.assertEqual(check_jobs.read(self.project, first['id'])['status'], 'queued')
             self.assertEqual(self.run_job()['status'], 'completed')
+        self.assertTrue(FakeSandbox.calls[0][2].startswith('check-'))
         self.submit()
         with lock(self.config.data / 'check-slots/0.lock'), lock(self.config.data / 'check-slots/1.lock'):
             self.assertEqual(self.run_job()['status'], 'busy')
@@ -630,7 +629,8 @@ class JobTests(CheckJobFixture):
                 lock(self.project.root/'locks/run-worker.lock', blocking=False), \
                 lock(self.config.data/'slots/0.lock', blocking=False):
             pass
-    def test_waiting_check_acknowledges_consumed_result_carries_report_and_releases_owned_checks(self):
+
+    def test_check_wait_settles_consumed_and_obsolete_jobs(self):
         _, first = self.submit()
         self.run_job()
         _, obsolete = self.submit()

@@ -980,66 +980,81 @@ class CiWaitTests(CiWaitFixture):
             self.assertEqual(self.store.transition(current["id"], **retire), retired)
             self.assertFalse(any(path.exists() for path in paths))
 
-    def test_registered_live_context_held_through_supersession(self):
+    def test_registration_rollback_and_retry_through_supersession(self):
         item = self.block()
         shared = ci_waits.shared_store(self.store)
         self.poll()
-        live = self.delivery_context()
-        delivery_settlement.register(live)
-        entry, = live.wait_manifests["ci"]
+        ctx = self.delivery_context()
+        entry, = ctx.wait_manifests["ci"]
         record, receipt = self.delivery_paths(entry)
+        pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
+               / ctx.run_dir.name)
+        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
+                           / (ctx.run_dir.name + ".json"))
+        self.assertTrue(record.is_file())
+        self.assertFalse(pin.exists())
+        self.assertFalse(settlement_path.exists())
+        for fault in (patch.object(ci_delivery, "sync_dir", side_effect=OSError("pin sync")),
+                      patch.object(delivery_settlement, "_write", side_effect=OSError("write failure"))):
+            with fault, self.assertRaises(OSError):
+                delivery_settlement.register(ctx)
+            self.assertFalse(settlement_path.exists())
+            self.assertFalse(pin.exists())
+            self.assertIsNone(getattr(ctx, "delivery_settlement_run", None))
+            self.assertTrue(record.is_file())
+        # A later registration for the same manifest succeeds and pins again.
+        delivery_settlement.register(ctx)
+        self.assertTrue(settlement_path.is_file())
+        self.assertTrue(pin.is_dir())
+        self.assertTrue(record.is_file())
         evidence = ci_waits._path(self.store, item)
         evidence_bytes = evidence.read_bytes()
-        self.acknowledge_delivery(live)
+        self.acknowledge_delivery(ctx)
         self.assertTrue(record.is_file() and receipt.is_file())
-        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
-                           / (live.run_dir.name + ".json"))
-        self.assertTrue(settlement_path.is_file())
         # A supersession commits the retired witness but the live pin blocks
         # release; no global shared-record scan is used.
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
-                                           reason="receipt_route_terminal: continue after CI")
+            self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                                  reason="receipt_route_terminal: continue after CI")
         self.assertTrue(record.is_file() and receipt.is_file())
         self.assertTrue(settlement_path.is_file())
         # The live manifest still pins the exact envelope; the same unit can
         # acknowledge that delivery after the waiter has moved.
-        self.acknowledge_delivery(live)
+        self.acknowledge_delivery(ctx)
         self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
         # Terminal close of the live execution releases the sole pin and
         # completes the deferred retirement.
-        self.settle_delivery(live, entry)
+        self.settle_delivery(ctx, entry)
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            delivery_settlement.closed(live)
+            delivery_settlement.closed(ctx)
         self.assertFalse(settlement_path.exists())
         self.assertFalse(record.exists())
         self.assertFalse(receipt.exists())
         with self.assertRaises(Denied):
-            self.acknowledge_delivery(live)
+            self.acknowledge_delivery(ctx)
         with self.assertRaisesRegex(Denied, "Missing or changed CI delivery"):
-            delivery_settlement.register(live)
+            delivery_settlement.register(ctx)
         self.assertEqual(evidence.read_bytes(), evidence_bytes)
         self.assertEqual(Publication.read_receipt(self.project.root, self.publication.id), self.receipt)
 
-    def test_interrupted_unpin_replays_from_forward_record(self):
+    def superseded_delivery(self):
         item = self.block()
-        shared = ci_waits.shared_store(self.store)
         self.poll()
         live = self.delivery_context()
         delivery_settlement.register(live)
         entry, = live.wait_manifests["ci"]
         record, receipt = self.delivery_paths(entry)
-        pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
-               / live.run_dir.name)
-        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
-                           / (live.run_dir.name + ".json"))
         self.acknowledge_delivery(live)
-        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
-                                  reason="receipt_route_terminal: continue after CI")
-        self.assertTrue(pin.is_dir())
-        self.assertTrue(record.is_file() and receipt.is_file())
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
+                              reason="receipt_route_terminal: continue after CI")
         self.settle_delivery(live, entry)
+        forward = self.project.root / delivery_settlement.DIRECTORY / (live.run_dir.name + ".json")
+        return live, entry, record, receipt, forward
+
+    def test_interrupted_unpin_replays_from_forward_record(self):
+        live, entry, record, receipt, settlement_path = self.superseded_delivery()
+        shared = ci_waits.shared_store(self.store)
+        pin = self.project.root / ci_delivery.reference_name(entry.record_id) / live.run_dir.name
         with patch.object(ci_delivery, "release", side_effect=OSError("injected unpin failure")):
             with self.assertRaises(OSError):
                 delivery_settlement.closed(live)
@@ -1062,21 +1077,9 @@ class CiWaitTests(CiWaitFixture):
             self.acknowledge_delivery(live)
 
     def test_interrupted_retirement_directory_sync_replays_before_forward_unlink(self):
-        item = self.block()
-        shared = ci_waits.shared_store(self.store)
-        self.poll()
-        live = self.delivery_context()
-        delivery_settlement.register(live)
-        entry, = live.wait_manifests["ci"]
-        record, receipt = self.delivery_paths(entry)
+        live, entry, record, receipt, settlement_path = self.superseded_delivery()
         ref_parent = self.project.root / ci_delivery.REFERENCES
         group = self.project.root / ci_delivery.reference_name(entry.record_id)
-        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
-                           / (live.run_dir.name + ".json"))
-        self.acknowledge_delivery(live)
-        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
-                              reason="receipt_route_terminal: continue after CI")
-        self.settle_delivery(live, entry)
         original_sync = ci_delivery.sync_dir
 
         def fail_reference_parent(path):
@@ -1105,44 +1108,6 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(replayed, [ref_parent])
         self.assertFalse(settlement_path.exists())
         self.assertFalse(group.exists())
-
-    def test_failed_registration_leaves_no_orphan_pins(self):
-        item = self.block()
-        shared = ci_waits.shared_store(self.store)
-        self.poll()
-        ctx = self.delivery_context()
-        entry, = ctx.wait_manifests["ci"]
-        record = self.project.root / shared.record_name(entry.record_id)
-        pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
-               / ctx.run_dir.name)
-        settlement_path = (self.project.root / delivery_settlement.DIRECTORY
-                           / (ctx.run_dir.name + ".json"))
-        self.assertTrue(record.is_file())
-        self.assertFalse(pin.exists())
-        self.assertFalse(settlement_path.exists())
-        for fault in (patch.object(ci_delivery, "sync_dir", side_effect=OSError("pin sync")),
-                      patch.object(delivery_settlement, "_write", side_effect=OSError("write failure"))):
-            with fault, self.assertRaises(OSError):
-                delivery_settlement.register(ctx)
-            self.assertFalse(settlement_path.exists())
-            self.assertFalse(pin.exists())
-            self.assertIsNone(getattr(ctx, "delivery_settlement_run", None))
-            self.assertTrue(record.is_file())
-        # A later registration for the same manifest succeeds and pins again.
-        delivery_settlement.register(ctx)
-        self.assertTrue(settlement_path.is_file())
-        self.assertTrue(pin.is_dir())
-        self.assertTrue(record.is_file())
-        # Supersession while pinned retains, then terminal close releases.
-        self.acknowledge_delivery(ctx)
-        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
-                                  reason="receipt_route_terminal: continue after CI")
-        self.assertTrue(record.is_file())
-        self.settle_delivery(ctx, entry)
-        with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            delivery_settlement.closed(ctx)
-        self.assertFalse(record.exists())
 
     def test_interrupted_predispatch_pin_reclaimed_on_supersession(self):
         item = self.block()
@@ -1731,31 +1696,6 @@ class PublicationCiWaitTests(CiWaitFixture):
     def test_poll_replays_author_fact_after_result_commit_and_holder_moves_on(self):
         snapshot, _ = self.park_with_receipt()
         item = self.block(actor="reviewer")
-        with patch.object(ci_waits, "_emit_author_fact", side_effect=OSError("interrupted")):
-            polled, _ = self.poll(self.rows("failure"))
-        self.assertEqual(polled["observed"], 1)
-        self.assertEqual(polled["errors"], ["io"])
-        envelope, _ = ci_waits.terminal_evidence(self.store, item)
-        evidence = envelope["payload"]
-        self.assertEqual(evidence["conclusion"], "failure")
-        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        self.assertEqual(self.author_notices(), [])
-        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="reviewer",
-                              reason="Plan follow-up after observing failure")
-
-        self.state = {}  # New producer process; only durable records survive.
-        polled, reader = self.poll()
-        reader.assert_not_called()
-        self.assertTrue(polled["ok"], polled)
-        row, = self.author_notices()
-        self.assertEqual(row["detail"], self.author_fact_detail("ci_failed", snapshot, evidence))
-        _, reader = self.poll()
-        reader.assert_not_called()
-        self.assertEqual(self.author_notices(), [row])
-
-    def test_poll_keeps_marker_when_author_queue_append_fails(self):
-        snapshot, _ = self.park_with_receipt()
-        item = self.block(actor="reviewer")
         with patch.object(author_notices, "_append", side_effect=OSError("injected queue failure")):
             polled, _ = self.poll(self.rows("failure"))
         self.assertEqual(polled["observed"], 1)
@@ -1763,6 +1703,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         envelope, _ = ci_waits.terminal_evidence(self.store, item)
         evidence = envelope["payload"]
         self.assertEqual(evidence["conclusion"], "failure")
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.assertEqual(self.author_notices(), [])
         marker = read_json(self.project.root / ci_waits._AUTHOR_PENDING)
         self.assertEqual(marker["result_digest"], evidence["evidence_digest"])
