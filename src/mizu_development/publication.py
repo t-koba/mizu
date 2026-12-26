@@ -2479,6 +2479,12 @@ class ReceiptKeyObservation:
         self._load()
         return self._generation
 
+    def resolve_digest(self, code_digest) -> str | None:
+        """A single publication across all branches, including ambiguous keys."""
+        self._load()
+        branches = [branch for branch, code in self._keys if code == code_digest]
+        return self.resolve(branches[0], code_digest) if len(branches) == 1 else None
+
     def resolve(self, branch, code_digest) -> str | None:
         """Resolve one exact key from this observation's pinned inventory."""
         self._load()

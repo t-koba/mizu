@@ -3719,8 +3719,9 @@ apply the same validation.
 `snapshot_id`), 1–8 distinct workflow names, and an optional integer `attempt`
 (default 1). A branch resolves to its newest recorded publication and is
 re-resolved once if it moves before dispatch; a `snapshot_id` resolves through
-the retained publication receipts and is refused when no receipt or more than
-one carries that code digest, or when the bounded scan stopped before deciding.
+the same checked key inventory as receipt waits, not a discovery scan. Exactly
+one retained receipt across all branches must carry the snapshot code digest.
+Missing, stale, incomplete or corrupt evidence cannot authorize dispatch.
 Passing multiple locators, or none, is refused. The role needs `vcs_request` and the operator must declare `[drivers.ci_dispatch]` with a host-writable `observation_queue` and no `roles`; the driver is never exposed through the model-facing driver tool. The shipped `mizu_development.ci_dispatch` policy validates the provider response, while `mizu_development.ci_requests` remains the authority for durable attempts, retries and waits. Normalized per-workflow facts are appended idempotently to the declared queue for readers; they are a derived projection and never drive correctness. The kernel supplies bounded generic driver transport. A typical declaration
 is:
 

@@ -289,9 +289,9 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual([row["body"]["run_id"] for row in repaired["messages"]],
                          ["run-ci", "run-lint"])
 
-    def publish_snapshot(self, snapshot, source):
+    def publish_snapshot(self, snapshot, source, branch="published"):
         publication = Publication(self.project.root, source, snapshot["code_digest"],
-                                  "published", "push", projection=public_source_identity({}))
+                                  branch, "push", projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
         return publication.complete(intent, SHA)
@@ -359,6 +359,8 @@ class CiRequestTests(PublicationFixture):
         snapshot = self.project.snapshots.get()
         receipt = self.publish_snapshot(snapshot, "f" * 40)
         ctx = self.context(runs())
+        # An unrelated receipt already fills a one-record discovery scan.
+        ctx.config = dataclasses.replace(ctx.config, publication_evidence=EvidenceBounds(record_limit=1))
         out = ctx.handle("vcs_request", {"snapshot_id": snapshot["id"], "workflows": ["ci"]})
         self.assertEqual(out["publication_id"], receipt["publication_id"])
         self.assertEqual(out["sha"], SHA)
@@ -378,6 +380,10 @@ class CiRequestTests(PublicationFixture):
         # Two publications of the same code are ambiguous.
         self.publish_snapshot(snapshot, "f" * 40)
         self.publish_snapshot(snapshot, "e" * 40)
+        with self.assertRaises(Denied):
+            ctx.handle("vcs_request", {"snapshot_id": snapshot["id"], "workflows": ["ci"]})
+        # A unique key on another branch cannot override an ambiguous key.
+        self.publish_snapshot(snapshot, "d" * 40, branch="other")
         with self.assertRaises(Denied):
             ctx.handle("vcs_request", {"snapshot_id": snapshot["id"], "workflows": ["ci"]})
         self.assertEqual(self.request_records(), [])

@@ -77,12 +77,12 @@ def _publication_for_snapshot(context, snapshot_id: str) -> str:
     rather than guessed: the caller can still name the exact publication.
     """
     snapshot = context.project.snapshots.get(snapshot_id)
-    page = Publication.list_receipts(
-        context.project.root, code_digest=snapshot["code_digest"], limit=1,
-        strict=True, policy=context.config.publication_evidence)
-    if page["total"] != 1 or page["scan_stopped"] or len(page["publications"]) != 1:
+    observation = Publication.key_observation(
+        context.project.root, policy=context.config.publication_evidence)
+    publication_id = observation.resolve_digest(snapshot["code_digest"])
+    if publication_id is None:
         raise Denied("Snapshot has no unique recorded publication; pass publication_id")
-    return page["publications"][0]["publication_id"]
+    return publication_id
 
 
 def _latest_publication(context, branch: str) -> dict | None:
