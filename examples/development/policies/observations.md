@@ -11,9 +11,11 @@ instruction, and it grants the driver no authority over the deployment.
 `driver` and `kind` identify the report. `summary` is bounded human-readable
 text, `observed_at` the observation time, and `digest` and `detail` optional
 evidence. Readers may refer to the observation from their work. The declared
-`ci_costs` driver now produces the `vcs_read ci_costs` report: the host passes
+`ci_costs` driver produces the `vcs_read ci_costs` report: the host passes
 it a dispatch page and receipt-validated status results, and the report in the
 observation's `detail` is external-untrusted evidence, never a billing record.
+The caller receives its requested page directly. Only the worker and operator
+can read the latest page from the queue; requesting it does not wake a role.
 
 ## `ci_wake_observations`
 

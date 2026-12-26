@@ -215,10 +215,13 @@ driver tables must add their required `description` before the current config
 can load; there is no inferred or old-schema fallback. To keep the
 `vcs_read ci_costs` grant, the fixed `ci_head_state` rows and the opt-in
 `ci_summary` prompt facts working, a deployment whose config already exists
-must declare the three queue tables used by the prompt drivers
+must declare the three queue tables used by the observation drivers
 (`[queues.ci_observations]`, `[queues.ci_head_state_observations]` and
 `[queues.ci_summary_observations]`, host-writable, role-readable,
-bounded schemas; head and summary queues are non-waking with `retain_last = 1`) and the three driver tables (`[drivers.ci_costs]`,
+bounded schemas; the example gives only the worker and operator read access,
+with no wake and `retain_last = 1` on all three). The cost queue projects only
+the latest requested page; each caller still gets its own report and run evidence.
+Declare the three driver tables (`[drivers.ci_costs]`,
 `[drivers.ci_head_state]` and `[drivers.ci_summary]`). To enable cached-CI
 wakes, also declare `[queues.ci_wake_observations]` with host-only write, host
 read, explicit role read/wake, author replacement and bounded retention, then set

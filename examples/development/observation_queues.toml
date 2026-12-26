@@ -22,10 +22,12 @@ observed_at = {type = "instant", required = true}
 digest = {type = "digest", required = true}
 snapshot = {type = "string", max = 64, required = true}
 
-[queues.ci_observations]        # what a driver observed in continuous integration
+# An on-demand cost report already reaches its caller in the tool result.
+# Keep the latest projection for inspection, not a new reason to run.
+[queues.ci_observations]
 write = ["host"]
-read = ["role:*", "operator"]
-wake = ["role:worker"]
+read = ["role:worker", "operator"]
+retain_last = 1
 [queues.ci_observations.schema]
 driver = {type = "string", max = 80, required = true}
 kind = {type = "string", max = 80, required = true}
