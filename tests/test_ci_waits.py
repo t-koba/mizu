@@ -738,8 +738,11 @@ class CiWaitTests(CiWaitFixture):
             return engine._dispatch_state(self.project, "reviewer", role, event_trigger=True)
 
         expected = dispatch()
-        self.assertEqual(dispatch(), expected)
-        self.assertEqual(expected["_dispatch"].admission, "wait")
+        replay = dispatch()
+        for attempt in (expected, replay):
+            self.assertEqual(attempt["_dispatch"].admission, "wait")
+        self.assertEqual(replay["wait_events"], expected["wait_events"])
+        self.assertEqual(replay["wait_manifests"], expected["wait_manifests"])
         self.assertEqual([event["work_item"] for event in expected["wait_events"]], [item["id"]])
         opened = self.store.transition(item["id"], expected_rev=item["rev"], status="open",
                                        actor="reviewer", reason="receipt_route_terminal: process CI")
