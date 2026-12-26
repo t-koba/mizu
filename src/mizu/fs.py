@@ -933,7 +933,14 @@ def _check_read_components(root: Path, name: str, parts: tuple[str, ...]) -> Pat
         info = current.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise Denied(f"Unsafe or unavailable path: {name}")
-    if not target.resolve().is_relative_to(root.resolve()):
+    # Containment is lexical: relative_parts already forbids '..' and
+    # absolute components, and the loop above refuses link components
+    # under root. A resolve()-based comparison races atomic replacement
+    # of intermediate directories and is asymmetric for Windows
+    # extended-length prefixes, denying contained reads intermittently.
+    contained = os.path.normcase(os.path.abspath(target))
+    base = os.path.normcase(os.path.abspath(root))
+    if contained != base and not contained.startswith(base.rstrip(os.sep) + os.sep):
         raise Denied(f"Unsafe or unavailable path: {name}")
     return target
 

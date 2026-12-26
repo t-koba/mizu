@@ -170,6 +170,29 @@ class PortablePrimitiveTests(unittest.TestCase):
             safe_read(self.root, "link.txt", 1000)
         self.assertEqual(safe_read(self.root, "real.txt", 1000), b"portable")
 
+    def test_safe_read_refuses_symlink_directory_portable(self):
+        from mizu import fs
+        from mizu.errors import Denied
+        outside = self.root.parent / (self.root.name + "-outside")
+        outside.mkdir()
+        self.addCleanup(outside.rmdir)
+        (outside / "secret.txt").write_bytes(b"secret")
+        self.addCleanup((outside / "secret.txt").unlink)
+        (self.root / "dirlink").symlink_to(outside, target_is_directory=True)
+        with unittest.mock.patch.object(fs._platform, "HAS_OPENAT", False), \
+                unittest.mock.patch.object(fs._platform, "HAS_DIR_FD", False):
+            with self.assertRaises(Denied):
+                fs.safe_read(self.root, "dirlink/secret.txt", 1000)
+
+    def test_check_read_components_refuses_traversal_portable(self):
+        from mizu import fs
+        from mizu.errors import Denied
+        outside = self.root.parent / (self.root.name + "-outside.txt")
+        outside.write_bytes(b"outside")
+        self.addCleanup(outside.unlink)
+        with self.assertRaises(Denied):
+            fs._check_read_components(self.root, "escape", ("..", outside.name))
+
     def test_safe_read_managed_survives_portable_replacement(self):
         from mizu import fs
         path = self.root / "state.json"
