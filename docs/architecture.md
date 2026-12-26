@@ -863,7 +863,9 @@ The exclusive `cursor` carries the last row's status, update-order key and ID
 so a caller reaches the whole set. `status` (done or dropped), `origin` (exact opaque text), and the timezone-aware `closed_after` / `closed_before` timestamps
 narrow matches but never cap `total`, which counts all rows after filters.
 Rows and pages are byte-bounded; malformed cursors, filters or committed rows
-fail closed. Unlike the open-page and by-ID readers this mode reads with the derived work view without taking `records.lock`. It may
+fail closed. Unlike the open-page and by-ID readers this mode reads through an
+unlocked, non-recovering store view of the derived work view without
+taking `records.lock`. It may
 refresh the derived cache but never changes the authoritative history. It cannot combine with by-ID `id` or
 `after_rev`, and closed filters require `closed=true`. The response is a fresh
 live view, not a frozen snapshot, and remains observational.
