@@ -4,6 +4,15 @@
 
 すべての CLI 操作は一般ユーザー権限で実行します。標準出力の JSON と標準エラー出力のエラー JSON は UTF-8 で出力されます（`--config PATH` を指定する場合はサブコマンドの前に指定）。
 
+### Workspace namespace before restart
+
+If the configuration omits `[vcs]`, inspect `workspace/refs/remotes/upstream/`
+offline before upgrading or removing the table. Its contents become ordinary
+source eligible for capture and publication. Move obsolete caches out of the
+workspace or declare an empty `[vcs]` to keep the reservation. Before adding
+`[vcs]`, check the workspace and retained manifests for collisions: the new
+reservation also applies when validating old snapshots.
+
 ### Offline child evidence conversion
 
 Before starting this version on existing data (including restored backups),

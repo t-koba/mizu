@@ -49,22 +49,31 @@ def _bounds(data: dict, section: str) -> EvidenceBounds:
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class DriverSettings:
     vcs: dict
+    vcs_declared: bool
     publication: review_policy.PublicationPolicy
     ci_requests: EvidenceBounds
     publication_evidence: EvidenceBounds
     completion_evidence: completion.CompletionEvidence = dataclasses.field(default_factory=completion.CompletionEvidence)
     work_tools: tuple[tuple[str, str, str], ...] = ()
 
+    @property
+    def workspace_projection(self):
+        if self.vcs_declared:
+            from . import vcs
+            return vcs
+        return None
+
     def observation_queues(self):
         return (self.vcs["observation_queue"], self.vcs["ci_wake_queue"])
 
 
-ROOT_KEYS = frozenset(field.name for field in dataclasses.fields(DriverSettings))
+ROOT_KEYS = frozenset(field.name for field in dataclasses.fields(DriverSettings)) - {"vcs_declared"}
 
 
 def parse(data, queues, roles, drivers):
     from . import vcs_settings, work_protocol
     return DriverSettings(
+        vcs_declared="vcs" in data,
         vcs=vcs_settings.parse(data.get("vcs", {}), queues, roles, drivers),
         publication=review_policy.parse(data.get("publication", {}), roles),
         completion_evidence=(completion.parse(data["completion_evidence"], roles)

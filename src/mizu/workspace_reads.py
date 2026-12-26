@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mizu_development import reviews as _reviews
-from mizu_development import vcs as _vcs
 from .errors import Busy, Denied, LimitExceeded
 from .wake_evidence import _role_cursor
 from .fs import (DIGEST, READ_PAGE_CHARS, digest, page, safe_read)
@@ -59,10 +58,9 @@ def op_files(context: Context, args: dict) -> dict:
                     if len(names) > context.config.limits.snapshot_files:
                         raise LimitExceeded("Workspace file count exceeded")
     if context.role.workspace != "none":
-        try:
-            names.extend(_vcs.virtual_paths(context.project.root))
-        except OSError as exc:
-            raise Denied(f"Upstream refs are unavailable: {exc}") from exc
+        projection = context.project.snapshots.projection
+        if projection is not None:
+            names.extend(projection.virtual_paths(context.project.root))
         names.sort()
     result = page(names, args.get("offset", 0), args.get("limit", 1000))
     result["files"] = result.pop("items")
@@ -79,11 +77,12 @@ def op_read(context: Context, args: dict, *, max_identities: int = MAX_READ_IDEN
         raise Denied("Invalid read content_id")
     if context.role.workspace == "none":
         raise Denied("Path is not exposed to this role")
-    if _vcs.reserved_path(path):
-        text = _vcs.read_virtual(context.project.root, context.workspace, path)
+    snapshots = context.project.snapshots
+    if snapshots.reserved_path(path):
+        text = snapshots.projection.read_virtual(context.project.root, context.workspace, path)
         data = text.encode("utf-8")
     else:
-        if context.project.snapshots.excluded(path):
+        if snapshots.excluded(path):
             raise Denied("Path is not exposed to this role")
         # file_bytes bounds the complete file; READ_PAGE_CHARS separately
         # bounds the decoded text returned in one protocol response.

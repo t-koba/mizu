@@ -575,6 +575,7 @@ thinkingLevel = "off"
 # max_budget_usd = 1.0
 
 [vcs]
+# Declaring this table reserves refs/remotes/upstream/ for cached refs even with no command.
 # Optional snapshot author notifications: see examples/development/author_queue.toml.
 command = []                 # Trusted argv executable for upstream sync; JSON stdin/stdout, never a shell string. Empty disables.
 timeout_seconds = 20         # Per-invocation deadline for the adapter.

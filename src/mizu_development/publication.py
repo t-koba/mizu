@@ -118,10 +118,11 @@ def _check_branch_parent(value):
 def _snapshot_store(project_root):
     from mizu.config import Limits
     from mizu.snapshot import Snapshots
+    from . import vcs
     limits = Limits()
     return Snapshots(Path(project_root), excludes=(), max_file=limits.file_bytes,
                      max_bytes=limits.snapshot_bytes, max_files=limits.snapshot_files,
-                     history_index=limits.history_index, create_dirs=False)
+                     history_index=limits.history_index, create_dirs=False, projection=vcs)
 
 
 #: Maximum UTF-8 bytes of a caller-supplied lineage JSON value.

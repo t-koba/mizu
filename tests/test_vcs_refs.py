@@ -181,9 +181,28 @@ class VcsRefInjectionTests(Fixture):
         (source / "refs/remotes/upstream").mkdir(parents=True)
         (source / "refs/remotes/upstream/main").write_bytes((SHA_A + "\n").encode())
         (source / "app.py").write_bytes(b"VALUE = 2\n")
-        with self.assertRaisesRegex(Denied, "reserved virtual-ref prefix"):
+        with self.assertRaisesRegex(Denied, "reserved virtual prefix"):
             initialize(self.config, "reserved", source, self.goal,
                        ["worker"], ["python3 -m unittest"])
+
+    def test_without_vcs_the_workspace_owns_the_path(self):
+        from mizu.config import load
+        from mizu.project import Project
+        before, rest = self.file.read_text().split("[vcs]", 1)
+        self.file.write_text(before + "[web]" + rest.split("[web]", 1)[1])
+        self.config = load(self.file)
+        self.project = Project(self.config, "sample")
+        vcs.inject_refs(self.project.root, {"stale": SHA_A})
+        name = "refs/remotes/upstream/main"
+        path = self.project.workspace / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"project data")
+        self.assertIn(name, self.project.snapshots.capture_files(self.project.workspace)["files"])
+        worker = self.context()
+        files = worker.handle("files", {})["files"]
+        self.assertIn(name, files)
+        self.assertNotIn("refs/remotes/upstream/stale", files)
+        self.assertEqual(worker.handle("read", {"path": name})["text"], "project data")
 
     def test_read_refuses_and_preserves_workspace_collision(self):
         collision = self.project.workspace / "refs/remotes/upstream/main"

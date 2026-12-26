@@ -18,7 +18,7 @@ Ref injection (host side only): ``inject_refs`` writes validated refs as
 read-only files under the project-local harness store
 ``upstream-refs/*`` (a sibling of ``workspace/``, never inside the product
 working tree, so product tooling never sees harness state). The
-``files``/``read`` tools serve them read-only under the virtual prefix
+``files``/``read`` tools in deployments declaring ``[vcs]`` serve them read-only under the virtual prefix
 ``refs/remotes/upstream/*``. The workspace uses the same path as a reserved
 namespace: captures omit entries there and reads refuse collisions. Sync
 refreshes only the host-side store; it does not import or delete a workspace
@@ -139,7 +139,10 @@ def reserved_path(path: str) -> bool:
 
 
 def virtual_paths(root: Path):
-    return (REF_PREFIX_PATH + "/" + name for name in list_refs(root))
+    try:
+        return (REF_PREFIX_PATH + "/" + name for name in list_refs(root))
+    except OSError as exc:
+        raise Denied(f"Upstream refs are unavailable: {exc}") from exc
 
 
 def read_virtual(root: Path, workspace: Path, path: str) -> str:

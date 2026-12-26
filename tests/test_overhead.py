@@ -25,7 +25,6 @@ class OverheadTests(unittest.TestCase):
             for name in names:
                 expected = any(fnmatch.fnmatchcase(part, p) for part in name.split('/') for p in excludes)
                 self.assertEqual(store.excluded(name), expected, (name, excludes))
-        self.assertTrue(store.excluded('refs/remotes/upstream/main'))
 
     @unittest.skipUnless(platform.IS_POSIX, 'POSIX pipe readiness')
     def test_idle_pipe_does_not_attempt_read_until_ready_and_eof_is_ready(self):

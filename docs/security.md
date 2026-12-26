@@ -25,7 +25,7 @@ or leave one behind after a crash. Existing identical content remains an
 idempotent retry; conflicting content is never overwritten.
 
 The virtual upstream refs live in the operator-owned `upstream-refs/` store
-outside the workspace. The matching `refs/remotes/upstream/` workspace prefix
+outside the workspace. With `[vcs]` declared, the matching `refs/remotes/upstream/` workspace prefix
 is reserved: capture omits and reports entries there, and reads refuse
 collisions. Mizu does not import or delete workspace content under this path.
 Before using the virtual refs, operators must remove obsolete in-workspace

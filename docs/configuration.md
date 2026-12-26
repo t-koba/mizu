@@ -2842,7 +2842,12 @@ escapes refused), so harness state never appears in the product working
 tree and product tooling (e.g. Git) never sees it. A missing store starts
 empty. An unreadable subtree, link or special file makes the inventory
 unavailable, not a partial list of live branches. Refresh checks the whole
-inventory before pruning; repair unsafe entries offline. The `files`/`read`
+inventory before pruning; repair unsafe entries offline.
+
+Declaring `[vcs]` selects the virtual workspace view, even with `command = []`
+(which disables refresh, not the cached view). Without the table, the workspace
+owns this path like any other: `files` and `read` never consult the ref store,
+and ordinary snapshot and exclusion rules apply. With the table, `files`/`read`
 tools serve the store read-only under the virtual prefix
 `refs/remotes/upstream/*` (read roles included; `none` sees none);
 snapshots capture the workspace only, so host refs never affect `code_digest`.

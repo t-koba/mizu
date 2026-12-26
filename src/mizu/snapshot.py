@@ -22,7 +22,6 @@ from .fs import DIGEST, ID, PREVIEW_BYTES, PRIVATE_EVIDENCE_TREES, atomic_write,
 from .distribution import is_private_name
 from .startup import HOST_STATE_FILES
 from .snapshot_manifest import decoded_path_limit, file_member_limit, read_manifest
-from mizu_development.vcs import reserved_path
 
 
 POINTER_BYTES = 64 * 1024
@@ -110,13 +109,15 @@ def open_store(root: Path, config, *, create_dirs: bool = True) -> "Snapshots":
     limits = config.limits
     return Snapshots(root, excludes=config.exclude, max_file=limits.file_bytes,
                      max_bytes=limits.snapshot_bytes, max_files=limits.snapshot_files,
-                     history_index=limits.history_index, create_dirs=create_dirs, config=config)
+                     history_index=limits.history_index, create_dirs=create_dirs, config=config,
+                     projection=config.workspace_projection)
 
 
 class Snapshots:
     def __init__(self, root: Path, *, excludes: tuple[str, ...], max_file: int,
                  max_bytes: int, max_files: int, history_index: int = 128,
-                 create_dirs: bool = True, config=None):
+                 create_dirs: bool = True, config=None, projection=None):
+        self.projection = projection
         self.config = config
         self.root = root
         self.excludes = excludes
@@ -172,9 +173,13 @@ class Snapshots:
         """
         return is_private_name(name.rsplit("/", 1)[-1])
 
+    def reserved_path(self, name: str) -> bool:
+        return self.projection is not None and self.projection.reserved_path(name)
+
     def excluded(self, name: str) -> bool:
-        if reserved_path(name):
-            return True
+        return self.reserved_path(name) or self._excluded_by_pattern(name)
+
+    def _excluded_by_pattern(self, name: str) -> bool:
         match = _exclude_matcher(tuple(self.excludes))
         return any(match(part) for part in name.split("/"))
 
@@ -231,13 +236,13 @@ class Snapshots:
             visible_dirs = []
             for d in sorted(dirs):
                 rel = (relative / d).as_posix()
-                if reserved_path(rel):
+                if self.reserved_path(rel):
                     if stat.S_ISLNK(os.stat(d, dir_fd=directory_fd, follow_symlinks=False).st_mode):
                         reserved.append(rel)
                     else:
                         visible_dirs.append(d)
                     continue
-                if rel in exclude_dirs or self.excluded(rel) or self._private_evidence(rel) or self._private(rel):
+                if rel in exclude_dirs or self._excluded_by_pattern(rel) or self._private_evidence(rel) or self._private(rel):
                     continue
                 if stat.S_ISLNK(os.stat(d, dir_fd=directory_fd, follow_symlinks=False).st_mode):
                     skipped.append(rel)
@@ -246,10 +251,10 @@ class Snapshots:
             dirs[:] = visible_dirs
             for name in sorted(names):
                 path = (relative / name).as_posix()
-                if reserved_path(path):
+                if self.reserved_path(path):
                     reserved.append(path)
                     continue
-                if self.excluded(path) or self._host_state(path) or self._private(path):
+                if self._excluded_by_pattern(path) or self._host_state(path) or self._private(path):
                     continue
                 info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -271,13 +276,13 @@ class Snapshots:
             for d in sorted(dirs):
                 rel = (relative / d).as_posix()
                 full = Path(directory) / d
-                if reserved_path(rel):
+                if self.reserved_path(rel):
                     if full.is_symlink() or bool(getattr(full.lstat(), "st_file_attributes", 0) & 0x400):
                         reserved.append(rel)
                     else:
                         visible_dirs.append(d)
                     continue
-                if rel in exclude_dirs or self.excluded(rel) or self._private_evidence(rel) or self._private(rel):
+                if rel in exclude_dirs or self._excluded_by_pattern(rel) or self._private_evidence(rel) or self._private(rel):
                     continue
                 if full.is_symlink() or bool(getattr(full.lstat(), "st_file_attributes", 0) & 0x400):
                     skipped.append(rel)
@@ -286,10 +291,10 @@ class Snapshots:
             dirs[:] = visible_dirs
             for name in sorted(names):
                 rel = (relative / name).as_posix()
-                if reserved_path(rel):
+                if self.reserved_path(rel):
                     reserved.append(rel)
                     continue
-                if self.excluded(rel) or self._host_state(rel) or self._private(rel):
+                if self._excluded_by_pattern(rel) or self._host_state(rel) or self._private(rel):
                     continue
                 full = Path(directory) / name
                 try:
