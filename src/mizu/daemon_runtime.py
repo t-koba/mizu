@@ -308,19 +308,15 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                         ordinary_after = spacing_after
                         hold_fingerprint = None
                         if result.get("status") in ("waiting", "deferred"):
-                            # The reported bound is the real reason to re-enter
-                            # when nothing changes; a change after this unit
-                            # lifts it (see hold_fingerprint).
-                            # The hold baseline is read after the unit, so a
-                            # wait fact another writer completed while the unit
-                            # ran (a check result, a due message) is already in
-                            # it and would never count as a change. Such a fact
-                            # is not the unit's own write: it ends the wait now.
+                            # Exclude the unit's own writes, then arm before
+                            # probing. Earlier completions are visible to the
+                            # probe; later ones invalidate this exact baseline.
+                            after_unit = daemon_wake.fingerprint(
+                                project.root, config_path, config_files=input_files)
                             if not _wait_already_met(project, role_name):
+                                hold_fingerprint = after_unit
                                 bound = max(0.1, result["next_evaluation_at"] - time.time())
                                 ordinary_after = time.monotonic() + bound
-                                hold_fingerprint = daemon_wake.fingerprint(
-                                    project.root, config_path, config_files=input_files)
                 except (MizuError, OSError, ValueError) as exc:
                     admission_wait = isinstance(exc, Busy)
                     queue_file = admission.queue_state_path(config)

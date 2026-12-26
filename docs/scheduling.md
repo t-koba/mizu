@@ -477,7 +477,9 @@ and configuration are unchanged and no deadline has lapsed. A unit that ends
 `next_evaluation_at` only while nothing changes: the first change to the
 watched state after that unit (a message, a check result, an operator wake)
 lifts the hold, and the role may run again once its ordinary spacing has
-passed. The bound remains a wake deadline. Event dispatch (`--event`) and the
+passed. The daemon watches for changes before checking for already completed
+checks and due messages, so an arrival during that check also lifts the hold.
+The bound remains a wake deadline. Event dispatch (`--event`) and the
 other daemon policies are unaffected.
 
 ### Read-only completion cursors

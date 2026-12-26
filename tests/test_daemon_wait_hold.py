@@ -67,10 +67,19 @@ class WaitingHoldTests(Fixture):
             # The unit waits for something a day away.
             return {"status": "waiting", "next_evaluation_at": clock.now + 86400}
 
+        def probe(*args):
+            if met == "during-probe":
+                # Completion immediately after the probe sampled a negative.
+                state["generation"] = 1
+                return False
+            return met
+
         def fingerprint(*args, **kwargs):
             return ("state", state["generation"])
 
         def wait(stop, root, baseline, deadline, poll=None, config_file=None, config_files=(), fallback_poll=None):
+            if fingerprint() != baseline:
+                return "change"
             target = deadline if deadline is not None else clock.now + 0.1
             if change_at is not None and state["generation"] == 0 and change_at < target:
                 stop.wait(max(0.0, change_at - clock.now))
@@ -98,7 +107,7 @@ class WaitingHoldTests(Fixture):
             enter(patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery))
             enter(patch("mizu.daemon_runtime.daemon_wake.fingerprint", side_effect=fingerprint))
             enter(patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=wait))
-            enter(patch("mizu.daemon_runtime._wait_already_met", return_value=met))
+            enter(patch("mizu.daemon_runtime._wait_already_met", side_effect=probe))
             enter(patch("mizu.runtime.time.monotonic", side_effect=lambda: clock.now))
             enter(patch("mizu.runtime.time.time", side_effect=lambda: clock.now))
             engine = enter(patch("mizu.runtime.Engine"))
@@ -121,8 +130,9 @@ class WaitingHoldTests(Fixture):
     def test_a_wait_met_while_the_unit_ran_runs_after_the_cooldown(self):
         # The awaited result landed before the unit finished, so the hold
         # baseline already contains it: no later change will arrive.
-        dispatched_at = self._run(change_at=None, met=True)
-        self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
+        for met in (True, "during-probe"):
+            dispatched_at = self._run(change_at=None, met=met)
+            self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
 
     def test_an_earlier_deadline_after_the_unit_lifts_the_bound(self):
         # A queued message becomes due ten minutes later without any watched
