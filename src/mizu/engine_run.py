@@ -39,7 +39,7 @@ from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          emit_success_event, observed_facts, record_sealed_unit)
 from mizu_development.finish import finish_facts, progress_record
 from .wake_evidence import (
-    OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cursor, _wake_generation_digest,
+    OBSERVED_CURSOR_SCHEMA, _operator_woke, _wake_generation_digest,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -369,7 +369,6 @@ class _RunState:
     model_result: object = None
     result: object = None
     session_dir: object = None
-    role_cursor: object = None
     recovery: object = None
     driver: object = None
     prompt: str = ""
@@ -733,7 +732,8 @@ class EngineRunMixin:
                         **reviews.observation(snapshot, review_snapshot)}
             if state.role.workspace != "write":
                 state_digest = digest(finished.get("state", "").encode())
-                progress = finish_progress(state.context, state.role_cursor, finished, state_digest=state_digest)
+                progress = finish_progress(state.context, state.context.role_cursor, finished,
+                                           state_digest=state_digest)
                 observed.update(
                     wake_generation_digest=_wake_generation_digest(state.context.wake_generation),
                     state_digest=state_digest, outcome=finished["outcome"],
@@ -1161,15 +1161,14 @@ class EngineRunMixin:
         context.failure_events = dispatch_state["failure_events"]
         context.wait_events = wait_events
         context.wait_manifests = dispatch_state["wait_manifests"]
-        role_cursor = _role_cursor(project, role_name) if role.workspace != "write" else snapshot
-        state.role_cursor = role_cursor
+        context.role_cursor = dispatch_state["role_cursor"]
         # A writer's own wait deadline expiring is not new input: it learned
         # nothing it did not already know, so only real deliveries and
         # operator wakes mark input progress. Counting the self-wake would
         # reset the no-progress streak on every idle re-dispatch and defeat
         # the persistent-session rotation that breaks self-imitation loops.
         context.progress_input = (
-            _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
+            _operator_woke({"wake_generation": context.wake_generation}, context.role_cursor,
                            observer=role.workspace != "write")
             or bool(queues or context.failure_events or wait_events))
         # Capture the completion index with the opening prompt: its

@@ -328,6 +328,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # an execution slot. Ephemeral children never lend that slot onward.
         self._slot_lease = False
         self._run_started_at = None
+        self.role_cursor = None
         self.operations_stopped = threading.Event()
         self.verification: dict | None = None
         self.commentary: dict | None = None

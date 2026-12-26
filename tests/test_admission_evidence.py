@@ -397,6 +397,26 @@ class AdmissionEvidenceTests(Fixture):
         with self.assertRaisesRegex(Denied, 'role'):
             read_retained(context, 'commands', args)
 
+    def test_retry_cannot_overwrite_a_newer_observer_completion(self):
+        path = self.project.root / 'observed' / 'reporter.json'
+        completed = []
+
+        def callback(ctx, *_):
+            stack = execute.call_args.args[1]
+            stack.close()
+            ctx._slot_lease = False
+            self.project.set_control(wake_generation='new wake')
+            peer = Engine(self.config, driver=ScriptDriver())
+            self.assertEqual(peer.run(self.project, 'reporter')['status'], 'completed')
+            completed.append(read_json(path))
+            engine._selection_retry_wait(ctx, self.project, stack, ctx.role, 'reporter', 0)
+
+        engine = Engine(self.config, driver=ScriptDriver(callback))
+        with patch.object(engine, '_execute_loop', wraps=engine._execute_loop) as execute:
+            with self.assertRaises(Denied):
+                engine.run(self.project, 'reporter')
+        self.assertEqual(read_json(path), completed[0])
+
     def test_first_contended_readmission_attaches_to_uncontended_start(self):
         engine = Engine(self.config)
         stacks, identities = [], []

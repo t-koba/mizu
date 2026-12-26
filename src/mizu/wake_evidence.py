@@ -28,11 +28,16 @@ def _wake_generation_digest(value) -> str:
     return digest(_normalized_wake_generation(value).encode())
 
 
+def read_cursor(project, role_name) -> dict:
+    """Read the current generation for re-admission; only absence defaults."""
+    return read_json(project.root / "observed" / f"{role_name}.json", {},
+                     max_bytes=OBSERVED_CURSOR_MAX_BYTES)
+
+
 def _role_cursor(project, role_name) -> dict:
     """Read bounded local observation evidence; unsafe/malformed cursors close."""
     try:
-        cursor = read_json(project.root / "observed" / f"{role_name}.json", {},
-                           max_bytes=OBSERVED_CURSOR_MAX_BYTES)
+        cursor = read_cursor(project, role_name)
         return cursor if is_current_observed_cursor(cursor) else {}
     except (OSError, ValueError, Busy, Denied, LimitExceeded):
         return {}

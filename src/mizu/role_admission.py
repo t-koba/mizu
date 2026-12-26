@@ -201,7 +201,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         elif needed == "consumer_wake":
             # Lazy queue-consumer wake label (empty means none). Writers
             # never wake here; the installed consumer enforces grants.
-            value = project.consumer_wake(role_name, role, role_record, effective) if observer else ""
+            value = project.consumer_wake(role_name, role, role_record, effective)
         elif needed == "wait_due":
             try:
                 value = bool(check_jobs.wake_ready(project, role_name) or work_wait_results.shared_events(
@@ -233,7 +233,8 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             value = deadline is not None and current_time >= deadline
         elif needed == "wake_rule_due":
             # Every positive direct wake already short-circuited admission.
-            value = _wake_rule_due(project, role_name, current_time, snapshot=snapshot)
+            value = _wake_rule_due(project, role_name, current_time, snapshot=snapshot,
+                                   cursor=role_record if observer else None)
         elif needed == "progress_admits":
             step, progress = self_admission(project, effective, role_name, role_record, current_time)
             value = bool(step) or progress

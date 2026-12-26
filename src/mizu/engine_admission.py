@@ -13,6 +13,7 @@ from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Busy, Cancelled, Denied, InfraExceeded, RunDeadlineExceeded
 from .fs import ID
 from .project import Project
+from .wake_evidence import read_cursor
 
 
 class EngineAdmissionMixin:
@@ -124,6 +125,8 @@ class EngineAdmissionMixin:
             if recovery is not None or project.snapshots.current_id() != context.snapshot["id"]:
                 raise Denied("Writer input changed during selection retry; start a new unit")
             _WorkspaceLease.bind(self, context, stack)
+        elif read_cursor(project, role_name) != context.role_cursor:
+            raise Denied("Observer completion changed during selection retry; start a new unit")
         if context._run_started_at is not None:
             self._activate(stack, project, role_name, context.run_dir.name, context._run_started_at)
         context._admission_id = identities[-1] if identities else None

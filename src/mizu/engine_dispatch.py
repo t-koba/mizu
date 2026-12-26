@@ -46,7 +46,8 @@ class EngineDispatchMixin:
         if event_rule_only and (not event_trigger or not role.wake_rules):
             raise Denied("Wake-rule-only dispatch requires an event trigger and configured wake rules")
         snapshot = project.snapshots.get()
-        cursor = _role_cursor(project, role_name)
+        observer = role.workspace != "write"
+        cursor = _role_cursor(project, role_name) if observer or role.on_change or role.wake_rules else None
         code_unchanged = role.on_change and reviews.observed(project, role, cursor, snapshot)
         if prepare:
             project.prepare_queues(role_name, self.config, role=role)
@@ -67,7 +68,6 @@ class EngineDispatchMixin:
         # An explicit code rule does not grant an unconditional change
         # route. Only unscheduled on_change roles have that independent wake.
         has_code_event = role.on_change and not scheduled and not code_unchanged
-        observer = role.workspace != "write"
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.
         wake_base = cursor if observer else snapshot
@@ -81,8 +81,8 @@ class EngineDispatchMixin:
         operator_woke = operator_woke and wakes("operator")
         has_wait = has_wait and wakes("wait")
         consumer_wake = ""
-        if observer and (not event_trigger or autonomous):
-            consumer_wake = project.consumer_wake(role_name, role, cursor, self.config, allowed=wakes)
+        if not event_trigger or autonomous:
+            consumer_wake = project.consumer_wake(role_name, role, wake_base, self.config, allowed=wakes)
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
         rule_events = set()
@@ -120,7 +120,7 @@ class EngineDispatchMixin:
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
-        return {'next_task': next_task, 'wait_manifests': wait_manifests,
+        return {'role_cursor': wake_base, 'next_task': next_task, 'wait_manifests': wait_manifests,
                 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,

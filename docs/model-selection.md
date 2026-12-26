@@ -104,7 +104,10 @@ revalidated without consuming anything, and fail-fast re-admission is required
 before the retry. The role's active pointer is removed before releasing the
 role lock and restored on successful re-admission with the original run start.
 A writer cannot resume against a different published snapshot or an unresolved
-safe-point fence; those require fresh dispatch. Waiting never renews deadlines. Budget, stop, wall/deadline
+safe-point fence. An observer cannot resume if its role’s completion cursor
+changed or cannot be read: fresh dispatch must use the new observation rather
+than overwriting it with the older run. Waiting never renews deadlines.
+Budget, stop, wall/deadline
 or re-admission failure abandons the retry and the unit drops through the
 existing path for the raised error (the original failure deferred, or the
 infra/authority/bound error itself).
