@@ -85,14 +85,14 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
         return False
     if cursor is None:
         cursor = _role_cursor(project, name)
-    facts = _rule_facts(project, role, role.wake_rules, current_time, event_kinds, cursor, snapshot, observed)
+    facts = _rule_facts(project, role, role.wake_rules, current_time, event_kinds, cursor, snapshot, observed, deadlines)
     remaining = next_delay(role.wake_rules, facts)
     if remaining and deadlines is not None:
         deadlines.append(current_time + remaining)
     return remaining == 0
 
 
-def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapshot, observed=None):
+def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapshot, observed=None, deadlines=None):
     from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts
     name = role.name
     if any(rule.event == "code" for rule in rules):
@@ -104,7 +104,7 @@ def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapsho
     for queue in sorted({rule.queue for rule in rules if rule.queue is not None}):
         try:
             project.prepare_queues(name, project.config)
-            view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1)
+            view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1, deadlines=deadlines)
             pending_map[queue] = view["count"]
             rows = view["messages"]
             if rows:
@@ -124,19 +124,17 @@ def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapsho
 
 
 def wake_rule_deadline(project: Project, name: str, current_time: float | None = None):
-    """Earliest exact future time condition for an otherwise eligible rule.
+    """Next rule recheck during a dispatch hold.
 
-    Queue/count/event conditions that are not yet true have no time-only
-    deadline; their queue or event writer supplies the wake edge. When they
-    are true, return the latest time condition in that rule. This makes an
-    age or interval condition a real deadline rather than a periodic guess.
+    A delayed delivery can change queue eligibility without a write. Also
+    consider the latest time condition of each otherwise eligible rule.
     """
     current_time = time.time() if current_time is None else current_time
     role = project.config.roles.get(name)
     if role is None or not role.wake_rules:
         return None
     from .wake_rules import next_delay
-    rules = [rule for rule in role.wake_rules if rule.in_seconds or rule.oldest_seconds]
+    rules = [rule for rule in role.wake_rules if rule.in_seconds or rule.queue]
     if not rules:
         return None
     event_kinds = {rule.event for rule in rules if rule.event is not None}
@@ -153,9 +151,12 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
         base = cursor if observer else snapshot
         if _operator_woke(project.control(), base, observer=observer):
             events.add("operator")
-    facts = _rule_facts(project, role, rules, current_time, events, cursor, snapshot)
+    deadlines = []
+    facts = _rule_facts(project, role, rules, current_time, events, cursor, snapshot, deadlines=deadlines)
     remaining = next_delay(rules, facts, future_only=True)
-    return current_time + remaining if remaining is not None else None
+    if remaining is not None:
+        deadlines.append(current_time + remaining)
+    return min(deadlines, default=None)
 
 
 def should_run(project: Project, snapshot: dict, role_name: str, *,

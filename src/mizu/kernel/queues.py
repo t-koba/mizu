@@ -3315,7 +3315,7 @@ class QueueStore:
                     "more": seq < head, "delayed": delayed}
 
     def pending(self, queue: str, actor: str, *, newest: int = PAGE_DEFAULT, now=None,
-                prefer_unnoticed: bool = False) -> dict:
+                prefer_unnoticed: bool = False, deadlines: list[float] | None = None) -> dict:
         """Count due pending messages and select a bounded opening view.
 
         The scan starts at the retained prefix, skips gaps and settled rows, and ends at a not-yet-due message (head-of-line)
@@ -3326,7 +3326,9 @@ class QueueStore:
         ``prefer_unnoticed``, messages without a valid prompt notice are selected
         whenever any exist; noticed messages fill the view only when none do.
         The result stays in sequence order and the count still includes every
-        pending message.
+        pending message. When requested, append at most one epoch deadline
+        for the next possible change to that count: the FIFO barrier or
+        earliest independent delayed candidate, regardless of wake grants.
         Read-only: no lock, delivery, body or index write.
         """
         declaration = self._grant(queue, actor, write=False)
@@ -3340,6 +3342,7 @@ class QueueStore:
         ack = declaration.pending_ack(actor)
         index = self._skip_index(declaration.name, actor, head, stamp=stamp, ack=ack)
         count, rows, noticed = 0, [], []
+        earliest = None
         # Count undelivered messages, not examined positions: a delivered
         # run of any length cannot hide the next undelivered message.
         # By default a not-yet-due message still ends the contiguous run
@@ -3355,6 +3358,10 @@ class QueueStore:
             message, action = self._classify(
                 declaration, candidate, stamp, independent=independent,
                 skip_replaced=True)
+            if deadlines is not None and action in ("skip", "delayed"):
+                at = self._deadline(message)
+                if earliest is None or at < earliest:
+                    earliest = at
             if action in ("replaced", "skip"):
                 seq = candidate  # no count, no body, no gate
                 continue
@@ -3379,6 +3386,8 @@ class QueueStore:
                 rows.append(message)
         if prefer_unnoticed and not rows:
             rows = noticed[:newest]
+        if earliest is not None:
+            deadlines.append(earliest.timestamp())
         more = count > len(rows) or seq < head
         return {"queue": declaration.name, "count": count, "more": more, "messages": rows,
                 "through": seq}

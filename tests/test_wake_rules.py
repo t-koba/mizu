@@ -137,16 +137,28 @@ class CollectorTests(support.Fixture):
     def extend_config(self, text):
         return text + '\n[[roles.worker.wake_rules]]\nqueue = "proposals"\npending = 3\n'
 
-    def test_pending_threshold_through_the_collector(self):
-        import time
-        from mizu.role_admission import _wake_rule_due
+    def test_delayed_delivery_rechecks_a_rule_without_direct_queue_wake(self):
+        import dataclasses
+        import datetime as dt
+        from unittest.mock import patch
+        from mizu.role_admission import should_run
+        from mizu.queue_facts import next_delivery_at
+        from mizu.runtime import Engine
+
+        self.config.roles["worker"] = dataclasses.replace(
+            self.config.roles["worker"], wake_rules=(WakeRule(queue="questions", pending=2),))
+        Engine(self.config, driver=support.ScriptDriver()).run(self.project, "worker")
+        snapshot = self.project.snapshots.get()
         store = self.project.kernel_queues
-        self.assertFalse(_wake_rule_due(self.project, "worker", time.time(), event_kinds=()))
-        self.assertFalse(_wake_rule_due(self.project, "searcher", time.time(), event_kinds=()))
-        for index in range(3):
-            store.append("proposals", {"title": f"t{index}", "body": "b"}, "role:searcher")
-            due = _wake_rule_due(self.project, "worker", time.time(), event_kinds=())
-        self.assertTrue(due)
+        due = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)
+        for delivery in (None, due.isoformat()):
+            store.append("questions", {"question": "q", "default": "d"}, "role:searcher", deliver_at=delivery)
+        self.assertIsNone(next_delivery_at(self.project, "worker"))
+        deadlines = []
+        self.assertFalse(should_run(self.project, snapshot, "worker", deadlines=deadlines))
+        self.assertEqual(min(deadlines), due.timestamp())
+        with patch("mizu.kernel.queues.clock", return_value=due.isoformat()):
+            self.assertTrue(should_run(self.project, snapshot, "worker", current_time=due.timestamp()))
 
     def test_event_trigger_admits_when_a_rule_threshold_is_met(self):
         import dataclasses
