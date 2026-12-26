@@ -112,14 +112,14 @@ class EngineCollaborationMixin:
             return start(self, parent, parent.run_dir.name, role.name, task, snap)
         snap = _capture_input(parent, "Delegation")
         run_dir = parent.project.root / "runs" / uuid.uuid4().hex
-        result = self._delegate_child(parent, role, task, snap, run_dir)
+        result, _ = self._delegate_child(parent, role, task, snap, run_dir)
         observe_child(parent, result)
         return result
 
     def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
                         *, context_sink=None,
-                        role_guard=None) -> dict:
-        """One ephemeral child execution, shared by sync and in-process async."""
+                        role_guard=None) -> tuple[dict, str]:
+        """Return the delivery record and the independent child execution outcome."""
         from .errors import MizuError
         from .runtime import Busy, Denied, lock, now, role_exclusion, write_json
 
@@ -141,7 +141,7 @@ class EngineCollaborationMixin:
             result = self._run_child(parent, role, task, snap, run_dir, live=True,
                                      context_sink=context_sink, started=role_guard is not None)
             if "error" in result:
-                return result
+                return result, "failed"
             record = {"task": task, **{k: result[k] for k in (
                 "role", "run", "snapshot", "profile", "answer", "status", "bound", "check_jobs") if k in result}}
             try:
@@ -150,8 +150,8 @@ class EngineCollaborationMixin:
                 # Delivery failed, not execution. Keep the one child terminal
                 # record (including usage) and do not report a delivered answer.
                 return {**{k: result[k] for k in ("run", "parent_run", "role", "profile", "snapshot")},
-                        "status": "interrupted", "finished_at": now(), "error": str(exc)}
-            return record
+                        "status": "interrupted", "finished_at": now(), "error": str(exc)}, "succeeded"
+            return record, "succeeded"
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live, pinned_input=False,
                    started=False, context_sink=None):

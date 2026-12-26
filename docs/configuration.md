@@ -2266,6 +2266,10 @@ input schema omit `async_mode` and `mizu_delegate_join`. Grant-guarded text is
 narrowed the same way for `exec`, `experiment` and `verify` without `check_job`,
 and for `work_items_transition` without `work_items_reopen`. There is no external
 runner, fan-out or second concurrent child; external runner handback paths remain refused.
+The ledger records failed child execution even when the error itself was
+successfully delivered. Conversely, failure to deliver an already sealed answer
+interrupts the result, not the execution. Neither outcome proves quiescence.
+
 A lost owner never relaunches the child: its edits are non-idempotent file
 patches without per-edit durable deduplication, so a successor cannot know
 whether the last edit landed. The durable reservation stays held rather

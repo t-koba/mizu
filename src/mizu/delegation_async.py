@@ -203,30 +203,20 @@ def _seal(parent, child: _Child, record: dict, outcome: str) -> None:
 
 
 def _run(engine, parent, child: _Child, role, snap: dict) -> None:
-    outcome = 'succeeded'
     try:
         def capture(ctx):
             child.context = ctx
-        record = engine._delegate_child(parent, role, child.task, snap, child.run_dir,
-                                        context_sink=capture,
-                                        role_guard=child.guard)
+        record, outcome = engine._delegate_child(
+            parent, role, child.task, snap, child.run_dir,
+            context_sink=capture, role_guard=child.guard)
     except BaseException as exc:
         outcome = 'failed'
         record = {'task': child.task, 'role': role.name, 'run': child.run_id,
                   'snapshot': snap['id'], 'status': 'interrupted', 'error': str(exc)}
     finally:
         child.done.set()
-    try:
-        context = child.context
-        if context is not None:
-            from . import input_history
-            context.closed = True
-            context.close_exec()
-            input_history.close_context(context)
-            for channel in tuple(getattr(context, '_driver_channels', ())):
-                channel.close()
-    except BaseException:
-        outcome = 'failed'
+    # Drivers and _run_child own teardown under role exclusion. After
+    # release only inspect their quiescence; never clean up a later run.
     _seal(parent, child, record, outcome)
 
 

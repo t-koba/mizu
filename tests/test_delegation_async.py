@@ -232,11 +232,15 @@ class AsyncDelegationTests(Fixture):
         jobs = []
         def work(ctx, *_):
             if ctx.role.name != 'worker':
+                if len(jobs) == 1:
+                    raise Denied("child interrupted")
                 return
             args = {'role': 'helper', 'task': self.task, 'async_mode': True}
             job = ctx.handle('delegate', args)
             self.assertNotIn(job['id'], jobs)
             result = _join_until_terminal(ctx, job['id'])
+            view = DelegationJobs(self.project.root).status("worker", job["id"])
+            self.assertEqual(view["execution"], "failed" if len(jobs) == 1 else "succeeded")
             self.assertEqual(ctx.handle('delegate', args), result)
             if jobs:
                 with self.assertRaises(Denied):
