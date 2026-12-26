@@ -105,30 +105,27 @@ def command(*argv, seconds=10, codes=(0,), maximum=8192, diagnostic_bytes=0):
     return result
 
 
-# A shared CI runner's apt mirror can stall past a single command bound or
-# fail a fetch with a transient error (exit 100). Retry only the idempotent
-# package-list refresh: apt retries individual fetches itself, and a short
-# bounded wait between whole attempts lets a momentary mirror fault clear.
-# Every attempt keeps the same hard bound and fail-closed rule (a timeout or
-# overflow is never read as absence). Exhausting the retries re-raises the last
-# failure, so an unanswered mirror aborts --prepare rather than letting
-# --recover run against an empty fixture.
-APT_UPDATE_ATTEMPTS = 2
-APT_UPDATE_RETRY_DELAY_SECONDS = 3
+OCI_PACKAGES = ('podman', 'uidmap', 'slirp4netns', 'fuse-overlayfs')
 
 
-def provision_package_lists():
-    last = None
-    for attempt in range(APT_UPDATE_ATTEMPTS):
+def prepare():
+    # Avoid a network and privileged setup dependency on equipped runners.
+    installed = command('dpkg-query', '-W', '-f=${Status}\\n', *OCI_PACKAGES, codes=(0, 1))
+    if (installed.exit_code == 0 and
+            installed.stdout.splitlines() == ['install ok installed'] * len(OCI_PACKAGES)):
+        return
+    # Retry only the idempotent index refresh, never a partial install.
+    for attempt in range(2):
         try:
             command('sudo', '-n', 'apt-get', '-qq', '-o', 'Acquire::Retries=3',
                     'update', seconds=60, maximum=32768)
-            return
-        except RuntimeError as exc:
-            last = exc
-            if attempt + 1 < APT_UPDATE_ATTEMPTS:
-                time.sleep(APT_UPDATE_RETRY_DELAY_SECONDS)
-    raise last
+            break
+        except RuntimeError:
+            if attempt:
+                raise
+            time.sleep(3)
+    command('sudo', '-n', 'apt-get', '-y', '-qq', 'install', *OCI_PACKAGES,
+            seconds=90, maximum=32768)
 
 
 def atomic_json(path, value):
@@ -612,29 +609,20 @@ def live(path):
 
 
 class RecoveryReservationTests(unittest.TestCase):
-    def test_provision_package_lists_retries_transient_stall(self):
+    def test_prepare_uses_installed_tools_and_requires_successful_refresh_otherwise(self):
         module = sys.modules[__name__]
+        ready = mock.Mock(exit_code=0, stdout='install ok installed\n' * len(OCI_PACKAGES))
+        missing = mock.Mock(exit_code=1)
         stall = RuntimeError('sudo failed: timeout/-9')
-        with mock.patch.object(module, 'command',
-                               side_effect=[stall, mock.Mock()]) as invoke, \
-             mock.patch.object(module.time, 'sleep') as sleep:
-            module.provision_package_lists()
-        self.assertEqual(invoke.call_count, 2)
-        sleep.assert_called_once_with(module.APT_UPDATE_RETRY_DELAY_SECONDS)
-        invoke.assert_called_with(
-            'sudo', '-n', 'apt-get', '-qq', '-o', 'Acquire::Retries=3',
-            'update', seconds=60, maximum=32768)
-
-    def test_provision_package_lists_fails_closed_when_exhausted(self):
-        module = sys.modules[__name__]
-        stall = RuntimeError('sudo failed: timeout/-9')
-        with mock.patch.object(module, 'command',
-                               side_effect=[stall, stall]) as invoke, \
-             mock.patch.object(module.time, 'sleep') as sleep:
-            with self.assertRaises(RuntimeError):
-                module.provision_package_lists()
-        self.assertEqual(invoke.call_count, module.APT_UPDATE_ATTEMPTS)
-        self.assertEqual(sleep.call_count, module.APT_UPDATE_ATTEMPTS - 1)
+        with mock.patch.object(module, 'command', side_effect=[ready]):
+            prepare()  # No privileged command.
+        with mock.patch.object(module.time, 'sleep'):
+            with mock.patch.object(module, 'command', side_effect=[missing, stall, stall]):
+                with self.assertRaises(RuntimeError):
+                    prepare()
+            with mock.patch.object(module, 'command', side_effect=[missing, stall, None, None]) as invoke:
+                prepare()
+                self.assertIn('install', invoke.call_args.args)
 
     @unittest.skipUnless(os.name == 'posix', 'host preflight is POSIX-only')
     def test_host_preflight_uses_supported_podman_template_fields(self):
@@ -1499,9 +1487,7 @@ if __name__ == '__main__':
     actions.add_argument('--supervise', type=Path)
     args = parser.parse_args()
     if args.prepare:
-        provision_package_lists()
-        command('sudo', '-n', 'apt-get', '-y', '-qq', 'install', 'podman', 'uidmap',
-                'slirp4netns', 'fuse-overlayfs', seconds=90, maximum=32768)
+        prepare()
     elif args.live:
         live(args.live)
     elif args.recover:

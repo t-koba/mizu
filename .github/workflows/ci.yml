@@ -195,11 +195,7 @@ jobs:
         # Trusted test host only: no runtime/socket is exposed to role sandboxes.
         timeout-minutes: 10
         run: |
-          # A shared-runner apt mirror can stall past one 60s bound. Retry the
-          # idempotent list refresh once at the same bound; with bash -e the
-          # step still fails closed if both attempts time out.
-          timeout 60 sudo apt-get update || timeout 60 sudo apt-get update
-          timeout 90 sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          timeout --kill-after=5 260 python tests/test_delegation_recovery_smoke.py --prepare
           trap 'timeout 60 sh -c "podman ps -aq --filter label=io.mizu.project | xargs -r podman rm --force"' EXIT
           IMAGE=$(timeout 210 ./scripts/build-sandbox.sh --base docker.io/library/python:3.13-slim-bookworm)
           MIZU_OCI_IMAGE="$IMAGE" timeout 150 python -m unittest discover -s tests -p test_persistent_exec_oci.py -v
