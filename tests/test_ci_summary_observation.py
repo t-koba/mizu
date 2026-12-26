@@ -293,9 +293,8 @@ class CiSummaryObservationTests(Fixture):
         self.assertEqual(self.config.queues[QUEUE].wake, ())
         self.assertEqual(self.config.queues[QUEUE].retain_last, 1)
         self.assertNotIn(QUEUE, queue_facts.waking(self.config, "worker"))
-        self.assertFalse(store.due(QUEUE, "role:worker"))
         self.assertFalse(queue_facts.due(self.project, "worker"))
-        page = store.read(QUEUE, "role:worker")
+        page = store.read(QUEUE, "operator")
         self.assertEqual((page["head"], len(page["messages"])), (1, 1))
         body = page["messages"][0]["body"]
         self.assertEqual((page["messages"][0]["author"], body["driver"], body["kind"]),
@@ -305,39 +304,6 @@ class CiSummaryObservationTests(Fixture):
         self.assertLessEqual(len(detail.encode("utf-8")), driver.DETAIL_MAX)
         self.assertEqual(json.loads(detail)["facts"], facts)
 
-
-    def test_prompt_keeps_observation_as_readable_fact_without_waking(self):
-        """The opt-in prompt projection records its observation as a readable fact."""
-        from mizu.runtime import Context
-        self.cache({"main": [{"sha": SHA, "check": "unit"}]})
-        role = dataclasses.replace(
-            self.config.roles["worker"],
-            context_include=("ci",),
-            context_exclude=tuple(n for n in prompt_sections.SECTIONS if n != "ci"))
-        config = dataclasses.replace(
-            self.config, roles={**self.config.roles, "worker": role})
-        run = self.project.root / "runs" / uuid.uuid4().hex
-        mkdir(run)
-        context = Context(config, self.project, role, run,
-                          self.project.snapshots.get(), self.project.workspace)
-        context.queues = []
-        payload = json.loads(prompt_for(context))  # real host seam appends one observation
-        self.assertEqual(payload["ci_summary"], [self.facts()[0]])
-        store = self.project.kernel_queues
-        self.assertFalse(store.due(QUEUE, "role:worker"))
-        self.assertNotIn(QUEUE, queue_facts.waking(config, "worker"))
-        rows = [row for row in context.queues if row.get("queue") == QUEUE]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["count"], 1)
-        self.assertEqual(len(rows[0]["messages"]), 1)
-        body = rows[0]["messages"][0]["body"]
-        self.assertEqual((body["driver"], body["kind"]), ("ci_summary", "ci_summary"))
-        self.assertEqual(json.loads(body["detail"])["facts"], payload["ci_summary"])
-        queue_facts.deliver_opening(self.project, "worker", context.queues, "observation-unit")
-        self.assertTrue(store.delivered(QUEUE, rows[0]["messages"][0]["seq"], "role:worker"))
-        self.assertEqual([r for r in queue_facts.opening(self.project, "worker")
-                          if r.get("queue") == QUEUE], [])
-        self.assertFalse(store.due(QUEUE, "role:worker"))
 
     def test_distinct_reader_gets_no_fact_on_fixed_key_or_queue_opening(self):
         """A producer's aggregate reaches the opted-in worker, not another role."""
@@ -356,7 +322,7 @@ class CiSummaryObservationTests(Fixture):
         worker_payload = json.loads(prompt_for(worker_ctx))  # real host seam appends as host
         self.assertEqual(worker_payload["ci_summary"], [self.facts()[0]])
         worker_rows = [r.get("queue") for r in queue_facts.opening(self.project, "worker")]
-        self.assertIn(QUEUE, worker_rows)
+        self.assertNotIn(QUEUE, worker_rows)
 
         # A distinct role without the opt-in section and without the read grant
         # gets neither the aggregate nor the raw observation through its opening.

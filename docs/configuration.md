@@ -142,9 +142,11 @@ can load; there is no inferred or old-schema fallback. To keep the
 `ci_summary` prompt facts working, a deployment whose config already exists
 must declare the three queue tables used by the observation drivers
 (`[queues.ci_observations]`, `[queues.ci_head_state_observations]` and
-`[queues.ci_summary_observations]`, host-writable, role-readable,
-bounded schemas; the example gives only the worker and operator read access,
-with no wake and `retain_last = 1` on all three). The cost queue projects only
+`[queues.ci_summary_observations]`, host-writable with bounded schemas,
+no wake and `retain_last = 1` on all three). For head and summary observations
+set `read = ["operator"]` as in the example: roles already get the projected
+facts, and each raw queue delivery would change the work-order generation even
+when the facts were unchanged. The cost queue also grants the worker read access. The cost queue projects only
 the latest requested page; each caller still gets its own report and run evidence.
 Declare the three driver tables (`[drivers.ci_costs]`,
 `[drivers.ci_head_state]` and `[drivers.ci_summary]`). To enable cached-CI
@@ -194,7 +196,8 @@ and passes them with the dispatch page through the seam; the returned
 observation's JSON detail becomes the `vcs_read ci_costs` report, and an
 unconfigured driver fails closed. In full and resumed prompts,
 `mizu_development.ci_opening` uses one poll-cache generation for `ci_head_state`,
-`ci_summary` and `publish_gap`, refreshing queue previews once after the drivers.
+`ci_summary` and `publish_gap`, refreshing queue previews once after the drivers
+only if the role can read an invoked driver’s output queue.
 The `ci_head_state` driver receives raw branch heads, exact-head publication
 pairs, receipt instants, cleaned checks and run identities, coverage flags
 and validated CI request pages; the driver
@@ -3964,7 +3967,7 @@ Under `records.lock`, a write checks the exact revision and unit-opening generat
 
 After the plan is appended, the runtime writes a complete immutable copy of that record as `work-order-<sha256>.json` in the authoring run directory; the full SHA-256 is over the canonical receipt bytes, and the tool response names that exact path. Each revision therefore has a distinct, fixed-length receipt path; later writes in the same run do not replace earlier receipts. Each file is bounded by the same 8,192-byte record limit and follows existing run retention rather than a second plan-history retention policy. Receipts are audit evidence, not another authority or recovery source. Receipt writing follows the current-record commit: if it fails, the tool reports the error without rolling back the stored plan or retrying, so the plan may already have advanced; it retains its authoring run identity. Prompt and status projections do not add the run field.
 
-The generation binds semantic unit-opening inputs, captured once per unit and reused for prompt projections and review: goal digest, open-work page plus a constant-size full open-inventory fingerprint of bounded scopes (including off-page items and truncated scope tails), ready-work display (without volatile ages) plus inventory signature, CI failures, and the dispatch-frozen actionable inputs (diagnostics, terminal events and structured waits including due waits). Full and resumed prompts bind the same poll cache used by the CI projections and the queue view refreshed after driver observations. Roles without `work_order` do not read the poll cache for review. Arrivals after opening stay unreviewed until the next unit. A change in the configured actionable-input set -- including an event disappearing after acknowledgement -- is a semantic input change and may make the next unit `review_due`; there is no requirement to preserve `current` across acknowledgements and no ack-stable historical scan. The open and ready pages share one locked scan after CI reachability hints are collected. The fingerprint is folded into that scan, without retaining bodies or changing the page or ready-work signature; upgrading the generation format makes existing plans review-due. Operator `status` recomputes a fresh generation from the same sources without auto-refresh or scheduling.
+The generation binds semantic unit-opening inputs, captured once per unit and reused for prompt projections and review: goal digest, open-work page plus a constant-size full open-inventory fingerprint of bounded scopes (including off-page items and truncated scope tails), ready-work display (without volatile ages) plus inventory signature, CI failures, and the dispatch-frozen actionable inputs (diagnostics, terminal events and structured waits including due waits). Full and resumed prompts bind the same poll cache used by the CI projections and the dispatch queue view (refreshed after role-readable driver observations). Roles without `work_order` do not read the poll cache for review. Arrivals after opening stay unreviewed until the next unit. A change in the configured actionable-input set -- including an event disappearing after acknowledgement -- is a semantic input change and may make the next unit `review_due`; there is no requirement to preserve `current` across acknowledgements and no ack-stable historical scan. The open and ready pages share one locked scan after CI reachability hints are collected. The fingerprint is folded into that scan, without retaining bodies or changing the page or ready-work signature; upgrading the generation format makes existing plans review-due. Operator `status` recomputes a fresh generation from the same sources without auto-refresh or scheduling.
 
 ## Project metadata
 

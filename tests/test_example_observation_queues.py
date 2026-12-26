@@ -81,7 +81,7 @@ class ObservationDeclaration(unittest.TestCase):
             queue = queues[name]
             # A driver appends as host, so host must hold the write grant.
             self.assertTrue(allows(queue.write, "host"), name)
-            self.assertIn("role:worker", queue.read)
+            self.assertEqual("role:worker" in queue.read, name not in (HEAD_QUEUE, SUMMARY_QUEUE))
             self.assertIn("operator", queue.read)
             self.assertNotIn("role:*", queue.read)
             self.assertEqual(queue.wake, ("role:worker",) if name == CI_WAKE_QUEUE else (), name)
@@ -205,18 +205,18 @@ class ObservationDeclaration(unittest.TestCase):
                     store.append(name, missing, "host")
                 with self.assertRaises(Denied):
                     store.append(name, {**body, "undeclared": 1}, "host")
-                # A reader role may read the observation back.
-                page = store.read(name, "role:worker")
+                # The operator can audit all observations.
+                page = store.read(name, "operator")
                 self.assertEqual(len(page["messages"]), 1)
 
-    def test_only_worker_and_operator_read_latest_driver_projections(self):
+    def test_latest_projection_audits_do_not_duplicate_prompt_facts(self):
         queues = parse_queues(declarations())
         with tempfile.TemporaryDirectory() as tmp:
             store = QueueStore(Path(tmp), queues)
             for name in PROJECTIONS:
                 store.append(name, {**OBSERVATION, "summary": "previous"}, "host")
                 store.append(name, dict(OBSERVATION), "host")
-                for reader in ("role:worker", "operator"):
+                for reader in queues[name].read:
                     rows = store.read(name, reader)["messages"]
                     self.assertEqual([row["body"] for row in rows], [OBSERVATION])
                 with self.assertRaises(Denied):
@@ -228,7 +228,7 @@ class ObservationDeclaration(unittest.TestCase):
             for role in ("worker", "reviewer", "searcher", "reporter"):
                 opened = {row["queue"] for row in queue_facts.opening(project, role)}
                 self.assertEqual(opened.intersection(PROJECTIONS),
-                                 set(PROJECTIONS) if role == "worker" else set())
+                                 {"ci_observations"} if role == "worker" else set())
 
     def test_policy_and_readme_describe_authority_neutrally(self):
         policy = POLICY.read_text(encoding="utf-8")
@@ -300,7 +300,7 @@ class GeneratedDeploymentCosts(unittest.TestCase):
                 "subject": "main", "revision": "", "runs": [], "requests": [],
                 "checks": [], "no_head": True, "no_evidence": False,
                 "may_be_incomplete": False}])
-            head_page = project.kernel_queues.read(HEAD_QUEUE, "role:worker")
+            head_page = project.kernel_queues.read(HEAD_QUEUE, "operator")
             self.assertEqual((head_page["head"], len(head_page["messages"])), (1, 1))
             self.assertEqual(head_page["messages"][0]["author"], "host")
             head_body = head_page["messages"][0]["body"]
@@ -315,7 +315,7 @@ class GeneratedDeploymentCosts(unittest.TestCase):
                 "subject": "off-wake", "revision": "a" * 40,
                 "outcome": "failure", "non_passing_checks": 1,
                 "may_be_incomplete": True}])
-            summary_page = project.kernel_queues.read(SUMMARY_QUEUE, "role:worker")
+            summary_page = project.kernel_queues.read(SUMMARY_QUEUE, "operator")
             self.assertEqual((summary_page["head"], len(summary_page["messages"])), (1, 1))
             self.assertEqual(summary_page["messages"][0]["author"], "host")
             self.assertEqual(
@@ -339,7 +339,7 @@ class GeneratedDeploymentCosts(unittest.TestCase):
                 "failures": failures, "ci_check_summaries": summaries})
             large_summary_rows = ci_summary_facts(project, config)
             self.assertEqual(len(large_summary_rows), 2048)
-            summary_page = project.kernel_queues.read(SUMMARY_QUEUE, "role:worker")
+            summary_page = project.kernel_queues.read(SUMMARY_QUEUE, "operator")
             self.assertEqual(len(json.loads(
                 summary_page["messages"][0]["body"]["detail"])["facts"]), 2048)
 
@@ -472,7 +472,7 @@ class HeadStateObservationAppend(unittest.TestCase):
             store = QueueStore(Path(tmp), parse_queues(declarations()))
             ack = store.append(HEAD_QUEUE, observation, "host")
             self.assertEqual(ack["seq"], 1)
-            page = store.read(HEAD_QUEUE, "role:worker")
+            page = store.read(HEAD_QUEUE, "operator")
             self.assertEqual(page["messages"][0]["body"], observation)
 
 

@@ -746,15 +746,20 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(self.config.queues["ci_head_state_observations"].retain_last, 1)
         self.assertNotIn("ci_head_state_observations",
                          queue_facts.waking(self.config, "worker"))
-        self.assertFalse(store.due("ci_head_state_observations", "role:worker"))
         self.assertFalse(queue_facts.due(self.project, "worker"))
-        page = store.read("ci_head_state_observations", "role:worker")
+        page = store.read("ci_head_state_observations", "operator")
         self.assertEqual(len(page["messages"]), 1)
         detail = json.loads(page["messages"][0]["body"]["detail"])
         self.assertEqual(len(detail["branches"]), len(branches))
 
     def test_opening_keeps_one_poll_generation_across_driver_calls(self):
         from mizu.host_drivers import observe
+        # A deployment may also opt into receiving raw audit messages.
+        name = self.config.drivers["ci_head_state"].observation_queue
+        queue = dataclasses.replace(self.config.queues[name], read=("role:worker", "operator"))
+        self.config = dataclasses.replace(self.config, queues={**self.config.queues, name: queue})
+        self.project.config = self.config
+        self.project._kernel_queues = None
         self.receipt(SHA)
         self.cache(failures={"main": [{"sha": SHA, "check": "unit"}]})
 
@@ -779,13 +784,13 @@ class CiHeadStateTests(Fixture):
         with patch("mizu.host_drivers.observe", side_effect=concurrent_poll) as calls:
             payload = self.opening(context_include=("ci",), builder=resume)
         self.assertEqual(calls.call_count, 2)  # head and summary, once each
+        self.assertIn(name, [row["queue"] for row in payload["queues"]])
         checks = [{"check": "unit", "result": "failure"}]
         self.assertEqual(payload["ci_head_state"][0]["checks"], checks)
         self.assertEqual(payload["ci_summary"][0]["non_passing_checks"], 1)
         self.assertEqual(payload["publish_gap"]["branches"][0]["observed_checks"], checks)
 
-        # Work-order review must bind the displayed failure and the queues
-        # refreshed by those observations, not the concurrently written pass.
+        # Work-order review binds the displayed failure, not the concurrent pass.
         from mizu_development.work_review import fresh_generation
         generation = payload["work_order"]["opening_generation"]
         role = self.config.roles["worker"]
@@ -793,31 +798,14 @@ class CiHeadStateTests(Fixture):
         self.cache(failures={"main": [{"sha": SHA, "check": "unit"}]})
         self.assertEqual(fresh_generation(self.project, role), generation)
 
-    def test_prompt_keeps_observation_as_readable_fact_without_waking(self):
-        from mizu.runtime import Context
+    def test_repeated_driver_observations_do_not_invalidate_the_plan(self):
         self.receipt(SHA)
-        config, role, _, run, snap = self.context(vcs_request=True)
-        context = Context(config, self.project, role, run, snap, self.project.workspace)
-        context.queues = []
-        payload = json.loads(prompt_for(context))  # real host seam appends one observation
-        self.assertEqual(payload["ci_head_state"], [driver._row("main", SHA)])
-        rows = [row for row in context.queues
-                if row.get("queue") == "ci_head_state_observations"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["count"], 1)
-        self.assertEqual(len(rows[0]["messages"]), 1)
-        body = rows[0]["messages"][0]["body"]
-        self.assertEqual((body["driver"], body["kind"]), ("ci_head_state", "ci_head_state"))
-        self.assertEqual(json.loads(body["detail"])["branches"], payload["ci_head_state"])
-        store = self.project.kernel_queues
-        self.assertFalse(store.due("ci_head_state_observations", "role:worker"))
-        self.assertNotIn("ci_head_state_observations", queue_facts.waking(config, "worker"))
-        queue_facts.deliver_opening(self.project, "worker", context.queues, "observation-unit")
-        self.assertTrue(store.delivered("ci_head_state_observations",
-                                        rows[0]["messages"][0]["seq"], "role:worker"))
-        self.assertEqual([r for r in queue_facts.opening(self.project, "worker")
-                          if r.get("queue") == "ci_head_state_observations"], [])
-        self.assertFalse(store.due("ci_head_state_observations", "role:worker"))
+        self.cache(failures={"main": [{"sha": SHA, "check": "unit"}]})
+        first, second = (self.opening(context_include=("ci",)) for _ in range(2))
+        for key in ("ci_head_state", "ci_summary"):
+            self.assertTrue(first[key])
+            self.assertEqual(first[key], second[key])
+        self.assertEqual(first["work_order"]["opening_generation"], second["work_order"]["opening_generation"])
 
     def test_distinct_reader_gets_no_fact_on_fixed_key_or_queue_opening(self):
         """A producer's fact reaches the worker, not a different role on either path."""
@@ -828,9 +816,8 @@ class CiHeadStateTests(Fixture):
         payload = json.loads(prompt_for(worker_ctx))  # real host seam appends as host
         self.assertEqual(payload["ci_head_state"], [driver._row("main", SHA)])
 
-        # The intended reader sees the raw observation in the generic opening.
         worker_rows = [r.get("queue") for r in queue_facts.opening(self.project, "worker")]
-        self.assertIn("ci_head_state_observations", worker_rows)
+        self.assertNotIn("ci_head_state_observations", worker_rows)
 
         # A distinct role with the `queues` capability but no `vcs_request` gets
         # neither the fixed key nor the observation through its queue opening.
@@ -840,52 +827,6 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(reviewer_payload["ci_head_state"], [])
         reviewer_rows = [r.get("queue") for r in queue_facts.opening(self.project, "reviewer")]
         self.assertNotIn("ci_head_state_observations", reviewer_rows)
-
-    def test_prompt_time_observations_keep_only_latest_past_one_opening(self):
-        """Only the latest observation reaches the opening and none wake the worker."""
-        for name in ("ci_head_state_observations", "ci_summary_observations"):
-            with self.subTest(queue=name):
-                declaration = self.config.queues[name]
-                self.assertEqual(declaration.wake, ())
-                self.assertEqual(declaration.retain_last, 1)
-                count = self.config.limits.queue_opening_messages + 1
-                store = self.project.kernel_queues
-                wake = self.project.root / "wake" / "worker"
-                wake_before = (wake.exists(),
-                               wake.stat().st_mtime_ns if wake.exists() else None)
-                body = {"driver": name, "kind": name, "summary": "observed fact",
-                        "observed_at": "2026-10-01T00:00:00+00:00",
-                        "detail": '{"branches": [], "facts": []}'}
-                for _ in range(count):
-                    store.append(name, body, "host")
-                self.assertEqual((wake.exists(),
-                                  wake.stat().st_mtime_ns if wake.exists() else None),
-                                 wake_before)
-                self.assertFalse(store.due(name, "role:worker"))
-                self.assertNotIn(name, queue_facts.waking(self.config, "worker"))
-                self.assertFalse(queue_facts.due(self.project, "worker"))
-                rows = queue_facts.opening(self.project, "worker")
-                openings = [row for row in rows if row.get("queue") == name]
-                self.assertEqual(len(openings), 1)
-                self.assertEqual(openings[0]["count"], 1)
-                self.assertEqual(openings[0]["through"], count)
-                self.assertFalse(openings[0]["more"])
-                self.assertEqual(len(openings[0]["messages"]), 1)
-                self.assertEqual(openings[0]["messages"][0]["seq"], count)
-                self.assertEqual(openings[0]["messages"][0]["body"]["summary"],
-                                 body["summary"])
-                self.assertFalse(queue_facts.due(self.project, "worker"))
-                queue_facts.deliver_opening(self.project, "worker", rows, "observation-unit")
-                self.assertTrue(store.delivered(name, openings[0]["messages"][0]["seq"],
-                                                "role:worker"))
-                self.assertFalse(queue_facts.due(self.project, "worker"))
-                self.assertFalse(store.due(name, "role:worker"))
-                live = (self.project.root / "queues" / name / "messages").glob("*.json")
-                self.assertEqual(len(list(live)), 1)
-                retained = json.loads(
-                    (self.project.root / "queues" / name / "retain.json").read_text())
-                self.assertEqual(retained["seq"], count - 1)
-
 
 if __name__ == "__main__":
     unittest.main()

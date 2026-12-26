@@ -167,7 +167,11 @@ def opening(context, *, requester=False):
     raw = _read_poll(project) if head or summary or review else None
     heads = ci_head_state_facts(project, config, raw=raw) if head else []
     aggregates = ci_summary_facts(project, config, raw=raw) if summary else []
-    if head or summary:
+    # Dispatch already captured pending messages. Only a readable observation
+    # can change that view as a result of these driver calls.
+    outputs = {config.drivers[name].observation_queue for name, enabled in
+               (("ci_head_state", head), ("ci_summary", summary)) if enabled}
+    if outputs and outputs.intersection(queue_facts.readable(config, context.role.name)):
         context.queues = queue_facts.opening(project, context.role.name)
     can_read = "vcs_read" in caps
     fields = {"external_check_wake": _external_check_wake(context, can_read, requester),
