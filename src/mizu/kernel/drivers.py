@@ -207,10 +207,6 @@ def _check_shape(value: Any, max_nodes: int) -> None:
             raise Denied("Driver value is not JSON-serializable")
 
 
-def _loads(raw: str) -> Any:
-    return loads_finite(raw, object_pairs_hook=unique_object)
-
-
 def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
            cwd: Path | None = None, env: dict[str, str] | None = None,
            before_invoke=None) -> dict:
@@ -225,38 +221,51 @@ def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
     if not isinstance(request, dict):
         raise Denied("Driver request must be a dict")
     _check_shape(request, driver.max_value_nodes)
+    response = exchange(run, driver.command, request, source="driver", timeout=driver.timeout_seconds,
+                        maximum=driver.max_bytes, diagnostic_bytes=driver.diagnostic_bytes,
+                        cancel=cancel, cwd=cwd, env=env, before_invoke=before_invoke)
+    _check_shape(response, driver.max_value_nodes)
+    return response
+
+
+def exchange(runner, command, request: dict, *, source: str, timeout, maximum: int,
+             diagnostic_bytes: int, cancel, cwd=None, env=None, before_invoke=None) -> dict:
+    """One bounded JSON exchange for trusted host programs; callers own schemas.
+
+    Send exactly the checked canonical bytes (already newline terminated).
+    A response must be one finite, depth-bounded object with unique members.
+    """
     try:
         payload = canonical(request)
     except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
-        raise Denied("Driver request is not JSON-serializable") from exc
-    if len(payload) > driver.max_bytes:
-        raise Denied("Driver request exceeds byte limit")
+        raise Denied(f"Configured {source} request is not JSON-serializable") from exc
+    if len(payload) > maximum:
+        raise Denied(f"Configured {source} request exceeds byte limit")
     if before_invoke is not None and not callable(before_invoke):
         raise Denied("Invalid driver dispatch guard")
-    bounds = {"timeout": driver.timeout_seconds, "maximum": driver.max_bytes,
-              "input_data": payload + b"\n", "cancel": cancel}
+    bounds = {"timeout": timeout, "maximum": maximum,
+              "input_data": payload, "cancel": cancel}
     if cwd is not None:
         bounds["cwd"] = cwd
     if env is not None:
         bounds["env"] = env
     if before_invoke is not None:
         before_invoke()
-    result = run(list(driver.command), **bounds)
+    result = runner(list(command), **bounds)
     if result.reason == "timeout":
-        raise Denied("Driver timed out")
+        raise Denied(f"Configured {source} program timed out")
     if result.reason == "output_limit":
-        raise Denied("Driver response exceeds byte limit")
+        raise Denied(f"Configured {source} response exceeds byte limit")
     if result.exit_code != 0 or result.reason != "exited":
         diagnostic = adapter_failure_diagnostic(
-            result, source="driver", maximum_bytes=driver.diagnostic_bytes)
-        raise Denied(f"Driver failed ({result.reason}){diagnostic}")
+            result, source=source, maximum_bytes=diagnostic_bytes)
+        raise Denied(f"Configured {source} program failed ({result.reason}){diagnostic}")
     try:
-        response = _loads(result.stdout)
-    except (ValueError, RecursionError, UnicodeError) as exc:
-        raise Denied("Driver must return a JSON object") from exc
-    if not isinstance(response, dict):
-        raise Denied("Driver must return a JSON object")
-    _check_shape(response, driver.max_value_nodes)
+        response = loads_finite(result.stdout, object_pairs_hook=unique_object)
+        if not isinstance(response, dict):
+            raise ValueError("Expected an object")
+    except (ValueError, RecursionError) as exc:
+        raise Denied(f"Configured {source} program must return a JSON object") from exc
     return response
 
 

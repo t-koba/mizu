@@ -27,18 +27,15 @@ copy.
 from __future__ import annotations
 
 import errno
-import json
 import os
 import re
 import stat
 from pathlib import Path
 
 from .errors import Denied
-from .fs import atomic_write, canonical, safe_read
-from .process import (
-    ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_failure_diagnostic,
-    run,
-)
+from .fs import atomic_write, safe_read
+from .kernel.drivers import exchange
+from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, run
 
 #: Virtual tool prefix for injected upstream refs. Model ``files``/``read``
 #: paths use this prefix; on disk the store lives outside the product
@@ -95,34 +92,9 @@ def invoke(settings: dict, request: dict, *, cancel=lambda: False,
         raise Denied("Upstream sync is not configured")
     if not isinstance(request, dict) or not isinstance(request.get("op"), str) or not request["op"]:
         raise Denied("VCS adapter request must be an object with a nonempty op string")
-    try:
-        payload = canonical(request)
-    except (TypeError, ValueError) as exc:
-        raise Denied("VCS adapter request is not JSON-serializable") from exc
-    if len(payload) > maximum:
-        raise Denied("VCS adapter request exceeds byte limit")
-    if before_invoke is not None:
-        if not callable(before_invoke):
-            raise Denied("Invalid VCS dispatch guard")
-        before_invoke()
-    result = run(list(command), timeout=timeout, maximum=maximum,
-                 input_data=payload + b"\n", cancel=cancel)
-    if result.reason == "timeout":
-        raise Denied("Configured VCS program timed out")
-    if result.reason == "output_limit":
-        raise Denied("VCS adapter response exceeds byte limit")
-    if result.exit_code != 0 or result.reason != "exited":
-        diagnostic = adapter_failure_diagnostic(
-            result, source="VCS", maximum_bytes=settings.get(
-                "diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT))
-        raise Denied(f"Configured VCS program failed ({result.reason}){diagnostic}")
-    try:
-        data = json.loads(result.stdout)
-    except (ValueError, RecursionError) as exc:
-        raise Denied("VCS adapter must return a JSON object") from exc
-    if not isinstance(data, dict):
-        raise Denied("VCS adapter must return a JSON object")
-    return data
+    return exchange(run, command, request, source="VCS", timeout=timeout,
+                    maximum=maximum, cancel=cancel, before_invoke=before_invoke,
+                    diagnostic_bytes=settings.get("diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT))
 
 
 def validate_refs(refs) -> dict:

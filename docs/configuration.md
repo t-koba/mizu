@@ -2763,7 +2763,10 @@ rejects configuration rather than silently disabling the selected wake set.
 | `ci_rewake_seconds` | `1800` | Unchanged-red re-wake interval in seconds (60–86,400); an unchanged red still re-wakes eventually so it can never park a writer forever |
 
 Adapter contract: stdin is one JSON object `{"op": ...}` bounded by
-`max_bytes`; stdout must be one JSON object. `fetch` returns
+`max_bytes`, including the terminating newline. As for materialization and
+other driver calls, stdout must be one JSON object with unique member names
+at every level, finite numbers and at most 64 levels of nesting. An ambiguous
+mutation response cannot establish success or authorize retry. `fetch` returns
 `{"refs": {name: sha}}` (at most 4096 refs; names 1–512 chars without
 newlines/NUL, no leading `/` or `..`; shas 40/64 lowercase hex) with
 `trust: external-untrusted`. Invocation uses `process.run` with timeout, no

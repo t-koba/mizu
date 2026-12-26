@@ -44,9 +44,8 @@ from pathlib import Path
 
 from .errors import Denied
 from .fs import DIGEST, canonical, digest, loads_finite, relative_parts, safe_read, safe_write, unique_object, write_json
-from .process import (
-    ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_failure_diagnostic, run,
-)
+from .kernel.drivers import exchange
+from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, run
 
 #: Declarative request bound: a description of desired inputs, not a script.
 SPEC_MAX = 8192
@@ -77,29 +76,9 @@ def invoke(settings: dict, spec: str, *, cancel=lambda: False) -> dict:
         raise Denied("Materialize spec must be a nonempty description of at most 8192 chars")
     if "\x00" in spec:
         raise Denied("Materialize spec must not contain NUL")
-    try:
-        payload = canonical({"spec": spec})
-    except (TypeError, ValueError, UnicodeError) as exc:
-        raise Denied("Materialize request is not JSON-serializable") from exc
-    if len(payload) > maximum:
-        raise Denied("Materialize request exceeds byte limit")
-    result = run(list(command), timeout=timeout, maximum=maximum,
-                 input_data=payload + b"\n", cancel=cancel)
-    if result.reason == "timeout":
-        raise Denied("Configured materialize program timed out")
-    if result.reason == "output_limit":
-        raise Denied("Materialize adapter response exceeds byte limit")
-    if result.exit_code != 0 or result.reason != "exited":
-        diagnostic = adapter_failure_diagnostic(
-            result, source="materialize", maximum_bytes=settings.get(
-                "diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT))
-        raise Denied(f"Configured materialize program failed ({result.reason}){diagnostic}")
-    try:
-        data = _loads(result.stdout)
-    except (ValueError, RecursionError, UnicodeError) as exc:
-        raise Denied("Materialize adapter must return a JSON object") from exc
-    if not isinstance(data, dict):
-        raise Denied("Materialize adapter must return a JSON object")
+    data = exchange(run, command, {"spec": spec}, source="materialize", timeout=timeout,
+                    maximum=maximum, cancel=cancel,
+                    diagnostic_bytes=settings.get("diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT))
     content = data.get("content")
     echoed = data.get("digest")
     if not isinstance(content, str) or _utf8_size(content) > maximum:

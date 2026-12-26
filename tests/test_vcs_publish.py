@@ -575,17 +575,21 @@ class PublicationReceiptTests(PublishFixture):
                         adapter.assert_not_called()
 
     def test_invalid_responses_remain_unresolved_and_never_redispatch(self):
-        invalid = [{}, {"digest": "0" * 64}, {"publication_id": None},
+        invalid = ["duplicate_sha", {}, {"digest": "0" * 64}, {"publication_id": None},
                    {"publication_id": "0" * 64}, {"publication_id": "A" * 64}]
-        invalid += [{"published_sha": sha} for sha in (None, "a" * 12, "a" * 39,
-                    "a" * 41, "a" * 63, "a" * 65, "A" * 40, "g" * 40, 123)]
+        invalid += [{"published_sha": sha} for sha in (None, "a" * 39, "a" * 41,
+                    "a" * 63, "a" * 65, "A" * 40, "g" * 40, 123)]
         for index, bad in enumerate(invalid):
             with self.subTest(bad=bad):
                 ctx, store, _, args = self.publication(f"invalid/{index}")
-                data = {"digest": store.identity["code_digest"],
-                        "publication_id": store.id, "published_sha": "a" * 40}
-                data = {} if not bad else {**data, **bad}
-                with patch.object(vcs, "run", return_value=Result(0, json.dumps(data), "", "exited", 0)) as adapter:
+                def reply(*args, **kwargs):
+                    valid = self.reply(*args, **kwargs).stdout
+                    if bad == "duplicate_sha":
+                        raw = '{"published_sha":"' + "a" * 40 + '",' + valid[1:]
+                    else:
+                        raw = json.dumps({**json.loads(valid), **bad} if bad else {})
+                    return Result(0, raw, "", "exited", 0)
+                with patch.object(vcs, "run", side_effect=reply) as adapter:
                     with self.assertRaises(Denied):
                         ctx.handle("vcs_publish", args)
                 adapter.assert_called_once()
