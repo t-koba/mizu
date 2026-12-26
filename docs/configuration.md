@@ -720,12 +720,14 @@ archives are removed, and existing quarantine is still validated and recovered/d
 Accepted integer range is 0–3,650. A local run ID
 is 32 lowercase hexadecimal characters. The scanner validates the known lifecycle
 envelope: matching run/role, a started snapshot digest and timezone-aware
-`started_at`, plus at least one known terminal result/error/consultation/delegation
+`started_at`, plus at least one known terminal result/error/child
 record with matching identity and a timezone-aware `finished_at` between start
 and now. Completed/waiting results require a snapshot digest, a known finish outcome and
 string summary/state, or the pre-execution selection-wait shape; interrupted/bounded
-records require an error string. Child completions require their parent ID,
-answer and snapshot digest. Opaque model/log payloads are not interpreted.
+errors require an error string. A child must have a distinct parent run.
+Its `child.json` answer (completed or bounded) or `error.json` must match
+both the parent and input snapshot in `started.json`. A main `result.json`
+cannot terminate a child and a main run cannot carry a parent reference. Opaque model/log payloads are not interpreted.
 The runtime's durable `prepared` result includes a finish seal but precedes
 publication/post-processing: a crash can leave this incomplete, recoverable
 evidence. Prepared, missing, malformed, future-dated and unknown-outcome

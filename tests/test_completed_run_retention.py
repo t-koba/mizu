@@ -538,7 +538,12 @@ class CompletedRunRetentionTests(Fixture):
     def test_invalid_child_completion_keeps_existing_component(self):
         parent = self.run_record()
         malformed = self.run_record(parent=parent, terminal="child.json")
-        self.change(malformed, "child.json", status="interrupted", error="not a consultation schema")
+        self.change(malformed, "child.json", status="interrupted", error="not a sealed answer")
+        failed_parent = self.run_record()
+        failed = self.run_record(parent=failed_parent, terminal="error.json")
+        self.assertEqual(self.candidates(), {failed_parent, failed})
+        self.change(failed, "error.json", snapshot="b" * 64)
+        self.run_record(parent=self.run_record(), terminal="result.json")
         free = self.run_record()
         self.assertEqual(self.candidates(), {free})
 

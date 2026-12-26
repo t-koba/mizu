@@ -154,12 +154,15 @@ def _terminal(run, started, records, clock):
         stamp = _stamp(started["started_at"])
         if stamp > clock:
             return False
+        child = "parent_run" in started
+        if child and _run(started["parent_run"]) == run:
+            return False
         envelopes = {name: record for name, record in records.items() if record is not None}
         if len(envelopes) > 1:
             # Runtime may record an error then rewrite its result by merging
             # that same error. No other pair of terminal envelopes is emitted
             # by a consistent successful or interrupted lifecycle.
-            if set(envelopes) != {"result.json", "error.json"} or "parent_run" in started:
+            if set(envelopes) != {"result.json", "error.json"} or child:
                 return False
             error, result = envelopes["error.json"], envelopes["result.json"]
             if (error.get("status") != "interrupted" or result.get("status") != "interrupted"
@@ -172,6 +175,12 @@ def _terminal(run, started, records, clock):
             if (record.get("run") != run or record.get("role") != started["role"]
                     or not stamp <= _stamp(record.get("finished_at")) <= clock):
                 return False
+            if child:
+                if (name == "result.json" or record.get("parent_run") != started["parent_run"]
+                        or record.get("snapshot") != started["snapshot"]):
+                    return False
+            elif name == "child.json" or "parent_run" in record:
+                return False
             status = record.get("status")
             if name == "error.json" or (name == "result.json" and status in ("interrupted", "bounded")):
                 if status not in ("interrupted", "bounded") or not isinstance(record.get("error"), str):
@@ -182,13 +191,8 @@ def _terminal(run, started, records, clock):
                         return False
                 elif status != "completed" or "bound" in record:
                     return False
-                if (record.get("parent_run") != started.get("parent_run")
-                        or record.get("snapshot") != started.get("snapshot")
-                        or not isinstance(record.get("answer"), str)
-                        or not isinstance(record.get("snapshot"), str)
-                        or not DIGEST.fullmatch(record["snapshot"])):
+                if not isinstance(record.get("answer"), str):
                     return False
-                _run(record.get("parent_run"))
             elif name == "result.json" and status in ("completed", "waiting"):
                 # Prepared is recoverable intermediate evidence: publication
                 # and post-processing have not yet completed.
@@ -362,7 +366,7 @@ def _source_archive_inventory(project, scan, live_refs):
 
 
 JOURNAL = "maintenance/run-retention"
-JOURNAL_VERSION = 1
+JOURNAL_VERSION = 2
 #: One carried run is one record: it is read under the same 64 MiB bound as
 #: every other managed record. Exceeding it drops that entry only (the cache
 #: is rebuilt by a later pass), never blocks deletion.
