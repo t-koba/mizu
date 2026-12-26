@@ -30,6 +30,25 @@ class ChildSlotTests(Fixture):
         return ({"role": "consult", "request": "Review this tree"} if operation == "consult"
                 else {"role": "helper", "task": "Inspect this tree"})
 
+    def test_existing_run_is_never_child_input_or_cleanup_authority(self):
+        def work(ctx, *_):
+            self.assertEqual(ctx.role.name, "worker")
+            prior = ctx.run_dir / "started.json"
+            original = prior.read_bytes()
+            marker = ctx.run_dir / "input" / "retained"
+            marker.parent.mkdir()
+            marker.touch()
+            with patch("mizu.engine_collaboration.uuid") as ids:
+                ids.uuid4.return_value.hex = ctx.run_dir.name
+                for operation in ("consult", "delegate"):
+                    with self.assertRaises(Denied):
+                        ctx.handle(operation, self.args(operation))
+            self.assertEqual(prior.read_bytes(), original)
+            self.assertTrue(marker.exists())
+            ctx.handle("finish", FINISH)
+
+        Engine(self.configured(), driver=ScriptDriver(work)).run(self.project, "worker")
+
     def test_both_children_run_in_the_single_held_caller_slot(self):
         for operation in ("consult", "delegate"):
             with self.subTest(operation=operation):

@@ -11,6 +11,41 @@ if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
 
 
+def child_directory(parent, run_id=None):
+    """Claim the run before any child evidence write or cleanup scope."""
+    from .errors import Denied
+
+    directory = parent.project.root / "runs" / (uuid.uuid4().hex if run_id is None else run_id)
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise Denied("Child run directory already exists") from exc
+    return directory
+
+
+def child_start(parent, role, snap, run_dir, *, live):
+    from .runtime import now, write_json
+
+    attempt = {"run": run_dir.name, "parent_run": parent.run_dir.name,
+               "role": role.name, "snapshot": snap["id"], "profile": role.profile,
+               "started_at": now()}
+    if live:
+        attempt.update(delegation=True, workspace=str(parent.workspace))
+    write_json(run_dir / "started.json", attempt)
+    return attempt
+
+
+def delegate_guard(parent, role):
+    from .runtime import Busy, Denied, lock, role_exclusion
+
+    guard = contextlib.ExitStack()
+    try:
+        guard.enter_context(lock(role_exclusion(parent.project.root, role.name), blocking=False))
+    except Busy as exc:
+        raise Denied("The delegate role is active; delegation needs the role free") from exc
+    return guard
+
+
 def _capture_input(parent: Context, kind: str):
     """Only for admitted callers with no outstanding workspace loan."""
     parent.close_exec()
@@ -69,7 +104,7 @@ class EngineCollaborationMixin:
 
         @self.config.runtime_policy()
         def ask(role) -> dict:
-            run_dir = parent.project.root / "runs" / uuid.uuid4().hex
+            run_dir = child_directory(parent)
             return self._run_child(parent, role, args["request"],
                                    snap, run_dir, live=False, pinned_input=reserved)
 
@@ -111,47 +146,31 @@ class EngineCollaborationMixin:
             snap = parent.snapshot
             return start(self, parent, parent.run_dir.name, role.name, task, snap)
         snap = _capture_input(parent, "Delegation")
-        run_dir = parent.project.root / "runs" / uuid.uuid4().hex
-        result, _ = self._delegate_child(parent, role, task, snap, run_dir)
+        with delegate_guard(parent, role):
+            result, _ = self._delegate_child(parent, role, task, snap, child_directory(parent))
         observe_child(parent, result)
         return result
 
     def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
-                        *, context_sink=None,
-                        role_guard=None) -> tuple[dict, str]:
+                        *, started=False, context_sink=None) -> tuple[dict, str]:
         """Return the delivery record and the independent child execution outcome."""
         from .errors import MizuError
-        from .runtime import Busy, Denied, lock, now, role_exclusion, write_json
+        from .runtime import now, write_json
 
-        role_name = role.name
-        # The child is an invocation of its own role, so it takes that role's
-        # exclusion for its whole life: a sibling cleanup cannot remove the
-        # child's containers while it runs, and a role runs once at a time in
-        # a project, delegated children included.
-        guard = role_guard
-        if guard is None:
-            guard = contextlib.ExitStack()
-            try:
-                guard.enter_context(lock(role_exclusion(parent.project.root, role_name),
-                                         blocking=False))
-            except Busy as exc:
-                guard.close()
-                raise Denied("The delegate role is active; delegation needs the role free") from exc
-        with guard:
-            result = self._run_child(parent, role, task, snap, run_dir, live=True,
-                                     context_sink=context_sink, started=role_guard is not None)
-            if "error" in result:
-                return result, "failed"
-            record = {"task": task, **{k: result[k] for k in (
-                "role", "run", "snapshot", "profile", "answer", "status", "bound", "check_jobs") if k in result}}
-            try:
-                write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
-            except (MizuError, OSError, TypeError, ValueError) as exc:
-                # Delivery failed, not execution. Keep the one child terminal
-                # record (including usage) and do not report a delivered answer.
-                return {**{k: result[k] for k in ("run", "parent_run", "role", "profile", "snapshot")},
-                        "status": "interrupted", "finished_at": now(), "error": str(exc)}, "succeeded"
-            return record, "succeeded"
+        result = self._run_child(parent, role, task, snap, run_dir, live=True,
+                                 context_sink=context_sink, started=started)
+        if "error" in result:
+            return result, "failed"
+        record = {"task": task, **{k: result[k] for k in (
+            "role", "run", "snapshot", "profile", "answer", "status", "bound", "check_jobs") if k in result}}
+        try:
+            write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
+        except (MizuError, OSError, TypeError, ValueError) as exc:
+            # Delivery failed, not execution. Keep the one child terminal
+            # record (including usage) and do not report a delivered answer.
+            return {**{k: result[k] for k in ("run", "parent_run", "role", "profile", "snapshot")},
+                    "status": "interrupted", "finished_at": now(), "error": str(exc)}, "succeeded"
+        return record, "succeeded"
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live, pinned_input=False,
                    started=False, context_sink=None):
@@ -159,7 +178,7 @@ class EngineCollaborationMixin:
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
                               DrainYieldExceeded, RequestYieldExceeded,
                               RunDeadlineExceeded, ToolYieldExceeded, Context,
-                              check_jobs, cleanup, container_runtime, mkdir, now,
+                              check_jobs, cleanup, container_runtime, now,
                               prompt_for, write_json)
 
         workspace = parent.workspace if live else run_dir / "input"
@@ -172,11 +191,7 @@ class EngineCollaborationMixin:
             # Async launch already recorded the exclusively created run with
             # its validated profile before claiming the reservation.
             if not started:
-                mkdir(run_dir)
-                attempt = {**identity, "started_at": now()}
-                if live:
-                    attempt.update(delegation=True, workspace=str(workspace))
-                write_json(run_dir / "started.json", attempt)
+                attempt = child_start(parent, role, snap, run_dir, live=live)
                 if role.selector:
                     route = snap if pinned_input else parent.project.snapshots.get()
                     role = self._child_profile(parent.project, role, route)
@@ -236,7 +251,6 @@ class EngineCollaborationMixin:
                 if hasattr(ctx, "model_evidence"):
                     result["model"] = ctx.model_evidence
             try:
-                mkdir(run_dir)
                 write_json(run_dir / "error.json", result)
             except (OSError, ValueError, TypeError, AttributeError):
                 pass

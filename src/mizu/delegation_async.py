@@ -22,11 +22,10 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .admission import role_exclusion
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
-from .engine_collaboration import observe_child
-from .errors import Busy, Denied
-from .fs import canonical, digest, loads_finite, lock
+from .engine_collaboration import child_directory, child_start, delegate_guard, observe_child
+from .errors import Denied
+from .fs import canonical, digest, loads_finite
 
 
 @dataclass
@@ -105,7 +104,6 @@ def _abort(child: _Child, parent, reason: str) -> None:
 
 def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict) -> dict:
     """Reserve, claim and launch one in-process child; return its durable id."""
-    from .runtime import now, write_json
 
     owner = parent.role.name
     store = DelegationJobs(parent.project.root)
@@ -134,24 +132,14 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
             or reservation['status'] != 'queued'):
         raise Denied('Delegation reservation is no longer queued')
     run_id = reservation['run_id']
-    run_dir = parent.project.root / 'runs' / run_id
+    # On uncertain creation leave the reservation held, never abort-clean.
+    run_dir = child_directory(parent, run_id)
     child = _Child(job_id, reservation['token'], run_id, run_dir, task, store)
-    # Only a directory created by this launch may be proved and removed on
-    # abort. A collision or uncertain creation must leave the fence in place.
-    run_dir.mkdir(mode=0o700)
     admitted = False
     try:
         fresh, role = engine._resolve_delegation_request(parent.project, owner, reservation['request'])
-        child.guard = contextlib.ExitStack()
-        try:
-            child.guard.enter_context(lock(role_exclusion(parent.project.root, role.name),
-                                           blocking=False))
-        except Busy as exc:
-            raise Denied('The delegate role is active; async delegation needs it free') from exc
-        write_json(run_dir / 'started.json', {'run': run_id, 'parent_run': parent.run_dir.name,
-                   'delegation': True, 'role': role.name, 'profile': role.profile,
-                   'snapshot': snap['id'], 'workspace': str(parent.workspace),
-                   'started_at': now()})
+        child.guard = delegate_guard(parent, role)
+        child_start(parent, role, snap, run_dir, live=True)
         store.runner_claim_inprocess(job_id, child.token,
                                      authority_digest=fresh['authority_digest'], run_id=run_id)
         child.external_resources = False
@@ -207,9 +195,10 @@ def _run(engine, parent, child: _Child, role, snap: dict) -> None:
     try:
         def capture(ctx):
             child.context = ctx
-        record, outcome = engine._delegate_child(
-            parent, role, child.task, snap, child.run_dir,
-            context_sink=capture, role_guard=child.guard)
+        with child.guard:
+            record, outcome = engine._delegate_child(
+                parent, role, child.task, snap, child.run_dir,
+                context_sink=capture, started=True)
     except BaseException as exc:
         outcome = 'failed'
         record = {'task': child.task, 'role': role.name, 'run': child.run_id,
