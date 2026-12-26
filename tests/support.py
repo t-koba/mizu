@@ -418,6 +418,22 @@ class Fixture(unittest.TestCase):
         self.project = Project(config, name)
         return self.project
 
+    def enable_ci_polling(self, **settings):
+        self.config = self.project.config = with_vcs_wait_driver(
+            self.config, updates={"poll_enabled": True, "command": ["adapter"], **settings})
+        self.project.work_items.vcs = self.config.vcs
+
+    def ci_wait_receipt(self):
+        from mizu.distribution import public_source_identity
+        from mizu.publication import Publication
+
+        self.enable_ci_polling()
+        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        return publication.complete(intent, "b" * 40)
+
     def extend_config(self, text):
         """Add test-specific policy before the project is initialized."""
         return text

@@ -366,38 +366,6 @@ class BareWaitHeldItemsTests(Fixture):
             seed["id"], expected_rev=2, status="doing", actor="worker",
             wait={"kind": "code_change"})
 
-    def _ci_receipt(self):
-        import dataclasses
-        from mizu.config import load
-        from mizu.publication import Publication
-        from mizu.distribution import public_source_identity
-        saved = {name: (role.ready_work_bare_wait, role.capabilities)
-                 for name, role in self.config.roles.items()}
-        raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
-        raw = raw.replace('wait_driver = ""', 'wait_driver = "vcs_wait"', 1)
-        raw = raw.replace("command = []", 'command = ["adapter"]', 1)
-        if "[drivers.vcs_wait]" not in raw:
-            raw += '\n[drivers.vcs_wait]\ncommand = ["adapter"]\ntimeout_seconds = 15\n'
-        self.file.write_text(raw)
-        self.config = load(self.file)
-        roles = {}
-        for name, role in self.config.roles.items():
-            if name in saved:
-                policy, caps = saved[name]
-                roles[name] = dataclasses.replace(
-                    role, ready_work_bare_wait=policy, capabilities=caps)
-            else:
-                roles[name] = role
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        self.project.work_items.vcs = self.config.vcs
-        self.project.work_items.vcs = self.config.vcs
-        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
-                                  projection=public_source_identity({}))
-        intent, _ = publication.prepare("approval", "run")
-        publication.mark_dispatch()
-        return publication.complete(intent, "b" * 40)
-
     def _seed(self, kind):
         store = self.project.work_items
         if kind == "held":
@@ -419,7 +387,7 @@ class BareWaitHeldItemsTests(Fixture):
                 item["id"], expected_rev=item["rev"], status="blocked",
                 actor="worker", wait={"kind": "code_change"})
         elif kind == "blocked_ci":
-            receipt = self._ci_receipt()
+            receipt = self.ci_wait_receipt()
             item = store.create(
                 idempotency_key="blocked-ci", title="Blocked CI", actor="worker")["record"]["work_item"]
             store.transition(
@@ -539,14 +507,6 @@ class BareWaitExternalInflightTests(Fixture):
     def _bare(self, ctx):
         return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
                                      "state": "Now: observed."})
-
-    def _select_branch(self):
-        import dataclasses
-        vcs = {**self.config.vcs, "ci_branch": "published", "poll_enabled": True,
-               "command": ["adapter"], "wait_driver": "vcs_wait"}
-        self.config = dataclasses.replace(self.config, vcs=vcs)
-        self.project.config = self.config
-        self.project.work_items.vcs = vcs
 
     def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None, branch="published"):
         from mizu.distribution import public_source_identity
@@ -675,7 +635,7 @@ class BareWaitExternalInflightTests(Fixture):
             with self.subTest(policy=policy, held=held):
                 self.setUp()
                 self._configure(policy, True)
-                self._select_branch()
+                self.enable_ci_polling(ci_branch="published")
                 ctx = self.context("worker")
                 if held == "publication_ci":
                     self._hold_publication_ci()
@@ -689,7 +649,7 @@ class BareWaitExternalInflightTests(Fixture):
         from unittest.mock import patch
         from mizu_development import reviews
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         with patch.object(reviews, "_review_state",
                           return_value={"cause": "approved_queued"}):
             timed = self.context("worker").handle(
@@ -713,7 +673,7 @@ class BareWaitExternalInflightTests(Fixture):
             with self.subTest(policy=policy, held=held, request_state=request_state):
                 self.setUp()
                 self._configure(policy, True)
-                self._select_branch()
+                self.enable_ci_polling(ci_branch="published")
                 receipt = self._publish()
                 covered = None
                 item = None
@@ -746,7 +706,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_newer_publication_cannot_hide_an_unsettled_request(self):
         self._configure()
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         from mizu.publication import Publication
         self._publish()
         self._publish(branch="other", source="f" * 40, sha="b" * 40)
@@ -760,7 +720,7 @@ class BareWaitExternalInflightTests(Fixture):
         from mizu_development.ci_requests import CiRequests
 
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
@@ -794,7 +754,7 @@ class BareWaitExternalInflightTests(Fixture):
         from support import ci_binding
 
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         item, covered = self._covered_item("partial-covered", pub, sha, ["unit-a"])
@@ -834,7 +794,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_uncovered_batch_parks_only_after_all_exact_runs_finish(self):
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         self._dispatch_batch_with_runs(pub, sha, [], {"a": "run-a", "b": "run-b"})
@@ -849,7 +809,7 @@ class BareWaitExternalInflightTests(Fixture):
         from mizu_development.ci_requests import CiRequests
 
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         self._dispatch_batch_with_runs(
             receipt["publication_id"], receipt["published_sha"], [],
@@ -864,7 +824,7 @@ class BareWaitExternalInflightTests(Fixture):
         from mizu_development import ci_waits
 
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
@@ -906,7 +866,7 @@ class BareWaitExternalInflightTests(Fixture):
         from mizu_development.ci_requests import CiRequests
         # No request dispatched: proven absence parks.
         self._configure("refuse", True)
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         self._publish()
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
         # An exact CI query that cannot establish completion is not proof that no run remains.
@@ -916,7 +876,7 @@ class BareWaitExternalInflightTests(Fixture):
             with self.subTest(request_state=label):
                 self.setUp()
                 self._configure("refuse", True)
-                self._select_branch()
+                self.enable_ci_polling(ci_branch="published")
                 receipt = self._publish()
                 self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
                 with patch.object(CiRequests, "exact_batches", **failure):
@@ -927,7 +887,7 @@ class BareWaitExternalInflightTests(Fixture):
         from unittest.mock import patch
         from mizu.publication import Publication
         self._configure()
-        self._select_branch()
+        self.enable_ci_polling(ci_branch="published")
         self._publish()
         with patch.object(Publication, "read_receipt", side_effect=OSError("unreadable")):
             with self.assertRaisesRegex(Denied, "incomplete publication"):

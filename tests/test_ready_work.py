@@ -14,10 +14,8 @@ from mizu_development import open_pages, waits
 from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, _ready_work_age
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
-from mizu.config import load, role_no_progress_backoff_seconds
-from mizu.distribution import public_source_identity
+from mizu.config import role_no_progress_backoff_seconds
 from mizu.fs import canonical, digest, read_json
-from mizu.publication import Publication
 from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
 from mizu.runtime import Engine, daemon, prompt_delta_for, prompt_for, should_run
@@ -311,26 +309,8 @@ class ReadyWorkTests(Fixture):
                             "wait_seconds": 3600, "state": "Waiting for the next wake"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
 
-    def ci_receipt(self):
-        raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
-        raw = raw.replace('wait_driver = ""', 'wait_driver = "vcs_wait"', 1)
-        raw = raw.replace("command = []", 'command = ["adapter"]', 1)
-        if "[drivers.vcs_wait]" not in raw:
-            raw += '\n[drivers.vcs_wait]\ncommand = ["adapter"]\ntimeout_seconds = 15\n'
-        self.file.write_text(raw)
-        self.config = load(self.file)
-        self.project.config = self.config
-        self.project.work_items.vcs = self.config.vcs
-        self.project.work_items.vcs = self.config.vcs
-        self.project.work_items.vcs = self.config.vcs
-        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
-                                  projection=public_source_identity({}))
-        intent, _ = publication.prepare("approval", "run")
-        publication.mark_dispatch()
-        return publication.complete(intent, "b" * 40)
-
     def test_wait_records_ready_work_with_ci_held_item(self):
-        receipt = self.ci_receipt()
+        receipt = self.ci_wait_receipt()
         self.item("ci-held", "blocked", {"kind": "ci",
                                          "publication_id": receipt["publication_id"],
                                          "checks": ["unit"]})
@@ -355,7 +335,7 @@ class ReadyWorkTests(Fixture):
 
     def test_ci_wait_removes_doing_item_from_ready_page(self):
         """A CI wait changes recorded readiness; neither state refuses a finish."""
-        receipt = self.ci_receipt()
+        receipt = self.ci_wait_receipt()
         # A doing item with no wait is ready: the finish records that fact.
         item = self.item("doing-no-wait")
         self.project.work_items.transition(item["id"], expected_rev=1,
