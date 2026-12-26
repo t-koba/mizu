@@ -510,6 +510,33 @@ CPU samples were 0.09, 0.06, 0.06 seconds before and 0.07, 0.03, 0.01 after.
 The ranges overlap; these short synthetic runs do not establish a speedup
 or measure remote polling latency.
 
+### Stage 6: child execution and writer policy
+
+The [development example](../examples/development/README.md) uses one
+`mizu_child` request. The caller grants and the target's `child_modes`
+select isolated snapshot reads or a live workspace loan. The optional
+asynchronous loan requires `delegate_join` and restricts the target to
+observation and explicit file editing, without command execution. The
+[reservation](child-authority.md) fences parent workspace access until
+handback. Only the owner can join by job ID. The caller's optional
+[child queue](kernel.md#unit-observations) receives a best-effort result,
+not authority to resume writing. A missed message cannot strand the loan.
+Before upgrading, [convert retained child references](operations.md#offline-child-evidence-conversion).
+
+`mizu_development` interprets work orders, handoffs and parking. Work
+transition authority, not workspace access, identifies work managers.
+Publisher-specific policy still checks the author's ready inventory and
+handoff on the published snapshot. The host keeps pending-unit identity
+and start evidence: a required successor is committed with its source
+publication, not by a separate queue append that could be lost after a crash.
+
+Archived trees `30b73872` and `1bdd7296` ran with the latter's
+`scripts/daemon-cpu.py --settled --projects 2 --messages 50 --window 2 --repeats 3`.
+Linux per-PID sampling reached steady state in every window. Idle CPU was
+below resolution throughout. One-change samples in CPU seconds were
+0.07, 0.02, 0.05 before and 0.10, 0.04, 0.05 after (both medians 0.05).
+This measures daemon wake cost, not child execution or time parked with work due.
+
 ### Stage boundaries
 
 | Stage | Kernel work | Moves to userland | Deleted when done |
