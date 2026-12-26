@@ -257,7 +257,7 @@ def session_row_details(context: Context, last, saved, directory) -> dict | None
         from .engine_config import PROMPT_STATE_SCHEMA, session_generation
         required = {"schema", "snapshot", "created_at"}
         allowed = required | {"broker_grant", "row_details", "sections", "generation",
-                              "note_snapshot"}
+                              "note_snapshot", "opening"}
         if (not isinstance(last, dict) or not required <= set(last) or not set(last) <= allowed
                 or type(last["schema"]) is not int or last["schema"] != PROMPT_STATE_SCHEMA
                 or not isinstance(last["snapshot"], str) or not DIGEST.fullmatch(last["snapshot"])
@@ -565,6 +565,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     """
     from .engine_config import (effective, read_prompt_state, rotate_session,
                                 rotation_due, session_record)
+    context.opening_baseline = None
     if getattr(context, "ephemeral", False):
         return prompt_for(context), "full", "", None, None
 
@@ -625,6 +626,8 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     captured = ci_opening.opening(context, requester=True)
     try:
         prompt = _render(context, captured, delta=True, grant_transition=transition, prior_rows=prior_rows)
+        if prior_rows is not None:
+            context.opening_baseline = last.get("opening")
         return prompt, "delta", key, None, session_dir
     except Exception:
         return _render(context, captured), "full", key, None, session_dir

@@ -627,14 +627,14 @@ PROMPT_STATE_BYTES = 65536
 PROMPT_STATE_SCHEMA = 1
 _PROMPT_STATE_REQUIRED = frozenset({
     "schema", "snapshot", "generation", "created_at", "note_snapshot"})
-_PROMPT_STATE_OPTIONAL = frozenset({"broker_grant", "row_details", "sections"})
+_PROMPT_STATE_OPTIONAL = frozenset({"broker_grant", "row_details", "sections", "opening"})
 
 
 def read_prompt_state(directory):
     """Read schema 1 only; unsupported state is absent, not migrated.
 
     Required fields are ``schema``, ``snapshot``, ``generation``, ``created_at``
-    and ``note_snapshot``. Only ``broker_grant``, ``row_details`` and ``sections``
+    and ``note_snapshot``. Only ``broker_grant``, ``row_details``, ``opening`` and ``sections``
     may be absent or present as optional current evidence.
     """
     try:
@@ -668,7 +668,7 @@ def read_prompt_state(directory):
 
 
 def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
-                       broker_grant=None, row_details=None, sections=None):
+                       broker_grant=None, row_details=None, sections=None, opening=None):
     """Atomically replace the published cursor, grant and bounded row hashes.
 
     ``generation`` records the conversation that dispatched this snapshot so a
@@ -687,12 +687,17 @@ def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
     from .fs import now, write_json
     if type(generation) is not int:
         raise ConfigError('Invalid session generation')
-    write_json(directory / "prompt_state.json",
-               {"schema": PROMPT_STATE_SCHEMA, "snapshot": snapshot,
-                "generation": generation, "created_at": now(), "note_snapshot": note_snapshot,
-                **({"broker_grant": broker_grant} if broker_grant is not None else {}),
-                **({"row_details": row_details} if row_details is not None else {}),
-                **({"sections": sorted(set(sections))} if sections is not None else {})})
+    record = {"schema": PROMPT_STATE_SCHEMA, "snapshot": snapshot,
+              "generation": generation, "created_at": now(), "note_snapshot": note_snapshot}
+    if broker_grant is not None:
+        record["broker_grant"] = broker_grant
+    if row_details is not None:
+        record["row_details"] = row_details
+    if sections is not None:
+        record["sections"] = sorted(set(sections))
+    if opening and len(canonical({**record, "opening": opening})) <= PROMPT_STATE_BYTES:
+        record["opening"] = opening
+    write_json(directory / "prompt_state.json", record)
 
 
 def save_session(path, identifier, usage):

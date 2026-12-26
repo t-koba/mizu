@@ -688,7 +688,12 @@ withheld. Removed, pruned and replaced rows do not appear.
 
 Incomplete pages carry their exact `query` and opaque `next` continuation for
 `queue_query`, with `pending`/`more`/`count`; complete pages need only the stable
-IDs and existing `message_read` path. Roles without the `queues` capability, a
+IDs and existing `message_read` path. In a proven continued history, unchanged
+previews (including previously handed full bodies) need not be sent again. A
+refreshed query cursor alone does not resend a page; restart the query if an
+old continuation is stale. A partial page names departed `queue/id` keys in
+`changed_rows_only` without guessing whether they were replaced, withdrawn or
+just outside the current page. Roles without the `queues` capability, a
 visible `queues` context section, or queue `read` authorization see no message
 data. Previews use `body_preview` (never `body`), earn no delivery credit and
 trim to `prompt_budget` stubs before queue bodies when over the driver cap.

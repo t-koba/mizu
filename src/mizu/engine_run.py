@@ -374,6 +374,7 @@ class _RunState:
     recovery: object = None
     driver: object = None
     prompt: str = ""
+    opening_index: dict | None = None
     selection_role: object = None
     max_selection_attempts: int = 1
 
@@ -627,13 +628,16 @@ class EngineRunMixin:
             snapshot_id = state.snapshot["id"]
             grant = session_grant_evidence(state.context, state.session_dir)
             generation = session_generation(state.session_dir)
+            identity = state.model_result.get("opening_identity")
+            opening = ({"identity": identity, "sections": state.opening_index}
+                       if grant and identity and state.opening_index else None)
             write_prompt_state(
                 state.session_dir, snapshot=snapshot_id, generation=generation,
                 note_snapshot=(snapshot_id if state.role.workspace == "write"
                                or review_snapshot is not None else None),
-                               broker_grant=grant,
-                               sections=sorted(prompt_sections.included(state.context.role)),
-                               row_details=session_row_evidence(state.context, state.session_dir, grant))
+                broker_grant=grant, opening=opening,
+                sections=sorted(prompt_sections.included(state.context.role)),
+                row_details=session_row_evidence(state.context, state.session_dir, grant))
 
     def _publish_snapshot(self, state, snapshot):
         """Publish the run's snapshot; generic queue delivery owns event wakes."""
@@ -1205,6 +1209,10 @@ class EngineRunMixin:
         opening_queues = decoded.get("queues", [])
         prompt, opening_message_tokens = _fit_queues_to_driver_cap(
             context, driver, decoded, prompt)
+        from . import opening_delta
+        context.complete_opening = prompt
+        prompt, state.opening_index, section_bytes = opening_delta.project(
+            context, driver, session_dir, decoded, prompt)
         state.prompt = prompt
         opening_failures = decoded.get("failure_events", [])
         # Only terminal results actually present in this bounded prompt
@@ -1235,6 +1243,7 @@ class EngineRunMixin:
                         "truncated": work_items_page["truncated"]},
                     "wait_events": len(decoded.get("wait_events", [])),
                     "acceptance_commands": len(decoded.get("acceptance_commands", [])),
+                    "section_bytes": section_bytes,
                     "prompt_bytes": len(prompt.encode("utf-8")), "created_at": now(),
                     "prompt_mode": prompt_mode, "session_key": session_key,
                     "rotation": (rotation or {}).get("reason", "")})
@@ -1280,6 +1289,9 @@ class EngineRunMixin:
         while True:
             context.execution_attempt += 1
             selection_dispatches += 1
+            if selection_dispatches > 1:
+                # A failed dispatch may compact or reselect another session.
+                prompt = context.complete_opening
             try:
                 if recovery is not None:
                     recovery_input = {"source_run": recovery["source_run"],
@@ -1446,7 +1458,7 @@ class EngineRunMixin:
                     cleanup(self.config, project.root, role_name, owner=True)
                 continue
             except LimitExceeded as exc:
-                state.model_result = self._wrap_up_after_bound(state, exc, prompt)
+                state.model_result = self._wrap_up_after_bound(state, exc, context.complete_opening)
             break
 
     def _wrap_up_after_bound(self, state: _RunState, exc: LimitExceeded, prompt: str):

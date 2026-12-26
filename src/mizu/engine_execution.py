@@ -210,7 +210,8 @@ class EngineExecutionMixin:
                     context.clear_request_deadlines()  # The failed transport was reaped, not renewed.
                     context.transport_idle_deadline = time.monotonic() + context.config.limits.model_request_seconds
                     context.execution_attempt += 1
-                    model_result = self._dispatch(context, driver, context._bound_message() + "\n\n" + prompt, **kwargs)
+                    opening = getattr(context, 'complete_opening', prompt)
+                    model_result = self._dispatch(context, driver, context._bound_message() + "\n\n" + opening, **kwargs)
                 finally:
                     context.turn_authority_role = previous_authority
                     context.turn_continuation = previous_continuation

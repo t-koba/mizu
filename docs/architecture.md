@@ -1247,7 +1247,7 @@ written only after a settled dispatch whose observed selection proves the
 persistent session/generation, alongside (without replacing) grant evidence.
 The session's `prompt_state.json` cursor is exact schema 1: required
 `schema`, `snapshot`, `generation`, `created_at`, and `note_snapshot`, with only
-`broker_grant`, `row_details` and `sections` optional. It is replaced after
+`broker_grant`, `row_details`, `sections` and `opening` optional. It is replaced after
 settled publication, not appended. Unversioned, unsupported or malformed
 cursors are treated as absent rather than migrated: the continuing session
 makes no prior-note, grant-transition or row-compaction claim, and rows retain
@@ -1343,17 +1343,26 @@ Repeated failures pause a project. A restarting worker inspects actual files and
 previous failure evidence before further action. It does not resend the last
 command blindly, run `git reset --hard`, or manufacture a successful observation.
 
-The runtime prompt carries only protocol framing (goal, anchored snapshot
-references, capability-gated acceptance commands, the bounded `open_work_items`
-page for roles holding a work-item capability (`roles.<name>.context_sections`
-restores or removes optional sections), then trailing volatile `run`,
-`now`, and `timezone` fields so repeated stable content forms a longer cacheable
-prefix); sealing
-is directed by the `finish` tool contract. Each run
-records `prompt_projection.json` with the sent counts (`recent_snapshots`,
-`acceptance_commands`) and `prompt_bytes` as evidence for
-reliability review. Its `open_work_items` metadata (null when the role's prompt carries no inventory) records only `shown`, `total`,
-`overflow_count`, and `coverage_complete`, never item text.
+The unit opening carries protocol framing, role-selected projections, run ID
+and clock. For drivers that prove history continuity (pi-durable), the settled
+cursor's `opening` binds the driver identity to section and row hashes. A match
+on the next dispatch omits unchanged sections. Lists with stable IDs can send
+only changed entries: `changed_rows_only` names those sections and lists IDs
+no longer on the bounded page, **not** necessarily deleted. Other lists are
+replaced as a whole. Nonempty delivery obligations (including acknowledgments,
+queue bodies, check results and requester conclusions) remain explicit.
+
+The index describes the complete current projection after queue budget fitting,
+not just the transmitted differences. It is omitted if it would exceed the
+cursor bound. Missing evidence, compaction, rotation or a failed dispatch
+before retry means sending the ordinary unsuppressed projection. Reductions
+never displace deliveries to fit a larger change description. The first
+handoff's `prompt_projection.json` reports `prompt_bytes` and `section_bytes`:
+UTF-8 JSON value bytes before reduction, `repeated_bytes` evidenced by matching
+sections or rows, and `sent_bytes` after reduction (no keys or separators
+between sections). Divide summed repeated bytes by summed original bytes for
+the known repeated share; zero without proof is not a provider cache claim.
+The `open_work_items` counters reflect rows sent, not inherited rows.
 All work judgment lives in the role policies under `policies/`. Likewise the `report`
 fallback document (used by `mizu report` with no LLM) and the smoke probe goal
 are labeled mechanism/test vectors, not policy.

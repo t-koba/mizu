@@ -136,6 +136,65 @@ class OperatorMessagesTests(OperatorMessagesFixture):
             self.assertNotEqual(row.get("queue"), "notes")
 
 
+    def test_settled_openings_reuse_only_intact_history(self):
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, no_progress_recovery_after=10))
+        self.project = Project(self.config, self.project.name)
+
+        class Driver(ScriptDriver):
+            identity = None
+
+            def opening_history(self, context, directory):
+                return self.identity
+
+            def execute(self, context, prompt, *, profile=None):
+                result = super().execute(context, prompt, profile=profile)
+                self.identity = f"{len(self.calls):064x}"
+                return {**result, "opening_identity": self.identity}
+
+        def finish(ctx, *_):
+            profile = ctx.role.profile
+            path, _ = session_record(ctx, profile, effective(self.config, ctx.role, profile))
+            save_session(path, 'one', {})
+            ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work',
+                                  'summary': 'Read the opening', 'state': 'Ready'})
+
+        driver = Driver(finish)
+        engine = Engine(self.config, driver=driver)
+
+        def opening():
+            result = engine.run(self.project, 'worker')
+            self.assertEqual(result['status'], 'completed')
+            return json.loads(driver.calls[-1][1])
+
+        def delivered(title, **kwargs):
+            row = self.write('notes', title, **kwargs)
+            self.project.kernel_queues.record_delivery('notes', row['seq'], 'role:worker', 'before', handed=True)
+            return row['id']
+
+        first = delivered('v1')
+        keep = delivered('keep')
+        self.assertEqual(self.ids(opening()['operator_messages'], 'notes'), [keep, first])
+        second = opening()
+        self.assertNotIn('operator_messages', second)
+        self.assertNotIn('unit_tool_surface', second)
+        projection = json.loads((driver.calls[-1][0].run_dir / 'prompt_projection.json').read_text())
+        sizes = projection['section_bytes']['operator_messages']
+        self.assertEqual(sizes['repeated_bytes'], sizes['bytes'])
+        self.assertEqual(sizes['sent_bytes'], 0)
+        new = delivered('v2', replaces=first)
+        changed = opening()
+        self.assertEqual(self.ids(changed['operator_messages'], 'notes'), [new])
+        self.assertIn(first, json.dumps(changed['changed_rows_only']))
+        self.project.kernel_queues.remove(new, 'operator')
+        data = opening()
+        self.assertIn(new, json.dumps(data["changed_rows_only"]))
+        driver.identity = None  # compaction or interrupted submission
+        self.assertEqual(self.ids(opening()['operator_messages'], 'notes'), [keep])
+        pending = self.write('notes', 'pending')
+        self.assertIn(pending['id'], self.ids(opening()['queues'], 'notes'))
+        self.assertNotIn('pending', json.dumps(opening().get('operator_messages', [])))
+
     def test_operator_provenance_survives_repeated_reopen_and_rotation(self):
         message = self.write("notes", "Operator statement: preserve the public API.")
         store = self.project.kernel_queues
