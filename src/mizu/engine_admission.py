@@ -122,7 +122,8 @@ class EngineAdmissionMixin:
         write_json(path, {"run": run_id, "role": role_name, "started_at": started_at})
 
     def _selection_retry_wait(self, context, project: Project, stack: contextlib.ExitStack,
-                              selection_role: Role, role_name: str, wait_seconds: float) -> None:
+                              selection_role: Role, role_name: str, wait_seconds: float,
+                              *, next_delay=None) -> None:
         """Bounded retry wait holding no execution slot and spending nothing.
 
         Mechanism: releases dispatch admission (slot plus role/workspace
@@ -134,6 +135,7 @@ class EngineAdmissionMixin:
         unit through the existing path for the raised error (original
         failure deferred, or the infra/authority/bound error itself).
         """
+        deadline = time.monotonic() + max(0.0, wait_seconds)
         writer = selection_role.workspace == "write"
         with context.mutex:
             context._slot_lease = False
@@ -143,7 +145,6 @@ class EngineAdmissionMixin:
                 context.close_exec()
                 before = workspace_digest(project)
         stack.close()
-        deadline = time.monotonic() + max(0.0, wait_seconds)
         idle = self.config.limits.idle_seconds
         while True:
             if self.stop.is_set() or context.host_cancelled():
@@ -152,9 +153,15 @@ class EngineAdmissionMixin:
                 raise RunDeadlineExceeded("Whole-unit wall deadline exhausted before selection retry")
             self._check_admission(project)
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining > 0:
+                self.stop.wait(min(idle, remaining))
+                continue
+            # A read-only preview can extend the released interval;
+            # it cannot grant admission or select the dispatch profile.
+            delay = next_delay() if next_delay else None
+            if delay is None:
                 break
-            self.stop.wait(min(idle, remaining))
+            deadline = time.monotonic() + delay
         identities = []
         _, recovery = self._admit(
             project, role_name, selection_role, stack, wait=False,

@@ -122,7 +122,10 @@ until the earliest candidate unblock. The total window is bounded by
 `[limits] busy_retry_seconds` (default 300); early reevaluations and subsequent
 fallbacks do not restart it. Selection is rechecked at idle cadence or an
 earlier `next_evaluation_at`/`next_unblock_at`, without running classification
-or recovery probes. A candidate is waitable only if its conditions match,
+or recovery probes. While the preview still shows a waitable block, admission
+stays released across ticks. Once waiting ends, the host tries to re-admit
+without blocking and rechecks selection before dispatch. A candidate is
+waitable only if its conditions match,
 selection capacity is available, and every blocking contribution has a future
 expiry or probe time; overlapping blocks use their latest earliest-recovery
 time. If none can unblock within the remaining window, the original provider

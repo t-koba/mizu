@@ -528,14 +528,18 @@ class SelectionTests(SelectionFixture):
             self.assertEqual(ctx.deadline, deadlines[0])
             # With capacity one, acquiring all the same admission resources
             # proves the slot AND role/workspace locks are released.
-            with contextlib.ExitStack() as other:
+            # A peer can keep working across an idle evaluation and
+            # finish before the alternate actually becomes eligible.
+            if not waits:
                 engine._admit(self.project, role.name, role, other, wait=False)
+            elif len(waits) == 1:
+                other.close()
             waits.append(seconds)
             elapsed[0] += seconds
             return False
 
         from mizu.classification import prepare
-        with patch('time.time', lambda: 1000 + elapsed[0]), \
+        with contextlib.ExitStack() as other, patch('time.time', lambda: 1000 + elapsed[0]), \
                 patch('time.monotonic', lambda: 1000 + elapsed[0]), \
                 patch.object(engine.stop, 'wait', wait), \
                 patch('mizu.classification.prepare', wraps=prepare) as selection:
@@ -548,8 +552,7 @@ class SelectionTests(SelectionFixture):
         self.assertEqual(len(driver.calls), 2)
         self.assertEqual(budget.usage(self.project.name)['used'], 2)
         # All wake reevaluations are read-only (no paid classification).
-        self.assertEqual([call.kwargs.get('preview') for call in selection.call_args_list],
-                         [None, None, True, True, True])
+        self.assertTrue(all(call.kwargs.get('preview') for call in selection.call_args_list[2:]))
 
     def test_one_shot_outside_window_preserves_original_failure(self):
         role = self.setup_timed_fallback(unblock=11)
@@ -592,8 +595,8 @@ class SelectionTests(SelectionFixture):
         def fail(*_):
             raise ModelFailure('original provider failure', code='synthetic-exhausted')
 
-        def wait(engine, ctx, project, stack, selection_role, role_name, seconds):
-            self.assertFalse(ctx._slot_lease)
+        def wait(seconds):
+            self.assertFalse(driver.calls[-1][0]._slot_lease)
             waits.append(seconds)
             elapsed[0] += seconds
             # Concurrent failure pushes alternate past the ORIGINAL window,
@@ -602,13 +605,13 @@ class SelectionTests(SelectionFixture):
             updated = state.read()
             updated['blocks']['group:other']['until'] = 1011
             state.save(updated)
-            ctx._slot_lease = True
 
         driver = ScriptDriver(fail)
+        engine = Engine(self.config, driver=driver)
         with patch('time.time', lambda: 1000 + elapsed[0]), \
                 patch('time.monotonic', lambda: 1000 + elapsed[0]), \
-                patch.object(Engine, '_selection_retry_wait', wait):
-            result = Engine(self.config, driver=driver).run(self.project, role.name, retry_busy=True)
+                patch.object(engine.stop, 'wait', wait):
+            result = engine.run(self.project, role.name, retry_busy=True)
         self.assertEqual(waits, [2])
         self.assertEqual(result['status'], 'deferred')
         self.assertEqual(len(driver.calls), 1)

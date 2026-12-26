@@ -1358,14 +1358,16 @@ class EngineRunMixin:
                 # transient provider error.
                 from .classification import prepare
                 reselected = prepare(self, project, selection_role, snapshot, attributes)
-                while not reselected.get("profile"):
+
+                def delay(candidate):
+                    nonlocal fallback_wait_deadline
                     # Only one-shot calls may wait for timed recovery.
                     # Keep one monotonic window across early wakes and
                     # fallback attempts; polling never renews it.
-                    unblock_at = reselected.get("next_unblock_at")
+                    unblock_at = candidate.get("next_unblock_at")
                     if (not retry_busy or unblock_at is None
-                            or reselected.get("reason") == "classification_wait"):
-                        raise exc
+                            or candidate.get("reason") == "classification_wait"):
+                        return None
                     if fallback_wait_deadline is None:
                         fallback_wait_deadline = (time.monotonic()
                                                   + self.config.limits.busy_retry_seconds)
@@ -1374,20 +1376,30 @@ class EngineRunMixin:
                     if remaining <= 0 or unblock_at - wall_now > remaining:
                         # Preserve the failed decision and original
                         # provider error, with no extra model attempt.
+                        return None
+                    wake_at = min(unblock_at, candidate["next_evaluation_at"])
+                    return min(self.config.limits.idle_seconds, remaining,
+                               max(0.0, wake_at - wall_now))
+
+                def preview():
+                    return prepare(self, project, selection_role, snapshot, attributes, preview=True)
+
+                def next_delay():
+                    if time.monotonic() > fallback_wait_deadline:
+                        return None
+                    candidate = preview()
+                    return None if candidate.get("profile") else delay(candidate)
+
+                while not reselected.get("profile"):
+                    seconds = delay(reselected)
+                    if seconds is None:
                         raise exc
-                    wake_at = min(unblock_at, reselected["next_evaluation_at"])
-                    wait_seconds = min(self.config.limits.idle_seconds, remaining,
-                                       max(0.0, wake_at - wall_now))
-                    context._slot_lease = False
                     self._selection_retry_wait(context, project, stack, selection_role,
-                                               role_name, wait_seconds)
+                                               role_name, seconds, next_delay=next_delay)
                     if time.monotonic() > fallback_wait_deadline:
                         raise exc
-                    # Read-only preparation: a wake must not spend on
-                    # classification or launch a recovery probe. Other
-                    # executors may have supplied recovery meanwhile.
-                    reselected = prepare(self, project, selection_role, snapshot,
-                                         attributes, preview=True)
+                    # Eligibility may change during acquisition and tree validation.
+                    reselected = preview()
                 decision = reselected
                 state.decision = decision
                 context.reselection_decision = decision
