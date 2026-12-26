@@ -14,9 +14,9 @@ if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
 
 
-def child_identity(parent, role, snap, run_dir):
+def child_identity(parent, run_dir, role, profile, snapshot):
     return {"run": run_dir.name, "parent_run": parent.run_dir.name,
-            "role": role.name, "snapshot": snap["id"], "profile": role.profile}
+            "role": role, "snapshot": snapshot, "profile": profile}
 
 
 def child_start(parent, run_dir, identity, *, live):
@@ -172,7 +172,7 @@ class EngineCollaborationMixin:
         try:
             # Async launch passes the identity it recorded before runner claim.
             if identity is None:
-                identity = child_identity(parent, role, snap, run_dir)
+                identity = child_identity(parent, run_dir, role.name, role.profile, snap["id"])
                 attempt = child_start(parent, run_dir, identity, live=live)
                 if role.selector:
                     # Fresh captures identify files, not published routing

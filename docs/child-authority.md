@@ -70,6 +70,10 @@ and digest are part of the exact request
 fingerprint committed atomically with the queued reservation. Only the digest,
 not its configuration projection, is retained. The 128 KiB request includes the digest and is
 cleared at handback. Only the latest result (up to 128 KiB) is retained.
+A prelaunch failure after directory creation is re-raised to the caller.
+After proven handback, an exact retry returns the reserved child identity
+and interrupted status with the same 2,048-byte diagnostic preview as an
+executed child. No result observation or run cleanup precedes handback.
 The parent gate remains only
 `{id, owner, status, request: {source_snapshot}}`: no task, token or authority
 digest. Re-resolution occurs on each admitted retry; only the same resolved

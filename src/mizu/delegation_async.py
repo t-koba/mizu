@@ -74,26 +74,6 @@ def _clear_gate(parent, job_id: str) -> None:
             parent._reservation_view = None
 
 
-def _abort(child: _Child, parent, reason: str) -> None:
-    """Seal a never-launched reservation and remove its transient run tree."""
-    child.done.set()
-    sealed = False
-    try:
-        child.store.runner_finished(child.job_id, child.token, 'failed', inprocess_run=child.run_id)
-        child.store.runner_quiescent_inprocess(child.job_id, child.token,
-            canonical({'error': reason, 'status': 'interrupted'}).decode('utf-8'),
-            run_id=child.run_id, probe=child.proof)
-        sealed = True
-        _clear_gate(parent, child.job_id)
-    finally:
-        if child.guard is not None:
-            child.guard.close()
-        # An uncertain handback keeps the directory for reconciliation; only
-        # a committed tombstone makes this transient tree safe to remove.
-        if sealed:
-            shutil.rmtree(child.run_dir, ignore_errors=True)
-
-
 def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict) -> dict:
     """Reserve, claim and launch one in-process child; return its durable id."""
 
@@ -115,11 +95,12 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
     # On uncertain creation leave the reservation held, never abort-clean.
     run_dir = fresh_directory(parent.project, run_id)
     child = _Child(job_id, reservation['token'], run_id, run_dir, task, store)
+    request = reservation['request']
+    identity = child_identity(parent, run_dir, request['role'], request['profile'], request['source_snapshot'])
     admitted = False
     try:
-        fresh, role = engine._resolve_delegation_request(parent.project, owner, reservation['request'])
+        fresh, role = engine._resolve_delegation_request(parent.project, owner, request)
         child.guard = delegate_guard(parent, role)
-        identity = child_identity(parent, role, snap, run_dir)
         child_start(parent, run_dir, identity, live=True)
         store.runner_claim_inprocess(job_id, child.token,
                                      authority_digest=fresh['authority_digest'], run_id=run_id)
@@ -142,7 +123,14 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
             admitted = True
     except BaseException as exc:
         if not admitted:
-            _abort(child, parent, str(exc))
+            if child.guard is not None:
+                child.guard.close()
+            child.done.set()
+            record = child_reply({**identity, 'status': 'interrupted', 'error': str(exc)})
+            # Only a committed handback permits removing the unlaunched run.
+            _seal(parent, child, record, 'failed')
+            _clear_gate(parent, job_id)
+            shutil.rmtree(run_dir, ignore_errors=True)
         raise
     return {'id': job_id, 'status': 'running', 'reserved': True, 'run': run_id}
 
@@ -160,14 +148,9 @@ def _bounded_result(record: dict) -> tuple[dict, str]:
 
 def _seal(parent, child: _Child, record: dict, outcome: str) -> None:
     record, result = _bounded_result(record)
-    try:
-        child.store.runner_finished(child.job_id, child.token, outcome, inprocess_run=child.run_id)
-        child.store.runner_quiescent_inprocess(child.job_id, child.token, result,
-                                               run_id=child.run_id, probe=child.proof)
-    except Denied:
-        # A terminal ledger or a missing proof cannot be repaired here. The
-        # reservation stays held and join reports pending, never a result.
-        return
+    child.store.runner_finished(child.job_id, child.token, outcome, inprocess_run=child.run_id)
+    child.store.runner_quiescent_inprocess(child.job_id, child.token, result,
+                                           run_id=child.run_id, probe=child.proof)
     observe_child(parent, record, job_id=child.job_id)
 
 
@@ -189,7 +172,9 @@ def _run(engine, parent, child: _Child, role, snap: dict, identity: dict) -> Non
         child.done.set()
     # Drivers and _run_child own teardown under role exclusion. After
     # release only inspect their quiescence; never clean up a later run.
-    _seal(parent, child, record, outcome)
+    # A missing proof leaves the reservation held; join stays pending.
+    with contextlib.suppress(Denied):
+        _seal(parent, child, record, outcome)
 
 
 def join(context, job_id: str) -> dict:

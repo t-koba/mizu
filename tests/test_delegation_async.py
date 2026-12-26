@@ -519,6 +519,22 @@ Engine(config, driver=Driver()).run(project, 'worker')
         with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
             self.run_parent(work)
 
+    def test_launch_error_cannot_overflow_handback_or_lose_retry_identity(self):
+        def work(ctx, *_):
+            args = dict(mode='delegate', roles=['helper'], request=self.task, async_mode=True)
+            with patch.object(delegation_async, 'child_start', side_effect=OSError('x' * 140000)), \
+                    self.assertRaises(OSError):
+                ctx.handle('child', args)
+            self.assertIsNone(DelegationJobs(self.project.root).reservation())
+            retry = ctx.handle('child', args)
+            self.assertEqual(retry['status'], 'interrupted')
+            self.assertEqual(retry['role'], 'helper')
+            self.assertEqual(retry['snapshot'], ctx.snapshot['id'])
+            self.assertTrue(retry['error_truncated'])
+            self.assertEqual(len(retry['error']), 2048)
+
+        self.run_parent(work)
+
     def test_lost_thread_start_ack_cannot_run_after_failed_handback(self):
         started = []
         children = []
