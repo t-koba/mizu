@@ -7,7 +7,7 @@ from pathlib import Path
 import support
 from mizu import config as config_module
 from mizu.errors import ConfigError
-from mizu.wake_rules import WakeFacts, WakeRule, evaluate, parse_wake_rules
+from mizu.wake_rules import WakeFacts, WakeRule, next_delay, parse_wake_rules
 
 KINDS = ("queue", "wait", "ci", "operator")
 
@@ -18,45 +18,45 @@ def facts(pending=None, oldest=None, events=(), since=None):
 
 class EvaluateTests(unittest.TestCase):
     def test_no_rules_never_wake(self):
-        self.assertFalse(evaluate((), facts(pending={"q": 99}, events=("queue",), since=10**9)))
+        self.assertEqual(next_delay((), facts(pending={"q": 99}, events=("queue",), since=10**9)), None)
 
     def test_pending_threshold_is_the_motivating_case(self):
         rules = (WakeRule(queue="insights", pending=10),)
-        self.assertFalse(evaluate(rules, facts(pending={"insights": 9})))
-        self.assertTrue(evaluate(rules, facts(pending={"insights": 10})))
-        self.assertTrue(evaluate(rules, facts(pending={"insights": 182})))
-        self.assertFalse(evaluate(rules, facts(pending={"other": 50})))
+        self.assertEqual(next_delay(rules, facts(pending={"insights": 9})), None)
+        self.assertEqual(next_delay(rules, facts(pending={"insights": 10})), 0)
+        self.assertEqual(next_delay(rules, facts(pending={"insights": 182})), 0)
+        self.assertEqual(next_delay(rules, facts(pending={"other": 50})), None)
 
     def test_oldest_age_condition(self):
         rules = (WakeRule(queue="q", oldest_seconds=3600),)
-        self.assertFalse(evaluate(rules, facts(oldest={"q": 3599})))
-        self.assertTrue(evaluate(rules, facts(oldest={"q": 3600})))
-        self.assertFalse(evaluate(rules, facts()))
+        self.assertEqual(next_delay(rules, facts(oldest={"q": 3599})), 1)
+        self.assertEqual(next_delay(rules, facts(oldest={"q": 3600})), 0)
+        self.assertEqual(next_delay(rules, facts()), None)
 
     def test_conditions_inside_one_rule_are_conjunctive(self):
         rules = (WakeRule(queue="q", pending=3, oldest_seconds=60),)
-        self.assertFalse(evaluate(rules, facts(pending={"q": 3}, oldest={"q": 59})))
-        self.assertFalse(evaluate(rules, facts(pending={"q": 2}, oldest={"q": 600})))
-        self.assertTrue(evaluate(rules, facts(pending={"q": 3}, oldest={"q": 60})))
+        self.assertEqual(next_delay(rules, facts(pending={"q": 3}, oldest={"q": 59})), 1)
+        self.assertEqual(next_delay(rules, facts(pending={"q": 2}, oldest={"q": 600})), None)
+        self.assertEqual(next_delay(rules, facts(pending={"q": 3}, oldest={"q": 60})), 0)
 
     def test_in_seconds_first_wake_establishes_the_baseline(self):
         # A never-woken role satisfies in_seconds at once: the first wake
         # starts the clock the interval then measures from.
         rules = (WakeRule(in_seconds=900),)
-        self.assertTrue(evaluate(rules, facts(since=None)))
-        self.assertFalse(evaluate(rules, facts(since=899)))
-        self.assertTrue(evaluate(rules, facts(since=900)))
+        self.assertEqual(next_delay(rules, facts(since=None)), 0)
+        self.assertEqual(next_delay(rules, facts(since=899)), 1)
+        self.assertEqual(next_delay(rules, facts(since=900)), 0)
 
     def test_event_condition(self):
         rules = (WakeRule(event="unit_failure"),)
-        self.assertFalse(evaluate(rules, facts(events=("queue",))))
-        self.assertTrue(evaluate(rules, facts(events=("unit_failure",))))
+        self.assertEqual(next_delay(rules, facts(events=("queue",))), None)
+        self.assertEqual(next_delay(rules, facts(events=("unit_failure",))), 0)
 
     def test_rules_are_alternatives(self):
         rules = (WakeRule(queue="q", pending=5), WakeRule(in_seconds=60))
-        self.assertTrue(evaluate(rules, facts(since=60)))
-        self.assertTrue(evaluate(rules, facts(pending={"q": 5})))
-        self.assertFalse(evaluate(rules, facts(pending={"q": 4}, since=59)))
+        self.assertEqual(next_delay(rules, facts(since=60)), 0)
+        self.assertEqual(next_delay(rules, facts(pending={"q": 5})), 0)
+        self.assertEqual(next_delay(rules, facts(pending={"q": 4}, since=59)), 1)
 
 
 class ParseTests(unittest.TestCase):
@@ -127,7 +127,7 @@ class LoadTests(support.Fixture):
     def test_role_carries_parsed_rules(self):
         rules = self.config.roles["worker"].wake_rules
         self.assertEqual(rules, (WakeRule(queue="proposals", pending=10),))
-        self.assertTrue(evaluate(rules, facts(pending={"proposals": 10})))
+        self.assertEqual(next_delay(rules, facts(pending={"proposals": 10})), 0)
         self.assertEqual(self.config.roles["searcher"].wake_rules, ())
 
 

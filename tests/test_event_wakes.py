@@ -259,14 +259,16 @@ class EventWakesGateTests(Fixture):
             captured, goal=self.project.goal, state="Changed.", run=None, outcome="wait", summary="c")
         self.project.snapshots.publish(changed)
         from datetime import datetime
-        from mizu.role_admission import should_run, wake_rule_deadline
+        from mizu.role_admission import should_run
         from mizu.fs import read_json
         cursor = read_json(self.project.root / "observed" / "consult.json")
         now = datetime.fromisoformat(cursor["finished_at"]).timestamp()
         self._role("consult", wake_rules=(WakeRule(event="code", in_seconds=900),))
         self.assertEqual(engine.run(self.project, "consult", event_trigger=True)["skipped"], "no-event")
-        self.assertEqual(wake_rule_deadline(self.project, "consult", now), now + 900)
-        self.assertFalse(should_run(self.project, changed, current_time=now, role_name="consult"))
+        deadlines = []
+        self.assertFalse(should_run(self.project, changed, current_time=now, role_name="consult",
+                                    deadlines=deadlines))
+        self.assertEqual(deadlines, [now + 900])
         self.assertTrue(should_run(self.project, changed, current_time=now + 900, role_name="consult"))
         self._role("consult", wake_rules=(WakeRule(event="code"),))
         result = engine.run(self.project, "consult", event_trigger=True)

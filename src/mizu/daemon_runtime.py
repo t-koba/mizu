@@ -145,8 +145,10 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     if project is not None and control.get("armed") and not control.get("paused"):
         if retry_at is not None:
             wake(now_mono + max(0, retry_at - now_wall), fact=True)
+        # Ordinary signals admission already collected timed rules. A hold
+        # may instead follow a direct wake, or periodic dispatch.
         try:
-            rule_at = wake_rule_deadline(project, role_name, now_wall)
+            rule_at = wake_rule_deadline(project, role_name, now_wall) if held else None
             if rule_at is not None:
                 wake(now_mono + max(0.1, rule_at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):

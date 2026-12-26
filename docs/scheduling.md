@@ -479,8 +479,8 @@ handoff did not deliver a generation, the same admission read supplies the
 earliest configured retry time; zero spacing arms no retry. A wake is only
 a reason to recheck: admission still reads durable state and decides whether a
 role may run. A negative admission result is reused while the state fingerprint
-and configuration are unchanged and no deadline has lapsed. A future publisher
-wait stays with that negative decision: if it expires before sleep, admission
+and configuration are unchanged and no deadline has lapsed. Future publisher waits and timed
+wake rules stay with that negative decision: if one expires before sleep, admission
 is rechecked immediately rather than waiting for a file change. A unit that ends
 `waiting` or `deferred` holds the role's next dispatch until its
 `next_evaluation_at` only while nothing changes: the first change to the

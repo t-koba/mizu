@@ -138,6 +138,7 @@ def delay(rule: WakeRule, facts: WakeFacts) -> float | None:
     return remaining
 
 
-def evaluate(rules, facts: WakeFacts) -> bool:
-    """True when any rule fires; no rules never wake (fail closed)."""
-    return any(delay(rule, facts) == 0 for rule in rules)
+def next_delay(rules, facts: WakeFacts, *, future_only=False) -> float | None:
+    """Earliest eligible alternative. A dispatch hold needs a new edge, not a level."""
+    return min((seconds for rule in rules if (seconds := delay(rule, facts)) is not None
+                and (seconds or not future_only)), default=None)

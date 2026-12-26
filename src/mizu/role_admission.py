@@ -69,7 +69,7 @@ def _role_events_due(project: Project, role_name: str, *, waits_checked=False,
 
 
 def _wake_rule_due(project: Project, name: str, current_time: float, *,
-                   event_kinds=(), snapshot=None, cursor=None, observed=None) -> bool:
+                   event_kinds=(), snapshot=None, cursor=None, observed=None, deadlines=None) -> bool:
     """Whether one of the role's configured wake rules fires (never raises).
 
     Pending counts and the oldest pending age come from the same queue
@@ -79,14 +79,17 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
     observed cursor's ``finished_at``); a role that never finished has no
     baseline yet, which the evaluator treats as the first wake.
     """
-    from .wake_rules import evaluate
+    from .wake_rules import next_delay
     role = project.config.roles.get(name)
     if role is None or not role.wake_rules:
         return False
     if cursor is None:
         cursor = _role_cursor(project, name)
-    return evaluate(role.wake_rules, _rule_facts(
-        project, role, role.wake_rules, current_time, event_kinds, cursor, snapshot, observed))
+    facts = _rule_facts(project, role, role.wake_rules, current_time, event_kinds, cursor, snapshot, observed)
+    remaining = next_delay(role.wake_rules, facts)
+    if remaining and deadlines is not None:
+        deadlines.append(current_time + remaining)
+    return remaining == 0
 
 
 def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapshot, observed=None):
@@ -132,7 +135,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
     role = project.config.roles.get(name)
     if role is None or not role.wake_rules:
         return None
-    from .wake_rules import delay
+    from .wake_rules import next_delay
     rules = [rule for rule in role.wake_rules if rule.in_seconds or rule.oldest_seconds]
     if not rules:
         return None
@@ -151,8 +154,8 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
         if _operator_woke(project.control(), base, observer=observer):
             events.add("operator")
     facts = _rule_facts(project, role, rules, current_time, events, cursor, snapshot)
-    return min((current_time + remaining for rule in rules
-                if (remaining := delay(rule, facts))), default=None)
+    remaining = next_delay(rules, facts, future_only=True)
+    return current_time + remaining if remaining is not None else None
 
 
 def should_run(project: Project, snapshot: dict, role_name: str, *,
@@ -236,7 +239,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         elif needed == "wake_rule_due":
             # Every positive direct wake already short-circuited admission.
             value = _wake_rule_due(project, role_name, current_time, snapshot=snapshot,
-                                   cursor=role_record if observer else None)
+                                   cursor=role_record if observer else None, deadlines=deadlines)
         elif needed == "progress_admits":
             step, progress = self_admission(project, effective, role_name, role_record,
                                             current_time, deadlines=deadlines)
