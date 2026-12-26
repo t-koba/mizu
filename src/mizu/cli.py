@@ -3,6 +3,7 @@ One-shot commands print a single JSON document; daemon streams JSON Lines."""
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 import signal
 import sys
@@ -17,7 +18,6 @@ from .errors import ConfigError, Denied, MizuError
 from .fs import atomic_write, mkdir, lock
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CLOSED_ROWS = 10
 
 
 def _configuration_commands(sub) -> None:
@@ -33,12 +33,6 @@ def _configuration_commands(sub) -> None:
     initialize.add_argument("--armed", action="store_true",
                             help="Start armed (operator has reviewed the source at init time)")
     initialize.add_argument("--verify", action="append", default=[], help="Operator-owned acceptance command; repeatable")
-    ci = sub.add_parser("ci-acceptance", help="Retain exact trusted CI proof under operator equivalence policy")
-    ci.add_argument("project")
-    ci.add_argument("--snapshot", required=True)
-    ci.add_argument("--publication-id", required=True)
-    ci.add_argument("--run", required=True)
-    ci.add_argument("--attempt", type=int, required=True)
     explain = sub.add_parser("explain", help="Show bounded recorded evidence for one project role; not a scheduler verdict")
     explain.add_argument("project", help="Managed project name")
     explain.add_argument("--role", default=None, help="Enabled project role (default: only project role, else required)")
@@ -145,34 +139,6 @@ def _host_commands(sub) -> None:
     p.add_argument("--request", required=True, help="JSON object request; '-' reads it from stdin")
 
 
-def _record_commands(sub) -> None:
-    from mizu_development import publication_cli
-    publication_cli.add_commands(sub)
-    p = sub.add_parser("work-items", help="Inspect work items or open one blocked item as the operator",
-                       usage="mizu work-items PROJECT [inventory options]\n"
-                             "       mizu work-items open PROJECT ID --expected-rev N --reason TEXT")
-    p.add_argument("project", help="Managed project name")
-    p.add_argument("open_project", nargs="?", metavar="PROJECT", help="Managed project for open")
-    p.add_argument("item_id", nargs="?", metavar="ID", help="Exact work-item ID for open")
-    p.add_argument("--limit", type=int, help="Items per inventory page (1-100; default: 25)")
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--cursor", default=None, help="Opaque open page continuation from a previous call")
-    mode.add_argument("--wait-results", metavar="ID", help="Inspect a worker wait without recording delivery")
-    mode.add_argument("--changes", action="store_true", help="Start a bounded current-projection change scan")
-    mode.add_argument("--change-cursor", default=None, help="Resume or poll from an opaque change cursor")
-    p.add_argument("--closed", type=int, default=None,
-                   help=f"Closed page size (1-100; default: {DEFAULT_CLOSED_ROWS}; zero for count without cursor)")
-    p.add_argument("--closed-cursor", metavar="TOKEN",
-                   help="Page closed inventory (empty token starts; use next_cursor to continue)")
-    p.add_argument("--audit", action="store_true",
-                   help="Under the record lock, replay every work-item history with full validation and compare it with the current-state index")
-    p.add_argument("--repair", action="store_true",
-                   help="With --audit, rebuild the current-state index from the history when they diverge")
-    opening = p.add_argument_group("open options")
-    opening.add_argument("--reason", help="Required nonblank reason (1-4000 characters); preserved verbatim")
-    opening.add_argument("--expected-rev", type=int, metavar="N", help="Required current revision of the item")
-
-
 def _editor_commands(sub) -> None:
     p = sub.add_parser("editor", help="Export a capsule or serve the Editor MCP")
     esub = p.add_subparsers(dest="editor_command", required=True)
@@ -229,7 +195,9 @@ def parser() -> argparse.ArgumentParser:
     _session_commands(sub)
     _probe_commands(sub)
     _host_commands(sub)
-    _record_commands(sub)
+    from mizu_development import publication_cli, work_cli
+    publication_cli.add_commands(sub)
+    work_cli.add_commands(sub)
     _editor_commands(sub)
     _storage_commands(sub)
     return cli
@@ -408,35 +376,7 @@ def _cmd_storage(config, project, args):
 
 
 
-def _cmd_work_items(config, project, args):
-    """Inventory or incremental current records, read-only.
-
-    Change mode returns only the history-sequence change page; it never
-    computes inventory totals or live waits.
-
-    Schema: ``open`` and ``closed`` bounded pages. The open page keeps the
-    exact ``page_open`` ordering, cursor and overflow fields. Closed items
-    are newest first, grouped by status only in cursor mode.
-    The project must already be opened read-only. Terminal delivery now
-    arrives through generic work-notice queues; per-role progress and
-    acknowledgement reporting lives in standalone userland tooling.
-    """
-    from mizu_development.work_queue_store import QueueWorkStore
-    store = QueueWorkStore(project)
-    page_size = {"limit": args.limit} if args.limit is not None else {}
-    if args.changes or args.change_cursor is not None:
-        from mizu_development import work_changes
-        return work_changes.page(store, cursor=args.change_cursor, **page_size)
-    from mizu_development import closed_pages
-    open_page = store.page_open(
-        cursor=args.cursor, limit=args.limit if args.limit is not None else 25)
-    limit = args.closed if args.closed is not None else DEFAULT_CLOSED_ROWS
-    closed = (closed_pages.page(store, cursor=args.closed_cursor or None, limit=limit)
-              if args.closed_cursor is not None else closed_pages.page_readonly(store, limit=limit))
-    return {"open": open_page, "closed": closed}
-
-
-def _cmd_queue(project, args):
+def _cmd_queue(config, project, args):
     """Operator or host access to declared queues; returns the kernel's JSON result.
 
     The principal is ``operator``, or ``host`` with ``--host``; the queue
@@ -502,7 +442,8 @@ def _cmd_check_jobs(config, project, args):
 _PROJECT_COMMANDS = {
     "status": _cmd_status, "arm": _cmd_arm, "disarm": _cmd_disarm,
     "pause": _cmd_pause, "resume": _cmd_resume, "wake": _cmd_wake, "drain": _cmd_drain,
-    "check-jobs": _cmd_check_jobs,
+    "check-jobs": _cmd_check_jobs, "observe": _cmd_observe, "queue": _cmd_queue,
+    "editor": _cmd_editor_export,
     "run": _cmd_run, "daemon": _cmd_daemon, "cleanup": _cmd_cleanup,
     "service": _cmd_service, "report": _cmd_report,
     "usage": _cmd_usage, "backup": _cmd_backup,
@@ -561,8 +502,8 @@ def execute(args):
         from .scheduler_evidence import summarize
         try:
             config = load(args.config)
-            with config.runtime_policy():
-                return summarize(Project(config, args.project, read_only=True))
+            with config.runtime_policy(), closing(Project(config, args.project, read_only=True)) as project:
+                return summarize(project)
         except (MizuError, OSError, ValueError, TypeError, KeyError, AttributeError):
             raise ConfigError("Cannot read scheduler evidence with private project configuration") from None
     config = load(args.config)
@@ -571,23 +512,27 @@ def execute(args):
 
 
 def _execute(config, args):
+    driver = getattr(args, "driver_command", None)
+    if driver is not None:
+        return driver(config, args)
     if args.command == "explain":
         from .project import Project
         from .explain import explain
-        project = Project(config, args.project, read_only=True)
-        enabled_roles = tuple(dict.fromkeys(project.roles))
-        if args.role is None:
-            if len(enabled_roles) != 1:
-                raise ConfigError("Specify --role: project has multiple enabled roles")
-            role_name = enabled_roles[0]
-        else:
-            role_name = args.role
-        return explain(config, project, role_name)
+        with closing(Project(config, args.project, read_only=True)) as project:
+            enabled_roles = tuple(dict.fromkeys(project.roles))
+            if args.role is None:
+                if len(enabled_roles) != 1:
+                    raise ConfigError("Specify --role: project has multiple enabled roles")
+                role_name = enabled_roles[0]
+            else:
+                role_name = args.role
+            return explain(config, project, role_name)
     if args.command == "session":
         from .project import Project
         from .engine_config import reset_role_sessions
         if args.session_command == "reset":
-            return reset_role_sessions(config, Project(config, args.project), args.role)
+            with closing(Project(config, args.project)) as project:
+                return reset_role_sessions(config, project, args.role)
     if args.command == "selection":
         from .selection import State
         state = State(config)
@@ -599,7 +544,8 @@ def _execute(config, args):
             return state.delete(args.group)
         from .project import Project
         from .runtime import Engine
-        return Engine(config).preview(Project(config, args.project), _resolve_role(config, args.role), _attribute_input(args.attributes))
+        with closing(Project(config, args.project)) as project:
+            return Engine(config).preview(project, _resolve_role(config, args.role), _attribute_input(args.attributes))
     if args.command == "model-catalog":
         from .model_catalog import inspect
         return inspect(config, args.profile, refresh=args.refresh)
@@ -620,9 +566,9 @@ def _execute(config, args):
         roles = args.roles.split(",") if args.roles else _resolve_role(config, None).split(",")
         # _resolve_role returns one role name; init accepts a comma list.
         # Single-role configs resolve to that role, otherwise explicit --roles is required.
-        project = initialize(config, args.project, args.source, args.goal, roles,
-                             args.verify, armed=args.armed)
-        return project.status()
+        with closing(initialize(config, args.project, args.source, args.goal, roles,
+                                args.verify, armed=args.armed)) as project:
+            return project.status()
     if args.command == "restore":
         from .storage import restore
         return restore(config, args.project, args.archive, max_bytes=args.max_bytes,
@@ -638,59 +584,11 @@ def _execute(config, args):
                        config.limits.shared_daily_requests, config.timezone,
                        day_file_bytes=config.limits.budget_day_file_bytes).usage(name)
         return {"project": name, **usage}
-    if args.command == "editor":
-        # `editor export` needs a project; `editor mcp` handled above.
-        project = Project(config, args.project)
-        return _cmd_editor_export(config, project, args)
-    if args.command == "observe":
-        return _cmd_observe(config, Project(config, args.project), args)
-    if args.command == "queue":
-        return _cmd_queue(Project(config, args.project), args)
-    if args.command == "work-items":
-        changes = args.changes or args.change_cursor is not None
-        if args.project == "open" or any(value is not None for value in (
-                args.open_project, args.item_id, args.reason, args.expected_rev)):
-            if (args.project != "open" or not args.open_project or args.item_id is None
-                    or args.reason is None or args.expected_rev is None):
-                raise ConfigError("Use mizu work-items open PROJECT ID --expected-rev N --reason TEXT")
-            if (changes or args.wait_results is not None or args.audit or args.repair or args.cursor is not None
-                    or args.closed is not None or args.closed_cursor is not None
-                    or args.limit is not None):
-                raise ConfigError("open cannot be combined with inventory options")
-            return Project(config, args.open_project).work_items.transition(
-                args.item_id, expected_rev=args.expected_rev, status="open",
-                actor="operator", reason=args.reason)
-        if args.wait_results is not None:
-            if (args.audit or args.repair or args.closed is not None or args.closed_cursor is not None
-                    or args.limit is not None):
-                raise ConfigError("--wait-results cannot be combined with inventory options")
-            from mizu_development.work_wait_result_views import observe_project_wait_results
-            return observe_project_wait_results(Project(config, args.project, read_only=True), args.wait_results)
-        if changes and (args.audit or args.repair or args.closed is not None
-                        or args.closed_cursor is not None):
-            raise ConfigError("Change reads cannot be combined with --audit, --repair, --closed or --closed-cursor")
-        if args.audit and args.closed_cursor is not None:
-            raise ConfigError("--audit cannot be combined with --closed-cursor")
-        if args.repair and not args.audit:
-            raise ConfigError("--repair requires --audit")
-        if args.audit:
-            return Project(config, args.project).work_items.audit(repair=args.repair)
-        return _cmd_work_items(config, Project(config, args.project, read_only=True), args)
-    if args.command in ("publication", "publisher-record"):
-        from mizu_development import publication_cli
-        return publication_cli.run(config, args)
-    project = Project(config, args.project)
-    try:
-        if args.command == "ci-acceptance":
-            from mizu_development.ci_acceptance import retain
-            return retain(project, snapshot_id=args.snapshot, publication_id=args.publication_id,
-                          run=args.run, attempt=args.attempt)
-        handler = _PROJECT_COMMANDS.get(args.command)
-        if handler is None:
-            raise ConfigError("Unhandled command")
+    handler = _PROJECT_COMMANDS.get(args.command)
+    if handler is None:
+        raise ConfigError("Unhandled command")
+    with closing(Project(config, args.project)) as project:
         return handler(config, project, args)
-    finally:
-        project.close()
 
 
 def _emit_json(value, stream, *, indent=None) -> None:

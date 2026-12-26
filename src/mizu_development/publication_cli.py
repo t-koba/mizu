@@ -1,16 +1,27 @@
 """Operator commands for development publication evidence."""
 
+from contextlib import closing
+
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import loads_finite
 
 
 def add_commands(sub) -> None:
+    ci = sub.add_parser("ci-acceptance", help="Retain exact trusted CI proof under operator equivalence policy")
+    ci.add_argument("project")
+    ci.add_argument("--snapshot", required=True)
+    ci.add_argument("--publication-id", required=True)
+    ci.add_argument("--run", required=True)
+    ci.add_argument("--attempt", type=int, required=True)
+    ci.set_defaults(driver_command=_acceptance)
     p = sub.add_parser("publisher-record", help="Trusted host publisher terminal record; no model writer")
+    p.set_defaults(driver_command=_publisher_record)
     p.add_argument("project")
     p.add_argument("--kind", required=True)
     p.add_argument("--subject", required=True, help="Exact snapshot subject as JSON")
     p.add_argument("--payload", required=True, help="Declared bounded payload as JSON")
     p = sub.add_parser("publication", help="Record or list durable publication evidence")
+    p.set_defaults(driver_command=_publication)
     publication = p.add_subparsers(dest="publication_command", required=True)
     record = publication.add_parser("record", help="Record an operator-run publication receipt; create-only and idempotent")
     record.add_argument("project", help="Managed project name")
@@ -46,18 +57,31 @@ def add_commands(sub) -> None:
                           help="Write the completed receipts and rebuild the key inventory under the publication lock")
 
 
-def run(config, args):
+def _acceptance(config, args):
     from mizu.project import Project
-    if args.command == "publisher-record":
-        from .publisher import write_publisher
-        from mizu.shared_records import RECORD_BYTES
-        if len(args.subject.encode()) + len(args.payload.encode()) > RECORD_BYTES:
-            raise ConfigError("Publisher record input exceeds frame bound")
-        return write_publisher(Project(config, args.project), kind=args.kind,
-                               subject=loads_finite(args.subject), payload=loads_finite(args.payload))
+    from .ci_acceptance import retain
+    with closing(Project(config, args.project)) as project:
+        return retain(project, snapshot_id=args.snapshot, publication_id=args.publication_id,
+                      run=args.run, attempt=args.attempt)
+
+
+def _publisher_record(config, args):
+    from mizu.project import Project
+    from mizu.shared_records import RECORD_BYTES
+    from .publisher import write_publisher
+    if len(args.subject.encode()) + len(args.payload.encode()) > RECORD_BYTES:
+        raise ConfigError("Publisher record input exceeds frame bound")
+    subject, payload = loads_finite(args.subject), loads_finite(args.payload)
+    with closing(Project(config, args.project)) as project:
+        return write_publisher(project, kind=args.kind, subject=subject, payload=payload)
+
+
+def _publication(config, args):
+    from mizu.project import Project
     command = args.publication_command
     handler = {"record": _record, "list": _list, "complete-lines": _complete_lines}[command]
-    return handler(config, Project(config, args.project, read_only=command == "list"), args)
+    with closing(Project(config, args.project, read_only=command == "list")) as project:
+        return handler(config, project, args)
 
 
 def _record(config, project, args):
