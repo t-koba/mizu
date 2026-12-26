@@ -682,6 +682,21 @@ class ReadOnlyProgressTests(Fixture):
         return Engine(self.config, driver=ScriptDriver(finish)).run(
             self.project, "reviewer", **kwargs)
 
+    def test_observer_deadline_wakes_unchanged_input_once(self):
+        def wait(ctx, *_):
+            ctx.handle("finish", {"summary": "Inspect later", "outcome": "wait", "wait_seconds": 60})
+        Engine(self.config, driver=ScriptDriver(wait)).run(self.project, "reviewer")
+        due = self.cursor()["wake_at"]
+        snapshot = self.project.snapshots.get()
+        deadlines = []
+        self.assertFalse(should_run(self.project, snapshot, "reviewer", current_time=due - 1, deadlines=deadlines))
+        self.assertEqual(deadlines, [due])
+        self.assertTrue(should_run(self.project, snapshot, "reviewer", current_time=due))
+        with patch("time.time", return_value=due):
+            self.assertEqual(self.run_observer(outcome="wait")["status"], "completed")
+        self.assertFalse(self.cursor()["progress"]["signals"]["input"])
+        self.assertFalse(should_run(self.project, snapshot, "reviewer", current_time=due + 1))
+
     def test_observer_handoff_survives_removing_label_and_effects(self):
         role = dataclasses.replace(self.config.roles["reviewer"], progress_signals=("state",))
         self.config.roles["reviewer"] = role

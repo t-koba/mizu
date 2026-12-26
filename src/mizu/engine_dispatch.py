@@ -15,7 +15,7 @@ from . import (check_jobs, failure_events,
 from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
 from .errors import Denied
-from mizu_development.finish import WakeBase, wait_deadline
+from mizu_development.finish import WakeBase
 from .role_admission import _wake_rule_due
 
 if TYPE_CHECKING:
@@ -103,7 +103,7 @@ class EngineDispatchMixin:
             return {"skip": {"skipped": "no-event", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
         goal_changed = base.goal_changed()
-        deadline = wait_deadline(project, role, snapshot)
+        deadline = base.wait_deadline()
         prior_wait_expired = deadline is not None and time.time() >= deadline
         next_task, progress_self_admits = base.self_admission(self.config)
         _dispatch = _scheduling.evaluate(dataclasses.replace(

@@ -312,7 +312,7 @@ class ReviewVerdictTests(PublishFixture):
 
     def test_typed_approval_seals_immutable_run_and_snapshot_then_publishes(self):
         source = self.project.snapshots.get()
-        result = self.review(summary="Findings are tracked separately; this prose does not authorize.")
+        result = self.review(wait_seconds=60, summary="Findings are tracked separately; this prose does not authorize.")
         receipt = self.project.snapshots.get(result["snapshot"])
         expected = {"verdict": "approve", "reviewed_snapshot": source["id"],
                     "role": "reviewer", "run": result["run"]}
@@ -323,7 +323,7 @@ class ReviewVerdictTests(PublishFixture):
         self.assertEqual(observed["snapshot"], source["id"])
         self.assertEqual(observed["review_receipt"], receipt["id"])
         self.assertEqual(observed["review"], expected)
-        self.assertIn("wake_at", receipt)  # review metadata must not replace lifecycle fields
+        self.assertEqual(observed["wake_at"], receipt["wake_at"])
         self.assertEqual(self.project.snapshots.get()["id"], source["id"])
         saved = self.project.root / "runs" / result["run"] / "review.json"
         self.assertEqual(read_json(saved), {"snapshot": receipt["id"], "review": expected})

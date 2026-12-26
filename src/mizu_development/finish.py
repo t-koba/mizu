@@ -9,7 +9,7 @@ with distinct opening and finish observations.
 from __future__ import annotations
 
 import datetime as dt
-import math
+import sys
 from functools import cached_property
 
 from mizu_development import author_notices
@@ -112,21 +112,6 @@ def writer_next_task(project, snapshot, role):
     return None
 
 
-def wait_deadline(project, role, snapshot=None, effects=None):
-    """Only the publisher can resume its timed wait. Reuse pinned admission facts."""
-    if role.workspace != "write":
-        return None
-    if snapshot is None:
-        snapshot = project.snapshots.get()
-    if effects is None:
-        effects = recorded_finish_effects(snapshot)
-    at = snapshot.get("wake_at")
-    if (effects["waiting"] and snapshot.get("author") == role.name
-            and type(at) in (int, float) and math.isfinite(at)):
-        return at
-    return None
-
-
 class WakeBase:
     """One admission sample. Only publishers consume publication-wide signals."""
 
@@ -155,6 +140,25 @@ class WakeBase:
     def goal_changed(self):
         return not self.observer and digest(self.project.goal.encode()) != self.snapshot["goal_digest"]
 
+    def wait_deadline(self, effects=None):
+        """Only the sealing role may resume its own pinned wait."""
+        record = self.record
+        if self.observer and "wake_at" not in record:
+            return None
+        if effects is None:
+            effects = recorded_finish_effects(record)
+        at = record.get("wake_at")
+        if not effects["waiting"] or type(at) not in (int, float) or not abs(at) <= sys.float_info.max:
+            return None
+        if self.observer:
+            try:
+                owner = validate_progress(record.get("progress"), writer=False)["role"]
+            except Denied:
+                return None
+        else:
+            owner = record.get("author")
+        return at if owner == self.role.name else None
+
     def self_admission(self, config, current_time=None, *, deadlines=None):
         if not self.observer:
             return writer_next_task(self.project, self.snapshot, self.role), False
@@ -167,12 +171,14 @@ class WakeBase:
         context.progress_input = (bool(context.queues or context.failure_events or context.wait_events)
                                   or self.operator_woke({"wake_generation": context.wake_generation}))
 
-    def completion_cursor(self, context, snapshot, receipt, effects, at):
+    def completion_cursor(self, context, snapshot, receipt, effects, at, deadline):
         """Publisher progress is already sealed. Observers keep it on their own cursor."""
         from .reviews import observation
 
         cursor = {"schema": OBSERVED_CURSOR_SCHEMA, "finished_at": at, **observation(snapshot, receipt)}
         if self.observer:
+            if deadline is not None:
+                cursor["wake_at"] = deadline
             finished = context.finished
             state = digest(finished.get("state", "").encode())
             previous = (self.cursor["state_digest"] if "state_digest" in self.cursor

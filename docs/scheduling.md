@@ -426,7 +426,7 @@ bound as `bounded` regardless of the role vocabulary. A bound is not a fresh
 verdict or a safe-point handoff. `no_progress` selects the
 outcomes subject to unchanged-input continuation and recovery, `continuation`
 selects writer handoff and read-only allowance, `idle` selects the
-idle-with-open-work diagnostic, and `waiting` selects outcomes with writer
+idle-with-open-work diagnostic, and `waiting` selects outcomes with role-local
 deadlines and eligibility for owned check waits. By default only `wait`
 has this effect: `blocked` needs a separate wake, with no timer.
 
@@ -1348,8 +1348,13 @@ the model slot. To pause without polling, finish the unit with
 (see [results and waiting](check-jobs.md#results-and-waiting)). The check hold and published wake share one deadline. An empty check ID
 is refused. A timed writer wait after no tool calls except finish is capped at
 `limits.default_wait_seconds` unless it acknowledges events or names a check.
-A writer `wait` naming neither `wait_for_check` nor `wait_seconds` parks for a wake
-with no deadline; it never parks on a default delay.
+A `wait` naming neither `wait_for_check` nor `wait_seconds` parks for a wake
+with no deadline; it never parks on a default delay. An explicit deadline
+belongs to the sealing role: `wake_at` on its publication or, for observers,
+on its completion cursor. A review receipt mirrors that instant. Expiry makes
+a signals daemon ready and permits unchanged-input dispatch; it does not
+create a service schedule, override a check hold or count as new input.
+The next completion replaces the deadline. Check waits defer cursor advancement.
 
 Readiness/status polling has no side effects. After locked admission and prompt
 construction, at the actual prompt handoff immediately before execution, Engine

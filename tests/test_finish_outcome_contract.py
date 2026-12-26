@@ -11,7 +11,6 @@ from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture
 
 EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting", "terminal")
-WRITER_ONLY = ("waiting",)
 ROWS = re.compile(r"\b([a-z0-9][a-z0-9_-]{0,62})=\[([^\]]*)\]")
 ADVICE = ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
           "to pause until", "to report what prevents", "to mark the work complete",
@@ -29,14 +28,6 @@ def described(text):
     """Parse the machine-readable effect rows out of a derived contract."""
     return {outcome: set(value.split(", ")) if value else set()
             for outcome, value in ROWS.findall(text)}
-
-
-def advertised_effects(config, role):
-    """Effects a finish can actually apply for this unit."""
-    resolved = outcome_effects(config, role)
-    writer = getattr(role, "workspace", None) == "write"
-    return {name: (getattr(resolved, name) if writer or name not in WRITER_ONLY else ())
-            for name in EFFECTS}
 
 
 class FinishOutcomeContractTests(Fixture):
@@ -58,11 +49,11 @@ class FinishOutcomeContractTests(Fixture):
     def assert_resolved(self, text, config, role):
         rows = described(text)
         self.assertEqual(set(rows), set(role.finish_outcomes))
-        resolved = advertised_effects(config, role)
+        resolved = outcome_effects(config, role)
         for outcome in role.finish_outcomes:
             with self.subTest(outcome=outcome):
                 self.assertEqual(rows[outcome],
-                                 {name for name in EFFECTS if outcome in resolved[name]})
+                                 {name for name in EFFECTS if outcome in getattr(resolved, name)})
         for phrase in ADVICE + DEPLOYMENT_WORDS:
             self.assertNotIn(phrase, text)
         self.assertLessEqual(len(text), MAX_FINISH_EFFECT_CONTRACT_CHARS)
@@ -129,22 +120,9 @@ class FinishOutcomeContractTests(Fixture):
         self.assert_resolved(text, self.config, role)
         self.assertEqual(described(text)["done"], {"terminal"})
         self.assertNotIn("47 seconds", text)
-        self.assertIn("no wake deadline for a read-only unit", text)
+        self.assertIn("wait_seconds sets a wake deadline", text)
         self.assertNotIn(str(Limits().default_wait_seconds), text)
         self.assertIn("never parks on a default delay", text)
-        self.assertNotIn("waiting:", text)
-
-    def test_read_only_role_omits_writer_only_effects(self):
-        role = self.config.roles["consult"]
-        self.assertEqual(role.workspace, "read")
-        text = _writer_continuation_contract(role.finish_outcomes, self.config, role)
-        self.assert_resolved(text, self.config, role)
-        for names in described(text).values():
-            self.assertFalse(names & set(WRITER_ONLY))
-        self.assertNotIn("parks this unit", text)
-        self.assertNotIn("Waiting outcomes park", text)
-        self.assertIn("no wake deadline for a read-only unit", text)
-        self.assertNotIn("sets a wake deadline", text)
         self.assertNotIn("wait_for_check selects", text)
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("\n\n" + text + "\n\n", finish["description"])
@@ -170,34 +148,6 @@ class FinishOutcomeContractTests(Fixture):
         text = _writer_continuation_contract(no_wait.finish_outcomes, self.config, no_wait)
         self.assertNotIn(fact, text)
         self.assertNotIn("wait_seconds", text)
-
-    def test_wait_deadline_claim_tracks_the_scheduler_branch(self):
-        """wait_seconds promises a deadline only where one is scheduled: a
-        writer's wake_at, or a check-wait timeout, never an ordinary read."""
-        writer_claim = "sets a wake deadline of at most"
-        check_claim = "bounds the check-wait timeout of at most"
-        reader_claim = "no wake deadline for a read-only unit without check_job"
-        role = self.config.roles["consult"]
-        checker = replace(role, capabilities=(*role.capabilities, "check_job"))
-        writer = replace(role, workspace="write")
-        cases = (
-            (writer, writer_claim, "Sets a wake deadline of at most",
-             (check_claim, reader_claim)),
-            (checker, check_claim, "Bounds the check-wait timeout at most",
-             (writer_claim, reader_claim)),
-            (role, reader_claim, "schedules no wake deadline",
-             (writer_claim, check_claim)),
-        )
-        for unit, claim, field_claim, forbidden in cases:
-            with self.subTest(workspace=unit.workspace, caps=unit.capabilities):
-                contract = _writer_continuation_contract(
-                    unit.finish_outcomes, self.config, unit)
-                self.assertIn(claim, contract)
-                for phrase in forbidden:
-                    self.assertNotIn(phrase, contract)
-                [finish] = [t for t in tool_definitions(("finish",), role=unit, config=self.config) if t["operation"] == "finish"]
-                field = finish["inputSchema"]["properties"]["wait_seconds"]["description"]
-                self.assertIn(field_claim, field)
 
     def test_next_step_fact_tracks_continuation(self):
         fact = "next_step carries the continuation handoff."

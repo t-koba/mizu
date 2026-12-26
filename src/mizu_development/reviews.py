@@ -8,8 +8,6 @@ changed digest does. Neither prose nor queue messages are approval evidence.
 """
 from __future__ import annotations
 
-import time
-
 from mizu import config
 from mizu_development import author_notices
 from mizu.errors import Busy, Denied, LimitExceeded
@@ -61,7 +59,7 @@ def finish(context, args):
     return {"review": review} if context.bound_hit is None else {}
 
 
-def record(context, finished):
+def record(context, finished, wake_at):
     """Create one immutable review snapshot and its create-only run receipt.
 
     Read-only runs normally update only their observed cursor. A review needs
@@ -83,8 +81,7 @@ def record(context, finished):
     receipt = context.project.snapshots.create(
         captured, goal=context.goal, state=finished.get("state", ""),
         run=context.run_dir.name, outcome=finished["outcome"], summary=finished["summary"],
-        wake_at=(time.time() + finished["wait_seconds"]
-                 if (effects["waiting"] and finished.get("wait_seconds")) else None),
+        wake_at=wake_at,
         wake_generation=context.wake_generation,
         next_step=finished.get("next_step"), parent=source["id"],
         author=context.role.name,

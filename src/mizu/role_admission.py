@@ -19,7 +19,7 @@ from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
-from mizu_development.finish import WakeBase, committed_handoff, wait_deadline
+from mizu_development.finish import WakeBase, committed_handoff
 from mizu_development.work_queue_store import QueueWorkStore
 
 if TYPE_CHECKING:
@@ -215,7 +215,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             value = _role_events_due(project, role_name, config=effective, waits_checked=waits_checked,
                                      current_time=current_time, deadlines=deadlines)
         elif needed == "wait_expired":
-            deadline = wait_deadline(project, role, snapshot, effects)
+            deadline = base.wait_deadline(effects)
             value = deadline is not None and current_time >= deadline
             if deadlines is not None and deadline is not None and not value:
                 deadlines.append(deadline)

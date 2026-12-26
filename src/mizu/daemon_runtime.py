@@ -14,7 +14,7 @@ from .errors import Busy, ConfigError, MizuError
 from .fs import lock, now
 from .project import Project
 from .role_admission import should_run, wake_rule_deadline
-from mizu_development.finish import wait_deadline
+from mizu_development.finish import WakeBase
 from . import scoped_pause
 from mizu_development import vcs_poll
 
@@ -156,10 +156,10 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
             pass
         # A selector/check hold can follow a positive admission or periodic
         # dispatch with no negative readiness memo. Only then look for an
-        # earlier publisher wake that could lift the hold.
+        # earlier role wake that could lift the hold.
         try:
             if held:
-                at = wait_deadline(project, config.roles[role_name])
+                at = WakeBase(project, config.roles[role_name]).wait_deadline()
                 if at is not None and at > now_wall:
                     wake(now_mono + (at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):

@@ -90,7 +90,7 @@ class WaitingHoldTests(Fixture):
             enter(patch("mizu.daemon_runtime.should_run", return_value=True))
             enter(patch("mizu_development.vcs_poll.tick", return_value=[]))
             enter(patch("mizu_development.vcs_poll.next_delay", return_value=300.0 if vcs_poll else None))
-            enter(patch("mizu.daemon_runtime.wait_deadline", return_value=None))
+            enter(patch("mizu.daemon_runtime.WakeBase.wait_deadline", return_value=None))
             enter(patch("mizu.probes.service_due", return_value=None))
             enter(patch("mizu.probes.next_deadline", return_value=None))
             enter(patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None))

@@ -43,9 +43,7 @@ class FinishOutcomeTests(Fixture):
         self.assertIn("wait_seconds", fields)
         self.assertIn("check job", fields["wait_for_check"]["description"])
         self.assertIn("requires check_job", fields["wait_for_check"]["description"])
-        self.assertIn("schedules no wake deadline for a read-only unit",
-                      fields["wait_seconds"]["description"])
-        self.assertNotIn("Sets a wake deadline", fields["wait_seconds"]["description"])
+        self.assertIn("Sets a wake deadline", fields["wait_seconds"]["description"])
         self.assertNotIn(str(self.config.limits.default_wait_seconds),
                          fields["wait_seconds"]["description"])
         self.assertEqual(fields["next_step"],
@@ -114,7 +112,7 @@ class FinishOutcomeTests(Fixture):
         role = self.config.roles["consult"]
         reader, _ = finish_definition(role.finish_outcomes, role=role, config=self.config)
         description, _ = DEFINITIONS["finish"]
-        self.assertIn("no wake deadline for a read-only unit", reader)
+        self.assertIn("wait_seconds sets a wake deadline", reader)
         self.assertIn("wait_seconds sets a wake deadline", description)
         self.assertIn("next_step is recorded but applies no handoff here.", reader)
         self.assertIn("next_step carries the continuation handoff.", description)
@@ -224,7 +222,7 @@ class FinishOutcomeTests(Fixture):
         self.assertIn("wait_seconds", fields)
         description = finish["description"]
         self.assertIn("fetch_next=[progress, no_progress, continuation, idle]", description)
-        self.assertIn("parked=[no_progress]", description)
+        self.assertIn("parked=[no_progress, waiting]", description)
         self.assertIn("shipped=[terminal]", description)
         self.assertIn("shipped closes this objective", description)
         self.assertNotIn("Writable units accept shipped", description)

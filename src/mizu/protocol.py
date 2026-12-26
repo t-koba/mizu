@@ -26,8 +26,6 @@ _FINISH_EFFECTS = (
     ("waiting", "parks this unit"),
     ("terminal", "closes the objective"),
 )
-#: Parking is a scheduler fact for writers only; a read-only unit cannot park.
-_WRITER_ONLY_EFFECTS = frozenset({"waiting"})
 #: Fixed upper bound for the derived contract, independent of configuration.
 MAX_FINISH_EFFECT_CONTRACT_CHARS = 2048
 
@@ -43,38 +41,15 @@ def _wait_seconds_limit(config, name: str) -> int:
 
 
 def _wait_deadline_fact(config, role, *, field: bool) -> str:
-    """State exactly when wait_seconds schedules a wake deadline.
-
-    A writer's timed wait persists wake_at and is re-admitted at that bound;
-    a check wait is bounded by the named check and its timeout. A bare writer
-    wait parks for a wake, no deadline. A reader
-    with check_job gets a timeout only through wait_for_check. An ordinary
-    reader wait has no timer and resumes only on a wake. The claim must match
-    the scheduler, not promise a deadline to every role.
-    """
     default = _wait_seconds_limit(config, "default_wait_seconds")
     maximum = _wait_seconds_limit(config, "maximum_wait_seconds")
-    writer = role is None or getattr(role, "workspace", None) == "write"
-    checker = role is not None and "check_job" in (getattr(role, "capabilities", ()) or ())
-    if writer:
-        prefix = "Sets" if field else "wait_seconds sets"
-        return (f"{prefix} a wake deadline of at most {maximum} seconds when explicitly supplied. "
-                f"A check wait defaults to {default} seconds. A finish-only wait without "
-                f"acknowledgements or a check is capped at {default} seconds. A bare wait "
-                "parks for a wake and never parks on a default delay.")
-    if checker:
-        if field:
-            return (f"Bounds the check-wait timeout at most {maximum} seconds "
-                    f"(default {default} when omitted), only when wait_for_check is supplied; "
-                    "an ordinary wait has no deadline and never parks on a default delay.")
-        return (f"wait_seconds bounds the check-wait timeout of at most {maximum} seconds "
-                f"when wait_for_check is supplied (default {default} seconds when omitted); "
-                f"an ordinary wait has no deadline and never parks on a default delay.")
-    prefix = ("Recorded but schedules" if field else
-              "wait_seconds is recorded but schedules")
-    return (f"{prefix} no wake deadline for a read-only unit without check_job; "
-            f"the value (up to {maximum} seconds) is recorded and "
-            "an ordinary wait resumes only on a wake and never parks on a default delay.")
+    prefix = "Sets" if field else "wait_seconds sets"
+    text = f"{prefix} a wake deadline of at most {maximum} seconds when explicitly supplied. "
+    if role is None or "check_job" in role.capabilities:
+        text += f"A check wait defaults to {default} seconds. "
+    if role is None or role.workspace == "write":
+        text += f"A finish-only wait without acknowledgements or a check is capped at {default} seconds. "
+    return text + "A bare wait parks for a wake and never parks on a default delay."
 
 
 def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | None = None,
@@ -83,9 +58,6 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
     effects = outcome_effects(config, role)
     writer = role is None or getattr(role, "workspace", None) == "write"
     positive = {name: getattr(effects, name) for name, _ in _FINISH_EFFECTS}
-    if not writer:
-        for name in _WRITER_ONLY_EFFECTS:
-            positive[name] = ()
     parts = ["Finish effects: " + "; ".join(
         f"{outcome}=[{', '.join(name for name, _ in _FINISH_EFFECTS if outcome in positive[name])}]"
         for outcome in outcomes) + "."]
@@ -105,7 +77,6 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
             parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
         parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake.")
-    if any(outcome in effects.waiting for outcome in outcomes):
         parts.append(_wait_deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):
             parts.append("wait_for_check selects a check job owned by this unit.")

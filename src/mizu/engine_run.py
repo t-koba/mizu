@@ -650,6 +650,7 @@ class EngineRunMixin:
         # A check hold and its published wake must expire together, even
         # when final capture takes appreciable time.
         deadline = time.time() + finished["wait_seconds"] if finished.get("wait_seconds") else None
+        wake_at = deadline if effects["waiting"] else None
         check_wait = ({"id": finished["wait_for_check"], "wait_until": deadline}
                       if finished.get("wait_for_check") else None)
         if state.role.workspace == "write":
@@ -668,7 +669,7 @@ class EngineRunMixin:
             snapshot = state.project.snapshots.create(
                 captured, goal=state.context.goal, state=finished["state"], run=state.run_id,
                 outcome=finished["outcome"], summary=finished["summary"], verification=verification,
-                wake_at=deadline if effects["waiting"] else None,
+                wake_at=wake_at,
                 wake_generation=state.context.wake_generation, progress=progress,
                 next_step=finished.get("next_step"), author=state.role.name,
                 finish_effects=effects,
@@ -676,7 +677,7 @@ class EngineRunMixin:
             state.snapshot = snapshot
             if state.context.safe_point_yield_requested:
                 safe_point.target(state.project.snapshots, state.run_id, snapshot["id"])
-        review_snapshot, notify = reviews.record(state.context, finished)
+        review_snapshot, notify = reviews.record(state.context, finished, wake_at)
         if review_snapshot is not None:
             snapshot = review_snapshot
             state.snapshot = snapshot
@@ -706,7 +707,7 @@ class EngineRunMixin:
         base = state.dispatch_state["wake_base"]
         if check_wait is None:
             path = state.project.root / "observed" / f"{state.role_name}.json"
-            cursor = base.completion_cursor(state.context, snapshot, review_snapshot, effects, now())
+            cursor = base.completion_cursor(state.context, snapshot, review_snapshot, effects, now(), wake_at)
             if not base.observer:
                 write_json(path, cursor)
         self._settle_delivery(state.context, state.project, state.role_name, state.run_id, snapshot, finished, check_wait)
