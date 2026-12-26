@@ -8,8 +8,7 @@ from __future__ import annotations
 import re
 
 from . import continuations
-from mizu_development.progress import continues, matches_seal
-from .config import BOUND_OUTCOME, is_outcome_name
+from mizu_development.progress import matches_seal, requires_successor
 from .errors import Denied
 from .fs import DIGEST, ID, lock, read_json, sync_dir, write_json
 
@@ -64,12 +63,10 @@ def _target(store, row):
     if (not isinstance(started, dict) or started.get('run') != row['run']
             or started.get('role') != row['role'] or started.get('snapshot') != row['base']
             or not matches_seal(target, finish)
-            or ('bound' in finish and (finish['outcome'] != BOUND_OUTCOME
-                                      or not is_outcome_name(finish['bound'])))
             or target.get('author') != row['role']
             or target.get('run') != row['run'] or target.get('parent') != row['base']):
         raise Denied('Safe-point seal binding mismatch')
-    return target, 'bound' in finish
+    return requires_successor(finish)
 
 
 def _inspect(store, row, pointer):
@@ -82,11 +79,11 @@ def _inspect(store, row, pointer):
             raise Denied('Safe-point source execution is unconfirmed')
     rows = continuations.entries(pointer)
     if row['snapshot'] == current['id']:
-        target, bounded = _target(store, row)
+        required = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
-        if not bounded and continues(store.config, row['role'], target):
+        if required:
             if (len(matching) != 1 or matching[0]['role'] != row['role']
-                    or matching[0]['snapshot'] != target['id']):
+                    or matching[0]['snapshot'] != row['snapshot']):
                 raise Denied('Safe-point continuation commitment is unconfirmed')
         elif matching:
             raise Denied('Unexpected safe-point continuation')

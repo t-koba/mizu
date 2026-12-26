@@ -1509,7 +1509,9 @@ drain/deadline wrap-up and model arguments never create intents.
    Its `started.json` must name the writer and current input snapshot; the
    new snapshot must name that source run and current parent. Re-publishing the
    current snapshot cannot add a successor. Mismatched starts, terminal results
-   and source errors are refused.
+   and source errors are refused. Recovery checks the same obligation from
+   the sealed effects and bound evidence. Removing a writer cannot waive
+   a missing commitment or authorize that writer to execute again.
 2. Publication adds the `committed` successor in **the same atomic `current.json` replacement** that commits
    the snapshot/history pointer. A prepared result, existing manifest or
    orphan history generation is not commit evidence. A crash before pointer

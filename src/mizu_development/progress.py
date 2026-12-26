@@ -15,7 +15,8 @@ import time
 from copy import deepcopy
 
 from mizu.kernel.queues import INTEGER_LIMIT
-from mizu.config import recorded_finish_effects, role_no_progress_backoff_seconds, role_progress_signals
+from mizu.config import (BOUND_OUTCOME, is_outcome_name, recorded_finish_effects,
+                         role_no_progress_backoff_seconds, role_progress_signals)
 from mizu.errors import Denied
 from mizu.fs import DIGEST, ID, canonical
 
@@ -50,11 +51,18 @@ def matches_seal(snapshot, finish) -> bool:
         effects = recorded_finish_effects(finish)
     except Denied:
         return False
+    if "bound" in finish and (finish["outcome"] != BOUND_OUTCOME or not is_outcome_name(finish["bound"])):
+        return False
     return (effects == snapshot["finish_effects"]
             and all(isinstance(finish.get(key), str) and finish[key] == snapshot[key]
                     for key in ("summary", "state", "outcome"))
             and ("next_step" in finish) == ("next_step" in snapshot)
             and finish.get("next_step") == snapshot.get("next_step"))
+
+
+def requires_successor(finish) -> bool:
+    """A host yield freezes this obligation even if the writer is later revoked."""
+    return "bound" not in finish and recorded_finish_effects(finish)["continuation"]
 
 
 def continues(config, role, record):

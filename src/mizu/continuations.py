@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 
 from .errors import Denied, Busy
-from mizu_development.progress import continues, matches_seal
+from mizu_development.progress import continues, matches_seal, requires_successor
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
 
 MAX_PENDING = 64
@@ -128,7 +128,8 @@ def publication_metadata(store, pointer, snapshot, yielded_by):
                 or (result is not None and (result.get("status") != "prepared"
                     or result.get("run") != source or result.get("role") != role
                     or result.get("snapshot") != snapshot["id"]
-                    or not matches_seal(snapshot, result.get("finish"))))):
+                    or not matches_seal(snapshot, result.get("finish"))
+                    or not requires_successor(result["finish"])))):
             raise Denied("Continuation source is terminal or mismatched")
         rows.append({"role": role, "source_run": source, "snapshot": snapshot["id"],
                      "successor": _successor(role, source, snapshot["id"])})

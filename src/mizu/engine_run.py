@@ -38,6 +38,7 @@ from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
 from mizu_development.finish import finish_facts, progress_record
+from mizu_development.progress import requires_successor
 from .wake_evidence import (
     OBSERVED_CURSOR_SCHEMA, _operator_woke, _wake_generation_digest,
 )
@@ -635,9 +636,7 @@ class EngineRunMixin:
         if not state.context.safe_point_yield_requested:
             state.project.snapshots.publish(snapshot)
             return
-        finished = state.context.finished
-        yielded_by = ((state.role_name, state.run_id) if "bound" not in finished
-                      and recorded_finish_effects(finished)["continuation"] else None)
+        yielded_by = (state.role_name, state.run_id) if requires_successor(state.context.finished) else None
         state.project.snapshots.publish(snapshot, yielded_by=yielded_by)
         safe_point.guard(state.project.snapshots, state.role_name)
 

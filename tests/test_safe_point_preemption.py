@@ -355,6 +355,11 @@ class SafePointPreemptionTests(Fixture):
         other = self.other_writer(config, project)
         with self.assertRaisesRegex(Denied, 'commitment is unconfirmed'):
             other.run(project, 'other')
+        # Revoking the original writer cannot waive a missing commitment.
+        roles = {k: v for k, v in config.roles.items() if k != 'worker'}
+        project.snapshots.config = dataclasses.replace(config, roles=roles)
+        with self.assertRaisesRegex(Denied, 'commitment is unconfirmed'):
+            safe_point.guard(project.snapshots, 'other')
         self.assertIsNotNone(safe_point.read(project.snapshots))
         self.assert_dirty(project)
 
