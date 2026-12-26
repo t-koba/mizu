@@ -65,7 +65,7 @@ class CompletionReopenTests(Fixture):
             build=lambda current: lifecycle.reopen(current, 'worker', reason))
 
     def test_default_disabled_and_both_authority_gates(self):
-        from mizu.prompt_sections import WORK_CAPABILITIES
+        from mizu_development.driver_config import WORK_CAPABILITIES
         from mizu.runtime import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN
         for grants in (CAPABILITIES, WORK_CAPABILITIES, CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN):
             self.assertIn('work_items_reopen', grants)

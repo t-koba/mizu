@@ -1,11 +1,4 @@
-"""Delegation request resolution, role gating and retry admission for Engine.
-
-These methods own the caller-authoritative child-role and request resolution
-boundary, plus the capability gate that keeps verification and publication in
-the caller. They are mixed back into ``Engine``, so every existing
-``Engine.method`` reference and ``patch.object(Engine, ...)`` call site keeps
-resolving unchanged. No behaviour, grant or default changes.
-"""
+"""Delegation request resolution, child authority and retry admission for Engine."""
 from __future__ import annotations
 
 import contextlib
@@ -13,6 +6,7 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
+from mizu_development import driver_config
 from .config import ConfigError
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Cancelled, Denied, RunDeadlineExceeded
@@ -24,17 +18,11 @@ if TYPE_CHECKING:
     from .runtime import Context
 
 
-#: Capabilities a delegation child must never hold. The child works in the
-#: caller's live workspace, so queue-write/vcs-mutating grants
-#: and redelegation stay with the caller: verification and publication
-#: never leave it. Implementation grants (files/read/exec/search/fetch and
-#: the child's own profile/selector/policy) stay operator choice. finish
-#: stays allowed: every configured role carries it so the child can seal,
-#: and delegation ensures it (idempotent when already present).
-DELEGATE_FORBIDDEN = frozenset({"delegate", "delegate_join",
-                                "vcs_publish", "vcs_retire", "vcs_dispose", "vcs_request",
-                                "work_items_create", "work_items_transition", "work_items_reopen",
-                                "work_order", "queues", "review_verdict"})
+# Synchronous implementations may execute commands; consultations cannot.
+# Both leave shared mutations and publication to their caller.
+DELEGATE_FORBIDDEN = driver_config.DELEGATE_FORBIDDEN | {"delegate", "delegate_join", "queues"}
+CONSULT_FORBIDDEN = driver_config.CONSULT_FORBIDDEN | {
+    "exec", "experiment", "verify", "consult", "report", "research", "materialize", "queues", "driver_tools"}
 
 
 def check_delegate_role(role_name: str, role) -> None:
@@ -49,16 +37,6 @@ def check_delegate_role(role_name: str, role) -> None:
         raise ConfigError(
             f"Delegation role {role_name} must not hold "
             f"{sorted(DELEGATE_FORBIDDEN)}")
-
-
-#: Capabilities that let a consultation role change shared state or execute
-#: code. Consultation must stay read-only and advisory: workspace "read" plus
-#: none of these. Read-only grants (files/read/diff/fetch/probe/search)
-#: stay operator choice, plus the required finish.
-CONSULT_FORBIDDEN = frozenset({"exec", "experiment", "verify", "consult", "report", "sync",
-                               "vcs_publish", "vcs_retire", "vcs_dispose", "vcs_request",
-                               "research", "materialize", "work_items_create", "work_items_transition", "work_items_reopen",
-                               "work_order", "queues", "review_verdict"})
 
 
 def check_consult_role(role_name: str, role) -> None:
@@ -90,7 +68,7 @@ class EngineDelegationMixin:
         return dataclasses.replace(
             role, workspace=parent_role.workspace,
             capabilities=tuple(c for c in dict.fromkeys([*role.capabilities, "finish"])
-                               if c not in DELEGATE_FORBIDDEN and c != "check_job"))
+                               if c != "check_job"))
 
     def _delegate_profile(self, project, role, snapshot):
         if role.selector:

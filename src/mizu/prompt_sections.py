@@ -26,8 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 
-WORK_CAPABILITIES = frozenset({"work_items_read", "work_items_create", "work_items_transition", "work_items_reopen",
-                               "work_order"})
+from mizu_development.driver_config import WORK_CAPABILITIES
 
 
 @dataclasses.dataclass(frozen=True)

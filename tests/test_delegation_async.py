@@ -397,13 +397,15 @@ Engine(config, driver=Driver()).run(project, 'worker')
                 ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'not used', 'state': 'x'})
                 return
             before = {path.name for path in runs.iterdir()}
-            with patch.object(delegation_async, '_gate', side_effect=Denied('unsafe child role')):
-                with self.assertRaisesRegex(Denied, 'unsafe child role'):
-                    ctx.handle('delegate', {'role': 'helper', 'task': self.task,
-                                            'async_mode': True})
+            with self.assertRaisesRegex(Denied, 'file-only'):
+                ctx.handle('delegate', {'role': 'helper', 'task': self.task,
+                                        'async_mode': True})
             seen['before'], seen['after'] = before, {path.name for path in runs.iterdir()}
             seen['gate'] = ctx._reservation_view
 
+        helper = self.config.roles['helper']
+        self.config.roles['helper'] = dataclasses.replace(
+            helper, capabilities=(*helper.capabilities, 'driver_tools'))
         result = self.run_parent(work)
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(seen['after'], seen['before'])

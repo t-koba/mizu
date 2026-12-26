@@ -6,7 +6,13 @@ from . import review_policy
 
 _WRITABLE = ("sync", "vcs_publish")
 _VISIBLE = ("vcs_retire", "vcs_dispose")
-CAPABILITIES = frozenset((*_WRITABLE, *_VISIBLE, "review_verdict", "vcs_read", "vcs_request"))
+WORK_CAPABILITIES = frozenset({"work_items_read", "work_items_create", "work_items_transition",
+                               "work_items_reopen", "work_order"})
+CAPABILITIES = WORK_CAPABILITIES.union(_WRITABLE, _VISIBLE, {"review_verdict", "vcs_read", "vcs_request"})
+
+# New development grants stay with the caller until classified for children.
+CONSULT_FORBIDDEN = CAPABILITIES - {"work_items_read", "vcs_read"}
+DELEGATE_FORBIDDEN = CONSULT_FORBIDDEN - {"sync"}
 
 
 def validate_capabilities(name, workspace, capabilities):

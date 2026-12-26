@@ -3,7 +3,7 @@ from dataclasses import asdict
 import json
 from types import MappingProxyType
 
-from mizu.prompt_sections import WORK_CAPABILITIES
+from mizu_development.driver_config import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
 from mizu_development.work_history import MAX_REVISIONS
 from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS

@@ -25,18 +25,14 @@ from pathlib import Path
 from .admission import role_exclusion
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_config import effective
+from .engine_delegation import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN
 from .errors import Busy, Denied
 from .fs import canonical, digest, loads_finite, lock
 
 #: Capabilities that can spawn processes, containers, writers other than the
 #: one child tree, or another collaboration. Async children are file-edit
 #: workers only; the caller keeps verification and publication.
-FORBIDDEN = frozenset({"delegate", "delegate_join", "consult", "exec", "experiment",
-                       "verify", "materialize", "sync", "check_job", "report",
-                       "research", "queues", "work_order", "work_items_create",
-                       "work_items_transition", "work_items_reopen",
-                       "vcs_publish", "vcs_request", "vcs_retire", "vcs_dispose",
-                       "review_verdict", "feed_updates"})
+FORBIDDEN = CONSULT_FORBIDDEN | DELEGATE_FORBIDDEN | {"check_job", "feed_updates"}
 
 _CHILDREN: dict[str, _Child] = {}
 _LOCK = threading.RLock()

@@ -383,6 +383,11 @@ class DelegateTests(Fixture):
     def test_forbidden_grants_are_refused(self):
         from mizu.runtime import DELEGATE_FORBIDDEN
         base = self.config.roles["searcher"]
+        from mizu.engine_delegation import check_consult_role
+        action = dataclasses.replace(self.config.roles["consult"], capabilities=("finish", "driver_tools"))
+        check_delegate_role("helper", action)
+        with self.assertRaises(ConfigError):
+            check_consult_role("consult", action)
         for cap in sorted(DELEGATE_FORBIDDEN):
             role = dataclasses.replace(base, capabilities=("files", cap))
             with self.assertRaises(ConfigError, msg=cap):

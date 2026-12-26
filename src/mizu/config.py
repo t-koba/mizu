@@ -27,7 +27,7 @@ CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify
                           "search", "feed_updates", "consult", "delegate", "delegate_join",
                           "report", "finish", "research_read", "research", "input_history",
                           "materialize", "command_evidence_read", "experiment_evidence_read",
-                          "work_items_read", "work_items_create", "work_items_transition", "work_items_reopen", "work_order", "result_read",
+                          "result_read",
                           "queues"}) | driver_config.CAPABILITIES
 ENGINES = ("pi", "pi-durable", "codex", "claude")
 #: Binary MiB unit for configured limits converted to byte counts.

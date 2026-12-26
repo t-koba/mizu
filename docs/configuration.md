@@ -64,7 +64,10 @@ neither is an action callable only from trusted host code and records no
 observation queue fact. A role-callable driver's command begins with an
 absolute executable path; the host runs it from
 a host-owned directory and removes workspace paths from `PATH`. `driver_tools`
-is an additional role capability and is never granted by default. A driver
+is an additional role capability and is never granted by default. Because a
+configured command can have side effects, consultation and file-only async
+delegation refuse roles with this capability before launch. Synchronous
+implementation children retain their own configured driver grants. A driver
 with `roles` must also supply a nonempty `description` of at most 2000
 characters: the generic tool exposes that model-visible operation contract
 only to roles granted that driver. Describe accepted request fields and
