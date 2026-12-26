@@ -484,9 +484,14 @@ current entry of every open item and the exact history position it covers.
 A read compares that position with the queue head: when they agree it serves
 the stored entries, when the head is later it folds only the appended
 messages, and anything it cannot fold exactly falls back to the validating
-replay, which replaces it. Terminal items live in `work-view-closed/`, one
-file per record, so the view never grows with completed work and a page reads
-only the statuses it asks for. Delivery validation depends on current
+replay, which replaces it. The view pins the root digest of `work-closed.sqlite3`.
+This derived archive indexes terminal IDs, latest sequence and page order
+(status, descending time, ID) both globally and by exact origin. Counted
+ranges with checksum-linked children let a cursor skip whole subtrees and
+still report exact totals. Only selected record bodies are read. Changes
+replace affected paths and remove superseded blocks in one transaction;
+a root mismatch (including interruption before the JSON view is written)
+or a missing or corrupt requested block forces validating replay. Delivery validation depends on current
 snapshots rather than the log, so it runs again on every serve: an unchanged
 position never serves a snapshot-stale answer. The view is a cache that holds
 no fact of its own; a missing, malformed or mismatched view only costs a
@@ -854,9 +859,8 @@ The exclusive `cursor` carries the last row's status, update-order key and ID
 so a caller reaches the whole set. `status` (done or dropped), `origin` (exact opaque text), and the timezone-aware `closed_after` / `closed_before` timestamps
 narrow matches but never cap `total`, which counts all rows after filters.
 Rows and pages are byte-bounded; malformed cursors, filters or committed rows
-fail closed. Unlike the open-page and by-ID readers this mode reads with an
-unlocked, non-recovering store view: it neither acquires `records.lock` nor
-performs atomic-write recovery cleanup. It cannot combine with by-ID `id` or
+fail closed. Unlike the open-page and by-ID readers this mode reads with the derived work view without taking `records.lock`. It may
+refresh the derived cache but never changes the authoritative history. It cannot combine with by-ID `id` or
 `after_rev`, and closed filters require `closed=true`. The response is a fresh
 live view, not a frozen snapshot, and remains observational.
 

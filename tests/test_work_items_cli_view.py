@@ -231,14 +231,7 @@ class WorkItemsCliViewTests(Fixture):
         self.assertNotIn(work_current_view.NAME, before)
         self.assertIn(work_current_view.NAME, after)
         after.pop(work_current_view.NAME)
-        # Terminal entries live in their own files, one per item; the name is
-        # an internal detail, so only the count and the item are checked.
-        archive = work_current_view.TERMINAL + "/"
-        archived = [path for path in after if path.startswith(archive)]
-        self.assertEqual(len(archived), 1)
-        self.assertTrue(archived[0].endswith(f".{seed['id']}.json"))
-        for path in archived:
-            after.pop(path)
+        after.pop(work_current_view.TERMINAL, None)
         self.assertEqual(after, before)
 
     def test_closed_limit_zero_counts_without_cursor(self):

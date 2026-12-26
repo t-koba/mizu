@@ -185,7 +185,7 @@ mizu cleanup demo
 - `role-state/`: 各役割の現行研究状態の JSON レコード ★（role lock と `.new-*` 一時ファイルは除外。安全に読める不正 JSON は raw のまま保存し、復元後も `unavailable` として扱います）
 - `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
 - `check-jobs/`: 非同期チェックの上限付き live cache とコマンド証跡（backup対象外：job、raw log、wait 記録は eviction や restore 後に失われることがあります）
-- `work-view.json`, `work-view-closed/`: 作業項目の現在状態ビュー（backup対象外：履歴から導出され、
+- `work-view.json`, `work-closed.sqlite3`: 作業項目の現在状態ビュー（backup対象外：履歴から導出され、
   欠落・破損・位置不一致時は次の読み取りが履歴の検証リプレイから再構築します）
 - `work-receipt-waits.sqlite3`: 現在有効な receipt wait（`ci`, `publication_ci`,
   `proposal_merged`）の派生インデックス。CI poller と proposal merge observer の候補発見に使用し、

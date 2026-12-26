@@ -1,8 +1,6 @@
 """Closed work-item page policy: bounded reads over terminal work-history rows."""
 from __future__ import annotations
 
-import bisect
-
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 
@@ -71,7 +69,7 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
     ``closed_after`` and ``closed_before`` (timezone-aware timestamps)
     narrow matching; they never cap ``total``. Each row is at most
     work_rows.MAX_ROW_BYTES and the page at most work_bounds.MAX_PAGE_BYTES. Reads
-    never lock or mutate. Malformed cursors, filters or committed rows fail
+    never change the history or require the records lock. Malformed cursors, filters or committed rows fail
     closed.
     """
     if type(limit) is not int or not 1 <= limit <= work_bounds.MAX_PAGE_ROWS:
@@ -102,30 +100,27 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
 
 def _select(store, limit, *, newest=False, key=None, status=None, origin=None,
             after=None, before=None):
-    cursor = (key[0], -key[1], key[2]) if key else None
-
-    def select(keys, read):
+    def select(index):
         total = eligible = 0
         kept = []
-        for item_id, state, updated, handle in keys:
-            if status is not None and state != status:
-                continue
-            if after is not None and updated < after or before is not None and updated > before:
-                continue
-            record = None
-            if origin is not None:
-                record = read(handle)
-                if record.get("origin") != origin:
+        for state in sorted(lifecycle.TERMINALS if status is None else [status]):
+            prefix = [2, origin or "", state]
+            lower = prefix + ([-before] if before is not None else [])
+            upper = prefix + ([-after, "~"] if after is not None else [float("inf")])
+            start = lower
+            if key and state <= key[0]:
+                total += index.page(lower, upper, 0)[0]
+                if state < key[0]:
                     continue
-            total += 1
-            order = ("" if newest else state, -updated, item_id)
-            if cursor is not None and order <= cursor:
-                continue
-            eligible += 1
-            if limit and (len(kept) < limit or order < kept[-1][0]):
-                bisect.insort(kept, (order, handle, record))
-                del kept[limit:]
-        return total, eligible, [record if record is not None else read(handle)
-                                 for _, handle, record in kept]
+                start = max(lower, prefix + [-key[1], key[2], "~"])
+            count, keys = index.page(start, upper, limit if newest else limit - len(kept))
+            if not key or state > key[0]:
+                total += count
+            eligible += count
+            kept.extend(keys)
+        if newest:
+            kept.sort(key=lambda row: row[-3:-1])
+        records = [index.record(row) for row in kept[:limit]]
+        return total, eligible, records
 
     return work_current_view.terminal_page(store, select)

@@ -1,5 +1,6 @@
 """The derived current-item view is exact, or it is not served."""
 import json
+import sqlite3
 from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
@@ -7,7 +8,7 @@ from support import Fixture
 from mizu.fs import canonical, digest
 from mizu.kernel.queues import QueueStore
 from mizu_development.work_history import WorkItems, history_inventory
-from mizu_development import closed_pages, work_changes, work_current_view
+from mizu_development import closed_index, closed_pages, work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
 KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items")
@@ -143,11 +144,6 @@ class WorkCurrentViewTests(Fixture):
             page = work_changes.page(QueueWorkStore(self.project), cursor=cursor, limit=64)
         self.assertEqual([row["item"]["id"] for row in page["items"]], [alpha])
 
-    def terminal_file(self, item_id):
-        directory = self.work().root / work_current_view.TERMINAL
-        [path] = [path for path in directory.iterdir() if path.name.endswith(f".{item_id}.json")]
-        return path
-
     def test_pages_read_only_the_side_they_ask_for(self):
         alpha, beta, gamma = self.populate()
         expected = self.replay()
@@ -158,50 +154,44 @@ class WorkCurrentViewTests(Fixture):
         self.assertTrue(work_current_view.known(self.work(), gamma))
         self.assertFalse(work_current_view.known(self.work(), "wi_" + "f" * 32))
 
-    def test_a_closed_page_opens_only_the_records_it_returns(self):
-        alpha = self.seed("alpha")
-        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
+    @patch.object(closed_index, "_WIDTH", 4)  # Exercise multiple branch levels on a small history.
+    def test_pages_and_change_cursors_seek_without_opening_unrelated_records(self):
         store = QueueWorkStore(self.project)
+        for i in range(24):
+            item = self.seed(f"closed-{i}")
+            self.work().transition(item["id"], expected_rev=1, status="dropped",
+                                   actor="worker", reason="Unneeded")
+            if i == 15:
+                self.assertEqual(closed_pages.page(store, limit=1)["total"], 16)
+        first = closed_pages.page(store, limit=3)
+        fence = store.change_head()
+        with patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("replay")), \
+                patch.object(closed_index.Index, "entry", side_effect=AssertionError("point scan")), \
+                patch.object(closed_index.Index, "record", autospec=True,
+                             side_effect=closed_index.Index.record) as read:
+            self.assertEqual(closed_pages.page(store, origin="absent")["total"], 0)
+            positions, head = work_current_view.positions(store, fence - 1)
+            self.assertEqual((positions, head), ({item["id"]: fence}, fence))
+            self.assertEqual(read.call_count, 0)
+            second = closed_pages.page(store, cursor=first["next_cursor"], limit=3)
+            self.assertEqual((second["total"], second["overflow_count"]), (24, 18))
+            self.assertEqual(read.call_count, 3)
+            self.assertEqual(closed_pages.page_readonly(store, limit=3)["items"], first["items"])
+            self.assertEqual(read.call_count, 6)
 
-        def close(start, count):
-            for index in range(start, start + count):
-                item = self.seed(f"closed-{index}")
-                self.work().transition(item["id"], expected_rev=1, status="dropped",
-                                       actor="worker", reason="Unneeded")
-
-        def measured(read):
-            with patch.object(work_current_view, "_read_terminal",
-                              wraps=work_current_view._read_terminal) as opened, \
-                    patch.object(work_current_view, "_names", wraps=work_current_view._names) as listed, \
-                    patch.object(work_current_view, "_load", wraps=work_current_view._load) as loaded:
-                result = read()
-            self.assertLessEqual(loaded.call_count, 1)
-            self.assertLessEqual(listed.call_count, 1)
-            return result, opened.call_count
-
-        def check(total):
-            closed_pages.page(store, limit=3)  # Settle the view.
-            page, opens = measured(lambda: closed_pages.page(store, limit=3))
-            self.assertEqual((page["total"], len(page["items"])), (total, 3))
-            self.assertEqual(opens, 3)
-            newest, opens = measured(lambda: closed_pages.page_readonly(store, limit=3))
-            self.assertEqual((newest["total"], len(newest["items"])), (total, 3))
-            self.assertEqual(opens, 3)
-            filtered, opens = measured(
-                lambda: closed_pages.page(store, limit=3, origin="no such origin"))
-            self.assertEqual(filtered["total"], 0)
-            self.assertLessEqual(opens, total)
-
-        close(0, 12)
-        check(12)
-        close(12, 12)
-        check(24)
+    def damage(self, key):
+        db = sqlite3.connect(self.work().root / work_current_view.TERMINAL)
+        try:
+            with db:
+                self.assertEqual(db.execute("UPDATE blocks SET body=x'00' WHERE id=?", (key,)).rowcount, 1)
+        finally:
+            db.close()
 
     def test_closing_another_item_cannot_hide_a_missing_terminal_entry(self):
         alpha, _, gamma = self.populate()
         store = QueueWorkStore(self.project)
         closed_pages.page_readonly(store, limit=10)
-        self.terminal_file(gamma).unlink()
+        self.damage(self.stored()["terminal_digest"])
         self.work().transition(alpha, expected_rev=2, status="dropped", actor="worker", reason="Finished")
         expected = {key for key, entry in self.replay().items() if entry[2] == "dropped"}
         for _ in range(2):
@@ -213,28 +203,16 @@ class WorkCurrentViewTests(Fixture):
         _, _, gamma = self.populate()
         store = QueueWorkStore(self.project)
         closed_pages.page_readonly(store, limit=10)  # Build the view.
-        self.terminal_file(gamma).unlink()
+        self.damage(gamma)
         # A read-only or full store cannot repair the view; the read still answers.
         with patch.object(work_current_view, "write_json", side_effect=OSError("read-only")):
             page = closed_pages.page_readonly(store, limit=10)
         self.assertIn(gamma, [row["id"] for row in page["items"]])
 
-    def test_a_swapped_terminal_file_is_detected_by_the_set_digest(self):
-        _, _, gamma = self.populate()
-        self.assertIn(gamma, work_current_view.terminal(self.work()))
-        stored = self.terminal_file(gamma)
-        foreign = "wi_" + "e" * 32
-        stored.rename(stored.with_name(stored.name.replace(gamma, foreign)))
-        # A lost file plus another valid-named one: the count still matches,
-        # so only a digest of the stored set can prove the view exact.
-        self.assertFalse(foreign in work_current_view.terminal(self.work()))
-        self.assertIn(gamma, work_current_view.terminal(self.work()))
-        self.assertTrue(work_current_view.known(self.work(), gamma))
-
     def test_an_unwritable_view_still_answers_from_the_replay(self):
         _, _, gamma = self.populate()
         self.assertIn(gamma, work_current_view.terminal(self.work()))
-        self.terminal_file(gamma).unlink()
+        self.damage(gamma)
         with patch.object(work_current_view, "write_json", side_effect=OSError("read-only")):
             served = work_current_view.terminal(self.work())
             known = work_current_view.known(self.work(), gamma)
@@ -289,108 +267,14 @@ class WorkCurrentViewTests(Fixture):
         self.assertEqual([name for name, _ in writes], [work_current_view.NAME])
         self.assertLess(writes[0][1], 4096)
 
-    def test_positions_opens_no_terminal_file(self):
-        alpha = self.seed("alpha")
-        opened = []
-
-        def count():
-            opened.clear()
-            original = work_current_view._read_terminal
-
-            def reading(work, name):
-                opened.append(name)
-                return original(work, name)
-
-            with patch.object(work_current_view, "_read_terminal", reading):
-                return work_current_view.positions(self.work())
-
-        def closed(start, count_):
-            for index in range(start, start + count_):
-                item = self.seed(f"closed-{index}")
-                self.work().transition(item["id"], expected_rev=1, status="dropped",
-                                       actor="worker", reason="Unneeded")
-
-        def cost():
-            positions, fence = count()
-            self.assertIn(alpha["id"], positions)
-            # A terminal entry's sequence is in its stored name: a change
-            # cursor never opens a closed record, however many exist.
-            self.assertEqual(len(opened), 0)
-            return fence
-
-        closed(0, 3)
-        few = cost()
-        closed(3, 9)
-        more = cost()
-        self.assertGreater(more, few)
-
-    def test_a_change_page_past_the_terminal_position_opens_no_terminal_file(self):
-        alpha = self.seed("alpha")
-        opened, listed = [], []
-
-        def count(after):
-            opened.clear()
-            listed.clear()
-            original = work_current_view._read_terminal
-            names = work_current_view._names
-
-            def listing(work):
-                listed.append(work)
-                return names(work)
-
-            with patch.object(work_current_view, "_read_terminal",
-                              side_effect=lambda work, name: (opened.append(name),
-                                                              original(work, name))[1]), \
-                    patch.object(work_current_view, "_names", listing):
-                return work_current_view.positions(self.work(), after)
-
-        def closed(start, count_):
-            for index in range(start, start + count_):
-                item = self.seed(f"closed-{index}")
-                self.work().transition(item["id"], expected_rev=1, status="dropped",
-                                       actor="worker", reason="Unneeded")
-
-        def cost():
-            positions, fence = count(None)  # A fresh cursor must consider every item.
-            self.assertGreater(len(positions), 1)
-            self.assertGreater(len(listed), 0)
-            positions, skipped = count(fence)
-            self.assertEqual(list(positions), [alpha["id"]])
-            self.assertEqual(skipped, fence)
-            # Past the fence neither a terminal file nor the stored set is read.
-            self.assertEqual(len(opened), 0)
-            self.assertEqual(len(listed), 0)
-
-        closed(0, 3)
-        cost()
-        closed(3, 9)
-        cost()
-        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
-        _, fence = count(None)
-        positions, skipped = count(fence)
-        self.assertEqual(skipped, fence)
-        self.assertEqual(list(positions), [alpha["id"]])
-
-    def test_an_open_change_lists_no_terminal_file(self):
-        alpha = self.seed("alpha")
-        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
-        for index in range(3):
-            item = self.seed(f"closed-{index}")
-            self.work().transition(item["id"], expected_rev=1, status="dropped",
-                                   actor="worker", reason="Unneeded")
-        work_current_view.active(self.work())
-        listed = []
-        names = work_current_view._names
-
-        def listing(work):
-            listed.append(work)
-            return names(work)
-
-        with patch.object(work_current_view, "_names", listing):
-            self.work().transition(alpha["id"], expected_rev=2, status="blocked",
-                                   actor="worker", wait={"kind": "code_change"})
-            self.assertEqual(list(work_current_view.active(self.work())), [alpha["id"]])
-        self.assertEqual(listed, [])
+    def test_active_changes_past_the_fence_do_not_touch_the_archive(self):
+        alpha, _, _ = self.populate()
+        _, fence = work_current_view.positions(self.work())
+        self.work().transition(alpha, expected_rev=2, status="blocked",
+                               actor="worker", wait={"kind": "code_change"})
+        with patch.object(closed_index, "archive", side_effect=AssertionError("archive")):
+            positions, head = work_current_view.positions(self.work(), fence)
+            self.assertEqual(positions[alpha], head)
 
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})

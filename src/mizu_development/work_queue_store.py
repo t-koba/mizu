@@ -61,11 +61,8 @@ class QueueWorkStore(WorkItems):
     def _latest(self):
         """Latest history row per item, from the derived view when it is exact.
 
-        Every lookup (open page, closed page, single item, existence) shares
-        one result, so a status page costs one view read instead of a pass
-        over the whole history per blocked row or dependency hop. The view is
-        advanced from the history itself and falls back to the validating
-        replay; see ``work_current_view``.
+        Only mixed inventories need both sides. Pages and point lookups
+        use their own selections without materializing the whole archive.
         """
         head = self.change_head()
         if self._rows is None or self._rows[0] != head:
@@ -78,9 +75,9 @@ class QueueWorkStore(WorkItems):
         # nothing. Rows keep the tuple shape the paging code decodes.
         yield from work_current_view.active(self).values()
 
-    def change_positions(self, after=None):
+    def change_positions(self, after=None, limit=None):
         """Latest history sequence per item and the fence, from the derived view."""
-        return work_current_view.positions(self, after)
+        return work_current_view.positions(self, after, limit)
 
     def items_head(self):
         """Item-store identity and head sequence, for waiter-scan invalidation.
