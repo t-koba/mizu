@@ -261,9 +261,38 @@ VERIFY_QUEUED_TEXT = (
 RESERVATION_READS = vcs_protocol.RESERVATION_READS
 
 
-def _child_schema(max_targets, **options):
-    targets = {**array(text(64), max_targets), "minItems": 1, "uniqueItems": True}
-    return obj({"roles": targets, "request": text(8000), **options}, ("request",))
+def child_schema(modes, asynchronous):
+    fields = {"request": text(8000), "roles": {
+        **array(text(64), 8 if "consult" in modes else 1), "minItems": 1, "uniqueItems": True}}
+    if "consult" in modes:
+        fields["source_snapshot"] = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    if "delegate" in modes and asynchronous:
+        fields["async_mode"] = {"type": "boolean"}
+    return obj(fields, ("request",))
+
+
+def child_definition(capabilities, config=None, role=None):
+    modes = [name for name in CHILD_REQUESTS if name in capabilities]
+    asynchronous = "delegate_join" in capabilities
+    schema = child_schema(modes, asynchronous)
+    schema["properties"]["mode"] = {"type": "string", "enum": modes}
+    schema["required"].append("mode")
+    parts = ["Run a self-contained request in a child unit. Nested calls are disabled."]
+    defaults = False
+    for name in modes:
+        if name == "consult":
+            parts.append("consult: ask up to eight read-only roles independently on one immutable snapshot. "
+                         "Supply source_snapshot only during a workspace reservation, matching its exact pin.")
+        else:
+            parts.append("delegate: one role shares your live workspace and spend, without VCS mutation."
+                         + (DELEGATE_ASYNC_TEXT if asynchronous else " Delegation is synchronous."))
+        if role is not None:
+            target = CHILD_REQUESTS[name].default(config, role)
+            parts.append(f"Default role: {target}." if target else "Explicit roles required.")
+            defaults |= bool(target)
+    if role is not None and not defaults:
+        schema["required"].append("roles")
+    return " ".join(parts), schema
 
 
 DEFINITIONS = {
@@ -378,22 +407,11 @@ DEFINITIONS = {
                     "Markdown and capped at 8192 UTF-8 bytes. Retrying looks up the current "
                     "published report.", obj({})),
     **work_protocol.ITEM_TOOLS,
-    "delegate": ("Give a configured delegate a self-contained implementation task in your live "
-                 "workspace. Its edits land in that workspace and its spend counts against this unit. "
-                 "The delegate cannot mutate VCS or delegate again." + DELEGATE_ASYNC_TEXT,
-                 _child_schema(1, async_mode={"type": "boolean"})),
+    "child": child_definition((*CHILD_REQUESTS, "delegate_join")),
     "delegate_join": ("Join one opted-in async delegation by its exact durable job id. Returns "
                       "the durable reservation status without a result while the child runs; once it is terminal and quiescent, returns "
                       "the exact sealed result. Joins replay it until the next project handback evicts it; then they are refused.",
                       obj({"job_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, ("job_id",))),
-    "consult": ("Ask named read-only roles independently about one immutable code snapshot. You "
-                "receive their replies without granting live workspace access; nested consultation "
-                "is disabled. "
-                "Supply the exact source_snapshot only when a trusted delegation reservation pins "
-                "it; a missing or mismatched pin fails closed. Each role uses its own "
-                "profile or selector.",
-                _child_schema(8,
-                              source_snapshot={"type": "string", "pattern": "^[0-9a-f]{64}$"})),
     "report": ("Stage a Markdown report as your unit's artifact; staging does not publish it. "
                "Follow the role's structure and length policy. The host attaches recorded evidence "
                "separately.",
@@ -573,6 +591,7 @@ KERNEL_CAPABILITIES = {
 # Additional explicitly granted work operations are distinct from read tools
 # and from kernel queue operations.
 INDIRECT_CAPABILITIES = {
+    "child": frozenset(CHILD_REQUESTS),
     **STATE_READ_CAPABILITIES,
     **KERNEL_CAPABILITIES,
 }
@@ -581,8 +600,6 @@ INDIRECT_CAPABILITIES = {
 #: Manuals naming an option or tool with its own grant: grant, gated text,
 #: replacement text for non-holders, and input fields hidden from them.
 GRANTED_MANUALS = {
-    "delegate": ("delegate_join", DELEGATE_ASYNC_TEXT,
-                 " Delegation is synchronous.", ("async_mode",)),
     "exec": ("check_job", EXEC_GATED_TEXT, EXEC_NARROW_TEXT, ("mode",)),
     "experiment": ("check_job", EXPERIMENT_GATED_TEXT, EXPERIMENT_NARROW_TEXT,
                    ("mode", "scratch_paths")),
@@ -600,12 +617,8 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
         description, schema = work_protocol.definition(name, config, role)
     else:
         description, schema = DEFINITIONS[name]
-    if role is not None and name in CHILD_REQUESTS:
-        target = CHILD_REQUESTS[name].default(config, role)
-        if target:
-            description += f" Default role: {target}."
-        else:
-            schema = {**schema, "required": [*schema["required"], "roles"]}
+    if name == "child":
+        return child_definition(capabilities, config, role)
     gate = GRANTED_MANUALS.get(name)
     if gate is None or gate[0] in capabilities:
         return description, schema

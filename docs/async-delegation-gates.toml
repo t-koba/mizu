@@ -33,7 +33,7 @@ parent_transport = ["_hello", "_budget", "_model_usage", "_request_done"]
 # equal to the reservation source and loads that exact retained manifest for
 # both consultation and selector preview, without live capture or parent close.
 # source_snapshot is forbidden without a trusted reservation.
-parent_snapshot_only = ["diff", "consult"]
+parent_snapshot_only = ["diff", "child"]
 
 # finish remains denied. A future dedicated wait path must bind this exact job
 # and skip ordinary workspace bounds/final capture; the current API cannot.
@@ -47,7 +47,7 @@ parent_denied = [
   # Private exact-input history is not part of the reserved parent's read surface.
   "input_history_list", "input_history_read",
   "exec", "experiment", "verify", "check_job", "sync", "vcs_publish",
-  "vcs_request", "vcs_retire", "vcs_dispose", "materialize", "delegate",
+  "vcs_request", "vcs_retire", "vcs_dispose", "materialize",
   "driver_call",
   "report", "feed_updates", "ready_work_read", "work_order_read", "report_read",
   # Queue and message tools are not proven safe for a reserved parent yet; fail closed.
@@ -64,7 +64,7 @@ default = "deny"
 
 [requirements]
 diff = "Use only the parent's immutable context snapshot, and require its identity to equal reservation.request.source_snapshot."
-consult = "Require explicit source_snapshot equal to reservation.request.source_snapshot; retrieve and validate that exact retained manifest for consultation and selector preview. Missing, malformed or identity-mismatched manifests deny. Never capture/read parent.workspace or close its execution while reserved; source_snapshot is forbidden without a reservation."
+child = "Only mode=consult. Require explicit source_snapshot equal to reservation.request.source_snapshot; retrieve and validate that exact retained manifest for consultation and selector preview. Missing, malformed or identity-mismatched manifests deny. Never capture/read parent.workspace or close its execution while reserved; source_snapshot is forbidden without a reservation."
 finish = "Only outcome=wait with an exact wait job id equal to the active reservation; bypass all live-tree bounds/captures on that path. Current API has no such delegation wait field, so it is not yet available."
 delegate_join = "Require delegate and delegate_join on both the enabled owner and effective caller. Require job_id equal to the exact active reservation id. Return pending without result while it is not terminal; return the durable sealed result only after terminal execution, proven in-process quiescence and ledger handback. Unknown, stale or other-owner ids deny."
 vcs_read = "Only the listed read-only status/evidence suboperations; every other or malformed suboperation is denied."
@@ -128,7 +128,7 @@ quiescence_release_rule = "Keep the reservation through cancellation, supervisor
 # Child edits are non-idempotent filesystem patches without per-edit durable
 # dedup identity, so a fresh owner cannot tell whether the last edit landed;
 # a fence alone cannot make a relaunch safe.
-inprocess_async = "Opt-in mizu_delegate async_mode=true plus mizu_delegate_join with the exact job id. Child roles are restricted to file edits (no exec/verify/materialize/MCP/native tools/delegation/consultation). External runner handback paths remain refused."
+inprocess_async = "Opt-in mizu_child mode=delegate async_mode=true plus mizu_delegate_join with the exact job id. Child roles are restricted to file edits (no exec/verify/materialize/MCP/native tools/delegation/consultation). External runner handback paths remain refused."
 
 # Inventory gaps that must be closed before runner integration or a pilot.
 not_yet_proven = [

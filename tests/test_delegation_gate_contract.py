@@ -26,7 +26,7 @@ class DelegationGateContractTests(Fixture):
         # Exercise the fence with all grants, so a capability refusal cannot
         # accidentally satisfy a reservation test.
         self.ctx.role = dataclasses.replace(
-            self.ctx.role, capabilities=tuple(Context._DISPATCH), engine_tools=("Read",))
+            self.ctx.role, capabilities=(*Context._DISPATCH, "consult", "delegate"), engine_tools=("Read",))
 
     def assert_refused_without_effects(self, operation, arguments):
         count = self.ctx.tool_count
@@ -83,19 +83,19 @@ class DelegationGateContractTests(Fixture):
 
     def test_consult_gate_requires_exact_source_and_valid_parameters(self):
         source = self.view["request"]["source_snapshot"]
-        args = {"request": "Pinned?", "source_snapshot": source}
+        args = {"mode": "consult", "request": "Pinned?", "source_snapshot": source}
         handler = Mock(return_value={"allowed": True})
-        with patch.dict(Context._DISPATCH, consult=handler):
-            self.assertEqual(self.ctx.handle("consult", args), {"allowed": True})
-            self.assertEqual(self.ctx.dispatch("consult", args), {"allowed": True})
+        with patch.dict(Context._DISPATCH, child=handler):
+            self.assertEqual(self.ctx.handle("child", args), {"allowed": True})
+            self.assertEqual(self.ctx.dispatch("child", args), {"allowed": True})
             self.assertEqual(handler.call_count, 2)
-        for change in ({"source_snapshot": "b" * 64}, {"source_snapshot": None},
+        for change in ({"mode": "delegate"}, {"async_mode": True}, {"source_snapshot": "b" * 64}, {"source_snapshot": None},
                        {"source_snapshot": []}, {"source_snapshot": "invalid"},
                        {"unexpected": True}, {"roles": "consult"}):
-            self.assert_refused_without_effects("consult", {**args, **change})
-        self.assert_refused_without_effects("consult", {"request": "Missing source"})
+            self.assert_refused_without_effects("child", {**args, **change})
+        self.assert_refused_without_effects("child", {"mode": "consult", "request": "Missing source"})
         self.ctx._reservation_view = None
-        self.assert_refused_without_effects("consult", args)
+        self.assert_refused_without_effects("child", args)
 
     def test_delegate_join_requires_the_exact_reserved_job_id(self):
         # A held reservation exposes one narrow wait: its own id, never any
@@ -143,7 +143,7 @@ class DelegationGateContractTests(Fixture):
              patch.object(engine, "resolve"), patch.object(engine, "_execute", side_effect=execute), \
              patch("mizu.classification.prepare", return_value={"profile": "primary"}) as preview, \
              patch.object(self.project.snapshots, "get", wraps=self.project.snapshots.get) as get:
-            result = self.ctx.handle("consult", {"request": "Pinned?", "source_snapshot": source["id"]})
+            result = self.ctx.handle("child", {"mode": "consult", "request": "Pinned?", "source_snapshot": source["id"]})
         self.assertEqual(seen, [source["id"]])
         self.assertEqual(result["snapshot"], source["id"])
         self.assertEqual(result["answers"][0]["answer"], "Pinned answer")
@@ -299,13 +299,13 @@ class DelegationGateContractTests(Fixture):
 
     def test_live_tree_consult_finish_native_and_unclassified_deny(self):
         self.ctx.request_child = Mock(side_effect=AssertionError("child callback"))
-        for operation in MATRIX["parent_denied"] + ["consult", "finish", "unclassified", "_engine_tool"]:
+        for operation in MATRIX["parent_denied"] + ["child", "finish", "unclassified", "_engine_tool"]:
             args = {"name": "Read", "invocation_id": "native-1"} if operation == "_engine_tool" else {}
             self.assert_refused_without_effects(operation, args)
         for outcome in ("wait", "done", "continue"):
             self.assert_refused_without_effects("finish", {"outcome": outcome, "summary": "hold"})
         # Model arguments cannot substitute the immutable Context snapshot.
-        self.assert_refused_without_effects("consult", {"snapshot_id": self.view["request"]["source_snapshot"]})
+        self.assert_refused_without_effects("child", {"snapshot_id": self.view["request"]["source_snapshot"]})
         self.ctx.request_child.assert_not_called()
 
     def test_unknown_malformed_and_non_owner_views_deny_every_operation(self):

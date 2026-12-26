@@ -5,7 +5,7 @@ Transport structure (bridge.json)::
     {"transport": "unix" | "tcp",
      "socket": str | null, "host": str | null, "port": int | null,
      "token": str, "timeout_ms": int, "tools": [...],
-     "joined_operations": ["consult" | "delegate", ...]}
+     "joined_operations": ["child"]}
 
 Unix-socket servers exist on POSIX; where they do not (Windows) the bridge
 serves 127.0.0.1 on an ephemeral port instead. Both transports carry the same
@@ -25,7 +25,7 @@ Cancellation/retry: serve_forever polls every 0.1s; __exit__ shuts down,
 closes and joins the worker thread (2s). Clients set a socket timeout from
 timeout_ms, falling back to DEFAULT_BRIDGE_TIMEOUT_MS only for incomplete configs.
 They perform no retries; a failed call surfaces to the run record.
-The host marks granted synchronous joins in joined_operations. Clients bound
+The host lists child invocation when granted, otherwise an empty list, in joined_operations. Clients bound
 connect/send normally, then defer the reply timer to child-local host deadlines;
 parent transport cleanup drains admitted joins before closing their connection.
 Before admission the host engine's stall/request timer still applies. Progress
@@ -209,7 +209,7 @@ class Bridge:
                                       "token": self.token, "timeout_ms": (self.timeout + 5) * 1000,
                                       "tools": self.tools,
                                       "joined_operations": [t["operation"] for t in self.tools
-                                                            if t.get("operation") in ("consult", "delegate")]})
+                                                            if t.get("operation") == "child"]})
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1},
                                        name="mizu-bridge", daemon=True)
         self.thread.start()

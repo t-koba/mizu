@@ -57,8 +57,11 @@ class ChildSlotTests(Fixture):
                 # A turn cannot introduce a route omitted by the configured caller.
                 redirected = dataclasses.replace(ctx.role, child_defaults={"delegate": "helper"})
                 tools = tool_definitions(redirected.capabilities, role=redirected, config=config)
-                live = next(t for t in tools if t["operation"] == "delegate")
+                live = next(t for t in tools if t["operation"] == "child")
                 self.assertIn("roles", live["inputSchema"]["required"])
+                self.assertEqual(live["inputSchema"]["properties"]["mode"]["enum"], ["delegate"])
+                with self.assertRaises(Denied):
+                    ctx.handle("child", {"mode": "consult", **self.args("consult")})
                 with patch.object(ctx, "role", redirected), self.assertRaisesRegex(Denied, "explicit role"):
                     engine.request_child(ctx, "delegate", {"request": "Inspect"})
                 capture.assert_not_called()
@@ -84,7 +87,7 @@ class ChildSlotTests(Fixture):
                 ids.uuid4.return_value.hex = ctx.run_dir.name
                 for operation in ("consult", "delegate"):
                     with self.assertRaises(Denied):
-                        ctx.handle(operation, self.args(operation))
+                        ctx.handle("child", {"mode": operation, **self.args(operation)})
             self.assertEqual(prior.read_bytes(), original)
             self.assertTrue(marker.exists())
             ctx.handle("finish", FINISH)
@@ -110,7 +113,7 @@ class ChildSlotTests(Fixture):
                     if ctx.role.name == "worker":
                         seen["parent"] = ctx
                         self.assertTrue(ctx._slot_lease)
-                        response = ctx.handle(operation, self.args(operation))
+                        response = ctx.handle("child", {"mode": operation, **self.args(operation)})
                         self.assertTrue(ctx.joins_idle.is_set())
                         child = response["answers"][0] if operation == "consult" else response
                         self.assertEqual(child["answer"], FINISH["summary"])
@@ -134,7 +137,7 @@ class ChildSlotTests(Fixture):
                             Engine(config, driver=outsider).run(self.project, "reporter")
                         self.assertEqual(outsider.calls, [])
                         with self.assertRaisesRegex(Denied, "Nested child"):
-                            ctx.dispatch(operation, self.args(operation))
+                            ctx.dispatch("child", {"mode": operation, **self.args(operation)})
                         self.assertTrue(ctx.joins_idle.is_set())
                         # Even direct child APIs cannot bypass non-lender status.
                         with self.assertRaisesRegex(Busy, "admitted caller"):
@@ -184,7 +187,7 @@ class ChildSlotTests(Fixture):
                         outcome.append(exc)
                 def work(ctx, *_):
                     if ctx.role.name == "worker":
-                        ctx.handle(operation, self.args(operation))
+                        ctx.handle("child", {"mode": operation, **self.args(operation)})
                         ctx.handle("finish", FINISH)
                     else:
                         thread = threading.Thread(target=outsider)
@@ -288,7 +291,7 @@ class ChildSlotTests(Fixture):
             nonlocal active, peak
             if ctx.role.name == "worker":
                 with slot(config):  # Fill the other slot; children need none.
-                    response = ctx.handle("consult", {"roles": names, "request": "Review"})
+                    response = ctx.handle("child", {"mode": "consult", "roles": names, "request": "Review"})
                 self.assertEqual(len(response["answers"]), len(names))
                 self.assertTrue(all(a.get("answer") == FINISH["summary"] for a in response["answers"]))
                 ctx.handle("finish", FINISH)

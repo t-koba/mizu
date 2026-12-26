@@ -37,14 +37,14 @@ class ToolEffectTests(Fixture):
         for config, selected in ((self.config, policy["default"]),
                                  (replace(self.config, completion_evidence=override), HOLDER_ATTESTATION)):
             base = manuals(config)
-            self.assertIn("Default role: consult.", base["consult"]["description"])
-            self.assertNotIn("roles", base["consult"]["inputSchema"]["required"])
-            self.assertIn("roles", base["delegate"]["inputSchema"]["required"])
+            self.assertIn("Default role: consult.", base["child"]["description"])
+            self.assertNotIn("roles", base["child"]["inputSchema"]["required"])
+            self.assertIn("Explicit roles required.", base["child"]["description"])
             manual = base["work_items_transition"]["description"]
             self.assertEqual(json.loads(manual.partition("\n\nYour done policy: ")[2]), {
                 "id": selected, "maximum_evidence_bytes": policy["maximum_evidence_bytes"],
                 **policy["policies"][selected]})
-            effects = dict.fromkeys(operations, "Record the result.")
+            effects = dict.fromkeys(("child", "work_items_transition"), "Record the result.")
             decorated = manuals(replace(config, tool_effects=effects))
             for name, statement in effects.items():
                 self.assertEqual(decorated[name], {**base[name],

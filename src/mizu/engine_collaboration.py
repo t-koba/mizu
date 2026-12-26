@@ -100,16 +100,17 @@ class EngineCollaborationMixin:
     def request_child(self, parent: Context, operation: str, args: dict) -> dict:
         """Serialize even direct requests with lease revocation and workspace handoff."""
         from .config import child_mode
-        from .runtime import Busy, DEFINITIONS, Denied, delegation_gates, validate
+        from .protocol import child_schema
+        from .runtime import Busy, Denied, delegation_gates, validate
 
         with parent.mutex:
             mode = child_mode(operation, isinstance(args, dict) and args.get("async_mode") is True)
-            validate(args, DEFINITIONS[mode.grant][1])
+            validate(args, child_schema((mode.grant,), "delegate_join" in parent.role.capabilities))
             if mode.live:
                 delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
             else:
                 delegation_gates.check_access(parent._reservation_view, parent.role.name,
-                                              parent.snapshot, operation, args)
+                                              parent.snapshot, "child", {"mode": operation, **args})
             task = args["request"]
             if not task.strip():
                 raise Denied("Child execution needs a nonblank request")

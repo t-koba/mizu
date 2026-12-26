@@ -12,7 +12,7 @@ import tomllib
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, safe_read
-from .protocol import DEFINITIONS, RESERVATION_READS, validate
+from .protocol import DEFINITIONS, RESERVATION_READS, child_definition, validate
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "docs" / "async-delegation-gates.toml"
 POLICY_MAX_BYTES = 65536
@@ -46,7 +46,7 @@ def _policy():
 
 def check_access(view, role_name, snapshot, operation, arguments):
     if view is None:
-        if operation == "consult" and isinstance(arguments, dict) and "source_snapshot" in arguments:
+        if operation == "child" and isinstance(arguments, dict) and "source_snapshot" in arguments:
             raise Denied("Consultation source_snapshot requires a trusted reservation")
         return  # No policy I/O or change to ordinary authorization.
     policy = _policy()
@@ -68,8 +68,8 @@ def check_access(view, role_name, snapshot, operation, arguments):
     if (operation == "diff" and operation in policy["parent_snapshot_only"]
             and isinstance(snapshot, dict) and snapshot.get("id") == source):
         return
-    if operation == "consult" and operation in policy["parent_snapshot_only"]:
-        validate(arguments, DEFINITIONS[operation][1])
+    if operation == "child" and operation in policy["parent_snapshot_only"]:
+        validate(arguments, child_definition(("consult",))[1])
         if arguments.get("source_snapshot") == source:
             return
     if operation in policy["parameterized"]:

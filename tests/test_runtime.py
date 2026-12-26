@@ -1112,7 +1112,7 @@ class ActivityEvidenceTests(Fixture):
 
         ctx.request_child = fail_join
         with self.assertRaisesRegex(RuntimeError, "child failed"):
-            ctx.dispatch("consult", {"request": "fail"})
+            ctx.dispatch("child", {"mode": "consult", "request": "fail"})
         self.assertIsNone(ctx._activity_join)
         self.assertTrue(ctx.joins_idle.is_set())
         activity = ctx.activity_summary()

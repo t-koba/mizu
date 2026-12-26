@@ -37,10 +37,8 @@ PURPOSE_PREFIXES = {
     "work_items_reopen": "Challenge a done item by reopening it so it can be claimed and closed again.",
     "work_items_transition": (
         "Move a work item to a new state or update scope, smoke pins or delivery in place."),
-    "delegate": (
-        "Give a configured delegate a self-contained implementation task in your live workspace."),
+    "child": "Run a self-contained request in a child unit.",
     "delegate_join": "Join one opted-in async delegation by its exact durable job id.",
-    "consult": "Ask named read-only roles independently about one immutable code snapshot.",
     "report": "Stage a Markdown report as your unit's artifact; staging does not publish it.",
     "sync": (
         "Refresh the upstream refs you can read at refs/remotes/upstream/ without editing your "
@@ -131,17 +129,19 @@ class GrantAwareDescriptionTests(unittest.TestCase):
                 self.assertTrue(set(hidden) <= set(schema["properties"]))
 
     def test_delegate_without_join_is_synchronous(self):
-        tool = self.tool(("delegate",), "delegate")
+        tool = self.tool(("delegate",), "child")
         self.assertIn("Delegation is synchronous.", tool["description"])
         self.assertNotIn("async_mode", tool["description"])
         self.assertNotIn("mizu_delegate_join", tool["description"])
         self.assertNotIn("async_mode", tool["inputSchema"]["properties"])
-        self.assertEqual(tool["inputSchema"]["required"], ["request"])
+        self.assertEqual(tool["inputSchema"]["required"], ["request", "mode"])
 
     def test_delegate_with_join_keeps_the_full_manual(self):
-        tool = self.tool(("delegate", "delegate_join"), "delegate")
-        self.assertEqual(tool["description"], DEFINITIONS["delegate"][0])
-        self.assertEqual(tool["inputSchema"], DEFINITIONS["delegate"][1])
+        tool = self.tool(("delegate", "delegate_join"), "child")
+        fields = tool["inputSchema"]["properties"]
+        self.assertEqual(fields["mode"]["enum"], ["delegate"])
+        self.assertNotIn("source_snapshot", fields)
+        self.assertEqual(fields["roles"]["maxItems"], 1)
         self.assertIn("async_mode=true", tool["description"])
         self.assertIn("mizu_delegate_join", tool["description"])
         self.assertIn("async_mode", tool["inputSchema"]["properties"])

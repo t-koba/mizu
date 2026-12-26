@@ -709,7 +709,7 @@ class DeadlineTests(Fixture):
                             seen["parent"] = ctx
                             args = ({"roles": ["helper"], "request": "Independent deadline"} if operation == "delegate"
                                     else {"roles": ["consult"], "request": "Independent deadline?"})
-                            response = ctx.handle(operation, args)
+                            response = ctx.handle("child", {"mode": operation, **args})
                             self.assertTrue(response)
                             ctx.handle("finish", FINISH)
                         else:
@@ -740,7 +740,7 @@ class DeadlineTests(Fixture):
                             seen["parent"] = ctx
                             args = ({"roles": ["helper"], "request": "Finish after parent expiry"} if operation == "delegate"
                                     else {"roles": ["consult"], "request": "Finish after parent expiry?"})
-                            answer = ctx.handle(operation, args)
+                            answer = ctx.handle("child", {"mode": operation, **args})
                             if operation == "delegate":
                                 self.assertEqual(answer["answer"], FINISH["summary"])
                             else:
@@ -768,7 +768,7 @@ class DeadlineTests(Fixture):
         config = self.joined_config(0, 100)
         def work(ctx, *_):
             if ctx.role.name == "worker":
-                answer = ctx.handle("delegate", {"roles": ["helper"], "request": "Bound this child"})
+                answer = ctx.handle("child", {"mode": "delegate", "roles": ["helper"], "request": "Bound this child"})
                 self.assertIn("deadline", answer["error"])
                 self.assertIsNone(ctx.deadline)
                 self.assertIsNone(ctx.bound_hit)
@@ -792,7 +792,7 @@ class DeadlineTests(Fixture):
                 def work(ctx, *_):
                     if ctx.role.name == "worker":
                         seen["parent"] = ctx
-                        response = ctx.handle("delegate", {"roles": ["helper"], "request": "Observe cancellation"})
+                        response = ctx.handle("child", {"mode": "delegate", "roles": ["helper"], "request": "Observe cancellation"})
                         self.assertIn("error", response)
                         ctx.handle("finish", FINISH)
                     else:
@@ -818,7 +818,7 @@ class DeadlineTests(Fixture):
             return {"answer": "joined"}
         parent.request_child = child
         result = []
-        joined = threading.Thread(target=lambda: result.append(parent.handle("delegate", {"request": "Join"})))
+        joined = threading.Thread(target=lambda: result.append(parent.handle("child", {"mode": "delegate", "request": "Join"})))
         parent.role = dataclasses.replace(parent.role, capabilities=(*parent.role.capabilities, "delegate"))
         joined.start()
         self.assertTrue(child_admitted.wait(2))
@@ -848,7 +848,7 @@ class DeadlineTests(Fixture):
                 parent.check_deadlines()  # Must drain, not kill this admitted child.
                 return {"answer": "completed"}
             parent.request_child = child
-            parent.handle("delegate", {"request": "Finish child"})
+            parent.handle("child", {"mode": "delegate", "request": "Finish child"})
             self.assertEqual(parent.request_deadlines[(0, 0)], 1010)
             with self.assertRaisesRegex(LimitExceeded, "Logical model request"):
                 parent.check_deadlines()
@@ -866,11 +866,11 @@ class DeadlineTests(Fixture):
 
                 config = {"token": "tok", "timeout_ms": 100}
                 if joining:
-                    config["joined_operations"] = ["delegate"]
+                    config["joined_operations"] = ["child"]
                 with patch("mizu.mcp_proxy.time.monotonic", side_effect=clock.monotonic), \
                      patch("mizu.mcp_proxy._bridge_connect", side_effect=connect):
                     if joining:
-                        self.assertEqual(forward(config, "delegate", {}), {"answer": "ok"})
+                        self.assertEqual(forward(config, "child", {}), {"answer": "ok"})
                         self.assertEqual(sock.recv_timeouts, [None])
                     else:
                         with self.assertRaisesRegex(Denied, "Bridge deadline exceeded"):
@@ -891,9 +891,9 @@ class DeadlineTests(Fixture):
             return {"answer": "child completed"}
         with Bridge(respond, tool_definitions(("delegate",)), timeout=1, transport="tcp") as bridge:
             config = read_json(bridge.config_file)
-            self.assertEqual(config["joined_operations"], ["delegate"])
+            self.assertEqual(config["joined_operations"], ["child"])
             config["timeout_ms"] = 500
-            self.assertEqual(forward(config, "delegate", {}), {"answer": "child completed"})
+            self.assertEqual(forward(config, "child", {}), {"answer": "child completed"})
 
 
     def test_pi_tool_keeps_own_bounds_not_between_request_stall_timer(self):

@@ -267,8 +267,8 @@ test('host-managed joins survive the caller RPC deadline without changing normal
     setTimeout(() => socket.end('{"ok":true,"result":{"answer":"joined"}}\n'), 150);
   });
   cfg.timeout_ms = 50;
-  cfg.joined_operations = ['delegate', 'consult'];
-  assert.deepEqual(await request(cfg, 'delegate', {}), {answer:'joined'});
+  cfg.joined_operations = ['child'];
+  assert.deepEqual(await request(cfg, 'child', {}), {answer:'joined'});
 });
 
 test('runtime completion pairs admission even without usage or on provider failure', async () => {

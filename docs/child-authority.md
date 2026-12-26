@@ -6,7 +6,7 @@ admitted-parent reservation retains that digest in the immutable queued job.
 Synchronous delegation uses the same role/profile resolver and remains
 synchronous by default.
 
-The opt-in `mizu_delegate` argument `async_mode=true` starts one in-process
+Calling `mizu_child` with `mode="delegate"` and `async_mode=true` starts one in-process
 child under that reservation and returns a durable job id with the child's
 `run` identity promptly. Its narrow companion `mizu_delegate_join` accepts only
 that exact id: while the child holds the tree it reports `status=running` and
