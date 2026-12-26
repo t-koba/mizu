@@ -1765,13 +1765,8 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    "wake_generation": uuid.uuid4().hex, "reason": "Restored checkpoint; operator review required"})
         atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
         store.publish(checkpoint)
-        from mizu_development.work_history import WorkItems
-        items = WorkItems(stage, store, queues=config.queues, vcs=config.vcs,
-                          record_kinds=config.record_kinds, roles=config.roles,
-                          completion_evidence=config.completion_evidence,
-                          publication_evidence=config.publication_evidence)
-        for item_id, revisions in items.revision_sets(name_limit=max_members):
-            items._get(item_id, history_revisions=revisions)
+        from mizu_development.work_history import validate_restored_history
+        validate_restored_history(stage, store, config, max_members)
         _check_project_paths(identities)
         if finalize is not None:
             finalize(parent, stage)

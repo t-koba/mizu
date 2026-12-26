@@ -251,6 +251,19 @@ def _present(path) -> bool:
     return True
 
 
+def replay_settings(config, queues=None):
+    return dict(vcs=config.vcs, queues=config.queues if queues is None else queues,
+                roles=config.roles, completion_evidence=config.completion_evidence,
+                record_kinds=config.record_kinds, publication_evidence=config.publication_evidence)
+
+
+def validate_restored_history(root, snapshots, config, max_members):
+    """Replay every archived chain before the host publishes the staged project."""
+    items = WorkItems(root, snapshots, **replay_settings(config))
+    for item_id, revisions in items.revision_sets(name_limit=max_members):
+        items._get(item_id, history_revisions=revisions)
+
+
 class WorkItems:
     def __init__(self, root: Path, snapshots, *, vcs=None, queues=None, record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,

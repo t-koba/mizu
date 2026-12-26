@@ -12,8 +12,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from mizu_development.completion import (CompletionEvidence, CompletionPolicy, CompletionRule,
-                                         MAX_EVIDENCE_BYTES, RULE_FIELDS, rule_error, valid_policy_id)
 from mizu_development import driver_config
 from . import reaction_rules
 from .errors import ConfigError, Denied
@@ -360,10 +358,10 @@ def _merge_into(base: dict, fragment: dict, origin: Path, origins: dict[str, Pat
 ROOT_KEYS = frozenset({
     "data_dir", "engines", "timezone", "limits", "sandbox", "profiles", "roles",
     "services", "editor", "reaction_rules",
-    "web", "materialize", "tool_effects", "work_tools", "exclude",
+    "web", "materialize", "tool_effects", "exclude",
     "selectors", "include",
     "record_kinds", "usage", "scheduler_evidence",
-    "dispatch_evidence", "project_import", "doctor", "completion_evidence",
+    "dispatch_evidence", "project_import", "doctor",
     "queues", "queue_consumers", "drivers", "persistent"}) | driver_config.ROOT_KEYS
 
 
@@ -1297,52 +1295,6 @@ def editor_settings(raw: dict, queues=None) -> Editor:
     }, queue=queue)
 
 
-def _completion_rule(raw, where) -> CompletionRule:
-    keys(raw, RULE_FIELDS, where)
-    if error := rule_error(raw):
-        raise ConfigError(where + error)
-    if raw["require_retained"] and not raw["require_snapshot"]:
-        raise ConfigError(where + ".require_retained requires require_snapshot")
-    return CompletionRule(**dict(raw, required_keys=tuple(raw["required_keys"])))
-
-
-def completion_evidence_policy(raw, roles) -> CompletionEvidence:
-    keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles", "policies"},
-         "completion_evidence")
-    default = raw.get("default", "")
-    maximum = raw.get("maximum_evidence_bytes", CompletionEvidence.maximum_evidence_bytes)
-    overrides = raw.get("by_role", {})
-    raw_policies = raw.get("policies", {})
-    reopen_roles = raw.get("reopen_roles", [])
-    if not isinstance(overrides, dict) or any(role not in roles for role in overrides):
-        raise ConfigError("completion_evidence.by_role must map configured roles to policies")
-    if not isinstance(raw_policies, dict) or not raw_policies:
-        raise ConfigError("completion_evidence.policies must declare at least one policy")
-    policies: dict[str, CompletionPolicy] = {}
-    for policy_id, table in raw_policies.items():
-        where = f"completion_evidence.policies.{policy_id}"
-        if not valid_policy_id(policy_id):
-            raise ConfigError(f"{where} must be a valid policy identifier")
-        keys(table, {"ordinary", "dropped"}, where)
-        if set(table) != {"ordinary", "dropped"}:
-            raise ConfigError(f"{where} must declare ordinary and dropped rules")
-        ordinary = _completion_rule(table["ordinary"], f"{where}.ordinary")
-        dropped = _completion_rule(table["dropped"], f"{where}.dropped")
-        policies[policy_id] = CompletionPolicy(ordinary=ordinary, dropped=dropped)
-    for policy in (default, *overrides.values()):
-        if not isinstance(policy, str) or policy not in policies:
-            raise ConfigError("completion_evidence requires a declared policy identifier")
-    number(maximum, "completion_evidence.maximum_evidence_bytes",
-           1, MAX_EVIDENCE_BYTES)
-    if (not isinstance(reopen_roles, list)
-            or any(not isinstance(role, str) or role not in roles for role in reopen_roles)
-            or len(set(reopen_roles)) != len(reopen_roles)):
-        raise ConfigError("completion_evidence.reopen_roles must list unique configured roles")
-    return CompletionEvidence(default=default, maximum_evidence_bytes=maximum,
-                              by_role=dict(overrides), reopen_roles=tuple(reopen_roles),
-                              policies=policies)
-
-
 @dataclasses.dataclass(frozen=True)
 class Config(driver_config.DriverSettings):
     file: Path
@@ -1378,8 +1330,6 @@ class Config(driver_config.DriverSettings):
     scheduler_evidence: SchedulerEvidence = dataclasses.field(default_factory=SchedulerEvidence)
     services: ServiceSettings = dataclasses.field(default_factory=ServiceSettings)
     editor: Editor = dataclasses.field(default_factory=Editor)
-    completion_evidence: CompletionEvidence = dataclasses.field(default_factory=CompletionEvidence)
-    work_tools: tuple[tuple[str, str, str], ...] = ()
     tool_effects: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Bounded authoritative config input set: the root file plus every
     #: transitive `include` actually loaded. The daemon watches all of it.
@@ -2118,7 +2068,7 @@ def load(file: Path) -> Config:
             mode.checked(roles, target)
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
-    from mizu_development import consumers, work_protocol
+    from mizu_development import consumers
     queues = _kernel_queues(data.get("queues", {}))
     from .kernel.queues import allows as _queue_allows
     for _role_name, _role_obj in roles.items():
@@ -2166,9 +2116,6 @@ def load(file: Path) -> Config:
                   scheduler_evidence=scheduler_evidence_policy(data.get("scheduler_evidence", {})),
                   services=service_settings(data.get("services", {})),
                   editor=editor,
-                  completion_evidence=(completion_evidence_policy(data["completion_evidence"], roles)
-                                       if "completion_evidence" in data else CompletionEvidence()),
-                  work_tools=work_protocol.contracts(data, queues),
                   tool_effects=tool_effects,
                   input_files=input_files)
     _validate_effects(config, roles)

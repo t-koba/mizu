@@ -20,12 +20,11 @@ import contextlib
 from mizu import lock_diagnostics
 from mizu.config import wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
-from mizu.fs import canonical, digest, identifier, lock, reuse_owned_locks
+from mizu.fs import canonical, digest, identifier, lock, record_lock, reuse_owned_locks
 from mizu.kernel import QueueStore
-from mizu.fs import record_lock
 from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
                              MAX_REVISIONS, WorkItems, _event_bound, _history_decl, _link,
-                             _pointer, _predecessors, history_id)
+                             _pointer, _predecessors, history_id, replay_settings)
 from mizu_development import (ci_dispatch, closed_index, creation, history_fields, lifecycle, notices, open_pages, waits,
                               work_bounds, work_current_view, work_notices, work_rows)
 from mizu_development.wait_resolutions import reduce_message
@@ -42,16 +41,11 @@ class QueueWorkStore(WorkItems):
 
     def __init__(self, project, *, queues=None):
         super().__init__(
-            project.root, project.snapshots, vcs=project.config.vcs,
-            queues=project.config.queues if queues is None else queues,
-            roles=project.config.roles,
-            completion_evidence=project.config.completion_evidence,
+            project.root, project.snapshots, **replay_settings(project.config, queues),
             writer_roles_lookup=lambda: wait_writer_roles(project.config, project.roles),
             wait_settings=lambda: project.settings,
             ci_request_settings=project.config.ci_requests,
             ci_request_roles=lambda: ci_dispatch.requester_roles(project.config, project.roles),
-            record_kinds=project.config.record_kinds,
-            publication_evidence=project.config.publication_evidence,
             effective_verification_projection=project.effective_verification_projection)
         self.project = project
         #: The project ledger, which still owns the check-job index.

@@ -374,12 +374,12 @@ class CompletionEvidenceConfigTests(Fixture):
             load(self.file)
 
     def test_invalid_declarations(self):
-        from mizu.config import completion_evidence_policy
+        from mizu_development import completion
         base = completion_table()
         policy = base["policies"][base["default"]]
 
         def parse(**changes):
-            return completion_evidence_policy({**base, **changes}, self.config.roles)
+            return completion.parse({**base, **changes}, self.config.roles)
 
         for bad in (dict(default="unknown"), dict(default=1), dict(typo=True), dict(by_role=[]),
                     dict(by_role={"missing": base["default"]}), dict(by_role={"worker": "unknown"}),

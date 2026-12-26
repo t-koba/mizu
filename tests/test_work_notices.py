@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from support import completion_table, HOLDER_ATTESTATION
-from mizu.config import completion_evidence_policy
+from mizu_development import completion
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore, parse_queues
@@ -24,7 +24,7 @@ from mizu_development import notices as policy
 
 
 def _attestation():
-    return completion_evidence_policy(dict(completion_table(), default=HOLDER_ATTESTATION), {})
+    return completion.parse(dict(completion_table(), default=HOLDER_ATTESTATION), {})
 
 
 def message_for(store, queue, item):

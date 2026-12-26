@@ -2,7 +2,7 @@
 import dataclasses
 
 from mizu.errors import ConfigError
-from . import review_policy
+from . import completion, review_policy
 
 _WRITABLE = ("sync", "vcs_publish")
 _VISIBLE = ("vcs_retire", "vcs_dispose")
@@ -52,6 +52,8 @@ class DriverSettings:
     publication: review_policy.PublicationPolicy
     ci_requests: EvidenceBounds
     publication_evidence: EvidenceBounds
+    completion_evidence: completion.CompletionEvidence = dataclasses.field(default_factory=completion.CompletionEvidence)
+    work_tools: tuple[tuple[str, str, str], ...] = ()
 
     def observation_queues(self):
         return (self.vcs["observation_queue"], self.vcs["ci_wake_queue"])
@@ -61,9 +63,12 @@ ROOT_KEYS = frozenset(field.name for field in dataclasses.fields(DriverSettings)
 
 
 def parse(data, queues, roles, drivers):
-    from . import vcs_settings
+    from . import vcs_settings, work_protocol
     return DriverSettings(
         vcs=vcs_settings.parse(data.get("vcs", {}), queues, roles, drivers),
         publication=review_policy.parse(data.get("publication", {}), roles),
+        completion_evidence=(completion.parse(data["completion_evidence"], roles)
+                             if "completion_evidence" in data else completion.CompletionEvidence()),
+        work_tools=work_protocol.contracts(data, queues),
         ci_requests=_bounds(data, "ci_requests"),
         publication_evidence=_bounds(data, "publication_evidence"))

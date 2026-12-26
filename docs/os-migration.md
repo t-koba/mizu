@@ -271,8 +271,10 @@ Work creation, successors and completion evidence (transferred):
   The blocked-work guard matches pre-lock CI hints against the locked wait;
   replay checks the recorded transition, not current liveness.
 
-- `mizu_development.completion` applies the actor's contract only to new
-  requests. Native `done` history requires a bounded `completion_policy` ID
+- `mizu_development.driver_config` composes work tools and completion settings.
+  `mizu_development.completion` parses the rules and applies the actor's
+  contract only to new requests. Restore and live reads share the same
+  history replay settings. Native `done` history requires a bounded `completion_policy` ID
   plus `completion_evidence` and `completion_rule` (each object or explicit null;
   a null rule denotes unknown history). Replay checks attached proofs
   against immutable snapshots and receipts independently of the label,

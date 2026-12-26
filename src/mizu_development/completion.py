@@ -9,7 +9,7 @@ import dataclasses
 import math
 import re
 
-from mizu.errors import Denied
+from mizu.errors import ConfigError, Denied
 from mizu.fs import DIGEST, canonical, digest
 
 # Durable format ceilings, not deployment budgets. Replay never consults config.
@@ -67,7 +67,7 @@ COMPLETION_FIELDS = {"completion_rule", "completion_policy", "completion_evidenc
 
 def rule_error(raw):
     """The same declaration grammar applies to configuration and durable facts."""
-    if set(raw) != RULE_FIELDS:
+    if not isinstance(raw, dict) or set(raw) != RULE_FIELDS:
         return " must declare all completion requirements"
     for flag in RULE_FIELDS - {"required_keys"}:
         if type(raw[flag]) is not bool:
@@ -76,6 +76,52 @@ def rule_error(raw):
     if (not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys)
             or len(set(keys)) != len(keys)):
         return ".required_keys must list unique nonblank keys"
+
+
+def _completion_rule(raw, where) -> CompletionRule:
+    if error := rule_error(raw):
+        raise ConfigError(where + error)
+    if raw["require_retained"] and not raw["require_snapshot"]:
+        raise ConfigError(where + ".require_retained requires require_snapshot")
+    return CompletionRule(**dict(raw, required_keys=tuple(raw["required_keys"])))
+
+
+def parse(raw, roles) -> CompletionEvidence:
+    from mizu.config import keys, number
+    keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles", "policies"},
+         "completion_evidence")
+    default = raw.get("default", "")
+    maximum = raw.get("maximum_evidence_bytes", CompletionEvidence.maximum_evidence_bytes)
+    overrides = raw.get("by_role", {})
+    raw_policies = raw.get("policies", {})
+    reopen_roles = raw.get("reopen_roles", [])
+    if not isinstance(overrides, dict) or any(role not in roles for role in overrides):
+        raise ConfigError("completion_evidence.by_role must map configured roles to policies")
+    if not isinstance(raw_policies, dict) or not raw_policies:
+        raise ConfigError("completion_evidence.policies must declare at least one policy")
+    policies: dict[str, CompletionPolicy] = {}
+    for policy_id, table in raw_policies.items():
+        where = f"completion_evidence.policies.{policy_id}"
+        if not valid_policy_id(policy_id):
+            raise ConfigError(f"{where} must be a valid policy identifier")
+        keys(table, {"ordinary", "dropped"}, where)
+        if set(table) != {"ordinary", "dropped"}:
+            raise ConfigError(f"{where} must declare ordinary and dropped rules")
+        ordinary = _completion_rule(table["ordinary"], f"{where}.ordinary")
+        dropped = _completion_rule(table["dropped"], f"{where}.dropped")
+        policies[policy_id] = CompletionPolicy(ordinary=ordinary, dropped=dropped)
+    for policy in (default, *overrides.values()):
+        if not isinstance(policy, str) or policy not in policies:
+            raise ConfigError("completion_evidence requires a declared policy identifier")
+    number(maximum, "completion_evidence.maximum_evidence_bytes",
+           1, MAX_EVIDENCE_BYTES)
+    if (not isinstance(reopen_roles, list)
+            or any(not isinstance(role, str) or role not in roles for role in reopen_roles)
+            or len(set(reopen_roles)) != len(reopen_roles)):
+        raise ConfigError("completion_evidence.reopen_roles must list unique configured roles")
+    return CompletionEvidence(default=default, maximum_evidence_bytes=maximum,
+                              by_role=dict(overrides), reopen_roles=tuple(reopen_roles),
+                              policies=policies)
 
 
 def completion_case(status):

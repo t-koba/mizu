@@ -7,7 +7,8 @@ from support import Fixture, corrupt_history_record, fill_history, forget_ledger
 from support import history_message_path, history_record
 from mizu import storage
 from mizu_development import object_waits
-from mizu.config import completion_evidence_policy, CAPABILITIES
+from mizu.config import CAPABILITIES
+from mizu_development import completion
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
@@ -90,18 +91,18 @@ class CompletionReopenTests(Fixture):
         roles[name] = dataclasses.replace(roles["worker"], name=name)
         raw = completion_table()
         raw["reopen_roles"] = [name]
-        policy = completion_evidence_policy(raw, roles)
+        policy = completion.parse(raw, roles)
         self.assertEqual(policy.reopen_roles, (name,))
 
     def test_config_and_schema_fail_closed(self):
         roles = self.config.roles
         base = completion_table()
         raw = dict(base, reopen_roles=['worker'])
-        self.assertEqual(completion_evidence_policy(raw, roles).reopen_roles,
+        self.assertEqual(completion.parse(raw, roles).reopen_roles,
                          ('worker',))
         for bad in ('worker', {}, ['missing'], [False], ['worker', 'worker']):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
-                completion_evidence_policy(dict(base, reopen_roles=bad), roles)
+                completion.parse(dict(base, reopen_roles=bad), roles)
         schema = DEFINITIONS['work_items_reopen'][1]
         args = {'id': 'wi_' + 'a' * 32, 'expected_rev': 1, 'reason': 'Challenge'}
         validate(args, schema)
