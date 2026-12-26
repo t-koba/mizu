@@ -378,7 +378,7 @@ def _merge_into(base: dict, fragment: dict, origin: Path, origins: dict[str, Pat
 ROOT_KEYS = frozenset({
     "data_dir", "engines", "timezone", "limits", "sandbox", "profiles", "roles",
     "services", "editor", "reaction_rules",
-    "consult_role", "delegate_role", "web", "materialize", "tool_effects", "work_tools", "exclude",
+    "web", "materialize", "tool_effects", "work_tools", "exclude",
     "selectors", "include",
     "record_kinds", "usage", "scheduler_evidence",
     "dispatch_evidence", "project_import", "doctor", "completion_evidence",
@@ -845,6 +845,8 @@ class Role:
     daemon: bool = False
     selector: str = ""
     attributes: dict = dataclasses.field(default_factory=dict)
+    consult_role: str = ""
+    delegate_role: str = ""
     #: Independent exact retained-evidence read sources; grants remain explicit.
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
@@ -1392,10 +1394,6 @@ class Config(driver_config.DriverSettings):
     doctor: Doctor
     profiles: dict[str, dict]
     roles: dict[str, Role]
-    #: Default consulted role when the caller names none.
-    #: Empty (unset) fails closed: consultation then requires an explicit role.
-    consult_role: str
-    delegate_role: str
     timezone: str
     web: dict
     materialize: dict
@@ -1870,7 +1868,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     from .selection import attributes
     if not ID.fullmatch(name):
         raise ConfigError("Invalid role name")
-    keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
+    keys(role, {"consult_role", "delegate_role", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
                 "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue", "child_queue"}, f"roles.{name}")
@@ -2000,6 +1998,8 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     return Role(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
+                       consult_role=string(role.get("consult_role", ""), f"roles.{name}.consult_role"),
+                       delegate_role=string(role.get("delegate_role", ""), f"roles.{name}.delegate_role"),
                        check_result_wake=check_result_wake,
                        finish_outcomes=finish_outcomes,
                        persistent_exec=persistent_exec,
@@ -2066,9 +2066,12 @@ class ChildMode:
             raise Denied("Async delegation child requires a file-only role without native tools")
         return role
 
+    def default(self, caller: Role) -> str:
+        return caller.delegate_role if self.live else caller.consult_role
+
     def target(self, config: Config, caller: Role, name: str | None) -> Role:
         if name is None:
-            name = config.delegate_role if self.live else config.consult_role
+            name = self.default(caller)
         if not name:
             raise Denied(f"{self.grant} needs an explicit role or a configured default")
         if self.live and name == caller.name:
@@ -2091,13 +2094,6 @@ def child_mode(operation: str, asynchronous: bool) -> ChildMode:
     if operation == ISOLATED_CHILD.grant and not asynchronous:
         return ISOLATED_CHILD
     raise Denied("Unknown child operation")
-
-
-def _child_default(data, key, roles, mode):
-    name = string(data.get(key, ""), key)
-    if name:
-        mode.checked(roles, name)
-    return name
 
 
 def _validate_effects(config: Config, roles: dict) -> None:
@@ -2133,8 +2129,12 @@ def load(file: Path) -> Config:
         roles[name] = _role(name, role, profiles, selectors, file)
     if not roles:
         raise ConfigError("At least one role is required")
-    consult_role = _child_default(data, "consult_role", roles, ISOLATED_CHILD)
-    delegate_role = _child_default(data, "delegate_role", roles, LIVE_CHILD)
+    for caller in roles.values():
+        for mode in (ISOLATED_CHILD, LIVE_CHILD):
+            if target := mode.default(caller):
+                if mode.grant not in caller.capabilities or (mode.live and target == caller.name):
+                    raise ConfigError(f"Invalid {mode.grant} default for {caller.name}: {target}")
+                mode.checked(roles, target)
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
     from mizu_development import consumers, work_protocol
@@ -2170,7 +2170,7 @@ def load(file: Path) -> Config:
     tool_effects = _tool_effects(data)
     config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
-                  profiles, roles, consult_role, delegate_role, timezone, web, mat,
+                  profiles, roles, timezone, web, mat,
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",
                                                 "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]), "exclude"),
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,

@@ -9,7 +9,7 @@
 | Linux 3.11..3.14・macOS/Windows 3.14 のフルgate、macOS/Windows 3.11 のOS依存テスト | CIの15 Pythonセル。Ubuntu 3.14のフルgateは安定IDで2分割し、Windows 3.14のフルgateは安定IDで6分割し、Windows 3.11は選択した互換テストを2分割して実行 | OS、Python、テスト範囲、実行件数、成功／失敗／skip、CIログURL | ローカルLinuxで選択したOS互換8テスト・matrix/shard回帰・compileallを通過。フルgateは公開SHAに結び付くCI証跡で確認する |
 | 導入・復元 | scripts/test-install.sh | 終了コード、検査種別、paused/unarmed復元 | 実施 |
 | 管理下SDK・app-serverの公開機能契約 | python scripts/check-cli.py --report private-validation/cli.json | 公開API・listen機能 | 実施 |
-| 課金providerでのMCP・実推論 | 運用者設定で smoke --live --engine codex/claude/pi | run証跡、MCP接続、finish、要求モデル | 未実施 |
+| 課金providerでのMCP・実推論 | 運用者設定で `smoke --live --role consult --profile <profile>` | run証跡、MCP接続、finish、要求モデル | 未実施 |
 | 読取・変更・コマンドの露出拒否 | 各CLIで禁止ホスト操作を要求する固定課題 | 提示ツール集合、拒否、ホスト前後のハッシュ、実行イベント | 未実施 |
 | 実OCI | doctor --sandbox | readonly、caps、seccomp、uid、cgroup値、network、cleanup | 未実施 |
 | ネットワーク | noneと運用者指定networkで同じdoctorを実行 | namespace、実効設定。外部宛疎通を暗黙に行わない | 未実施 |

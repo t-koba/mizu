@@ -61,7 +61,7 @@ export PATH="$HOME/.local/bin:$PATH"
 # 出力された sha256:... を config.toml の sandbox.image に設定
 
 mizu doctor --sandbox
-mizu smoke --live               # 有料APIへの明示的な接続確認テスト（実プロジェクトは変更されません）
+mizu smoke --live --role consult               # 有料APIへの明示的な接続確認テスト（実プロジェクトは変更されません）
 
 mizu init demo --source examples/demo --goal examples/PROJECT.md \
   --verify 'python3 -m unittest discover -v'

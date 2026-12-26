@@ -806,25 +806,6 @@ class ConfigTests(Fixture):
         solo = dataclasses.replace(self.config, roles=single)
         self.assertEqual(_resolve_role(solo, None), "only")
 
-    def test_probe_role_comes_from_configuration_or_single_role(self):
-        import dataclasses
-        from mizu.cli import _resolve_role, parser
-        from mizu.errors import ConfigError
-        args = parser().parse_args(["smoke", "--live"])
-        self.assertIsNone(args.role)
-        # No role name is hardcoded: the probe honors the configured
-        # consult_role, else the single configured role, else requires --role.
-        self.assertEqual(_resolve_role(self.config, None, probe=True), "consult")
-        bare = dataclasses.replace(self.config, consult_role="")
-        with self.assertRaises(ConfigError):
-            _resolve_role(bare, None, probe=True)
-        single = {k: v for k, v in self.config.roles.items() if k == "consult"}
-        solo = dataclasses.replace(bare, roles=single)
-        self.assertEqual(_resolve_role(solo, None, probe=True), "consult")
-        # The consultation default itself is configuration: the fixture
-        # example config documents consult_role = "consult".
-        self.assertEqual(self.config.consult_role, "consult")
-
     def test_history_and_prompt_bounds_are_validated(self):
         self.file.write_text(self.file.read_text().replace("history_index = 128", "history_index = 2"))
         with self.assertRaises(ConfigError):

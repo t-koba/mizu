@@ -90,14 +90,14 @@ class ConsultGateTests(Fixture):
         from mizu.errors import ConfigError, Denied
         from mizu.runtime import Engine
         from support import ScriptDriver
-        # Configured default answers when the caller names no role.
+        # The worker's default cannot supply a missing reporter target.
+        with self.assertRaisesRegex(Denied, "explicit role"):
+            self.admitted_call(Engine(self.config, driver=ScriptDriver()), "consult", {"request": "q?"})
+        roles = self.config.roles
+        roles["advisor"] = dataclasses.replace(roles["consult"], name="advisor")
+        roles["reporter"] = dataclasses.replace(roles["reporter"], consult_role="advisor")
         result = self.admitted_call(Engine(self.config, driver=ScriptDriver()), "consult", {"request": "q?"})
-        self.assertEqual(result["roles"], [self.config.consult_role])
-        # Unset default fails closed instead of naming a role.
-        bare = dataclasses.replace(self.config, consult_role="")
-        with self.assertRaises(Denied):
-            Engine(bare, driver=ScriptDriver()).request_child(
-                self.context(), "consult", {"request": "q?"})
+        self.assertEqual(result["roles"], ["advisor"])
         # Unknown configured default fails at load, not at call time.
         text = self.file.read_text()
         path = self.root / "config/unknown-consult-role.toml"
@@ -107,17 +107,12 @@ class ConsultGateTests(Fixture):
             with self.assertRaisesRegex(ConfigError, name):
                 load(path)
 
-    def test_smoke_default_is_configuration_fail_closed(self):
-        import dataclasses
-        import mizu.smoke as smoke
+    def test_smoke_requires_explicit_role_in_multi_role_config(self):
+        from mizu.cli import execute, parser
         from mizu.errors import ConfigError
-        from unittest.mock import patch
-        # Explicit roles still work; unset default on multi-role configs
-        # requires --role instead of naming one.
-        bare = dataclasses.replace(self.config, consult_role="")
-        with patch("mizu.smoke._platform.is_root", return_value=False):
-            with self.assertRaises(ConfigError):
-                smoke.live(bare)
+        args = parser().parse_args(["--config", str(self.file), "smoke", "--live"])
+        with self.assertRaisesRegex(ConfigError, "--role"):
+            execute(args)
 
     def test_writable_role_requires_verify_capability(self):
         from mizu.config import load
@@ -759,9 +754,8 @@ class PresentationSeparationTests(Fixture):
         from mizu.cli import _resolve_role
         from mizu.errors import ConfigError
         single = {"only": self.config.roles["consult"]}
-        solo = dataclasses.replace(self.config, roles=single, consult_role="")
+        solo = dataclasses.replace(self.config, roles=single)
         self.assertEqual(_resolve_role(solo, None), "only")
-        self.assertEqual(_resolve_role(solo, None, probe=True), "only")
         with self.assertRaises(ConfigError):
             multi = dataclasses.replace(self.config, roles={})
             _resolve_role(multi, None)

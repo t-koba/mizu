@@ -7,7 +7,7 @@ from mizu_development import reviews, vcs_protocol, work_protocol
 from mizu_development.progress import carries_handoff
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
-                     outcome_effects)
+                     child_mode, outcome_effects)
 from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .tool_schema import array, obj, text
@@ -614,6 +614,9 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
         description, schema = work_protocol.definition(name, config, role)
     else:
         description, schema = DEFINITIONS[name]
+    if role is not None and name in ("consult", "delegate"):
+        target = child_mode(name, False).default(role)
+        description += f" Default role: {target}." if target else " Name the target explicitly."
     gate = GRANTED_MANUALS.get(name)
     if gate is None or gate[0] in capabilities:
         return description, schema

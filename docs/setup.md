@@ -117,7 +117,7 @@ chmod 600 "$HOME/.config/mizu/credentials.env"
 
 ```sh
 mizu doctor --sandbox    # 実際のコンテナ隔離動作（読み取り専用、非 root、ネットワーク遮断）を検証
-mizu smoke --live        # 有料 API への接続と読み取り専用プロンプトの動作を確認
+mizu smoke --live --role consult        # 有料 API への接続と読み取り専用プロンプトの動作を確認
 
 mizu init demo --source examples/demo --goal examples/PROJECT.md \
   --verify 'python3 -m unittest discover -v'

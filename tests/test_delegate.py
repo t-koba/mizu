@@ -413,7 +413,8 @@ class DelegateTests(Fixture):
             engine.request_child(ctx, "delegate", {"role": "helper", "task": "  "})
 
     def test_configured_default_delegation_uses_admitted_caller(self):
-        config = dataclasses.replace(_configured(self), delegate_role="helper")
+        config = _configured(self)
+        config.roles["reporter"] = dataclasses.replace(config.roles["reporter"], delegate_role="helper")
         driver = ScriptDriver()
         record = self.admitted_call(Engine(config, driver=driver), "delegate", {"task": "t"})
         self.assertEqual(record["role"], "helper")
@@ -811,19 +812,22 @@ class DelegateTests(Fixture):
 
     def test_config_loads_delegate_capability_and_role(self):
         from mizu.config import load
-        text = self.file.read_text()
-        for name in ("ghost", "searcher"):
-            self.file.write_text(f'delegate_role = "{name}"\n' + text)
+        text = self.file.read_text().replace('"queues", "consult", "work_items_read"',
+                                              '"queues", "delegate", "consult", "work_items_read"', 1)
+        def configured(name):
+            return text.replace('[roles.worker]\n', f'[roles.worker]\ndelegate_role = "{name}"\n')
+        for name in ("ghost", "searcher", "worker"):
+            self.file.write_text(configured(name))
             with self.assertRaisesRegex(ConfigError, name):
                 load(self.file)
-        valid = ('delegate_role = "implementer"\n' + text +
+        valid = (configured("implementer") +
                  '\n[roles.implementer]\nprofile = "alternate"\n'
                  'policy = "policies/consult.md"\nworkspace = "write"\n'
                  'capabilities = ["files", "read", "diff", "exec", "experiment", '
                  '"verify", "vcs_read", "materialize", "finish"]\n')
         self.file.write_text(valid)
         loaded = load(self.file)
-        self.assertEqual(loaded.delegate_role, "implementer")
+        self.assertEqual(loaded.roles["worker"].delegate_role, "implementer")
         # Without finish the same role still fails load: every configured
         # role carries finish for its own top-level runs.
         self.file.write_text(valid.replace(

@@ -407,7 +407,7 @@ and age semantics.
 
 ### Shared smoke evidence retention
 
-`mizu smoke --live` still requires explicit paid-probe consent and keeps its
+`mizu smoke --live --role consult` still requires explicit paid-probe consent and keeps its
 4-request / 5-tool / 120-second caps. New outputs are a complete bundle at
 `data_dir/validation/pairs/<32-lowercase-hex smoke_id>/`: `manifest.json`,
 `report.json`, and `project/` when initialization succeeded. The CLI report
@@ -1637,7 +1637,7 @@ mizu status demo-restored
 mizu service demo  # スケジュール設定を変更した場合は再生成 (OS既定のディレクトリへ出力。--directory で指定も可能)
 systemctl --user daemon-reload
 mizu doctor --sandbox --sandbox-image <digest-pinned-candidate>
-mizu smoke --live
+mizu smoke --live --role consult
 # 各種テストの成功を確認した後、必要なサービスを起動してプロジェクトを resume します
 ```
 

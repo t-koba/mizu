@@ -707,10 +707,10 @@ class EngineTests(Fixture):
             seen.append(profile)
             ctx.handle("finish", {"summary": "Own model"})
         engine = Engine(self.config, driver=ScriptDriver(answer))
-        result = self.admitted_call(engine, "consult", {"request": "Which model answers?"})
-        self.assertEqual(result["roles"], [self.config.consult_role])
+        result = self.admitted_call(engine, "consult", {"request": "Which model answers?", "role": "consult"})
+        self.assertEqual(result["roles"], ["consult"])
         self.assertEqual(len(result["answers"]), 1)
-        own = self.config.roles[self.config.consult_role].profile
+        own = self.config.roles["consult"].profile
         self.assertEqual(result["answers"][0]["profile"], own)
         self.assertEqual(seen, [own])
 
@@ -726,11 +726,11 @@ class EngineTests(Fixture):
         from mizu.classification import prepare
         admitted = self.project.snapshots.get()
         with patch("mizu.classification.prepare", wraps=prepare) as preview:
-            result = self.admitted_call(engine, "consult", {"request": "q?"})
+            result = self.admitted_call(engine, "consult", {"request": "q?", "role": "consult"})
         self.assertEqual(preview.call_args.args[3], admitted)
-        self.assertEqual(result["roles"], [config.consult_role])
+        self.assertEqual(result["roles"], ["consult"])
         self.assertEqual(result["answers"][0]["profile"], "primary")
-        self.assertEqual(result["answers"][0]["role"], config.consult_role)
+        self.assertEqual(result["answers"][0]["role"], "consult")
 
     def test_consult_selector_refusal_keeps_terminal_run_evidence(self):
         import dataclasses, datetime as dt
@@ -740,7 +740,7 @@ class EngineTests(Fixture):
         selectors = {"pick": {"retry_seconds": 60, "recommendation_validity": "once", "rules": []}}
         config = dataclasses.replace(self.config, roles=roles, selectors=selectors)
         engine = Engine(config, driver=ScriptDriver())
-        result = self.admitted_call(engine, "consult", {"request": "q?"})
+        result = self.admitted_call(engine, "consult", {"request": "q?", "role": "consult"})
         answer = result["answers"][0]
         self.assertIn("Child selector has no selectable profile", answer["error"])
         child_dir = self.project.root / "runs" / answer["run"]

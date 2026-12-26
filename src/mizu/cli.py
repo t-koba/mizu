@@ -101,7 +101,7 @@ def _probe_commands(sub) -> None:
     p = sub.add_parser("smoke", help="Paid read-only live probe; never touches a real project")
     p.add_argument("--live", action="store_true", required=True, help="Explicit consent to a paid, read-only Pi/provider probe")
     p.add_argument("--profile", help="Model profile for the probe")
-    p.add_argument("--role", default=None, help="Read-only probe role (default: configured consult_role, else single configured role, else required)")
+    p.add_argument("--role", default=None, help="Read-only probe role (required unless only one role is configured)")
 
 
 def _host_commands(sub) -> None:
@@ -227,20 +227,9 @@ def configure(file: Path, pi_command: str | None) -> dict:
     return {"config": str(file), "status": "created", "armed": False, "daily_requests": 0}
 
 
-def _resolve_role(config, preferred: str | None, *, probe: bool = False) -> str:
-    """Resolve an omitted --role without naming any role.
-
-    Single-role configurations default to that configured role; otherwise
-    --role is required. The read-only smoke probe also honors the configured
-    consult_role before the single-role fallback. Role names stay
-    configuration, not a class hierarchy.
-    """
+def _resolve_role(config, preferred: str | None) -> str:
     if preferred:
         return preferred
-    if probe:
-        consult = getattr(config, "consult_role", "")
-        if consult:
-            return consult
     if len(config.roles) == 1:
         return next(iter(config.roles))
     raise ConfigError("Specify --role explicitly: no single configured role to default to")
@@ -560,7 +549,7 @@ def _execute(config, args):
         return run(config.data, apply=args.apply, budgets=Budgets.from_limits(limits))
     if args.command == "smoke":
         from .smoke import live
-        return live(config, args.profile, _resolve_role(config, args.role, probe=True))
+        return live(config, profile=args.profile, role_name=_resolve_role(config, args.role))
     from .project import Project, initialize
     if args.command == "init":
         roles = args.roles.split(",") if args.roles else _resolve_role(config, None).split(",")
