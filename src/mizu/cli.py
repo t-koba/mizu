@@ -194,6 +194,7 @@ def _record_commands(sub) -> None:
     p.add_argument("--limit", type=int, help="Items per inventory page (1-100; default: 25)")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--cursor", default=None, help="Opaque open page continuation from a previous call")
+    mode.add_argument("--wait-results", metavar="ID", help="Inspect a worker wait without recording delivery")
     mode.add_argument("--changes", action="store_true", help="Start a bounded current-projection change scan")
     mode.add_argument("--change-cursor", default=None, help="Resume or poll from an opaque change cursor")
     p.add_argument("--closed", type=int, default=None,
@@ -237,7 +238,6 @@ def _storage_commands(sub) -> None:
                     help="Re-list archive members and report count versus the default restore limit")
     p = sub.add_parser("restore", help="Restore a private checkpoint into a new, unarmed project")
     p.add_argument("project", help="New project name")
-    p.add_argument("--smoke-provider", help="Require this granted provider and matching ownership marker")
     p.add_argument("--archive", type=Path, required=True, help="Backup archive")
     p.add_argument("--max-bytes", type=int, default=1073741824, help="Restore byte limit")
     from .storage import DEFAULT_RESTORE_MEMBER_COUNT
@@ -753,12 +753,11 @@ def _execute(config, args):
         from .doctor import check
         return check(_with_sandbox_image(config, getattr(args, "sandbox_image", None)), sandbox=args.sandbox)
     if args.command == "smoke-retention":
-        from .smoke_retention import Budgets, configured_providers, run, set_days
+        from .smoke_retention import Budgets, run, set_days
         if args.set_days is not None:
             return set_days(config.data, args.set_days)
         limits = getattr(config, "limits", None)
-        return run(config.data, apply=args.apply, budgets=Budgets.from_limits(limits),
-                   providers=configured_providers(config))
+        return run(config.data, apply=args.apply, budgets=Budgets.from_limits(limits))
     if args.command == "smoke":
         from .smoke import live
         return live(config, args.profile, _resolve_role(config, args.role, probe=True))
@@ -773,7 +772,6 @@ def _execute(config, args):
     if args.command == "restore":
         from .storage import restore
         return restore(config, args.project, args.archive, max_bytes=args.max_bytes,
-                       smoke_provider=args.smoke_provider,
                        max_members=args.max_members)
     if args.command == "budget":
         # Per-project usage plus the shared day total; the name is
@@ -801,13 +799,19 @@ def _execute(config, args):
             if (args.project != "open" or not args.open_project or args.item_id is None
                     or args.reason is None or args.expected_rev is None):
                 raise ConfigError("Use mizu work-items open PROJECT ID --expected-rev N --reason TEXT")
-            if (changes or args.audit or args.repair or args.cursor is not None
+            if (changes or args.wait_results is not None or args.audit or args.repair or args.cursor is not None
                     or args.closed is not None or args.closed_cursor is not None
                     or args.limit is not None):
                 raise ConfigError("open cannot be combined with inventory options")
             return Project(config, args.open_project).work_items.transition(
                 args.item_id, expected_rev=args.expected_rev, status="open",
                 actor="operator", reason=args.reason)
+        if args.wait_results is not None:
+            if (args.audit or args.repair or args.closed is not None or args.closed_cursor is not None
+                    or args.limit is not None):
+                raise ConfigError("--wait-results cannot be combined with inventory options")
+            from mizu_development.work_wait_result_views import observe_project_wait_results
+            return observe_project_wait_results(Project(config, args.project, read_only=True), args.wait_results)
         if changes and (args.audit or args.repair or args.closed is not None
                         or args.closed_cursor is not None):
             raise ConfigError("Change reads cannot be combined with --audit, --repair, --closed or --closed-cursor")

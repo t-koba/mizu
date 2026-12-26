@@ -132,45 +132,6 @@ default = {type = "string", max = 8192}
 context = {type = "string", max = 16384}
 answer = {type = "string", max = 16384}
 
-[queues.work]           # stage-3 work: items, transitions, waits, completions
-write = ["role:*", "host", "operator"]
-read = ["role:*", "operator", "host"]
-wake = ["role:worker"]
-generic_write = false   # generic queue_write is refused; native work tools stay authoritative
-retain_days = 0         # no age-based expiry; explicit removal only
-remove = ["host", "operator"] # keep worker from deleting pre-cutover evidence
-query_indexes = ["item"] # exact item candidate queries, including scheduled rows
-snapshot_refs = ["snapshot", "delivery.snapshot_id", "wait.snapshot_id?", "kind=wait:body.snapshot_id?"]
-receipt_refs = ["publication_id", "wait.publication_id?", "kind=wait:body.publication_id?"]
-[queues.work.schema]
-kind = {type = "string", required = true, values = ["item", "transition", "wait", "completion"]}
-item = {type = "string", max = 35}
-rev = {type = "integer", min = 1, max = 256}
-title = {type = "string", max = 200}
-# Creation role; the store's `own` event source routes by this value.
-creator = {type = "string", max = 64}
-body = {type = "string", max = 32768}
-origin = {type = "string", max = 4096}
-scope = {type = "string", max = 32768}
-reason = {type = "string", max = 16384}
-status = {type = "string", values = ["open", "doing", "blocked", "done", "dropped"]}
-holder = {type = "principal"}
-snapshot = {type = "digest"}
-publication_id = {type = "digest"}
-checks = {type = "list", item = {type = "string", max = 256}, max_items = 64}
-smoke_refs = {type = "list", item = {type = "string", max = 32}, max_items = 64}
-proof = {type = "digest"}
-# Byte ceiling of a canonical cutover proof bundle is the durable work-item
-# event bound (131593), not the 65536-byte completion_evidence object ceiling;
-# the emitter and replay enforce the stricter byte bound.
-proof_bundle = {type = "string", max = 131593}
-# The userland work projection carries this exact source binding; the kernel
-# stores it as declared data and does not interpret or authorize it.
-delivery_schema = {type = "integer", min = 1, max = 1}
-delivery = {type = "string", max = 1024}
-# A transition carries its same-revision wait as canonical JSON.
-wait = {type = "string", max = 32768}
-
 [queues.work_history]   # immutable work-item history; the live authority
 write = ["host"]
 read = ["host"]
@@ -301,10 +262,6 @@ body = {type = "string", max = 16384, required = true}
 # fails closed, and an unknown driver name always fails closed. See docs/configuration.md and
 # docs/kernel.md#drivers for schema, bounds and trust.
 # [drivers]
-
-# Optional host-only grant for marked fixture roots; see docs/configuration.md.
-# [smoke_ownership.catalog]
-# command = ["/absolute/python3", "-I", "-S", "/trusted/examples/development/smoke_ownership.py"]
 
 # Persistent directories are declared [persistent.<name>] tables; absent by
 # default. Identity comes from bounded facts or, only where those cannot be

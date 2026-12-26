@@ -29,54 +29,6 @@ wake = ["role:worker"]
 [queues.notices.schema]
 body = {type = "string", max = 16384, required = true}
 
-[queues.work]           # stage-3 work: items, transitions, waits, completions
-# Before marking, restrict this ACL per README ownership handoff.
-write = ["role:worker", "host", "operator"]
-read = ["role:*", "operator", "host"]
-wake = ["role:worker"]
-generic_write = false   # generic queue_write is refused; native work tools stay authoritative
-retain_days = 0         # no age-based expiry; explicit removal only
-remove = ["host", "operator"] # keep worker from deleting pre-cutover evidence
-query_indexes = ["item"] # exact item candidate queries, including scheduled rows
-snapshot_refs = ["snapshot", "delivery.snapshot_id", "wait.snapshot_id?", "kind=wait:body.snapshot_id?"]
-receipt_refs = ["publication_id", "wait.publication_id?", "kind=wait:body.publication_id?"]
-[queues.work.delivery_audit] # operator may inspect worker delivery facts, read-only
-operator = ["role:worker"]
-[queues.work.schema]
-kind = {type = "string", required = true, values = ["item", "transition", "wait", "completion"]}
-item = {type = "string", max = 35}
-rev = {type = "integer", min = 1, max = 256}
-title = {type = "string", max = 200}
-# Creation role; the store's `own` event source routes by this value.
-creator = {type = "string", max = 64}
-body = {type = "string", max = 32768}
-origin = {type = "string", max = 4096}
-scope = {type = "string", max = 32768}
-reason = {type = "string", max = 16384}
-status = {type = "string", values = ["open", "doing", "blocked", "done", "dropped", "continued"]}
-holder = {type = "principal"}
-snapshot = {type = "digest"}
-publication_id = {type = "digest"}
-checks = {type = "list", item = {type = "string", max = 256}, max_items = 64}
-smoke_refs = {type = "list", item = {type = "string", max = 32}, max_items = 64}
-proof = {type = "digest"}
-# Byte ceiling of a canonical bundle is the durable work-item event bound
-# (131593), not the 65536-byte completion_evidence object ceiling: a bundle
-# carries the policy and up to six other fields. Schema max counts characters;
-# the emitter and replay both enforce the stricter byte bound.
-proof_bundle = {type = "string", max = 131593}
-# Explicit delivery-binding projection: version plus a bounded canonical JSON
-# string. The string holds the exact delivery object
-# ({snapshot_id, code_digest, binding_rev, scope_digest}, with null
-# scope_digest when there is no scope) or canonical null when unbound. Every
-# transition carries both fields; each done proof bundle repeats the version
-# and decoded value for agreement checks.
-delivery_schema = {type = "integer", min = 1, max = 1}
-delivery = {type = "string", max = 1024}
-# Live single-message form of a same-revision wait: a transition carries the
-# canonical wait payload, so the state and its wait cannot be split by a crash.
-wait = {type = "string", max = 32768}
-
 [queues.work_history]   # immutable work-item history; the live authority
 write = ["host"]
 read = ["host"]
@@ -99,38 +51,6 @@ plan = {type = "string", max = 8192, required = true}
 
 [work_tools] # Shipped contracts; see configuration.md for optional per-tool narrowing.
 source = "work_history"
-
-[queues.work_open_requests] # operator input for Stage-3 blocked-to-open
-write = ["operator"]
-read = ["role:worker", "operator", "host"]
-wake = ["role:worker"]
-retain_days = 0         # successful work transitions need the original request body
-operation_retain_days = 30 # removal retries and tombstones have a bounded lifetime
-replace = []
-remove = ["operator"]   # use the refusal-only retirement planner before removal
-query_indexes = ["item"] # retries rediscover delivered requests per work item
-[queues.work_open_requests.schema]
-item = {type = "string", max = 35, required = true}
-expected_rev = {type = "integer", min = 1, max = 255, required = true}
-reason = {type = "string", max = 4000, required = true} # helper requires nonblank text
-
-[queues.work_open_results] # immutable worker receipt, not work state
-write = ["role:worker"]
-generic_write = false
-read = ["operator", "host", "role:worker"]
-retain_days = 0
-operation_retain_days = 30
-replace = []
-remove = ["operator"] # handled refusals only
-[queues.work_open_results.schema]
-version = {type = "integer", min = 2, max = 2, required = true}
-binding_state = {type = "string", values = ["bound"], required = true}
-request = {type = "id", required = true}
-item = {type = "string", max = 35, required = true}
-expected_rev = {type = "integer", min = 1, max = 255, required = true}
-outcome = {type = "string", values = ["opened", "missing", "stale", "nonblocked", "exhausted"], required = true}
-observed_rev = {type = "integer", min = 1, max = 256}
-transition = {type = "id"}
 
 [queues.work_wait_results] # exact receipt-backed wait results for the holder
 write = ["host"]
@@ -212,95 +132,6 @@ source_digest = {type = "digest", required = true}
 source_refs_digest = {type = "digest", required = true}
 ack_token = {type = "digest", required = true}
 principal = {type = "principal", required = true}
-
-[queues.work_catalog]    # advisory active candidates; rehearsal only
-write = ["role:worker"]
-generic_write = true
-read = ["role:*", "operator", "host"]
-retain_days = 0         # active candidates never age out; retire with a validated receipt
-operation_retain_days = 30 # candidate tombstones remain while referenced by a receipt
-remove = ["role:worker"]
-replace = []
-query_indexes = ["kind", "item"]
-query_live_indexes = ["kind"]
-[queues.work_catalog.schema]
-kind = {type = "string", values = ["active"], required = true}
-item = {type = "string", max = 35, required = true}
-seed_event = {type = "id", required = true}
-
-[queues.work_catalog_activations]  # pending exact work writes; rehearsal only
-write = ["role:worker"]
-generic_write = true
-read = ["role:*", "operator", "host"]
-retain_days = 0         # remove only after the exact work event or abort receipt is verified
-operation_retain_days = 30
-remove = ["role:worker"]
-replace = []
-query_indexes = ["kind", "item", "candidate"]
-query_live_indexes = ["kind", "item"]
-[queues.work_catalog_activations.schema]
-kind = {type = "string", values = ["activation"], required = true}
-item = {type = "string", max = 35, required = true}
-seed_event = {type = "id", required = true}
-candidate = {type = "id", required = true}
-event_id = {type = "id", required = true}
-part = {type = "integer", min = 0, max = 7, required = true}
-count = {type = "integer", min = 1, max = 8, required = true}
-digest = {type = "digest", required = true}
-chunk = {type = "string", max = 196608, required = true} # 192 KiB Base64, divisible by 4; each exact chunk with message fits a 256-KiB query page
-
-[queues.work_catalog_activation_aborts]  # abandoned partial attempts; unused before cutover
-write = ["role:worker"]
-generic_write = true
-read = ["role:*", "operator", "host"] # catalog readers must distinguish abort cleanup from active intents
-retain_days = 0         # explicitly remove only after no live chunks remain
-operation_retain_days = 30
-remove = ["role:worker"]
-replace = []
-query_indexes = ["kind", "item", "candidate"]
-query_live_indexes = ["kind", "item"]
-[queues.work_catalog_activation_aborts.schema]
-kind = {type = "string", values = ["abort"], required = true}
-item = {type = "string", max = 35, required = true}
-seed_event = {type = "id", required = true}
-candidate = {type = "id", required = true}
-event_id = {type = "id", required = true}
-count = {type = "integer", min = 2, max = 8, required = true}
-digest = {type = "digest", required = true}
-
-[queues.work_catalog_retirements]  # durable retirement receipts; rehearsal only
-write = ["role:worker"]
-generic_write = true
-read = ["role:*", "operator", "host"]
-retain_days = 31        # minimum age; target coupling may retain proof longer
-expire_unread = true  # age expiry is not blocked by wildcard-reader delivery uncertainty
-expire_with_ref_targets = ["work_catalog"]  # keep proof until the candidate can retire with it
-operation_retain_days = 30
-replace = []            # receipts are immutable; exact retry reuses the deterministic id
-query_indexes = ["candidate"]
-[queues.work_catalog_retirements.schema]
-kind = {type = "string", values = ["retirement"], required = true}
-item = {type = "string", max = 35, required = true}
-seed_event = {type = "id", required = true}
-candidate = {type = "id", required = true}
-completion = {type = "id", required = true}
-
-[queues.work_lineage]    # direct continuation evidence; separate from work refs
-write = ["role:worker"]
-generic_write = true
-read = ["role:*", "operator", "host"]
-retain_days = 0         # lineage evidence has no age-based expiry
-remove = ["host", "operator"] # endpoint refs keep removed-edge tombstones until history retires
-replace = []            # edges are immutable
-query_indexes = ["source_item", "target_item", "source_event"]
-[queues.work_lineage.schema]
-kind = {type = "string", values = ["continuation"], required = true}
-source_item = {type = "string", max = 35, required = true}
-source_event = {type = "id", required = true}
-source_rev = {type = "integer", min = 1, max = 256, required = true}
-target_item = {type = "string", max = 35, required = true}
-target_event = {type = "id", required = true}
-target_rev = {type = "integer", min = 1, max = 256, required = true}
 
 [queues.worker_reminders] # stage-3 reminders: independent delayed delivery, no head-of-line blocking
 write = ["role:worker", "host"]

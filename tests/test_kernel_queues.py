@@ -188,25 +188,10 @@ class QueueDeclarations(unittest.TestCase):
         example = parse_queues(tomllib.loads(EXAMPLE.read_text(encoding="utf-8"))["queues"])
         self.assertIn("proposals", example)
         self.assertTrue(example["proposals"].fields["title"].required)
-        self.assertIn("work", example)
         # Questions are threads: answers refer to them and wake the asker, not a wake list.
         self.assertEqual(example["questions"].wake, ())
         self.assertNotIn("answers", example)
         self.assertIn("answer", example["questions"].fields)
-        work = example["work"].fields
-        self.assertTrue(work["kind"].required)
-        self.assertEqual(work["kind"].values, ("item", "transition", "wait", "completion"))
-        self.assertEqual(work["status"].values,
-                         ("open", "doing", "blocked", "done", "dropped", "continued"))
-        self.assertEqual(work["holder"].type, "principal")
-        self.assertEqual(work["checks"].max_items, 64)
-        policy = (EXAMPLE.parent / "policies" / "messages.md").read_text(encoding="utf-8")
-        for kind in work["kind"].values:
-            self.assertIn(kind, policy)
-        self.assertIn("declared `rev` range is 1-256", policy)
-        readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
-        self.assertIn("stage-3 work messages: items, transitions, waits, completions",
-                      " ".join(readme.split()))
 
     def test_unknown_and_invalid_declarations_refuse(self):
         base = '[queues.q]\nwrite = ["role:alpha"]\nread = ["role:alpha"]\n'

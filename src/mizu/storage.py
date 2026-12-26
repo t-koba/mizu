@@ -1782,8 +1782,7 @@ def validate_backup_archive(archive_path: Path, *, max_bytes: int = 1073741824,
 
 def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    max_members: int, locks: contextlib.ExitStack,
-                   lock_name: str | None = None, finalize=None,
-                   smoke_provider: str | None = None) -> tuple[Path, Path, dict, str]:
+                   lock_name: str | None = None, finalize=None) -> tuple[Path, Path, dict, str]:
     """Extract and validate an archive in a disposable staging project.
 
     ``locks`` stays with the caller so the init-project lock also covers
@@ -1875,7 +1874,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
         store.publish(checkpoint)
         from .smoke_retention import restore_admission
         _check_project_paths(identities)
-        with restore_admission(config, stage, name, smoke_provider):
+        with restore_admission(config, stage):
             _check_project_paths(identities)
             if finalize is not None:
                 finalize(parent, stage)
@@ -1886,7 +1885,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
 
 
 def restore(config, name: str, archive_path: Path, *, max_bytes: int = 1073741824,
-            max_members: int = DEFAULT_RESTORE_MEMBER_COUNT, smoke_provider: str | None = None) -> dict:
+            max_members: int = DEFAULT_RESTORE_MEMBER_COUNT) -> dict:
     """Restore a checkpoint into a NEW, unarmed project without extracting links.
 
     Backups carry code and evidence, not Git history, credentials, global policy,
@@ -1900,14 +1899,13 @@ def restore(config, name: str, archive_path: Path, *, max_bytes: int = 107374182
     with contextlib.ExitStack() as locks:
         _, _, _, checkpoint = _restore_stage(
             config, name, archive_path, max_bytes=max_bytes, max_members=max_members,
-            locks=locks, smoke_provider=smoke_provider, finalize=publish)
+            locks=locks, finalize=publish)
     return {"project": name, "checkpoint": checkpoint, "armed": False, "paused": True,
             "note": "Review restored goals, acceptance commands, policies and evidence before arming. Git history is not included."}
 
 
 def preflight_restore_archive(config, archive_path: Path, *, max_bytes: int = 1073741824,
-                              max_members: int = DEFAULT_RESTORE_MEMBER_COUNT,
-                              smoke_provider: str | None = None) -> dict:
+                              max_members: int = DEFAULT_RESTORE_MEMBER_COUNT) -> dict:
     """Validate an untrusted archive on restore's full path without publishing.
 
     Uses a fresh temporary project name per call, the same max_bytes/max_members
@@ -1922,7 +1920,7 @@ def preflight_restore_archive(config, archive_path: Path, *, max_bytes: int = 10
     with contextlib.ExitStack() as locks:
         _, stage, identities, checkpoint = _restore_stage(
             config, name, archive_path, max_bytes=max_bytes, max_members=max_members,
-            locks=locks, smoke_provider=smoke_provider, lock_name="restore-preflight")
+            locks=locks, lock_name="restore-preflight")
         try:
             return {"project": name, "checkpoint": checkpoint, "archive": str(archive_path)}
         finally:

@@ -33,7 +33,8 @@ from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock,
 from mizu.kernel import Queue, QueueField, QueueStore
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
 
-MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
+from .work_records import MAX_REVISIONS
+
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
 open_placeholders = ",".join("?" * len(lifecycle.OPEN_STATUSES))

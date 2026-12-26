@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from mizu_development.work_records import ConversionError, ITEM_ID
+from mizu.errors import Denied
+from mizu_development.work_records import ITEM_ID
 from mizu.kernel.queue_query import query_queue
 
 from .work_wait_results import _native_history_event, query_ack_receipt, query_current_candidates
@@ -33,29 +34,29 @@ def _observe_candidates(safe_query, wait_row: dict, wait: dict, holder: str) -> 
     # This view never calls ``message_read`` and never writes.
     try:
         pairs = query_current_candidates(safe_query, wait_row, holder=holder)
-    except ConversionError:
+    except Denied:
         raise
     except (ValueError, TypeError, RecursionError) as exc:
         text = str(exc)
         if "wait result query" in text or "duplicate live wait result kind" in text:
-            raise ConversionError(text[:300]) from None
-        raise ConversionError("invalid wait result candidate: " + text[:300]) from None
+            raise Denied(text[:300]) from None
+        raise Denied("invalid wait result candidate: " + text[:300]) from None
     except Exception:
-        raise ConversionError("wait result query unavailable") from None
+        raise Denied("wait result query unavailable") from None
 
     listed = []
     for candidate, detail in pairs:
         try:
             ack = query_ack_receipt(safe_query, candidate)
-        except ConversionError:
+        except Denied:
             raise
         except (ValueError, TypeError, RecursionError) as exc:
             text = str(exc)
             if "wait result acknowledgement" in text:
-                raise ConversionError(text[:300]) from None
-            raise ConversionError("invalid wait result acknowledgement: " + text[:300]) from None
+                raise Denied(text[:300]) from None
+            raise Denied("invalid wait result acknowledgement: " + text[:300]) from None
         except Exception:
-            raise ConversionError("wait result acknowledgement query unavailable") from None
+            raise Denied("wait result acknowledgement query unavailable") from None
         body = candidate["body"]
         entry = {"id": candidate["id"], "kind": body["kind"],
                  "observed_at": body["observed_at"],
@@ -83,28 +84,28 @@ def observe_project_wait_results(project, waiter_id: str) -> dict:
     current wait; only indexed queue queries inspect results and acknowledgements.
     """
     if not isinstance(waiter_id, str) or ITEM_ID.fullmatch(waiter_id) is None:
-        raise ConversionError("malformed work item id")
+        raise Denied("malformed work item id")
     try:
         item = project.work_items.get(waiter_id)
     except KeyError:
-        raise ConversionError("wait-results waiter thread absent") from None
+        raise Denied("wait-results waiter thread absent") from None
     except Exception:
-        raise ConversionError("wait-results native history unavailable") from None
+        raise Denied("wait-results native history unavailable") from None
     try:
         if not isinstance(item, dict) or item.get("id") != waiter_id:
-            raise ConversionError("wait-results waiter thread absent")
+            raise Denied("wait-results waiter thread absent")
         if item.get("status") not in ("blocked", "doing"):
-            raise ConversionError("wait-results waiter is not a held blocked/doing wait")
+            raise Denied("wait-results waiter is not a held blocked/doing wait")
         if item.get("holder") != "worker":
-            raise ConversionError("wait-results waiter has no held worker holder")
+            raise Denied("wait-results waiter has no held worker holder")
         wait = item.get("wait")
         if not isinstance(wait, dict) or wait.get("kind") not in _SUPPORTED:
-            raise ConversionError("wait-results waiter requires an exact ci/publication_ci/proposal_merged wait")
+            raise Denied("wait-results waiter requires an exact ci/publication_ci/proposal_merged wait")
         wait_row = _native_history_event(project, waiter_id, item)
-    except ConversionError:
+    except Denied:
         raise
     except Exception:
-        raise ConversionError("wait-results native history unavailable") from None
+        raise Denied("wait-results native history unavailable") from None
 
     def queue_query(request: dict) -> dict:
         try:

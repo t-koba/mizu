@@ -29,8 +29,7 @@ CI request ledger (`mizu_development/ci_requests.py`), the VCS status/proposal
 response boundary and CI/proposal polling, completion rules and readiness
 projection all live in `src/mizu_development`; `src/mizu`
 keeps generic mechanism (queues, locks, snapshots, shared records, acceptance
-receipts) and configuration parsing; the example queue reader and writer
-do not switch runtime authority. A
+receipts) and configuration parsing. A
 Markdown policy explains which work to choose; it cannot grant capabilities or
 change limits.
 
@@ -528,12 +527,8 @@ The produce surface is the host's own tool dispatch:
 `mizu_development.work_tools` handlers are registered in the Context operation
 table and receive the loaded configuration with each call, so a deployment
 never needs to give a role a driver capability to let it create or change a
-work record. The isolated `work_action` driver is a rehearsal over the same
-queue policy: its `work` queue is kept rehearsal-shaped by its own policy
-check, it is never granted for operational data, and it is not part of the
-operational produce path. The record policy that decides what a record says is
-`mizu_development.lifecycle`, `mizu_development.completion` and
-`mizu_development.work_writer`. Writes are owned by
+work record. Development policy defines lifecycle and completion rules.
+Writes are owned by
 `mizu_development.work_queue_store.QueueWorkStore`, which appends validated
 records to `queues/work_history`; the native writer is deleted.
 

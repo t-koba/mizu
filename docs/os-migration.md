@@ -56,8 +56,8 @@ Transferred (shipped runtime, authoritative):
   declaration there is no ready wake. Writers never admit via ready.
 
 - Revision persistence: the host appends seeds, transitions and retirement
-  records to `work_history`. The ledger is a derived index; the rehearsal
-  `work` queue is not the writer. Transition validation is split by ownership:
+  records to `work_history`. The ledger is a derived index.
+  Transition validation is split by ownership:
   `lifecycle.replay_transition` checks only self-describing record facts and
   retained references (field set, immutable chain, delivery binding, waits and
   completion proof), and `lifecycle.validate_policy` applies the
@@ -68,8 +68,7 @@ Transferred (shipped runtime, authoritative):
   write point: `QueueWorkStore.append_successor` runs the same locked CAS,
   recorded-contract replay, live-pair and liveness checks and immutable
   append as every other transition. The shipped policy writes the record and
-  the host appends it at that point, so no role needs driver access or a
-  rehearsal queue to produce one.
+  the host appends it at that point, so no role needs driver access.
 
 - Writer plan persistence is shipped policy as well
   (`mizu_development.work_order`): it owns the bounded `work_order` queue
@@ -113,10 +112,7 @@ Wait grammar, registration, validation and readiness (transferred):
   write and replay, with the recorded timestamp and unchanged proof checks. The host still recognizes the
   proof field and applies its size bound. It supplies history, snapshots
   and ledger append. `WorkItems` delegates wait
-  normalization to development policy. `work_ready` is the rehearsal
-  driver's conservative ready projection: it shares low-level validators
-  with the runtime readiness `waits.liveness` computes, but is not the
-  runtime wait interpreter.
+  normalization to development policy. `waits.liveness` computes runtime readiness.
 
 - VCS response boundary: CI status-run/check and proposal response parsing
   (including embedded proposal check rows), exact-SHA/wait metadata filtering,
@@ -322,9 +318,8 @@ one-winner/no-partial-append contract is already pinned by
 policy produces every record - creation, reopening and every non-retirement
 transition, blocked, completion and wait registration included - and the host
 applies the shipped wait and completion policy at the single write point, so
-no role needs driver access or a rehearsal queue to produce one. Retirement at
-the revision ceiling stays native. The driver's direct appends to the `work`
-queue and the smoke-ownership marker remain rehearsal-only. The write point
+no role needs driver access. Retirement at the revision ceiling stays native.
+The write point
 has moved to the queue-backed adapter
 (`mizu_development.work_queue_store.QueueWorkStore`), the native writer is
 deleted, and the history reader moved with it to
@@ -369,11 +364,6 @@ plain-English judgements made by roles under policy, and delivery is a kernel
 fact recorded when content is handed to a reader. Old record files appear only as stored data for those conversions
 and as historical manifests; see [operations](operations.md) for the procedures.
 
-The example `work_view.py` replays declared `work` messages without recording
-delivery. `work_retained.py` checks catalog coverage against retained queue
-history, reports inventory status and supports isolated smoke ownership
-rehearsals. `work_writer.py` appends directly with exact retries. Shared
-primitives live in the shipped `mizu_development.work_records`; see [record shapes](operations.md#work-queue-record-shapes).
 `work_current_view` is derived state for the store adapter: it holds the
 replayed current rows at one exact `work_history` position, serves them only
 while the queue head equals that position, advances by folding the messages
@@ -383,10 +373,6 @@ verified prior set plus committed transitions. An incompatible cache or
 membership mismatch requires replay, not conversion.
 There is no native work import or runtime dual-write. `Project.work_items`
 remains authoritative.
-
-The shipped `work` declaration uses `retain_days = 0` to preserve evidence;
-only host/operator explicit removal is granted before cutover. Remove evidence
-only when no retained proof or cutover depends on those messages.
 
 ## Stages
 
@@ -521,9 +507,8 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
   closed inventories, changes, delivery and terminal receipt diagnostics,
   `blocked_work`, `work_order` freshness, bounded full-history integrity audit
   and repair of derived state. Keep check-job audit and repair with its owner.
-  Operator reopening requires the expected revision and reason; submitting a
-  [request](../examples/development/policies/messages.md#work_open_requests)
-  is not success. Preserve role history access and separate reopen grants.
+  `mizu work-items open` requires the expected revision and reason.
+  Preserve role history access and separate reopen grants.
 - `work_item_wait_resolution`: for an eligible holder and selected, proven wait,
   `reopen` (default) records evidence and preserves holder and scope; `manual`
   leaves the item blocked for holder action. A TOML list of unique assigned

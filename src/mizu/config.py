@@ -369,7 +369,7 @@ ROOT_KEYS = frozenset({
     "selectors", "include",
     "record_kinds", "usage", "scheduler_evidence",
     "dispatch_evidence", "ci_requests", "publication_evidence", "publication",
-    "project_import", "doctor", "completion_evidence", "queues", "queue_consumers", "drivers", "smoke_ownership", "persistent"})
+    "project_import", "doctor", "completion_evidence", "queues", "queue_consumers", "drivers", "persistent"})
 
 
 def _load_merged(top: Path) -> tuple[dict, tuple[Path, ...]]:
@@ -1271,23 +1271,6 @@ def _kernel_persistent(raw):
     return parse_persistent(raw)
 
 
-def _smoke_ownership(raw):
-    from .kernel.drivers import COMMAND_KEYS, parse_command
-    if not isinstance(raw, dict):
-        raise ConfigError("smoke_ownership must be a table")
-    commands = {}
-    for name, spec in raw.items():
-        where = f"smoke_ownership.{name}"
-        if not ID.fullmatch(name):
-            raise ConfigError(f"{where} must be a lowercase identifier")
-        keys(spec, COMMAND_KEYS, where)
-        driver = parse_command(name, spec, where)
-        if not Path(driver.command[0]).is_absolute():
-            raise ConfigError(f"{where}.command[0] must be an absolute executable path")
-        commands[name] = driver
-    return commands
-
-
 def _kernel_drivers(raw, queues, role_names=None):
     from .kernel import parse_drivers
     return parse_drivers(raw, queues, role_names)
@@ -1484,7 +1467,6 @@ class Config:
     persistent: Mapping = dataclasses.field(default_factory=dict)
     #: Kernel observation drivers declared by the deployment (docs/kernel.md).
     drivers: Mapping = dataclasses.field(default_factory=dict)
-    smoke_ownership: Mapping = dataclasses.field(default_factory=dict)
     usage: Usage = dataclasses.field(default_factory=Usage)
     dispatch_evidence: DispatchEvidence = dataclasses.field(default_factory=DispatchEvidence)
     ci_requests: CiRequestEvidence = dataclasses.field(default_factory=CiRequestEvidence)
@@ -2200,7 +2182,6 @@ def load(file: Path) -> Config:
                   queue_consumers=consumers.parse(data.get("queue_consumers", {}), queues, roles),
                   persistent=persistent,
                   drivers=drivers,
-                  smoke_ownership=_smoke_ownership(data.get("smoke_ownership", {})),
                   usage=usage_policy(data.get("usage", {})),
                   dispatch_evidence=dispatch_evidence_policy(data.get("dispatch_evidence", {})),
                   ci_requests=ci_request_evidence_policy(data.get("ci_requests", {})),

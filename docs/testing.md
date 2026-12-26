@@ -27,25 +27,13 @@ for the changed test's execution.
 
 ## Development work-history contracts
 
-The example work deployment supports current live work-event threads only;
-inventory projections, converted archives and chain seals are operator-owned
-historical data, not runtime formats. The focused contract suites are:
-
 | Contract | Tests |
 |---|---|
-| Kernel work-item transitions, scopes, completion and resolution | `tests/test_work_items.py`, `tests/test_work_item_transitions.py`, `tests/test_work_item_scope.py`, `tests/test_work_item_resolution.py`, `tests/test_work_lineage.py` |
-| Current seed/transition/completion identities, delivery binding, proofs and replay | `tests/test_work_view.py`, `tests/test_work_writer.py`, `examples/development/tests/test_work_delivery_binding.py` |
-| Scope revisions, operator-open transitions and bounded changed-thread views | `tests/test_work_revisions.py`, `tests/test_work_open_requests.py`, `examples/development/tests/test_work_view_changes.py` |
-| Declared queue grants, work policy, action outcomes and holder completion | `tests/test_shipped_queue_declarations.py`, `tests/test_config_limits.py`, `examples/development/tests/test_work_action.py` |
-| Role-visible ready-work projection, due-wait visibility, coverage and capacity | `tests/test_work_ready.py`, `tests/test_work_ready_ci.py`, `tests/test_work_ready_object.py`, `tests/test_work_ready_code_change.py` |
-| Wait registration, object/code-change resolution and result/ack replay | `examples/development/tests/test_work_object_waits.py`, `examples/development/tests/test_work_code_change_resolutions.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
-| Retained catalog coverage, retirement and no-consumption guarantees | `tests/test_work_catalog.py`, `tests/test_work_retained.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
+| Work-item transitions, scopes, completion and resolution | `tests/test_work_items.py`, `tests/test_work_item_transitions.py`, `tests/test_work_item_scope.py`, `tests/test_work_item_resolution.py` |
+| Declared queue grants and limits | `tests/test_shipped_queue_declarations.py`, `tests/test_config_limits.py` |
+| Object waits and receipt-backed results | `tests/test_object_waits.py`, `tests/test_work_receipt_waits.py`, `examples/development/tests/test_work_wait_results.py` |
 | Offline check-job input bounds, batches, result lifecycle and notification steering | `docs/check-jobs.md`; `tests/test_check_jobs.py`, `tests/test_check_batches.py`, `tests/test_check_job_index.py`, `tests/test_check_named_batches.py`, `tests/test_check_job_steer.py` |
 | CI request/run/SHA identity, terminal conclusions and per-waiter check coverage | `docs/ci-acceptance.md`; `tests/test_ci_requests.py`, `tests/test_ci_waits.py`, `tests/test_ci_wait_shared.py`, `tests/test_ci_wait_unreachable.py`, `tests/test_ci_acceptance.py` |
-
-The work-history suites above cover only live declared work threads. Inventory
-projections, converted archives, chain seals and unversioned delivery projections
-are not runtime formats; rewrite retained instances externally before restart.
 
 ## Offline test execution (Linux / macOS / Windows)
 
@@ -53,8 +41,7 @@ are not runtime formats; rewrite retained instances externally before restart.
 `scripts/check.py`. This is the required full offline validation; neither target
 is a shortened test subset. `make test-quick` runs only the historical Python unittest discovery and bridge
 Node test (`python3 -m unittest discover -s tests -q` and `node --test
-tests/bridge.test.mjs`). The root `tests/test_stage3_wait_result_integration.py` and
-`tests/test_work_object_waits.py` wrappers keep that raw discovery useful for fast feedback.
+tests/bridge.test.mjs`).
 It is a quick subset for development feedback, not
 acceptance, and passing it does not establish that the offline gate passed.
 
@@ -340,9 +327,8 @@ on the complete `core` cells.
 
 The required Python gate discovers `tests/` plus every maintained `test*.py` module under
 `examples/development/tests` through one explicit policy in `scripts/check_unittest.py`.
-Example modules run as `examples.development.tests.*`; the legacy `test_work_view_changes.*`
-suite keeps its existing top-level IDs. Root wrappers that re-export example cases do not
-double-run them: the gate merges by canonical source-file/class/method identity so each case
+Example modules run as `examples.development.tests.*`. The gate merges by
+canonical source-file/class/method identity so each case
 executes exactly once, while a shared stable ID covering distinct cases fails closed
 instead of silently dropping one. Raw `unittest discover -s tests` remains a quick subset.
 

@@ -22,7 +22,6 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_history import history_id
 
 WORKER = "role:worker"
-UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 STAMP = "2026-01-01T00:00:00+00:00"
 ITEM = "wi_" + "1" * 32
 WAIT = history_id(ITEM, 1)
@@ -168,9 +167,6 @@ class DeclaredWaitResults(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         example = Path(__file__).resolve().parents[1]
-        with patch.object(sys, "path", [str(example), *sys.path]):
-            from mizu_development.work_replay import WAIT_RESOLUTION_REASON
-        cls.wait_resolution_reason = WAIT_RESOLUTION_REASON
         declarations = tomllib.loads((example / "queues.toml").read_text(encoding="utf-8"))["queues"]
         cls.queues = parse_queues(declarations)
 
@@ -217,7 +213,7 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_host_append_wakes_worker_and_only_exact_retry_succeeds(self):
         root, store, event = self.root, self.store, self.event
-        work = store.read("work", "host", cursor=0)["messages"]
+        work = store.read("work_history", "host", cursor=0)["messages"]
         result = build(event=event)
         for actor in (WORKER, "operator"):
             with self.subTest(actor=actor), self.assertRaises(Denied):
@@ -258,7 +254,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertEqual(store.read(QUEUE, WORKER, cursor=0)["messages"], [first])
         with self.assertRaises(Denied):
             store.remove(first["id"], WORKER)
-        self.assertEqual(store.read("work", "host", cursor=0)["messages"], work)
+        self.assertEqual(store.read("work_history", "host", cursor=0)["messages"], work)
         self.assertEqual(store.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
 
     def query(self, args):
@@ -449,7 +445,7 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_process_exact_ack_without_touching_work(self):
         source, ack = self.seed_ack()
-        work = self.store.read("work", "host", cursor=0)["messages"]
+        work = self.store.read("work_history", "host", cursor=0)["messages"]
         lookup = Mock(return_value=self.event)
         with (patch.object(self.store, "message", wraps=self.store.message) as read,
               patch.object(self.store, "remove", wraps=self.store.remove) as remove):
@@ -457,21 +453,14 @@ class DeclaredWaitResults(unittest.TestCase):
         lookup.assert_called_once_with(self.event["id"])
         self.assertEqual(read.call_args_list, [call(ack["id"], "host"), call(source["id"], "host")])
         self.assertEqual(remove.call_args_list, [call(source["id"], "host"), call(ack["id"], "host")])
-        self.assertEqual(self.store.read("work", "host", cursor=0)["messages"], work)
+        self.assertEqual(self.store.read("work_history", "host", cursor=0)["messages"], work)
 
-    def test_ack_retires_result_body_and_live_index_while_work_ref_pins_tombstone(self):
+    def test_ack_retires_result_body_and_live_index_while_history_ref_pins_tombstone(self):
         source, ack = self.seed_ack()
-        detail = {"publication_id": PUBLICATION}
-        evidence = {"result_id": source["id"], "observed_at": source["body"]["observed_at"],
-                    "detail": detail}
-        wait = self.event["record"]["wait"]
-        proof = canonical({"wait_rev": self.event["record"]["rev"],
-                           "wait_digest": digest(canonical(wait)), "evidence": evidence})
-        resolution = self.store.append("work", {
-            "kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "title": "Example", "status": "open",
-            "rev": 3, "holder": WORKER, "reason": self.wait_resolution_reason,
-            "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
-        }, WORKER, refs=[source["id"]])
+        record = {"id": ITEM, "rev": 2, "status": "open", "holder": "worker"}
+        resolution = self.store.append("work_history", {
+            "item": ITEM, "ordinal": 2, "record": canonical(record).decode(),
+        }, "host", id=history_id(ITEM, 2), refs=[source["id"]])
 
         self.assertEqual(process_ack(self.store, ack["id"], wait_event_lookup=lambda _: self.event), "removed")
         tombstone = self.store.message(source["id"], "host")
@@ -485,46 +474,6 @@ class DeclaredWaitResults(unittest.TestCase):
         read.assert_not_called()
         self.assertEqual([row["id"] for row in self.store.refs(source["id"], "to", "host")["messages"]],
                          [resolution["id"]])
-
-        self.store.remove(resolution["id"], "host")
-        self.assertEqual(self.store.refs(source["id"], "to", "host")["messages"], [])
-        # The compact tombstone remains only for the result's immutable ref to
-        # its wait event; no result body or live result-index row survives.
-        self.assertEqual(self.store.message(source["id"], "host"), tombstone)
-
-    def test_work_ref_removal_before_ack_still_retires_result(self):
-        source = self.store.append(QUEUE, actor="host", **build(event=self.event))
-        evidence = {"result_id": source["id"], "observed_at": source["body"]["observed_at"],
-                    "detail": {"publication_id": PUBLICATION}}
-        wait = self.event["record"]["wait"]
-        proof = canonical({"wait_rev": self.event["record"]["rev"],
-                           "wait_digest": digest(canonical(wait)), "evidence": evidence})
-        resolution = self.store.append("work", {
-            "kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "title": "Example", "status": "open",
-            "rev": 3, "holder": WORKER, "reason": self.wait_resolution_reason,
-            "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
-        }, WORKER, refs=[source["id"]])
-
-        # The work proof goes away before worker acknowledgement is appended.
-        self.store.remove(resolution["id"], "host")
-        self.assertEqual(self.store.refs(source["id"], "to", "host")["messages"], [])
-        self.assertIn("body", self.store.message(source["id"], "host"))
-        binding = Source(QUEUE, source["id"], digest(canonical(source["body"])),
-                         digest(canonical(source["refs"])), ACK_QUEUE)
-        token = binding.token("worker")
-        self.assertTrue(binding.append(self.store, "worker", token))
-        self.assertEqual(process_ack(self.store, token[:32], wait_event_lookup=lambda _: self.event), "removed")
-
-        tombstone = self.store.message(source["id"], "host")
-        self.assertNotIn("body", tombstone)
-        self.assertEqual(tombstone["removed"]["binding"], {
-            "author": "host", "body_digest": binding.body_digest, "refs_digest": binding.refs_digest,
-            "deliver_at": None,
-        })
-        read = Mock()
-        self.assertEqual(read_current_results(self.query, read, self.event, holder=WORKER), [])
-        read.assert_not_called()
-        self.assertEqual(self.store.refs(source["id"], "to", "host")["messages"], [])
 
     def test_refuses_forged_ack_envelope_and_altered_bindings(self):
         source, ack = self.seed_ack()

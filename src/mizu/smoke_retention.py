@@ -68,10 +68,6 @@ class Budgets:
         return cls(**values)
 
 
-#: In-progress atomic writes (mkstemp prefix `.new-` plus eight name chars).
-ATOMIC_TEMPORARY = re.compile(r"\.new-[A-Za-z0-9_]{8}\Z")
-
-
 def directory(path: Path, *, optional=False) -> bool:
     try:
         info = path.lstat()
@@ -577,43 +573,26 @@ def publish(data: Path, smoke_id: str, report: dict, project: Path | None) -> di
     return result
 
 
-def _preflight(metadata, root, names, *, require_clean=False):
-    """Bound enumeration before store replay (including permanent seed history)."""
-    for name in names:
-        if name == "queues/work_history":
-            from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, history_inventory
-            if require_clean and (root / "queues" / "intent.json").exists():
-                raise Denied("Unrecovered queue operation")
-            inventory = history_inventory(root, {HISTORY_QUEUE: _HISTORY_MAX_DECL},
-                                          name_limit=metadata.budgets.entries)
-            metadata.entries += sum(len(ordinals) for ordinals in inventory.values())
-            if inventory:
-                # Queue bodies carry smoke references inside an encoded record
-                # string, so the generic metadata reader cannot see them.
-                # Any history forces full validation instead of the
-                # no-reference fast path; empty history keeps legacy semantics.
-                metadata.has_refs = True
-            if metadata.entries + metadata.count > metadata.budgets.entries:
-                raise LimitExceeded("Smoke reference store entry bound exceeded")
-            continue
-        base = root / name
-        for path in entries(base, metadata.budgets.entries, optional=True):
-            metadata.entries += 1
-            if ATOMIC_TEMPORARY.fullmatch(path.name):
-                # A writer's unpublished atomic file is not a store record.
-                continue
-            directory(path)
-            for child in entries(path, 260):
-                if ATOMIC_TEMPORARY.fullmatch(child.name):
-                    if require_clean:
-                        raise Denied("Unrecovered work-item temporary")
-                    continue
-                metadata.read(child)
-            if metadata.entries + metadata.count > metadata.budgets.entries:
-                raise LimitExceeded("Smoke reference store entry bound exceeded")
+def _preflight(metadata, root):
+    """Refuse non-native ownership and bound history before store replay."""
+    from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, history_inventory
+    try:
+        (root / "smoke-ownership.json").lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise Denied("Unsupported smoke ownership marker")
+    inventory = history_inventory(root, {HISTORY_QUEUE: _HISTORY_MAX_DECL},
+                                  name_limit=metadata.budgets.entries)
+    metadata.entries += sum(len(ordinals) for ordinals in inventory.values())
+    if inventory:
+        # Queue bodies encode references inside strings. Any history requires full validation.
+        metadata.has_refs = True
+    if metadata.entries + metadata.count > metadata.budgets.entries:
+        raise LimitExceeded("Smoke reference store entry bound exceeded")
 
 
-def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
+def native_owners(metadata: Metadata, root: Path):
     """Yield live (owner, refs, wait_refs) from one bounded store replay."""
     from .snapshot import Snapshots
     from mizu_development.work_history import WorkItems
@@ -628,7 +607,7 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
         def get(self, snapshot_id):
             return self.validate_manifest(snapshot_id, metadata.read(self.root / "snapshots" / f"{snapshot_id}.json"))
 
-    _preflight(metadata, root, ("queues/work_history",), require_clean=require_clean)
+    _preflight(metadata, root)
     snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
                                    max_bytes=2**63-1, max_files=metadata.budgets.entries,
                                    create_dirs=False)
@@ -650,82 +629,12 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
             yield item_id, refs, wait_refs
 
 
-def configured_providers(config):
-    """Bind operator commands lazily: only a matching marker crosses the boundary."""
-    from functools import partial
-    return {name: partial(_command_owners, config, driver)
-            for name, driver in getattr(config, "smoke_ownership", {}).items()}
-
-
-def _command_owners(config, driver, metadata, root, *, restore_project=None):
-    from .driver_tools import command_environment
-    from .kernel import invoke
-    projects = config.data / "projects"
-    staging = config.data / "staging/projects"
-    if restore_project is not None:
-        if root.parent != staging or not root.name.startswith(".restore-"):
-            raise Denied("Invalid smoke ownership restore stage")
-        project = projects / identifier(restore_project)
-    else:
-        project = root
-    if metadata.data != config.data or project.parent != projects:
-        raise Denied("Smoke ownership outside configured projects")
-    context = {"config_file": str(config.file), "project": identifier(project.name),
-               "project_root": str(project), "provider": driver.name}
-    if restore_project is not None:
-        context["restore_stage"] = str(root)
-    cwd = config.file.parent
-    try:
-        response = invoke(driver, {"context": context}, cwd=cwd,
-                          env=command_environment(driver, cwd, projects, staging))
-    except (ValueError, RuntimeError, OverflowError) as exc:
-        raise Denied("Smoke ownership invocation failed") from exc
-    if (response.keys() != {"context", "complete", "owners"}
-            or response["context"] != context or response["complete"] is not True
-            or not isinstance(response["owners"], list)):
-        raise Denied("Invalid or incomplete smoke ownership response")
-    seen = set()
-    for row in response["owners"]:
-        if not isinstance(row, dict) or row.keys() != {"item", "refs", "wait_refs"}:
-            raise Denied("Invalid smoke owner")
-        item = identifier(row["item"])
-        if item in seen:
-            raise Denied("Duplicate smoke owner")
-        seen.add(item)
-        yield item, row["refs"], row["wait_refs"]  # collect_refs validates and charges both.
-
-
-def _marker_name(metadata: Metadata, root: Path, *, fresh=False):
-    marker = root / "smoke-ownership.json"
-    try:
-        marker.lstat()
-    except FileNotFoundError:
-        return None
-    record = metadata.read(marker, fresh=fresh)
-    if (record.keys() != {"version", "provider"} or type(record["version"]) is not int
-            or record["version"] != 1):
-        raise Denied("Invalid smoke ownership marker")
-    return identifier(record["provider"])
-
-
-def _owner_provider(metadata: Metadata, root: Path, providers=None):
-    name = _marker_name(metadata, root)
-    if name is None:
-        return native_owners
-    provider = providers.get(name) if providers is not None else None
-    if not callable(provider):
-        raise Denied("Unavailable smoke ownership provider")
-    return provider
-
-
 def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
-                 ref_count: list[int] | None = None, on_live=None, providers=None) -> set:
+                 ref_count: list[int] | None = None) -> set:
     """Collect live pins, charging occurrences to an optional shared ``[count]``.
 
     Omission starts a fresh count. Share the accumulator across per-root calls
     with the same budgets; charges remain consumed if a scan fails.
-    Optional on_live(root, item_id, refs, wait_refs) observes validated owners,
-    including items without pins. Discard observations on failure.
     """
     explicit_roots = roots is not None
     roots = (entries(metadata.data / "projects", metadata.budgets.projects, optional=True)
@@ -737,33 +646,18 @@ def collect_refs(metadata: Metadata, pairs: dict, *, roots=None,
         if not explicit_roots:
             identifier(root.name)
         directory(root)
-        provider = _owner_provider(metadata, root, providers)
-        pinned.update(_owner_refs(metadata, root, provider(metadata, root), ref_count, pairs, on_live))
+        for _, refs, wait_refs in native_owners(metadata, root):
+            for group in (refs, wait_refs):
+                ref_count[0] += len(group)
+                if ref_count[0] > metadata.budgets.refs:
+                    raise LimitExceeded("Smoke live reference bound exceeded")
+                if any(ref not in pairs for ref in group):
+                    raise Denied("Live smoke reference has no complete pair")
+                pinned.update(group)
     return pinned
 
 
-def _owner_refs(metadata, root, owners, ref_count, pairs=None, on_live=None):
-    pinned = set()
-
-    def add(refs):
-        validate_refs(refs)
-        ref_count[0] += len(refs)
-        if ref_count[0] > metadata.budgets.refs:
-            raise LimitExceeded("Smoke live reference bound exceeded")
-        if pairs is not None and any(ref not in pairs for ref in refs):
-            raise Denied("Live smoke reference has no complete pair")
-        pinned.update(refs)
-
-    for item_id, refs, wait_refs in owners:
-        add(refs)
-        add(wait_refs)
-        if on_live is not None:
-            on_live(root, item_id, refs, wait_refs)
-    return pinned
-
-
-def plan(data: Path, days: int, moment: dt.datetime, pending=(), metadata: Metadata | None = None,
-         *, providers=None):
+def plan(data: Path, days: int, moment: dt.datetime, pending=(), metadata: Metadata | None = None):
     metadata = metadata or Metadata(data)
     pairs = {}
     for path in entries(data / "validation" / "pairs", metadata.budgets.pairs, optional=True):
@@ -774,7 +668,7 @@ def plan(data: Path, days: int, moment: dt.datetime, pending=(), metadata: Metad
     pairs.update(pending)
     if len(pairs) > metadata.budgets.pairs:
         raise LimitExceeded("Smoke pair bound exceeded including pending recovery")
-    pinned = collect_refs(metadata, pairs, providers=providers)
+    pinned = collect_refs(metadata, pairs)
     cutoff = moment - dt.timedelta(days=days)
     candidates = [key for key, manifest in pairs.items()
                   if key in published and key not in pinned and timestamp(manifest["completed_at"]) < cutoff]
@@ -836,22 +730,14 @@ def audit(data: Path, smoke_id: str, action: str):
     write_json(path, {"version": 1, "events": (rows + [{"smoke_id": smoke_id, "action": action, "at": now()}])[-AUDIT_LIMIT:]})
 
 
-def run(data: Path, *, apply=False, moment=None, budgets: Budgets | None = None,
-        providers=None) -> dict:
-    """Only marked roots use the trusted providers mapping, keyed by identifier.
-
-    Each provider(metadata, root) must exhaust all live owners or refuse.
-
-    Apply holds lifecycle and record locks during enumeration; preview is
-    advisory. Providers must bound their reads and raise Denied on bad data
-    or Busy on contention so admission can be rolled back.
-    """
+def run(data: Path, *, apply=False, moment=None, budgets: Budgets | None = None) -> dict:
+    """Apply holds lifecycle and record locks during enumeration; preview is advisory."""
     moment = moment or dt.datetime.now(dt.timezone.utc)
     timestamp(moment.isoformat())
     if not apply:
-        return _run_locked(data, apply=False, moment=moment, budgets=budgets, providers=providers)
+        return _run_locked(data, apply=False, moment=moment, budgets=budgets)
     with retention_apply_lock(data):
-        return _run_locked(data, apply=True, moment=moment, budgets=budgets, providers=providers)
+        return _run_locked(data, apply=True, moment=moment, budgets=budgets)
 
 
 def _rollback_pending(data: Path, smoke_ids: list[str], identities: dict[str, dict]) -> None:
@@ -928,7 +814,7 @@ def _recover_locked(data: Path, recovery, metadata: Metadata, result: dict) -> N
         audit(data, smoke_id, action)
 
 
-def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict, *, providers=None) -> set:
+def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict) -> set:
     """Scan one root at a time; a busy project's record lock refuses the pass."""
     roots = entries(data / "projects", metadata.budgets.projects, optional=True)
     pinned = set()
@@ -936,13 +822,12 @@ def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict, *, provid
     for root in roots:
         identity = project_identity(root)
         with project_scan_lock(data, root, identity):
-            pinned.update(collect_refs(metadata, pairs, roots=[root], ref_count=ref_count,
-                                       providers=providers))
+            pinned.update(collect_refs(metadata, pairs, roots=[root], ref_count=ref_count))
     return pinned
 
 
 def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = None,
-               providers=None, automatic: bool = False) -> dict:
+               automatic: bool = False) -> dict:
     metadata = Metadata(data, budgets=budgets)
     result = {"days": 31, "apply": True, "candidates": [], "pinned": [],
               "recovery": [], "retired": [], "recovered": []}
@@ -1000,7 +885,7 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
                                         expected_days=days, metadata=metadata)
         # Only manual callers need the pin inventory when nothing can retire.
         pinned = (set() if automatic and not age_candidates else
-                  _scan_refs_by_project(data, metadata, pairs, providers=providers))
+                  _scan_refs_by_project(data, metadata, pairs))
     except (OSError, Busy, Denied, LimitExceeded):
         try:
             _rollback_pending(data, age_candidates, pair_identities)
@@ -1057,11 +942,11 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
 
 
 def _run_locked(data: Path, *, apply: bool, moment: dt.datetime,
-                budgets: Budgets | None = None, providers=None,
+                budgets: Budgets | None = None,
                 automatic: bool = False) -> dict:
     """Apply the two-phase admission protocol or produce an advisory preview."""
     if apply:
-        return _run_apply(data, moment=moment, budgets=budgets, providers=providers,
+        return _run_apply(data, moment=moment, budgets=budgets,
                            automatic=automatic)
     metadata = Metadata(data, budgets=budgets)
     days = policy(data, metadata)
@@ -1069,7 +954,7 @@ def _run_locked(data: Path, *, apply: bool, moment: dt.datetime,
     result = {"days": days, "apply": False, "candidates": [], "pinned": [],
               "recovery": [p.name for p, _, _ in recovery], "retired": [], "recovered": []}
     if days:
-        result.update(plan(data, days, moment, pending, metadata, providers=providers))
+        result.update(plan(data, days, moment, pending, metadata))
     audit_rows(data, metadata)
     return bounded_result(result)
 
@@ -1161,7 +1046,6 @@ def maintain_automatic_smoke_retention(project) -> dict:
             try:
                 outcome = _run_locked(data, apply=True,
                                       moment=dt.datetime.now(dt.timezone.utc), budgets=budgets,
-                                      providers=configured_providers(project.config),
                                       automatic=True)
                 if outcome.get("complete") is True:
                     result.update(status="completed", days=outcome["days"],
@@ -1183,37 +1067,18 @@ def maintain_automatic_smoke_retention(project) -> dict:
 
 
 @contextlib.contextmanager
-def restore_admission(config, root, project, provider):
-    """Scan private staged ownership before locking pairs through publication."""
+def restore_admission(config, root):
+    """Lock shared pairs from staged reference validation through publication."""
     budgets = Budgets.from_limits(config.limits)
-    if provider is None:
-        with shared_lock(config.data, blocking=False):
-            validate_restored_refs(config.data, root, budgets=budgets)
-            yield
-        return
-    driver = config.smoke_ownership.get(identifier(provider))
-    if driver is None:
-        raise Denied("Unavailable smoke ownership provider")
-    metadata = Metadata(config.data, budgets=budgets)
-    if _marker_name(metadata, root) != provider:
-        raise Denied("Missing or mismatched smoke ownership marker")
-    owners = _command_owners(config, driver, metadata, root, restore_project=project)
-    pins = _owner_refs(metadata, root, owners, [0])
-    if _marker_name(metadata, root, fresh=True) != provider:
-        raise Denied("Smoke ownership marker changed during restore")
     with shared_lock(config.data, blocking=False):
-        if len(pins) > budgets.pairs:
-            raise LimitExceeded("Smoke pair bound exceeded")
-        for pin in sorted(pins):
-            read_pair(metadata, pin)
+        validate_restored_refs(config.data, root, budgets=budgets)
         yield
 
 
 def validate_restored_refs(data: Path, root: Path, *, budgets: Budgets | None = None):
     """Caller holds the global lock through publication of the restored root."""
     metadata = Metadata(data, budgets=budgets)
-    _owner_provider(metadata, root)  # Native restore accepts only unmarked roots.
-    _preflight(metadata, root, ("queues/work_history",))
+    _preflight(metadata, root)
     # Importing no smoke references must not change legacy restore semantics
     # (notably identity-only tombstones whose bodies predate archival). Such
     # incomplete state still refuses any later global expiry scan.

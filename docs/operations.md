@@ -442,7 +442,15 @@ error class. A failed result write may leave no new cadence record; normal
 quarantine recovery handles interrupted sweeps. There is no background timer:
 the next safe boundary retries when due.
 
-Only nonterminal WorkItems/waits with explicit `smoke_refs` pin bundles. Attach
+Work writes, smoke retention and restore refuse project roots marked with
+`smoke-ownership.json`, including unsafe marker entries. Do not remove a
+marker to bypass this refusal. Isolate disposable fixtures from managed data.
+Before dropping any queue declaration, stop writers and verify that no live
+pin, reference or outstanding request relies on its contents. Archive retained
+evidence and reconcile any outstanding work against `work_history` offline.
+
+Only nonterminal WorkItems/waits with explicit
+`smoke_refs` pin bundles. Attach
 IDs with the WorkItem create/transition/wait APIs. Omitting refs on a WorkItem
 transition inherits the item's pins; `[]` releases
 its item-level pins. A blocked wait carries its own refs.
@@ -752,7 +760,7 @@ after the upgrade.
 
 ### Work-history queue (current-only)
 
-`queues/work_history` is authoritative, not the `work` queue projection.
+`queues/work_history` is authoritative.
 Pause and back up data and configuration with the previous release, stop all
 writers and finish any interrupted upgrade with that release. Translate old
 history **externally before installation**, including old records already in
@@ -958,137 +966,7 @@ size. The first page echoes `cursor: null`; pass `closed.next_cursor` as
 then newest update, then ID. Open inventory uses its independent `--cursor`.
 Both inventories and the event-delivery summary remain read-only.
 
-### Work queue record shapes
-
-`mizu_development/work_writer.py` appends directly to the example `work`
-queue; `work_replay.py` replays it (the `work_view.py` CLI renders the result). They share record identities, bounds and
-schema validation in `mizu_development.work_records`. There is no native-to-queue import.
-The dedicated `work_history` ledger remains authoritative.
-
-A live `item` seed at revision 1 carries the title and optional description
-(`body`), scope, origin and smoke references. Updates are `transition` events.
-A live block carries its wait inline; a doing wait uses a same-revision `wait`
-overlay. Live done transitions carry a proof and canonical `proof_bundle`;
-a live drop requires a reason, not a proof. Continuations use a same-revision
-completion receipt; exhausted retirement closes at the revision ceiling. Each
-update references its immediate predecessor. Queue
-delivery bindings use the exact queue object
-`{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
-Every transition carries the schema and canonical delivery string (canonical
-`null` when unbound); every `done` proof bundle repeats version 1 and the same
-decoded value. Transitions without these fields and bundle-only delivery forms
-are not current formats. Rewrite any stored instances externally into complete
-current live threads before restart; no reader or converter upgrades them. A
-`mizu:wait-resolution-v1` transition always has both `proof` and
-`proof_bundle`. The bundle is canonical JSON containing `wait_rev`,
-`wait_digest` and `evidence`; `wait_rev` is the blocked revision and `wait_digest`
-is SHA-256 of its canonical wait object. `proof` is SHA-256 of the bundle's
-canonical bytes. The
-former host-authored marker-only shape (reserved reason without proof fields)
-is invalid. Rewrite affected history offline from verified evidence, rebuilding
-the chain and checking its identities, references and proof before restart; do
-not synthesize missing evidence.
-
-Every development `done` proof bundle must name its
-`completion_policy` (bounded identifier, at most 64 characters) and include
-`completion_rule` (same declaration or explicit historical null as native), with finite
-`completion_evidence` when present. The example `verified_snapshot_v1` takes no
-inline evidence (the writer omits null `completion_evidence`);
-`holder_attestation_v1` requires a `completion_evidence` object with a nonblank
-`statement`; deployments may rename policies and change requirements. Replay
-refuses malformed identifiers or non-finite evidence but never consults live
-policy. Action replay checks exact canonical bundles and immutable snapshot
-and receipt pins. Before replay, regenerate the queue externally with writers
-stopped: add
-`completion_rule` to old bundles lacking it, preserving all other facts.
-Recompute `proof` over the canonical `proof_bundle` bytes, affected operation
-fingerprints, terminal and resolution digests, event IDs, and
-references to changed identities. Rebuild derived indexes and verify complete
-threads before switching generations. No reader upgrades missing fields or
-infers the policy from evidence.
-
-**Record identities.** Message ids are the first 32 lowercase hex digits of
-SHA-256 over the indicated JSON array. Compact JSON uses UTF-8, no ASCII
-escaping of non-ASCII characters, separators `,` and `:` without spaces, and
-**no trailing newline**. Canonical JSON uses the same encoding with sorted
-object keys, finite numbers only and **one final LF byte included in the
-hash**. `item` is the `wi_<32hex>` string and `rev` the integer revision.
-
-| Message | Hash input | Encoding | Status |
-| --- | --- | --- | --- |
-| Live worker event | `["live-work-item", item, rev, kind]` | canonical | current |
-| Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact | retired |
-| Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact | retired |
-| Retired chain event | `["work-item-chain-conversion-v2", item, rev, kind]` | compact | retired |
-| Retired chain event | `["work-item-chain-conversion-v3", item, rev, kind]` | compact | retired |
-| Retired chain event | `["work-item-chain-conversion-v4", item, rev, kind]` | compact | retired |
-| Inventory projection | `["work-item-conversion-v2", body, refs]` | canonical | retired |
-| Converted chain event | `["work-item-chain-conversion-v5", item, rev, kind]` | compact | retired |
-| Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact | retired |
-
-**Before restarting**, stop all writers and preserve the original data. Rewrite
-any persisted inventory projections, converted chains (including live suffixes),
-`chain-seal-v1` transition manifests (versions 1–3), and unversioned delivery
-transitions **outside the product** as complete worker-authored live threads in
-a fresh queue. No archive reader, fallback or converter is provided.
-`--inventory-summary` only counts replayed
-live items; it is not a record format.
-
-Verify the entire lifecycle against authoritative evidence. Start open and
-unheld at revision 1, with creation time from authenticated queue `at`, not a
-`created_at` body field. Use the current live IDs above (operator-request
-transitions retain their request-bound identity), predecessor links and proof
-formats. Rebuild all dependent references, digests, catalog entries and indexes;
-verify full replay and catalog coverage before switching generations. Keep
-history offline if ordering, authorship or evidence cannot be established.
-Never infer missing transitions or proofs from a projection or seal.
-
-Run `python3 examples/development/work_retained.py --project-root DIR` with
-`--catalog-coverage` to compare indexed discovery against retained queue replay
-or `--catalog-status` for active inventory and wait diagnostics. Neither mode
-consumes messages or compares native history. The separate `--smoke-parity`
-check compares native and queue pin ownership. Only `--activate-smoke NAME`
-writes the ownership marker, **only in isolated rehearsal**; follow the
-[handoff and retry procedure](../examples/development/README.md).
-
-The queued messages replay into a current item view through the
-operator-run userland reader:
-
-```sh
-python3 -m mizu_development.work_view PROJECT [--pages N] [--status STATE]
-python3 -m mizu_development.work_view PROJECT --item wi_<32hex> [--deliveries]
-```
-
-`--pages` accepts 1-64 (default 64). Each full-history budget page covers
-at most 512 work rows using at most 512 non-consuming `query_queue` pages of
-up to 64 rows, subject to the 256 KiB response-byte limit; all pages share a
-stable `view_at` and a validated cursor chain.
-The global full-history and `--status` views do not call `queue read`, create
-delivery facts, write the work-item store, or change which store is authoritative.
-Each kernel row and every declared body, including undeclared keys, is checked
-before replay. A seed starts at rev 1, a transition advances exactly one
-revision, a wait parses its declared body into a `wait` field, and a completion
-applies at the current revision. Duplicate message ids, unknown kinds, gaps,
-conflicts, removed/null rows, malformed query pages, incomplete cursor chains
-and a history beyond the page budget fail closed with a bounded diagnostic.
-The output is deterministic JSON
-`{"project": ..., "items": [...]}`, sorted by item id, carrying each item's
-current declared fields plus `wait` when present.
-
-`--item` uses the exact queue index and returns a validated thread, without
-recording delivery. Add `--deliveries` to include a separate diagnostic
-alongside that unchanged thread. It labels `actor: "operator"` and `coverage:
-"selected_thread_events_only"`; its `events` list contains only exact `{id,
-delivered}` pairs for the selected replay events. An
-absent thread has an empty event list. Complementary indexed existence and
-non-existence queries check chunks of at most 64 event sequences; each query
-must exhaust within 64 pages of up to 64 rows, and together they must cover
-every selected event exactly once. A read-only check by sequence must agree for
-every event. The reader refuses removed, missing, corrupt or inconsistent
-evidence without partial output. Retry from the start on refusal. The
-diagnostic records no delivery and cannot attest to other principals' activity,
-work status, terminal-event acknowledgement or wait-result acknowledgement.
-
+### Work-item upgrades
 
 For an older deployment, take a verified backup first (see
 [upgrade and rollback](#バージョン更新とロールバック)) and restore the project
@@ -1199,20 +1077,16 @@ combined with the read-only inventory options of `work-items`.
 
 ### Work-item view (read-only)
 
-The CLI is the canonical task-list reader, including for dashboards. Its pages
-come from the current-state index ([architecture](architecture.md#current-state-index)).
+`mizu work-items PROJECT --wait-results ID` inspects the current worker-held
+CI, publication-CI or proposal-merge wait and its result and acknowledgement
+candidates. It uses the history event and non-consuming queue queries; it
+neither records delivery nor changes work. Use this mode alone.
 
-When `smoke-ownership.json` is present (even an unsafe entry), native writes
-are frozen. `mizu status` then reports `native_source.status: frozen` and reads
-`blocked_work` from the work_history replay (the documented work-item authority),
-labeled `diagnostic: queue_only` with `coverage_complete: false` because the
-marker proves only that native writes are frozen, not that work_history holds
-every record - it is not a global inventory. `work_order` is read from its own queue as usual
-(`absent`, `current`, `review_due` or `unavailable`), since the plan is separate
-stored state rather than native work. For independent
-retained inventory use the development example's
-[`--catalog-status`](../examples/development/README.md); the marker does not
-switch runtime authority.
+The CLI is the canonical task-list reader, including for dashboards. Its pages
+come from the current-state index ([architecture](architecture.md#current-state)).
+
+`mizu status` reads `work_order` from its own queue (`absent`, `current`,
+`review_due` or `unavailable`), independently of work-item history.
 
 ```sh
 mizu work-items demo
@@ -1726,12 +1600,6 @@ mizu status demo-restored
 
 ## バージョン更新とロールバック
 
-開発用の `work_open_requests` を使う場合は、現行のキュー宣言とアクションを導入します。
-実行時に旧形式の結果を読み替えたり変換したりはしません。既存プロジェクトに現行形式以外の
-結果データがある場合は、全 writer を停止した状態で Mizu 外部の変換を完了してから現行版を
-起動してください。現行結果契約は
-[work_open_results](../examples/development/policies/messages.md#work_open_results) を参照してください。
-
 新しいソースコードツリーの内容をレビューした後、`./scripts/setup.sh --stage-only` を実行します。コマンドの出力に表示された候補版の絶対パスを記録してください（初回セットアップ時を除き、通常の既定動作もこのステージング処理となります）。
 
 更新を適用（昇格）する前に、稼働中の全プロジェクトを一時停止（pause）し、すべてのサービスおよびタイマーを停止します。各役割の実行時刻や周期を変更した場合は、`mizu service` コマンドでサービス定義を再生成し、`daemon-reload` を実行してください。
@@ -1969,11 +1837,8 @@ or running a migration that loads it:
    list first). Use distinct directories for different targets. For example:
    `policy = ["policies/shared.md", "policies/worker.md", "worker/work_limit.toml"]`.
 3. Check that the composed policy has the intended target. With native tools
-   this is a holder instruction, **not** atomic admission. The development
-   `work_action` queue driver enforces it under its writer lock (default 1
-   without the file). It requires a single such policy part containing only
-   a positive integer `max_doing`; malformed settings fail claims and ready
-   reads. Existing holds and history need no rewrite.
+   this is a holder instruction, **not** atomic admission. Existing holds and
+   history need no rewrite.
 
 Open-work rows (including read-only CLI status), by-ID explanations, submitter
 status and ready-work prompt rows expose `doing_since` and `doing_age_seconds`.

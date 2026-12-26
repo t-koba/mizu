@@ -315,33 +315,6 @@ def seed_terminal_delegation_fixture(store, job_id, token, result):
         store._save(state)
 
 
-@contextlib.contextmanager
-def retired_store(project):
-    """Hide the durable work-item history aside and restore it afterwards.
-
-    Only the ``work_history`` queue directory moves; unrelated queues keep
-    serving converted projections and seals. The derived index is dropped on
-    entry and exit so no stale row survives the simulated retirement.
-    """
-    from mizu_development.work_history import HISTORY_QUEUE
-    directory = project.root / "queues" / HISTORY_QUEUE
-    retired = project.root / "work-history-retired"
-    if retired.exists():
-        raise AssertionError("a previous retired work-item store was not restored")
-    if not directory.exists():
-        yield
-        return
-    forget_work_view(project.root)
-    directory.rename(retired)
-    try:
-        yield
-    finally:
-        if directory.exists():
-            shutil.rmtree(directory)
-        retired.rename(directory)
-        forget_work_view(project.root)
-
-
 HOLDER_ATTESTATION = "holder_attestation_v1"
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 
@@ -579,129 +552,23 @@ class Fixture(unittest.TestCase):
         return response
 
 
-def _development_queue(policy, name):
-    """One queue declaration (with its sub-tables) from the Stage-3 example."""
-    header = f"[queues.{name}]"
-    start = policy.index(header)
-    end = len(policy)
-    for match in re.finditer(r"(?m)^\[queues\.([^\]]+)\]", policy[start + len(header):]):
-        other = match.group(1)
-        if other != name and not other.startswith(name + "."):
-            end = start + len(header) + match.start()
-            break
-    return policy[start:end]
-
-
-def development_work_policy(text, *, extra=()):
-    """Replace the default work queues with the exact Stage-3 example declaration."""
-    policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
-    work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
-    results = policy[policy.index("[queues.work_wait_results]"):
-                     policy.index("[queues.work_catalog]")]
-    stage = "".join(_development_queue(policy, name) for name in extra)
-    start = text.index("[queues.work]")
-    end = text.index("[queues.notices]", start)
-    return text[:start] + work + results + stage + text[end:]
-
-
-@contextlib.contextmanager
-def work_config(*, extra=()):
-    """Select a full configuration carrying the development work declaration."""
-    from unittest.mock import patch
-
-    with tempfile.TemporaryDirectory(prefix="mizu-work-config-") as name:
-        root = Path(name)
-        shutil.copytree(default_config_tree(), root / "config")
-        file = root / "config/config.toml"
-        file.write_text(development_work_policy(file.read_text(encoding="utf-8"), extra=extra),
-                        encoding="utf-8")
-        with patch.dict(os.environ, {"MIZU_CONFIG": str(file)}):
-            yield file
-
-
-def select_work_config(test):
-    """Select a full configuration carrying the development work declaration."""
-    return test.enterContext(work_config())
-
-
-class DevelopmentWorkFixture(Fixture):
-    """Use the exact Stage-3 example declaration before project initialization."""
-
-    def setUp(self):
-        from unittest.mock import patch
-
-        super().setUp()
-        # The selected project configuration is this fixture's config for the
-        # duration of the test; cleanup restores whatever was set before.
-        selected = patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)})
-        selected.start()
-        self.addCleanup(selected.stop)
-
+class CitationFixture(Fixture):
     def extend_config(self, text):
-        return super().extend_config(development_work_policy(text))
-
-    def queue_target(self, item, snapshot=None):
-        """A current open or snapshot-completed dependency, independent of native work."""
-        from mizu.fs import digest
-        queue = self.project.kernel_queues
-        base = dict(item=item, title="Target")
-        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
-        if snapshot is None:
-            return
-        doing = dict(base, kind="transition", holder="role:worker", status="doing",
-                     delivery_schema=1, delivery=canonical(None).decode())
-        claim = queue.append("work", dict(doing, rev=2), "role:worker", refs=[seed["id"]])
-        delivery = dict(snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"],
-                        binding_rev=3, scope_digest=None)
-        binding = dict(delivery_schema=1, delivery=canonical(delivery).decode())
-        bound = queue.append("work", dict(doing, rev=3, **binding), "role:worker", refs=[claim["id"]])
-        proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_rule=None,
-                               completion_policy="verified_snapshot_v1",
-                               delivered_tree=snapshot["code_digest"], verification=snapshot["verification"]))
-        queue.append("work", dict(base, kind="transition", status="done", rev=4, snapshot=snapshot["id"],
-                                  proof=digest(proof), proof_bundle=proof.decode(), **binding),
-                     "role:worker", refs=[bound["id"]])
-
-    def queue_waiter(self, item, wait, *, title="Waiter", created_at=None):
-        queue = self.project.kernel_queues
-        base = dict(item=item, title=title)
-        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker", now=created_at)
-        queue.append("work", dict(base, kind="transition", rev=2, holder="role:worker", status="blocked",
-                                  wait=canonical(wait).decode().rstrip(), delivery_schema=1,
-                                  delivery=canonical(None).decode()),
-                     "role:worker", refs=[seed["id"]])
-
-    def install_work_action(self):
-        dev = ROOT / "examples/development"
-        install = self.root / "release"
-        for path in (ROOT / "src", dev):
-            shutil.copytree(path, install / path.relative_to(ROOT),
-                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
-        fragment = (ROOT / "src/mizu_development/work_action.toml").read_text().replace(
-            "/usr/bin/python3", Path(sys.executable).as_posix()).replace("/opt/mizu/release", install.as_posix())
-        self.file.write_text(self.file.read_text().replace(
-            '"work_items_read", "work_items_create"', '"work_items_read", "work_items_create", "driver_tools"', 1)
-            + fragment)
-        return install
-
-    def open_work_driver(self):
-        from mizu.project import Project
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        self.ctx = self.context()
-        (self.ctx.run_dir / "work_writer.py").write_text("raise AssertionError\n")
-
-    def call(self, **request):
-        return self.ctx.handle("driver_call", {"driver": "work_action", "request": request})
-
-    def lock_work_queue(self):
-        config = self.file.read_text()
-        start = config.index("[queues.work]")
-        end = config.index("[queues.work.delivery_audit]", start)
-        work = config[start:end].replace('write = ["role:worker", "host", "operator"]',
-                                         'write = ["role:worker"]\nreplace = []').replace(
-                                             'remove = ["host", "operator"]', 'remove = []')
-        self.file.write_text(config[:start] + work + config[end:])
+        return super().extend_config(text) + """
+[queues.work]
+write = ["host"]
+read = ["host"]
+remove = ["host"]
+retain_days = 0
+snapshot_refs = ["snapshot", "delivery.snapshot_id"]
+receipt_refs = ["wait.publication_id?", "kind=wait:body.publication_id?"]
+[queues.work.schema]
+kind = {type="string", required=true, values=["transition", "item", "completion", "wait"]}
+wait = {type="string", max=256}
+body = {type="string", max=256}
+snapshot = {type="digest"}
+delivery = {type="string", max=256}
+"""
 
 
 class ScriptDriver:

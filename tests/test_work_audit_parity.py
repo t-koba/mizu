@@ -8,10 +8,10 @@ surface of its own.
 import unittest
 
 import support  # noqa: F401  (puts src on the path)
-from support import DevelopmentWorkFixture
+from support import Fixture
 
 
-class WorkAuditParityTests(DevelopmentWorkFixture):
+class WorkAuditParityTests(Fixture):
     def test_store_audit_is_history_bound_and_writes_nothing(self):
         store = self.project.work_items
         alpha = store.create(actor="worker", idempotency_key="audit-alpha",

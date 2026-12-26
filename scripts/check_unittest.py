@@ -23,9 +23,7 @@ child leaves its last start without a stop, which the parent reports as an
 unfinished entry with elapsed duration at child exit/timeout. Unittest's own
 progress/error display is sanitized too; arbitrary output from tests still
 streams normally. The gate discovers `tests/` plus every maintained `test*.py` module under
-`examples/development/tests` as `examples.development.tests.*` (one explicit
-policy), plus the legacy top-level `test_work_view_changes.*` suite whose
-stable IDs are preserved. The same canonical case (source file, class,
+`examples/development/tests` as `examples.development.tests.*`. The same canonical case (source file, class,
 method) runs exactly once: wrapper re-exports duplicate the complete
 example suite by canonical identity and keep a single copy, while a shared
 stable ID covering distinct cases fails closed. Verbosity matches
@@ -58,10 +56,6 @@ DEFAULT_SHARD_COUNT = 2
 EXAMPLE_TESTS_DIR = ROOT / 'examples' / 'development' / 'tests'
 EXAMPLE_TEST_PACKAGE = 'examples.development.tests'
 EXAMPLE_TEST_PATTERN = 'test*.py'
-# Legacy top-level suite whose stable IDs predate the packaged example
-# discovery and must remain unchanged.
-LEGACY_CHANGE_VIEW_PATTERN = 'test_work_view_changes.py'
-
 # Kept in sync with the parent parser by a contract test. Stop admitting tests
 # before these limits, preserving a parseable prefix even as the suite grows.
 TIMING_SIDECAR_MAX_BYTES = 1_000_000
@@ -197,8 +191,7 @@ def deduplicate_exact_once(suite):
 
     Keeps the first occurrence of each canonical
     source-file/class/method identity and drops later copies of the same
-    case (wrapper-prefixed duplicates and the packaged copy of the legacy
-    top-level change-view suite). A shared stable ID covering distinct
+    case. A shared stable ID covering distinct
     canonical cases raises `ValueError` instead of silently dropping one.
     Preserves discovery order for sharding.
     """
@@ -236,15 +229,6 @@ class ShardLoader(unittest.TestLoader):
         pattern = kwargs.get('pattern', args[1] if len(args) > 1 else None)
         if (start_dir is not None and pattern in (None, 'test*.py')
                 and Path(start_dir).resolve() == (ROOT / 'tests').resolve()):
-            # Preserve the legacy top-level change-view IDs, then add the
-            # complete maintained example suite as packaged modules and
-            # merge wrapper re-exports exactly once by canonical identity.
-            extra_loader = unittest.TestLoader()
-            extra = extra_loader.discover(
-                str(EXAMPLE_TESTS_DIR),
-                pattern=LEGACY_CHANGE_VIEW_PATTERN)
-            suite.addTests(extra)
-            self.errors.extend(extra_loader.errors)
             example_suite, example_errors = discover_example_prefixed_suite()
             suite.addTests(example_suite)
             self.errors.extend(example_errors)
@@ -254,7 +238,6 @@ class ShardLoader(unittest.TestLoader):
     def loadTestsFromNames(self, names, module=None):
         names = [names] if isinstance(names, str) else list(names)
         if any(name.startswith(EXAMPLE_TEST_PACKAGE + '.')
-               or name.partition('.')[0] == 'test_work_view_changes'
                for name in names):
             _add_example_import_paths()
         suite = super().loadTestsFromNames(names, module)

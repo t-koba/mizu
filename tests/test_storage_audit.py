@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+from support import CitationFixture
 from support import Fixture, bind_delivery, forget_ledger
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest, safe_read_stream
@@ -75,7 +76,7 @@ class SessionIterator:
         self.close()
 
 
-class StorageAuditTests(Fixture):
+class StorageAuditTests(CitationFixture):
     def test_live_snapshot_is_referenced_and_preview_removes_nothing(self):
         live = self.project.snapshots.get()["id"]
         report = audit(self.project)
@@ -222,7 +223,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class StorageReclaimTests(Fixture):
+class StorageReclaimTests(CitationFixture):
     def test_dry_run_lists_candidates_and_removes_nothing(self):
         orphan = "e" * 64
         (self.project.root / "objects" / orphan).write_bytes(b"orphan-bytes")

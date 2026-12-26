@@ -93,15 +93,6 @@ class TestIdShardTests(unittest.TestCase):
             self.assertTrue(all(record['completed'] for record in timing_records))
             self.assertEqual(len(timing_path.read_text(encoding='utf-8').splitlines()),
                              2 * len(ids))
-        change_view_ids = [identifier for identifier in ids
-                           if identifier.startswith('test_work_view_changes.')]
-        expected_change_view_ids = [
-            CHILD.stable_test_id(test) for test in CHILD.test_cases(
-                unittest.TestLoader().discover(
-                    str(ROOT / 'examples' / 'development' / 'tests'),
-                    pattern='test_work_view_changes.py'))]
-        self.assertGreater(len(expected_change_view_ids), 0)
-        self.assertEqual(change_view_ids, expected_change_view_ids)
         # Independently enumerate the maintained files and require every
         # source-file/class/method case in the gate exactly once.
         example_dir = ROOT / 'examples' / 'development' / 'tests'
@@ -117,12 +108,6 @@ class TestIdShardTests(unittest.TestCase):
         example_canons = [CHILD.canonical_case_identity(test) for test in example_cases]
         self.assertEqual(len(example_canons), len(set(example_canons)))
         self.assertFalse(set(example_canons) - set(canons))
-        # Packaged change-view copies collapse onto the preserved top-level IDs.
-        self.assertEqual(
-            [identifier for identifier in ids
-             if identifier.startswith('examples.development.tests.test_work_view_changes.')],
-            [])
-        self.assertGreater(len(ids), 3800)
         self.assertNotIn('unknown_test', ids)
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(len(canons), len(set(canons)))

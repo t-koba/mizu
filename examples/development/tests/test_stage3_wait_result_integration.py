@@ -95,7 +95,9 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         event = replay_wait_event(self.project, row)
         detail = validate_result(row, event, holder=WORKER)
         self.assertEqual(detail["work_item"], item["id"])
-        view = observe_project_wait_results(self.project, item["id"])
+        from mizu import cli
+        args = cli.parser().parse_args(["work-items", "sample", "--wait-results", item["id"]])
+        view = cli._execute(self.config, args)
         self.assertEqual(view["wait_event"], row["refs"][0])
         self.assertEqual([candidate["id"] for candidate in view["candidates"]], [row["id"]])
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])

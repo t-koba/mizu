@@ -1,23 +1,19 @@
 """Read-only wait-result candidates never deliver or mutate work."""
-import io
 import json
 import sys
 import tempfile
 import tomllib
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
-    from support import select_work_config
-    from mizu_development import work_view
     from mizu_development.work_wait_result_views import observe_project_wait_results
     from mizu_development.work_wait_results import ACK_QUEUE, QUEUE, build_result, query_ack_receipt, query_current_candidates
     from mizu_development.work_history import history_id
-    from mizu_development.work_records import ConversionError
+    from mizu.errors import Denied
     from mizu.fs import canonical, digest
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queues import allows
@@ -25,7 +21,6 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
     from mizu.message_acks import Source
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
-SCHEMA = QUEUES["work"]["schema"]
 DECLARATIONS = parse_queues(QUEUES)
 WORKER = "role:worker"
 OPERATOR = "operator"
@@ -258,12 +253,12 @@ class ValidTests(_Case):
 
 class WaiterTests(_Case):
     def test_thread_absent_is_refused(self):
-        with self.assertRaisesRegex(ConversionError, "thread absent"):
+        with self.assertRaisesRegex(Denied, "thread absent"):
             self.view()
 
     def test_nonblocked_waiter_is_refused(self):
         self.waiting(WAITER, ci_wait(), status="open")
-        with self.assertRaisesRegex(ConversionError, "blocked/doing"):
+        with self.assertRaisesRegex(Denied, "blocked/doing"):
             self.view()
 
     def test_unsupported_wait_kinds_are_refused(self):
@@ -271,14 +266,14 @@ class WaiterTests(_Case):
                      {"kind": "object_resolved", "subject": {"type": "work_item", "id": OTHER}}):
             self.reset_store()
             self.waiting(WAITER, wait)
-            with self.subTest(wait=wait["kind"]), self.assertRaisesRegex(ConversionError, "ci/publication_ci/proposal_merged"):
+            with self.subTest(wait=wait["kind"]), self.assertRaisesRegex(Denied, "ci/publication_ci/proposal_merged"):
                 self.view()
 
     def test_unheld_waiter_is_refused(self):
         self.waiting(WAITER, ci_wait())
         original = self.record
         self.set_record({**original, "holder": "reviewer"})
-        with self.assertRaisesRegex(ConversionError, "held worker holder"):
+        with self.assertRaisesRegex(Denied, "held worker holder"):
             self.view()
         self.set_record(original)
         out = self.view()
@@ -286,7 +281,7 @@ class WaiterTests(_Case):
 
     def test_tail_without_wait_is_refused(self):
         self.waiting(WAITER, None)
-        with self.assertRaisesRegex(ConversionError, "ci/publication_ci/proposal_merged|current wait event"):
+        with self.assertRaisesRegex(Denied, "ci/publication_ci/proposal_merged|current wait event"):
             self.view()
 
 
@@ -296,7 +291,7 @@ class QueryFailureTests(_Case):
     def test_waiter_query_failure_hides_exception_detail(self):
         self.waiting(WAITER, ci_wait())
         self.project.work_items = SimpleNamespace(get=Mock(side_effect=OSError(self.SENTINEL)))
-        with self.assertRaises(ConversionError) as raised:
+        with self.assertRaises(Denied) as raised:
             self.view()
         self.assertEqual(str(raised.exception), "wait-results native history unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
@@ -310,7 +305,7 @@ class QueryFailureTests(_Case):
                 raise OSError(self.SENTINEL)
             return self.queue_query(store, queue, actor, query=query, cursor=cursor)
 
-        with self.assertRaises(ConversionError) as raised:
+        with self.assertRaises(Denied) as raised:
             self.view(query=fail)
         self.assertEqual(str(raised.exception), "wait result query unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
@@ -324,13 +319,13 @@ class QueryFailureTests(_Case):
                 raise OSError(self.SENTINEL)
             return self.queue_query(store, queue, actor, query=query, cursor=cursor)
 
-        with self.assertRaises(ConversionError) as raised:
+        with self.assertRaises(Denied) as raised:
             self.view(query=fail)
         self.assertEqual(str(raised.exception), "wait result acknowledgement query unavailable")
         self.assertNotIn(self.SENTINEL, str(raised.exception))
 
     def test_common_query_exception_types_are_sanitized(self):
-        failures = (ValueError, TypeError, RecursionError, ConversionError)
+        failures = (ValueError, TypeError, RecursionError, Denied)
         paths = ((QUEUE, "wait result query unavailable"),
                  (ACK_QUEUE, "wait result acknowledgement query unavailable"))
         for exception_type in failures:
@@ -345,7 +340,7 @@ class QueryFailureTests(_Case):
                             raise exception_type(self.SENTINEL)
                         return self.queue_query(store, queue, actor, query=query, cursor=cursor)
 
-                    with self.assertRaises(ConversionError) as raised:
+                    with self.assertRaises(Denied) as raised:
                         self.view(query=fail)
                     self.assertEqual(str(raised.exception), expected)
                     self.assertNotIn(self.SENTINEL, str(raised.exception))
@@ -396,7 +391,7 @@ class PageTests(_Case):
                 return page
 
             with self.subTest(changes=changes):
-                with self.assertRaises(ConversionError):
+                with self.assertRaises(Denied):
                     self.view(query=changed)
                 self.assertEqual(self.delivered_snapshot(), before)
 
@@ -406,7 +401,7 @@ class PageTests(_Case):
                                    observed_at="2026-01-03T00:00:00+00:00",
                                    detail={"extra": True}))
         before = self.delivered_snapshot()
-        with self.assertRaisesRegex(ConversionError, "duplicate live wait result kind"):
+        with self.assertRaisesRegex(Denied, "duplicate live wait result kind"):
             self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
@@ -431,13 +426,13 @@ class PageTests(_Case):
             return page
 
         with patch("mizu_development.work_wait_results._PAGE_SIZE", 1):
-            with self.assertRaisesRegex(ConversionError, "inconsistent"):
+            with self.assertRaisesRegex(Denied, "inconsistent"):
                 self.view(query=flip)
         self.assertTrue(calls)
 
     def test_page_bound_is_enforced(self):
         with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
-            with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
+            with self.assertRaisesRegex(Denied, "exceeds 0 pages"):
                 self.view()
 
     def test_no_delivery_side_effects(self):
@@ -464,7 +459,7 @@ class AckTests(_Case):
         ack_row = self.ack(self.candidate)
         before = self.delivered_snapshot()
         self.store.remove(ack_row["id"], "host")
-        with self.assertRaisesRegex(ConversionError, "removed wait result acknowledgement"):
+        with self.assertRaisesRegex(Denied, "removed wait result acknowledgement"):
             self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
@@ -532,7 +527,7 @@ class AckTests(_Case):
                 return page
 
             with self.subTest(changes=changes):
-                with self.assertRaises(ConversionError):
+                with self.assertRaises(Denied):
                     self.view(query=changed)
                 self.assertEqual(self.delivered_snapshot(), before)
 
@@ -542,7 +537,7 @@ class AckTests(_Case):
                   "ack_token": "e" * 64, "principal": WORKER}
         self.append(ACK_QUEUE, forged, "host", id="f" * 32, refs=[self.row["id"]])
         before = self.delivered_snapshot()
-        with self.assertRaises(ConversionError):
+        with self.assertRaises(Denied):
             self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
@@ -555,7 +550,7 @@ class AckTests(_Case):
                 return {**page, "rows": page["rows"] + page["rows"]}
             return page
 
-        with self.assertRaisesRegex(ConversionError, "duplicate|order or identity"):
+        with self.assertRaisesRegex(Denied, "duplicate|order or identity"):
             self.view(query=duplicated)
 
     def test_unexhausted_ack_query_is_refused(self):
@@ -565,7 +560,7 @@ class AckTests(_Case):
                 query_ack_receipt(self.query_as(OPERATOR), self.candidate)
         before = self.delivered_snapshot()
         with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
-            with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
+            with self.assertRaisesRegex(Denied, "exceeds 0 pages"):
                 self.view()
         self.assertEqual(self.delivered_snapshot(), before)
 
@@ -585,7 +580,7 @@ class AckTests(_Case):
             return page
 
         with patch("mizu_development.work_wait_results._PAGE_SIZE", 1):
-            with self.assertRaisesRegex(ConversionError, "inconsistent"):
+            with self.assertRaisesRegex(Denied, "inconsistent"):
                 self.view(query=flip)
         self.assertTrue(calls)
 
@@ -606,116 +601,6 @@ class AckTests(_Case):
         for queue, scope in ack_queries:
             self.assertEqual(scope, {"field": "body.source_id", "value": self.row["id"]})
         self.assertTrue(all(queue in (QUEUE, ACK_QUEUE) for queue, _ in self.reads))
-
-
-class CliTests(unittest.TestCase):
-    def setUp(self):
-        select_work_config(self)
-
-    def test_parser_exposes_flag(self):
-        args = work_view.parser().parse_args(["sample", "--item", WAITER, "--wait-results"])
-        self.assertTrue(args.wait_results)
-
-    def test_cli_requires_item_and_rejects_combinations(self):
-        self.assertEqual(work_view.main(["sample", "--wait-results"]), 1)
-        for extra in (["--catalog"], ["--status", "open"], ["--deliveries"],
-                      ["--pages", "2"], ["--object-wait-liveness"], ["--object-wait-resolution-plan"]):
-            with self.subTest(extra=extra):
-                self.assertEqual(work_view.main(["sample", "--item", WAITER, "--wait-results", *extra]), 1)
-
-    def run_cli(self, store, extra, *, item=WAITER, record=None):
-        fake_project = type("FakeProject", (), {})()
-        fake_project.config = type("Config", (), {"queues": DECLARATIONS})()
-        fake_project.settings = {}
-        fake_project.kernel_queues = store
-        fake_project.work_items = type("FakeWorkItems", (), {
-            "get": lambda _self, selected: (record if record is not None and selected == record["id"]
-                                              else (_ for _ in ()).throw(KeyError(selected)))})()
-        fake_project.snapshots = type("Snapshots", (), {"binding": staticmethod(lambda key: (_ for _ in ()).throw(AssertionError("unused")))})()
-        with patch("mizu.project.Project", return_value=fake_project), \
-             patch("mizu.config.load", return_value=object()), \
-             patch.object(work_view, "declaration", return_value=SCHEMA):
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                code = work_view.main(["sample", "--item", item, *extra])
-            return code, (json.loads(buf.getvalue()) if code == 0 else None)
-
-    def native_waiting(self, store, wait, *, item=WAITER):
-        record = {"id": item, "rev": 2, "status": "blocked", "holder": "worker",
-                  "wait": wait}
-        row = store.append("work_history", {
-            "item": item, "ordinal": 2, "record": canonical(record).decode()},
-            "host", id=history_id(item, 2))
-        return {**row, "record": record}, [row], record
-
-    @staticmethod
-    def delivered_snapshot(store, rows):
-        return {(row["queue"], row["seq"], principal):
-                store.delivered(row["queue"], row["seq"], principal)
-                for row in rows for principal in (OPERATOR, WORKER)
-                if allows(DECLARATIONS[row["queue"]].read, principal)}
-
-    def test_cli_reports_candidates_without_writing(self):
-        store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
-        event, work_rows, record = self.native_waiting(store, ci_wait())
-        row = store.append(QUEUE, actor="host",
-                           **build_result("ci", event, holder=WORKER,
-                                          observed_at="2026-01-01T00:00:00+00:00",
-                                          detail={"seen": True}))
-        before = self.delivered_snapshot(store, [*work_rows, row])
-        code, output = self.run_cli(store, ["--wait-results"], record=record)
-        self.assertEqual(code, 0)
-        self.assertEqual(output["project"], "sample")
-        results = output["wait_results"]
-        self.assertEqual(results["wait_event"], event["id"])
-        self.assertEqual([c["id"] for c in results["candidates"]], [row["id"]])
-        self.assertEqual(results["candidates"][0]["detail"], {"seen": True})
-        self.assertEqual(results["candidates"][0]["acknowledgement"],
-                         {"status": "no_live_receipt_observed"})
-        self.assertEqual(results["coverage"], "exact_current_wait_event_only")
-        self.assertFalse(results["source_truth_proved"])
-        self.assertFalse(results["delivery_proved"])
-        self.assertFalse(results["acknowledgement_proved"])
-        self.assertFalse(results["resolution_proved"])
-        self.assertFalse(results["historical_coverage_proved"])
-        self.assertEqual(self.delivered_snapshot(store, [*work_rows, row]), before)
-
-    def test_cli_reports_live_receipt_without_writing(self):
-        from mizu.fs import canonical as _canonical, digest as _digest
-        from mizu.message_acks import Source as _Source
-        store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
-        event, work_rows, record = self.native_waiting(store, ci_wait())
-        row = store.append(QUEUE, actor="host",
-                           **build_result("ci", event, holder=WORKER,
-                                          observed_at="2026-01-01T00:00:00+00:00",
-                                          detail={"seen": True}))
-        binding = _Source(QUEUE, row["id"], _digest(_canonical(row["body"])),
-                          _digest(_canonical(row["refs"])), ACK_QUEUE)
-        token = binding.token("worker")
-        self.assertTrue(binding.append(store, "worker", token))
-        ack_row = store.message(token[:32], OPERATOR)
-        before = self.delivered_snapshot(store, [*work_rows, row, ack_row])
-        code, output = self.run_cli(store, ["--wait-results"], record=record)
-        self.assertEqual(code, 0)
-        results = output["wait_results"]
-        self.assertTrue(results["acknowledgement_proved"])
-        self.assertEqual(len(results["candidates"]), 1)
-        cand = results["candidates"][0]
-        self.assertEqual(cand["acknowledgement"],
-                         {"status": "live_receipt", "receipt": ack_row["id"], "principal": WORKER})
-        self.assertEqual(self.delivered_snapshot(store, [*work_rows, row, ack_row]), before)
-
-    def test_cli_empty_and_refusal(self):
-        store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
-        event, work_rows, record = self.native_waiting(store, ci_wait())
-        before = self.delivered_snapshot(store, work_rows)
-        code, output = self.run_cli(store, ["--wait-results"], record=record)
-        self.assertEqual(code, 0)
-        self.assertEqual(output["wait_results"]["candidates"], [])
-        self.assertEqual(self.delivered_snapshot(store, work_rows), before)
-        code, output = self.run_cli(store, ["--wait-results"], item=OTHER, record=record)
-        self.assertEqual(code, 1)
-        self.assertIsNone(output)
 
 
 if __name__ == "__main__":

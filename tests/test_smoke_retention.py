@@ -61,6 +61,17 @@ class SmokeRetentionTests(unittest.TestCase):
         return {p.relative_to(self.data).as_posix():
                 ('dir' if p.is_dir() else p.read_bytes()) for p in self.data.rglob('*')}
 
+    def test_marked_root_refuses_expiry_and_restore_even_without_history(self):
+        root = self.data / 'projects' / 'one'
+        root.mkdir(parents=True)
+        (root / 'smoke-ownership.json').touch()
+        self.pair()
+        with self.assertRaisesRegex(Denied, 'ownership marker'):
+            self.run_retention(apply=True)
+        self.assertTrue((self.data / 'validation' / 'pairs' / self.a).is_dir())
+        with self.assertRaisesRegex(Denied, 'ownership marker'):
+            retention.validate_restored_refs(self.data, root)
+
     def test_publish_refuses_ids_reserved_by_quarantine_recovery(self):
         for smoke_id, state in ((self.a, 'pending'), (self.b, 'committed')):
             with self.subTest(state=state):

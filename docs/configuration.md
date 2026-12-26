@@ -15,26 +15,14 @@ silently change grants or paths. Prefer literal model aliases for systemd servic
 Alongside `work_history` and the [resolution and acknowledgement queues](#work-item-wait-resolution),
 the shipped template declares `proposals` for product knowledge,
 `questions` as threads in which the operator's later message carries the answer,
-`notices` for operator and host facts, and `work` for stage-3 work messages
-(items, transitions, waits and completions). Declaring `work` changes no runtime
-authority: the dedicated work-item store stays authoritative for work state.
+and `notices` for operator and host facts.
 These are declared `[queues.*]` tables with write, read and wake principals and
 optional body schemas; the kernel enforces the declarations, and role policy
-decides what each message means. The shipped `work` queue opts into the exact
-`item` candidate index used by the development work policy. Existing private
-configs using that policy must add `query_indexes = ["item"]` to
-`[queues.work]` and retain `snapshot_refs = ["snapshot", "delivery.snapshot_id", "wait.snapshot_id?", "kind=wait:body.snapshot_id?"]`
-for snapshot GC protection, including historical bindings and inline or held
-publication CI waits. Also set
-`receipt_refs = ["publication_id", "wait.publication_id?", "kind=wait:body.publication_id?"]`
-and declare `publication_id = {type = "digest"}` in `[queues.work.schema]`
-for receipt retention, including publication supersessions. Replace the queue
-citation declarations before installation, marking every nested member that
-may be absent with `?`. All three lists default empty; see [queue declarations](kernel.md) for syntax and writer obligations. A queue may
+decides what each message means. See [queue declarations](kernel.md) for
+indexes and snapshot and receipt retention references. A queue may
 also declare an optional `delivery_audit` table mapping one auditor principal
 to a list of delivery-target principals for `queue_query`'s `deliveries`
-relation (for example `[queues.work.delivery_audit]` with
-`operator = ["role:worker"]` in `examples/development/queues.toml`). An
+relation (for example `operator = ["role:worker"]`). An
 unqualified query always sees only the caller's own delivery facts; to inspect
 an audited target, explicitly select its principal. Audited facts stay
 read-only point lookups with the same message-id/seq join anchors; both sides
@@ -65,74 +53,6 @@ already stored in a body; removing one makes that history unreadable. Changing
 the field set invalidates the derived work view and its change cursors; the
 next read rebuilds it. Config-free retention accepts all three fields.
 For old `work-items/`, follow the [current-only queue](operations.md#work-history-queue-current-only).
-
-## Smoke ownership commands
-
-No commands are granted by default. `[smoke_ownership.<provider>]` grants a
-trusted host program for `smoke-retention` preview, apply, automatic sweeps
-and explicitly selected restore checks. It is not a `[drivers]` entry: no observation queue, tool or role access.
-Only a managed root with `smoke-ownership.json` exactly
-`{"version":1,"provider":"catalog"}` selects the `catalog` grant (substitute
-any Mizu identifier). An absent marker keeps native ownership; invalid,
-unsafe or unconfigured markers refuse the scan. Any marker entry (even a
-broken link) disables native work creation, transitions, wait registration
-and resolution, reopening and retirement. Clean
-history remains readable. Marker changes require quiescent writers and
-coordination with `records.lock`; finish native writes and verify ownership
-parity before handoff. The runtime neither creates markers nor migrates
-writers. The isolated development gate below can explicitly invoke a grant
-before marking and transfer smoke ownership with `--activate-smoke NAME`.
-
-Restore refuses marked backups by default even with a grant. For a marked
-fixture use `mizu restore NEW --archive FILE --smoke-provider catalog` or
-pass `smoke_provider="catalog"` to `storage.restore` or
-`storage.preflight_restore_archive`. Selection requires both the matching
-marker and a local grant; an archive cannot select a command. Restore skips
-archived queue SQLite indexes and sidecars; queries rebuild them on demand.
-The provider scans the private stage before shared admission. Missing or
-incomplete pairs refuse admission; the lock covers pair validation through
-publication of the paused, unarmed root. Preflight discards its stage and
-reserves nothing. Retry the entire operation after correcting any failure.
-
-For isolated development fixtures only, **not live data**:
-
-```toml
-[smoke_ownership.catalog]
-command = ["/absolute/python3", "-I", "-S", "/trusted/examples/development/smoke_ownership.py"]
-```
-
-For this example follow the [ownership handoff](../examples/development/README.md#ownership-handoff)
-while quiesced. Marked fixtures (including restores) require the worker-only
-append ACL in every config, not the shipped conversion grants.
-
-Use fixed argv with an absolute executable; keep all code, config and
-imports operator-controlled outside projects. Commands run once per selected
-root, unsandboxed from the config directory with the minimal adapter
-environment. Direct argv paths, cwd and PATH are checked against the managed
-projects and project staging trees. Driver bounds apply: `timeout_seconds`
-1–86400 (default 20), `max_bytes` 1024–16777216 (default 524288, canonical
-request and combined output separately), `diagnostic_bytes` 0–8192 (default
-0, labelled stderr tail on nonzero exit). No interactive cancellation or
-inline retries. Keep config stable throughout the operation.
-
-Stdin is one JSON object `{"context":{...}}` containing exactly `config_file`,
-`project`, `project_root` and `provider` strings (absolute paths, project name
-and grant name). Restore adds `restore_stage`, the absolute private root to
-read **instead** of `project_root`; `project` and `project_root` then denote
-the intended destination (a temporary name for preflight). Treat all staged
-content as untrusted data: never import or execute it, or change source facts.
-Exit zero with one JSON object on stdout, exactly
-`{"context":{...},"complete":true,"owners":[{"item":"live","refs":[],"wait_refs":[]}]}`.
-Echo the entire context unchanged. Include each live owner once (unique Mizu
-identifier), even with no pins. Each list contains at most 64 distinct
-lowercase 32-hex smoke IDs. Each occurrence counts against the shared
-reference budget, including repeats across lists or projects. Every pin must
-have a complete pair. Program failure, invalid output or incomplete evidence
-refuses the sweep; apply attempts pending rollback, recoverable next apply.
-Manual errors and automatic maintenance status report failures, not a durable
-ownership receipt. The host cannot prove omissions: trust the provider to
-prove completeness and coordinate with all writers. A false empty list can
-delete evidence. See the [development rehearsal](../examples/development/README.md).
 
 ## Observation and action drivers
 
@@ -353,13 +273,8 @@ policy. To migrate an existing table, copy the policy declarations from
 ID. The example selects `verified_snapshot_v1` (delivery plus snapshot,
 retained acceptance on correction); `holder_attestation_v1` is an opt-in
 for inline statements. These names have no built-in meaning for native work.
-The example queue writer enforces the same deployment-declared rules per closing
-actor and replays recorded proof without consulting live policy. The
-worker-only driver grant remains independent of completion policy.
 When upgrading a config that still has `completion_evidence.sealed_handoff`,
-remove that key before restarting. It selected the retired archive-only direct
-completion path; current queue completion uses `default` or `by_role` policy,
-and the old key is not accepted.
+remove that key before restarting. Use `default` or `by_role` policy.
 
 ```toml
 [completion_evidence]
@@ -415,10 +330,8 @@ secrets or private paths in it.
 
 Only `done` carries completion facts. Native records require `completion_policy`
 (`[a-z0-9][a-z0-9_.-]{0,63}`), `completion_evidence` (finite object within
-65536 canonical bytes and depth 32, or null) and `completion_rule`. The
-example queue's digest-bound `proof_bundle` omits null evidence but **never**
-omits `completion_rule`. Closed native rows and `work_action` reads expose
-the declaration alongside the policy ID.
+65536 canonical bytes and depth 32, or null) and `completion_rule`. Closed rows
+expose the declaration alongside the policy ID.
 
 The host records the exact six fields above, plus `case` (`ordinary` or
 `dropped`, according to the predecessor) and `maximum_evidence_bytes` (integer

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import mizu.fs
 
-from support import ci_binding, Fixture, bind_delivery, set_project_target, with_vcs_wait_driver
+from support import ci_binding, CitationFixture, bind_delivery, set_project_target, with_vcs_wait_driver
 from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
 from mizu import acceptance, publication_retention
@@ -78,7 +78,7 @@ def _hard_stop_at_receipt_write(config_file, number):
             projection=PROJECTION, policy=PublicationEvidence(record_limit=3))
 
 
-class RetentionFixture(Fixture):
+class RetentionFixture(CitationFixture):
     def setUp(self):
         super().setUp()
         self.config = with_vcs_wait_driver(self.config, updates={
