@@ -16,15 +16,15 @@ if TYPE_CHECKING:
 class EngineDelegationMixin:
     def _child_role(self, role_name, *, lender=None, asynchronous=False):
         """Bind the checked role and answer seal before capturing or reserving input."""
-        if lender is not None:
-            role_name = role_name or self.config.delegate_role
-            if not role_name:
-                raise Denied("Delegation needs an explicit role or a configured delegate_role")
-            if role_name == lender.name:
-                raise Denied("A role cannot delegate to itself")
+        kind = "Consultation" if lender is None else "Delegation"
+        if role_name is None:
+            role_name = self.config.consult_role if lender is None else self.config.delegate_role
+        if not role_name:
+            raise Denied(f"{kind} needs an explicit role or a configured default")
+        if lender is not None and role_name == lender.name:
+            raise Denied("A role cannot delegate to itself")
         role = self.config.roles.get(role_name)
         if role is None:
-            kind = "Consultation" if lender is None else "Delegation"
             raise ConfigError(f"{kind} role is not configured: {role_name}")
         if lender is None:
             check_consult_role(role_name, role)

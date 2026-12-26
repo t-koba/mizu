@@ -551,7 +551,7 @@ class Fixture(unittest.TestCase):
         response = None
         def work(ctx, *_):
             nonlocal response
-            response = getattr(engine, operation)(ctx, args)
+            response = engine.request_child(ctx, operation, args)
         from unittest.mock import patch
         with patch.object(engine, "config", self.child_caller_config(engine.config, operation)):
             Engine(engine.config, driver=ScriptDriver(work), stop=engine.stop).run(

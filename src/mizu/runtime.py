@@ -41,7 +41,7 @@ from .context_web_tools import ContextWebToolsMixin
 from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
-from .context_join_tools import ContextJoinToolsMixin
+from . import context_join_tools
 from mizu_development import installed_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
 from .engine_admission import EngineAdmissionMixin
@@ -175,7 +175,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 ContextKernelToolsMixin,
                 ContextEvidenceMixin, ContextWebToolsMixin,
                 ContextCheckToolsMixin, ContextReadToolsMixin,
-                ContextRoleToolsMixin, ContextJoinToolsMixin,
+                ContextRoleToolsMixin,
                 ContextGrantReadToolsMixin):
     request_count = _spend_counter("request_count")
     tool_count = _spend_counter("tool_count")
@@ -186,7 +186,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
 
     def __init__(self, config: Config, project: Project, role: Role, run_dir: Path,
                  snapshot: dict, workspace: Path, *, stop: threading.Event | None = None,
-                 consult=None, delegate=None, goal: str | None = None,
+                 request_child=None, goal: str | None = None,
                  reservation_view=None, spend_from: Context | None = None):
         # Trusted host injection only; never populated from model arguments.
         self._lock_diagnostics = lock_diagnostics.capture()
@@ -328,8 +328,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.operations_stopped = threading.Event()
         self.verification: dict | None = None
         self.commentary: dict | None = None
-        self.consult = consult
-        self.delegate = delegate
+        self.request_child = request_child
         self.ephemeral = self.delegated_child
         self.exec_session = None
         self.sandbox = Sandbox(config, project.root, role.name, run_dir, cancel=self.tools_cancelled)
@@ -615,8 +614,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "queue_remove": ContextKernelToolsMixin._op_queue_remove,
         "materialize": ContextRoleToolsMixin._op_materialize,
         "driver_call": _driver_tools.op_driver_call,
-        "consult": ContextJoinToolsMixin._op_consult, "delegate": ContextJoinToolsMixin._op_delegate,
-        "delegate_join": ContextJoinToolsMixin._op_delegate_join, "report": _op_report,
+        **context_join_tools.TOOLS, "report": _op_report,
         "research_read": ContextRoleToolsMixin._op_research_read, "research": ContextRoleToolsMixin._op_research,
         "finish": ContextFinishMixin._op_finish,
     }

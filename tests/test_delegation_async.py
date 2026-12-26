@@ -292,7 +292,7 @@ class AsyncDelegationTests(Fixture):
                 seen['policy'] = lock_timeout(), current_pipe_poll_interval()
                 seen['spend_child'] = ctx._spend
                 seen['tools'] = [tool['name'] for tool in tool_definitions(ctx.role.capabilities)]
-                seen['delegate_injection'] = ctx.delegate
+                seen['child_injection'] = ctx.request_child
                 ctx.handle('finish', {"summary": 'Child'})
                 return
             accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
@@ -305,7 +305,7 @@ class AsyncDelegationTests(Fixture):
         self.assertIs(seen['spend_child'], seen['spend_parent'])
         self.assertNotIn('mizu_delegate', seen['tools'])
         self.assertNotIn('mizu_delegate_join', seen['tools'])
-        self.assertIsNone(seen['delegate_injection'])
+        self.assertIsNone(seen['child_injection'])
 
     def test_nonterminal_retry_from_fresh_owner_context_keeps_one_child_and_fence(self):
         """A new owner view cannot relaunch or unfence a still-running child."""

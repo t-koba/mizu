@@ -96,81 +96,71 @@ def observe_child(parent: Context, result: dict, *, job_id=None):
 
 
 class EngineCollaborationMixin:
-    def _check_lender(self, parent: Context, operation: str) -> None:
-        from .errors import Busy, Denied
+    def request_child(self, parent: Context, operation: str, args: dict) -> dict:
+        """Serialize even direct requests with lease revocation and workspace handoff."""
+        from .runtime import Busy, DEFINITIONS, Denied, delegation_gates, validate
 
-        if not parent._slot_lease or parent.closed or parent.finished is not None:
-            raise Busy(f"{operation} requires a live admitted caller execution slot")
-        if parent.config is not self.config or operation not in parent.role.capabilities:
-            raise Denied(f"Child invocation requires the admitted caller's {operation} grant")
+        if operation not in ("consult", "delegate"):
+            raise Denied("Unknown child operation")
+        with parent.mutex:
+            validate(args, DEFINITIONS[operation][1])
+            live = operation == "delegate"
+            if live:
+                delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
+            else:
+                delegation_gates.check_access(parent._reservation_view, parent.role.name,
+                                              parent.snapshot, operation, args)
+            task = args["task" if live else "request"]
+            if live and not task.strip():
+                raise Denied("Delegation needs a self-contained task")
+            if "roles" in args:
+                if "role" in args:
+                    raise Denied("Consultation takes roles or role, not both")
+                names = args["roles"]
+                if not names or len(set(names)) != len(names):
+                    raise Denied("Consultation requires unique answering roles")
+            else:
+                names = [args.get("role")]
+            roles = [self._child_role(name, lender=parent.role if live else None) for name in names]
+            if not parent._slot_lease or parent.closed or parent.finished is not None:
+                raise Busy(f"{operation} requires a live admitted caller execution slot")
+            if parent.config is not self.config or operation not in parent.role.capabilities:
+                raise Denied(f"Child invocation requires the admitted caller's {operation} grant")
+            if live:
+                return self._lend_workspace(parent, roles[0], task, args.get("async_mode", False))
+            return self._isolated_children(parent, roles, task, args.get("source_snapshot"))
 
-    def consult(self, parent: Context, args: dict) -> dict:
-        from .runtime import (DEFINITIONS, Denied,
-                              delegation_gates, validate)
-
-        # Direct callers must pass the same fence as Context dispatch.
-        validate(args, DEFINITIONS["consult"][1])
-        delegation_gates.check_access(parent._reservation_view, parent.role.name,
-                                      parent.snapshot, "consult", args)
-        if args.get("roles") is not None and args.get("role"):
-            raise Denied("Consultation takes roles or role, not both")
-        if args.get("roles") is not None:
-            role_names = list(args.get("roles") or [])
-            if (not role_names or len(set(role_names)) != len(role_names)
-                    or any(not isinstance(n, str) for n in role_names)):
-                raise Denied("Consultation requires unique answering roles")
-        else:
-            single = args.get("role") or getattr(self.config, "consult_role", "")
-            if not single:
-                raise Denied("Consultation role requires explicit roles or a configured consult_role")
-            role_names = [single]
-        roles = [self._child_role(name) for name in role_names]
-        self._check_lender(parent, "consult")
+    def _isolated_children(self, parent, roles, task, source):
         reserved = parent._reservation_view is not None
         if reserved:
             # get validates the retained manifest and its content-addressed ID.
             # Never touch the parent's live execution or workspace on this path.
-            snap = parent.project.snapshots.get(args["source_snapshot"])
+            snap = parent.project.snapshots.get(source)
         else:
             snap = _capture_input(parent, "Consultation")
 
         @self.config.runtime_policy()
         def ask(role) -> dict:
             run_dir = fresh_directory(parent.project)
-            return self._run_child(parent, role, args["request"],
+            return self._run_child(parent, role, task,
                                    snap, run_dir, live=False)
 
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, roles))
-        results = deliver_children(parent, args["request"], results)
+        results = deliver_children(parent, task, results)
         for result in results:
             observe_child(parent, result)
-        return {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
+        return {"snapshot": snap["id"], "question": task, "roles": [r.name for r in roles],
                 "answers": results}
 
-    def delegate(self, parent: Context, args: dict) -> dict:
-        from .runtime import DEFINITIONS, Denied, delegation_gates, validate
+    def _lend_workspace(self, parent, role, task, asynchronous):
+        if asynchronous:
+            from .errors import Denied
+            from .delegation_async import start
 
-        validate(args, DEFINITIONS["delegate"][1])
-
-        role = self._child_role(args.get("role"), lender=parent.role)
-        task = args.get("task") or ""
-        if not task.strip():
-            raise Denied("Delegation needs a self-contained task")
-        self._check_lender(parent, "delegate")
-        delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
-        if args.get("async_mode") is True:
-            # Opt-in only, and the caller must be able to join what it starts:
-            # refuse before any reservation or child launch when the grant is
-            # absent, never leaving an unjoinable child holding the tree.
             if "delegate_join" not in parent.role.capabilities:
                 raise Denied("Async delegation requires the delegate_join capability")
-            # The durable reservation pins the caller's own admitted snapshot;
-            # no extra live capture competes with the child. The default path
-            # below stays byte-for-byte synchronous.
-            from .delegation_async import start
-            snap = parent.snapshot
-            return start(self, parent, parent.run_dir.name, role.name, task, snap)
+            return start(self, parent, parent.run_dir.name, role.name, task, parent.snapshot)
         snap = _capture_input(parent, "Delegation")
         with delegate_guard(parent, role):
             result, _ = self._delegate_child(parent, role, task, snap, fresh_directory(parent.project))

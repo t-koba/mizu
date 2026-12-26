@@ -682,13 +682,13 @@ class EngineTests(Fixture):
 
     def test_agent_cannot_select_unapproved_consult_model(self):
         with self.assertRaises(ConfigError):
-            Engine(self.config, driver=ScriptDriver()).consult(self.context(), {"request": "x", "roles": ["unapproved"]})
+            Engine(self.config, driver=ScriptDriver()).request_child(self.context(), "consult", {"request": "x", "roles": ["unapproved"]})
         with self.assertRaises(Denied):
-            Engine(self.config, driver=ScriptDriver()).consult(self.context(), {"request": "x", "roles": []})
+            Engine(self.config, driver=ScriptDriver()).request_child(self.context(), "consult", {"request": "x", "roles": []})
         with self.assertRaises(Denied):
-            Engine(self.config, driver=ScriptDriver()).consult(self.context(), {"request": "x", "roles": ["consult", "consult"]})
+            Engine(self.config, driver=ScriptDriver()).request_child(self.context(), "consult", {"request": "x", "roles": ["consult", "consult"]})
         with self.assertRaises(Denied):
-            Engine(self.config, driver=ScriptDriver()).consult(self.context(), {"request": "x", "roles": ["consult"], "role": "consult"})
+            Engine(self.config, driver=ScriptDriver()).request_child(self.context(), "consult", {"request": "x", "roles": ["consult"], "role": "consult"})
 
     def test_consult_role_is_operator_chosen_not_hardcoded(self):
         import dataclasses
@@ -783,9 +783,9 @@ class EngineTests(Fixture):
         from mizu.errors import ConfigError
         engine = Engine(self.config, driver=ScriptDriver())
         with self.assertRaises(ConfigError):
-            engine.consult(self.context(), {"request": "q?", "role": "worker"})
+            engine.request_child(self.context(), "consult", {"request": "q?", "role": "worker"})
         with self.assertRaises(ConfigError):
-            engine.consult(self.context(), {"request": "q?", "role": "ghost"})
+            engine.request_child(self.context(), "consult", {"request": "q?", "role": "ghost"})
         # Read-only workspace access alone does not prevent a child from
         # acting on the scheduled role's jobs without its role lock.
         advisor = self.config.roles["consult"]
@@ -793,7 +793,7 @@ class EngineTests(Fixture):
             role = dataclasses.replace(advisor, capabilities=(*advisor.capabilities, grant))
             config = dataclasses.replace(self.config, roles={**self.config.roles, "consult": role})
             with self.subTest(grant=grant), self.assertRaises(ConfigError):
-                Engine(config, driver=ScriptDriver()).consult(self.context(), {"request": "q?", "role": "consult"})
+                Engine(config, driver=ScriptDriver()).request_child(self.context(), "consult", {"request": "q?", "role": "consult"})
 
 
 class PromptProjectionTests(Fixture):
@@ -1139,9 +1139,9 @@ class ActivityEvidenceTests(Fixture):
         def fail_join(*_):
             raise RuntimeError("child failed")
 
-        ctx.consult = fail_join
+        ctx.request_child = fail_join
         with self.assertRaisesRegex(RuntimeError, "child failed"):
-            ctx._op_consult({})
+            ctx.dispatch("consult", {"request": "fail"})
         self.assertIsNone(ctx._activity_join)
         self.assertTrue(ctx.joins_idle.is_set())
         activity = ctx.activity_summary()

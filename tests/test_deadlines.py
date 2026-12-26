@@ -816,7 +816,7 @@ class DeadlineTests(Fixture):
             child_admitted.set()
             release_child.wait(3)
             return {"answer": "joined"}
-        parent.delegate = child
+        parent.request_child = child
         result = []
         joined = threading.Thread(target=lambda: result.append(parent.handle("delegate", {"task": "Join"})))
         parent.role = dataclasses.replace(parent.role, capabilities=(*parent.role.capabilities, "delegate"))
@@ -847,7 +847,7 @@ class DeadlineTests(Fixture):
                 clock.return_value = 1011
                 parent.check_deadlines()  # Must drain, not kill this admitted child.
                 return {"answer": "completed"}
-            parent.delegate = child
+            parent.request_child = child
             parent.handle("delegate", {"task": "Finish child"})
             self.assertEqual(parent.request_deadlines[(0, 0)], 1010)
             with self.assertRaisesRegex(LimitExceeded, "Logical model request"):

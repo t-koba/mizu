@@ -41,13 +41,13 @@ class ChildSlotTests(Fixture):
         def work(ctx, *_):
             with patch.object(ctx.project.snapshots, "capture_files") as capture:
                 with self.assertRaises(Denied):
-                    engine.consult(ctx, self.args("consult"))
+                    engine.request_child(ctx, "consult", self.args("consult"))
                 with self.assertRaises(Denied):
-                    other.delegate(ctx, self.args("delegate"))
+                    other.request_child(ctx, "delegate", self.args("delegate"))
                 capture.assert_not_called()
             ctx.handle("finish", FINISH)
             try:
-                engine.delegate(ctx, self.args("delegate"))
+                engine.request_child(ctx, "delegate", self.args("delegate"))
             except Busy:
                 refused.append(ctx.role.name)
 
@@ -94,6 +94,7 @@ class ChildSlotTests(Fixture):
                         seen["parent"] = ctx
                         self.assertTrue(ctx._slot_lease)
                         response = ctx.handle(operation, self.args(operation))
+                        self.assertTrue(ctx.joins_idle.is_set())
                         child = response["answers"][0] if operation == "consult" else response
                         self.assertEqual(child["answer"], FINISH["summary"])
                         stored = read_json(self.project.root / "runs" / child["run"] / "child.json")
@@ -115,12 +116,15 @@ class ChildSlotTests(Fixture):
                         with self.assertRaises(Busy):
                             Engine(config, driver=outsider).run(self.project, "reporter")
                         self.assertEqual(outsider.calls, [])
+                        with self.assertRaisesRegex(Denied, "Nested child"):
+                            ctx.dispatch(operation, self.args(operation))
+                        self.assertTrue(ctx.joins_idle.is_set())
                         # Even direct child APIs cannot bypass non-lender status.
                         with self.assertRaisesRegex(Busy, "admitted caller"):
-                            engine.consult(ctx, self.args("consult"))
+                            engine.request_child(ctx, "consult", self.args("consult"))
                         target = "helper" if operation == "consult" else "consult"
                         with self.assertRaisesRegex(Busy, "admitted caller"):
-                            engine.delegate(ctx, {"role": target, "task": "nested"})
+                            engine.request_child(ctx, "delegate", {"role": target, "task": "nested"})
                         if operation == "delegate":
                             self.assertEqual(ctx.workspace, self.project.workspace)
                             (ctx.workspace / "child.txt").write_text("one writer")
@@ -141,7 +145,7 @@ class ChildSlotTests(Fixture):
                 # Retaining a completed Context cannot retain admission.
                 for child_operation in ("consult", "delegate"):
                     with self.assertRaisesRegex(Busy, "admitted caller"):
-                        getattr(engine, child_operation)(parent, self.args(child_operation))
+                        engine.request_child(parent, child_operation, self.args(child_operation))
                 self.assertEqual(len(driver.calls), 2)
                 with slot(config):  # Admission releases the slot after the join.
                     pass
@@ -235,7 +239,7 @@ class ChildSlotTests(Fixture):
                 with patch.object(parent.project.snapshots, "capture_files") as capture:
                     for operation in ("consult", "delegate"):
                         with self.assertRaisesRegex(Busy, "admitted caller"):
-                            getattr(engine, operation)(parent, self.args(operation))
+                            engine.request_child(parent, operation, self.args(operation))
                     capture.assert_not_called()
                 self.assertEqual(driver.calls, [])
                 self.assertFalse((parent.run_dir / "children").exists())

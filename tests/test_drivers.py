@@ -626,10 +626,10 @@ class SyntheticEngineTests(Fixture):
                         entered.set()
                         if not release.wait(60):
                             raise AssertionError('checkpoint test release timed out')
-                    def child(_ctx, _args):
+                    def child(_ctx, _operation, _args):
                         barrier()
                         return {'summary': 'settled child'}
-                    ctx.consult = child
+                    ctx.request_child = child
                     original_dispatch = ctx.dispatch
                     def dispatch(operation, args):
                         if phase == 'tool' and operation == 'files':

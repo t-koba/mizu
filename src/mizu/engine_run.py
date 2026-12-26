@@ -1092,7 +1092,7 @@ class EngineRunMixin:
         driver, workspace = self._prepare_execution(project, role, role_name, run_dir, snapshot)
         state.driver, state.workspace = driver, workspace
         context = Context(self.config, project, role, run_dir, snapshot, workspace,
-                          stop=self.stop, consult=self.consult, delegate=self.delegate)
+                          stop=self.stop, request_child=self.request_child)
         state.context = context
         context._run_started_at = started_at
         if role.workspace == "write":

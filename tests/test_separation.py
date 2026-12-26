@@ -96,8 +96,8 @@ class ConsultGateTests(Fixture):
         # Unset default fails closed instead of naming a role.
         bare = dataclasses.replace(self.config, consult_role="")
         with self.assertRaises(Denied):
-            Engine(bare, driver=ScriptDriver()).consult(
-                self.context(), {"request": "q?"})
+            Engine(bare, driver=ScriptDriver()).request_child(
+                self.context(), "consult", {"request": "q?"})
         # Unknown configured default fails at load, not at call time.
         text = self.file.read_text()
         path = self.root / "config/unknown-consult-role.toml"

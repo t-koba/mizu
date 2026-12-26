@@ -127,7 +127,7 @@ class DelegationGateContractTests(Fixture):
         engine = Engine(dataclasses.replace(self.config, roles=roles))
         self.ctx._slot_lease = True
         self.ctx.config = engine.config
-        self.ctx.consult = engine.consult
+        self.ctx.request_child = engine.request_child
         seen = []
 
         def execute(child, driver, prompt, *, profile):
@@ -168,13 +168,13 @@ class DelegationGateContractTests(Fixture):
             for bad in ({"request": "Missing"}, {**args, "source_snapshot": "b" * 64},
                         {**args, "source_snapshot": None}, {**args, "unexpected": True}):
                 with self.subTest(args=bad), self.assertRaises(Denied):
-                    engine.consult(self.ctx, bad)
+                    engine.request_child(self.ctx, "consult", bad)
             self.ctx._reservation_view = {}
             with self.assertRaises(Denied):
-                engine.consult(self.ctx, args)
+                engine.request_child(self.ctx, "consult", args)
             self.ctx._reservation_view = None
             with self.assertRaises(Denied):
-                engine.consult(self.ctx, args)
+                engine.request_child(self.ctx, "consult", args)
             self.ctx._reservation_view = self.view
             for content in (None, b'{}', b'[]', json.dumps(
                     {**json.loads(original), "id": "b" * 64}).encode()):
@@ -183,7 +183,7 @@ class DelegationGateContractTests(Fixture):
                 else:
                     path.write_bytes(content)
                 with self.subTest(manifest=content), self.assertRaises(Denied):
-                    engine.consult(self.ctx, args)
+                    engine.request_child(self.ctx, "consult", args)
             path.write_bytes(original)
             for operation in (close, capture, create, execute, preview):
                 operation.assert_not_called()
@@ -203,7 +203,7 @@ class DelegationGateContractTests(Fixture):
         with patch.object(self.ctx, "close_exec", wraps=self.ctx.close_exec) as close, \
              patch.object(self.project.snapshots, "capture_files", wraps=self.project.snapshots.capture_files) as capture, \
              patch.object(engine, "resolve"), patch.object(engine, "_execute", side_effect=execute):
-            result = engine.consult(self.ctx, {"request": "Ordinary?"})
+            result = engine.request_child(self.ctx, "consult", {"request": "Ordinary?"})
         close.assert_called_once_with()
         capture.assert_called_once_with(self.ctx.workspace)
         self.assertNotEqual(result["snapshot"], self.view["request"]["source_snapshot"])
@@ -268,11 +268,11 @@ class DelegationGateContractTests(Fixture):
         self.ctx._slot_lease = True
         with patch.object(self.project.snapshots, "capture_files", side_effect=AssertionError("live capture")):
             with self.assertRaises(Denied):
-                engine.consult(self.ctx, {"request": "pinned?"})
+                engine.request_child(self.ctx, "consult", {"request": "pinned?"})
             with self.assertRaisesRegex(Denied, "Delegation capture"):
                 # A valid child role: the delegate gate refuses grants such
                 # as queues/work_items_create before this capture fence.
-                engine.delegate(self.ctx, {"role": "consult", "task": "test"})
+                engine.request_child(self.ctx, "delegate", {"role": "consult", "task": "test"})
         self.assertFalse(self.ctx.closed)
         with self.assertRaises(Denied):
             delegation_gates.refuse_live_tree(self.view, "final capture")
@@ -298,8 +298,7 @@ class DelegationGateContractTests(Fixture):
                 self.assert_refused_without_effects("vcs_read", {"op": "acquire"})
 
     def test_live_tree_consult_finish_native_and_unclassified_deny(self):
-        self.ctx.consult = Mock(side_effect=AssertionError("consult callback"))
-        self.ctx.delegate = Mock(side_effect=AssertionError("delegate callback"))
+        self.ctx.request_child = Mock(side_effect=AssertionError("child callback"))
         for operation in MATRIX["parent_denied"] + ["consult", "finish", "unclassified", "_engine_tool"]:
             args = {"name": "Read", "invocation_id": "native-1"} if operation == "_engine_tool" else {}
             self.assert_refused_without_effects(operation, args)
@@ -307,8 +306,7 @@ class DelegationGateContractTests(Fixture):
             self.assert_refused_without_effects("finish", {"outcome": outcome, "summary": "hold"})
         # Model arguments cannot substitute the immutable Context snapshot.
         self.assert_refused_without_effects("consult", {"snapshot_id": self.view["request"]["source_snapshot"]})
-        self.ctx.consult.assert_not_called()
-        self.ctx.delegate.assert_not_called()
+        self.ctx.request_child.assert_not_called()
 
     def test_unknown_malformed_and_non_owner_views_deny_every_operation(self):
         views = [False, "unknown", [], {}, {**self.view, "owner": "reviewer"},
@@ -387,7 +385,7 @@ class DelegationGateContractTests(Fixture):
         entrypoints = MATRIX["entrypoints"]
         for name in ("Context._engine_tool before native adapter execution",
                      "Engine.run continuation workspace comparison capture after admission",
-                     "Engine.consult parent.workspace capture",
+                     "Engine.request_child parent.workspace capture",
                      "check_jobs.available source capture",
                      "configured MCP containers mounted at context.workspace"):
             with self.subTest(entrypoint=name):

@@ -172,7 +172,7 @@ class CompletionTests(Fixture):
     def test_unadmitted_consultation_refusal_before_request(self):
         driver = ScriptDriver()
         with self.assertRaises(Busy):
-            Engine(self.config, driver=driver).consult(self.context(), {"request": "review"})
+            Engine(self.config, driver=driver).request_child(self.context(), "consult", {"request": "review"})
         self.assertEqual(driver.calls, [])
 
     def test_backup_retains_incomplete_ingest(self):

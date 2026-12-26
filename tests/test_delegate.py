@@ -404,13 +404,13 @@ class DelegateTests(Fixture):
         ctx.role = config.roles["worker"]
         engine = Engine(config, driver=ScriptDriver(callback))
         with self.assertRaises(Denied):
-            engine.delegate(ctx, {"role": "worker", "task": "t"})
+            engine.request_child(ctx, "delegate", {"role": "worker", "task": "t"})
         with self.assertRaises(ConfigError):
-            engine.delegate(ctx, {"role": "ghost", "task": "t"})
+            engine.request_child(ctx, "delegate", {"role": "ghost", "task": "t"})
         with self.assertRaises(Denied):
-            engine.delegate(ctx, {"task": "t"})
+            engine.request_child(ctx, "delegate", {"task": "t"})
         with self.assertRaises(Denied):
-            engine.delegate(ctx, {"role": "helper", "task": "  "})
+            engine.request_child(ctx, "delegate", {"role": "helper", "task": "  "})
 
     def test_configured_default_delegation_uses_admitted_caller(self):
         config = dataclasses.replace(_configured(self), delegate_role="helper")
