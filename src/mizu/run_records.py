@@ -96,8 +96,10 @@ def valid_envelopes(run, started, records, clock, *, prepared=False):
             if (error.get("status") != "interrupted" or result.get("status") != "interrupted"
                     or any(key not in result or result[key] != value for key, value in error.items())):
                 return False
+        absent = object()
         for name, record in envelopes.items():
             if (record.get("run") != run or record.get("role") != started["role"]
+                    or record.get("continuation", absent) != started.get("continuation", absent)
                     or not start <= stamp(record.get("finished_at")) <= clock):
                 return False
             if child:

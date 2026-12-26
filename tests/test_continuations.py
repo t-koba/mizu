@@ -561,6 +561,11 @@ class EngineContinuationTests(ContinuationFixture):
                   "finish": {"outcome": "wait", "summary": "already finished", "state": "state",
                              "finish_effects": output["finish_effects"]}}
         write_json(directory / "result.json", result)
+        with self.assertRaises(Denied):
+            self.engine.run(self.project, "worker")
+        self.assertEqual(ready(self.store, "worker"), original)
+        result["continuation"] = identity(original)
+        write_json(directory / "result.json", result)
         before = (directory / "started.json").read_bytes(), (directory / "result.json").read_bytes()
         write_json(self.project.root / "active/worker.json", {"run": original["successor"]})
         _, later = self.seal(outcome="wait")
@@ -630,8 +635,8 @@ class EngineContinuationTests(ContinuationFixture):
                 original, snapshot, directory = self.seeded_start()
                 error = {"run": original["successor"], "role": "worker", "status": "interrupted",
                          "finished_at": now(), "error": "execution interrupted",
-                         "durability": "confirmed"}
-                result = {**error, "snapshot": snapshot["id"], "continuation": identity(original)}
+                         "durability": "confirmed", "continuation": identity(original)}
+                result = {**error, "snapshot": snapshot["id"]}
                 write_json(directory / "error.json", error)
                 if paired:
                     write_json(directory / "result.json", result)
@@ -645,6 +650,7 @@ class EngineContinuationTests(ContinuationFixture):
     def test_matching_run_terminal_with_wrong_snapshot_is_not_consumed(self):
         original, snapshot, directory = self.seeded_start()
         forged = {"run": original["successor"], "role": "worker", "status": "completed",
+                  "continuation": identity(original),
                   "snapshot": snapshot["id"], "finished_at": now(),
                   "finish": {"outcome": "continue", "summary": "not this run", "state": "state"}}
         write_json(directory / "result.json", forged)
@@ -661,7 +667,7 @@ class EngineContinuationTests(ContinuationFixture):
             goal=self.store.get(snapshot["id"])["goal"], state="state",
             run=original["successor"], outcome="continue", summary="prepared",
             author="worker", parent=snapshot["id"])
-        prepared = {"run": original["successor"], "role": "worker",
+        prepared = {"run": original["successor"], "role": "worker", "continuation": identity(original),
             "status": "prepared", "snapshot": output["id"], "finished_at": now(),
             "finish": {"outcome": "continue", "summary": "prepared", "state": "state",
                        "finish_effects": output["finish_effects"]}}
@@ -782,8 +788,11 @@ class EngineContinuationTests(ContinuationFixture):
         with self.admitted(self.engine, self.project) as row:
             engine_admission.start_unit(self.store, row, {"run": row["successor"], "role": "worker",
                                     "snapshot": row["current_snapshot"], "started_at": now()})
-        write_json(directory / "result.json", {"run": "a" * 32, "role": "worker", "status": "completed"})
-        with self.assertRaisesRegex(Denied, "result binding mismatch"):
+        write_json(directory / "result.json", {
+            "run": "a" * 32, "role": "worker", "status": "interrupted", "error": "failed",
+            "snapshot": row["current_snapshot"], "continuation": identity(row), "finished_at": now()})
+        before = (directory / "result.json").read_bytes()
+        with self.assertRaises(Denied):
             self.engine.run(self.project, "worker")
         self.assertEqual((directory / "result.json").read_bytes(), before)
         self.assertEqual(self.engine.driver.calls, [])

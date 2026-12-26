@@ -626,8 +626,7 @@ class EngineRunMixin:
                   "finish": state.context.finished, "model": state.model_result,
                   "snapshot": state.snapshot["id"],
                   **state.context.run_evidence(),
-                  **({"continuation": pending_units.identity(state.continuation)}
-                     if state.continuation is not None else {}),
+                  **pending_units.binding(state.continuation),
                   **({"selection": state.decision} if state.decision else {})}
         state.result = result
         write_json(state.run_dir / "result.json", result)
@@ -840,8 +839,7 @@ class EngineRunMixin:
                 and context is not None
                 and context.finished is None and not context.host_cancelled()):
             result = {"run": run_id, "role": role_name, "status": "bounded",
-                      **({"continuation": pending_units.identity(continuation)}
-                         if continuation is not None else {}),
+                      **pending_units.binding(continuation),
                       "bound": ("drain" if isinstance(exc, DrainYieldExceeded)
                                 else ("authority" if isinstance(exc, AuthorityGrantMismatch)
                                       else ("tools" if isinstance(exc, ToolYieldExceeded)
@@ -896,7 +894,7 @@ class EngineRunMixin:
             cause = _capture_cause(
                 exc, getattr(context, "capture_limit", None) if context is not None else None)
             resolved = bool(getattr(context, "capture_resolved", False)) and not cause
-            error = {"run": run_id, "role": role_name,
+            error = {"run": run_id, "role": role_name, **pending_units.binding(continuation),
                      "status": "interrupted", "error": str(exc), "finished_at": now(),
                      **({"capture_limit": cause} if cause else {}),
                      "publication": publication,

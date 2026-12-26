@@ -37,16 +37,12 @@ def publication_metadata(store, pending, snapshot, yielded_by):
         pending = pending.extended(role, source, snapshot["id"])
         directory, started = writer_start(store, source, role, snapshot["parent"])
 
-        def bound(record):
-            return "continuation" not in record if root is None else record.get("continuation") == root
-
-        if not bound(started):
+        if started.get("continuation") != root or (root is None and "continuation" in started):
             raise Denied("Continuation start binding mismatch")
         result, error = _writer_records(directory)
         if (error is not None or result is None
                 or not valid_envelopes(source, started, {"result.json": result}, time.time(), prepared=True)
-                or result.get("snapshot") != snapshot["id"]
-                or not bound(result)):
+                or result.get("snapshot") != snapshot["id"]):
             raise Denied("Continuation requires an exact prepared source")
         authorize_handoff(store.config.roles.get(role), snapshot, result["finish"])
     return pending.metadata()
@@ -121,11 +117,6 @@ def _writer_records(directory):
 def _terminal(store, records, row, started):
     result, error = records
     if result is not None:
-        if (result.get("run") != row["successor"]
-                or result.get("role") != row["role"]):
-            raise Denied("Continuation result binding mismatch")
-        if ("continuation" in result and result["continuation"] != identity(row)):
-            raise Denied("Continuation result identity mismatch")
         _result_snapshot(store, result, started, row)
         if result.get("status") == "prepared":
             if not valid_envelopes(row["successor"], started, {"result.json": result}, time.time(), prepared=True):

@@ -19,6 +19,10 @@ def identity(row):
     return {key: row[key] for key in _FIELDS}
 
 
+def binding(row):
+    return {} if row is None else {"continuation": identity(row)}
+
+
 def ready(store, role):
     """Read the root intent only; a linked child is never independently ready."""
     from .snapshot import pointer_at

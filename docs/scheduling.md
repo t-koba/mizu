@@ -1602,8 +1602,8 @@ drain/deadline wrap-up and model arguments never create intents.
    is not terminal and does not authorize re-publication. Before committing
    a successor or recovering a prepared result, the host checks the same run,
    role and timestamp bounds as for terminal evidence and requires a matching
-   output seal. Input snapshot and
-   exact continuation binding are validated before reconciliation. Mismatched,
+   output seal. Recovery validates the input snapshot and requires each
+   result and error to carry the exact commitment identity from the start. Mismatched,
    malformed, unsafe or unreadable evidence fails closed, retaining the row.
    Writer evidence excludes child starts and `child.json`. Recovery rechecks
    result and error contents before writing an interruption and uses exclusive
