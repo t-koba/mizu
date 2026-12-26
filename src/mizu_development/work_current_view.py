@@ -45,7 +45,7 @@ from .work_records import IDENTIFIER, ITEM_ID, MESSAGE_ID
 
 NAME = "work-view.json"
 TERMINAL = "work-view-closed"
-SCHEMA = 5
+SCHEMA = 6
 #: Derived receipt-wait discovery index beside the current-item view.
 RECEIPT_WAIT_NAME = "work-receipt-waits.sqlite3"
 RECEIPT_WAIT_LOCK = "work-receipt-waits.lock"
@@ -364,14 +364,6 @@ def _write_terminal(work, entry):
     except OSError:
         pass  # Derived state: a failed view write never fails the read
 
-def _drop_terminal(work, item_id):
-    """Remove one item's stored files, if any; a reopen is rare."""
-    for path in _terminal_paths(work, item_id):
-        try:
-            path.unlink()
-        except OSError:
-            pass
-
 
 def _names(work):
     try:
@@ -518,28 +510,31 @@ def _advance(work, view):
                 # Derived state: an entry that no longer folds costs a rebuild,
                 # never a failed read. The validating replay is the authority.
                 raise Unfoldable("work history message does not fold") from None
-    for item_id in state["reopened"]:
-        _drop_terminal(work, item_id)
-    for entry in state["terminal"].values():
-        _write_terminal(work, entry)
-        view["terminal_seq"] = max(view["terminal_seq"], entry[_SEQ])
+    if state["terminal"] or state["reopened"]:
+        # Derive membership from the proved predecessor and committed changes,
+        # never from the files that happen to survive cache writes.
+        names = _listed(work, view, state)
+        for item_id in state["reopened"]:
+            path = work.root / TERMINAL / names.pop(item_id)
+            try:
+                path.unlink()
+            except OSError:
+                pass  # A surviving file will mismatch the intended digest.
+        for item_id, entry in state["terminal"].items():
+            names[item_id] = _terminal_name(entry)
+            _write_terminal(work, entry)
+            view["terminal_seq"] = max(view["terminal_seq"], entry[_SEQ])
+        view["terminal_digest"] = _names_digest(sorted(names.values()))
     if last is not None:
         view["head_id"] = last["id"]
         view["position"] = head
-    if state["terminal"] or state["reopened"]:
-        # Only a change that moves an item across the terminal boundary can
-        # change the stored set; anything else keeps its proved digest.
-        names = {name for name in _names(work)
-                 if not any(name.endswith(f".{item_id}.json") for item_id in state["reopened"])}
-        names.update(_terminal_name(entry) for entry in state["terminal"].values())
-        view["terminal_digest"] = _names_digest(sorted(names))
 
 
 def _place(work, view, state, item_id, entry):
     """Route one folded entry to the side the head will serve it from."""
     if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
         if item_id not in view["items"]:
-            if _terminal_paths(work, item_id, _listed(work, state)):
+            if item_id in _listed(work, view, state):
                 state["reopened"].add(item_id)
         view["items"][item_id] = entry
         state["terminal"].pop(item_id, None)
@@ -548,10 +543,10 @@ def _place(work, view, state, item_id, entry):
         state["terminal"][item_id] = entry
 
 
-def _listed(work, state):
+def _listed(work, view, state):
     """The stored name set, listed at most once per fold and only if needed."""
     if state["names"] is None:
-        state["names"] = _names(work)
+        state["names"] = {_terminal_key(name)[0]: name for name in _terminal_names(work, view)}
     return state["names"]
 
 
@@ -566,8 +561,11 @@ def _fold(work, store, view, row, state):
     record = _decode_history(_link(store, row, hid, row["seq"]))
     entry = view["items"].get(item_id)
     if entry is None:
-        entry = (state["terminal"].get(item_id)
-                 or _stored_terminal(work, view, item_id, _listed(work, state)))
+        entry = state["terminal"].get(item_id)
+        if entry is None and (name := _listed(work, view, state).get(item_id)):
+            entry = _stored_terminal(work, view, item_id, [name])
+            if entry is None:
+                raise Unfoldable("terminal view entry missing")
     if ordinal == 1:
         if entry is not None:
             raise Unfoldable("work history seed repeated")

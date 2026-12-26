@@ -208,20 +208,17 @@ class WorkCurrentViewTests(Fixture):
         close(12, 12)
         check(24)
 
-    def test_a_missing_terminal_file_is_replaced_by_the_replay(self):
-        _, _, gamma = self.populate()
-        self.assertIn(gamma, work_current_view.terminal(self.work()))
+    def test_closing_another_item_cannot_hide_a_missing_terminal_entry(self):
+        alpha, _, gamma = self.populate()
+        store = QueueWorkStore(self.project)
+        closed_pages.page_readonly(store, limit=10)
         self.terminal_file(gamma).unlink()
-        original, calls = WorkItems.ledger_entries, []
-
-        def replay(work):
-            calls.append(work)
-            return original(work)
-
-        with patch.object(WorkItems, "ledger_entries", replay):
-            served = work_current_view.terminal(self.work())
-        self.assertTrue(calls)
-        self.assertIn(gamma, served)
+        self.work().transition(alpha, expected_rev=2, status="dropped", actor="worker", reason="Finished")
+        expected = {key for key, entry in self.replay().items() if entry[2] == "dropped"}
+        for _ in range(2):
+            page = closed_pages.page_readonly(store, limit=10)
+            self.assertEqual({row["id"] for row in page["items"]}, expected)
+            self.assertEqual(page["total"], len(expected))
 
     def test_a_record_the_stored_side_cannot_serve_comes_from_the_replay(self):
         _, _, gamma = self.populate()
@@ -408,7 +405,7 @@ class WorkCurrentViewTests(Fixture):
 
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})
-        self.assertEqual(self.stored(), {"schema": 5, "position": 0, "head_id": None,
+        self.assertEqual(self.stored(), {"schema": work_current_view.SCHEMA, "position": 0, "head_id": None,
                                          "terminal_digest": digest(canonical([])),
                                          "terminal_seq": 0, "items": {},
                                          "digest": self.stored()["digest"]})
