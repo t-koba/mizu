@@ -3392,7 +3392,7 @@ class QueueStore:
         return {"queue": declaration.name, "count": count, "more": more, "messages": rows,
                 "through": seq}
 
-    def due(self, queue: str, actor: str, *, now=None) -> bool:
+    def due(self, queue: str, actor: str, *, now=None, deadlines: list[float] | None = None) -> bool:
         """Whether a due, wake-eligible message awaiting delivery wakes ``actor``.
 
         Delivery (or the selected acknowledgement) ends a wake; a handed
@@ -3402,9 +3402,14 @@ class QueueStore:
         a reply wakes the author of the message it refers to (see ``_wakes``),
         so a thread reaches whoever started it. An undelivered message stays
         read-pending; it just does not wake again. Read-only: no lock, no
-        delivery, no body or index write.
+        delivery, no body or index write. On a negative result optionally
+        append one epoch deadline for rechecking eligibility, including
+        FIFO barriers that can hide a later wake.
         """
-        return self._scan_wakes(queue, actor, now, due_only=True)[0]
+        due, at = self._scan_wakes(queue, actor, now, due_only=True, timed=deadlines is not None)
+        if deadlines is not None and at is not None:
+            deadlines.append(at.timestamp())
+        return due
 
     def _still_idle(self, prefix: _IdlePrefix, queue: str, actor: str, head: int,
                     retained: int, stamp: dt.datetime) -> bool:
@@ -3423,7 +3428,7 @@ class QueueStore:
                 and self._deadline(message) == deadline)
 
     def _scan_wakes(self, queue: str, actor: str, now, *,
-                    due_only: bool) -> tuple[bool, dt.datetime | None]:
+                    due_only: bool, timed: bool = False) -> tuple[bool, dt.datetime | None]:
         """Stop at a wake for due(), or find the reachable deadline for next_delivery()."""
         declaration = self._grant(queue, actor, write=False)
         stamp = _instant(now if now is not None else clock(), "now")
@@ -3455,7 +3460,11 @@ class QueueStore:
                 continue
             deadline = self._deadline(message)
             if deadline is not None and deadline > stamp:
-                if ((not due_only or cacheable) and self._wakes(declaration, message, actor)
+                # A quiet FIFO gate may mask a wake (e.g. a reply). Recheck
+                # admission at the gate without reading the hidden suffix.
+                if timed and not independent and seq < head:
+                    return False, deadline
+                if ((timed or not due_only or cacheable) and self._wakes(declaration, message, actor)
                         and self._awaits(message, actor, ack)):
                     if earliest is None or deadline < earliest[0]:
                         earliest = deadline, seq

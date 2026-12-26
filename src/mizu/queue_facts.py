@@ -42,7 +42,7 @@ def waking(config, role_name: str) -> list[str]:
             if actor in queue.wake or (allows(queue.write, actor) and allows(queue.read, actor))]
 
 
-def due(project, role_name: str) -> bool:
+def due(project, role_name: str, *, deadlines=None) -> bool:
     """Whether a queue that wakes the role holds a due pending message for it.
 
     An unreadable queue counts as due: a fact that cannot be read must not
@@ -51,7 +51,7 @@ def due(project, role_name: str) -> bool:
     store = project.kernel_queues
     for name in waking(project.config, role_name):
         try:
-            if store.due(name, principal(role_name)):
+            if store.due(name, principal(role_name), deadlines=deadlines):
                 return True
         except (Denied, OSError, ValueError):
             return True

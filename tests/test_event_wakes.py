@@ -299,6 +299,23 @@ class EventWakesGateTests(Fixture):
 
 
 class QueueDeliveryFactsTests(Fixture):
+    def test_quiet_fifo_barrier_arms_admission_for_a_reply(self):
+        from mizu.role_admission import should_run
+
+        Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        snapshot = self.project.snapshots.get()
+        store = self.project.kernel_queues
+        at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
+        body = {"question": "q", "default": "d"}
+        thread = store.append("questions", body, "role:worker")
+        store.append("questions", body, "role:searcher", deliver_at=at.isoformat())
+        store.append("questions", body, "operator", refs=[thread["id"]])
+        deadlines = []
+        self.assertFalse(should_run(self.project, snapshot, "worker", deadlines=deadlines))
+        self.assertIn(at.timestamp(), deadlines)
+        with patch("mizu.kernel.queues.clock", return_value=at.isoformat()):
+            self.assertTrue(should_run(self.project, snapshot, "worker", current_time=at.timestamp()))
+
     def test_next_delivery_at_is_earliest_waking_deadline_only(self):
         # Questions wake the maintainer here; notices, answers and the
         # maintainer's own proposals do not.

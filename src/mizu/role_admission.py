@@ -216,7 +216,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
                 value = False
         elif needed == "messages_due":
             project.prepare_queues(role_name, effective)
-            value = queue_facts.due(project, role_name)
+            value = queue_facts.due(project, role_name, deadlines=deadlines)
         elif needed == "terminal":
             # An observer without a cursor has not finished yet. A named
             # finish without a valid pin cannot authorize ordinary events.

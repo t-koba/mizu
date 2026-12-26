@@ -47,7 +47,7 @@ def _wait_already_met(project, role_name):
 
 def _wake_deadline(config, project, name, role_name, ordinary_after,
                    baseline=(), delivery_cache=None,
-                   pause_wake_cache=None, one_shot=None, retry_at=None, held=False) -> float | None:
+                   pause_wake_cache=None, one_shot=None, retry_at=None, held=False, admission_checked=False) -> float | None:
     """Earliest monotonic instant at which a quiet daemon re-checks state.
 
     Every deadline comes from a real fact with no watched-file write: cooldown,
@@ -121,7 +121,11 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 wake(now_mono + max(0.1, pause_at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
-    if delivery_cache is not None:
+    # Negative signals admission already sampled queue deadlines. A hold
+    # can also follow positive admission, so it needs its own probe.
+    if admission_checked and not held:
+        cached, delivery_at = True, None
+    elif delivery_cache is not None:
         cached = delivery_cache.get("baseline") == baseline
         delivery_at = delivery_cache.get("at") if cached else None
         if cached and delivery_at is not None and delivery_at <= now_wall:
@@ -340,6 +344,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 deadline = _wake_deadline(config, project, name, role_name,
                                           ordinary_after, baseline, delivery_cache,
                                           pause_wake_cache, one_shot=one_shot_at,
+                                          admission_checked=bool(readiness_memo),
                                           retry_at=readiness_memo.get("retry_at"),
                                           held=hold_fingerprint is not None)
                 fallback_poll = role_event_poll_seconds(config.roles[role_name])
