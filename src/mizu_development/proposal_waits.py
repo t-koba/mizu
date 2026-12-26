@@ -15,12 +15,10 @@ import re
 
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_json
+from mizu.fs import DIGEST, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore
 from mizu_development.publication import Publication
-from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
-                             _token,
-                             wait_page_bytes as _page_bytes)
+from mizu.shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords
 from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
@@ -265,12 +263,6 @@ def retire_worker_source(store, item):
     return True
 
 
-def _event(role, envelope, computed):
-    return {**envelope["payload"], "record_id": envelope["id"],
-            "record_digest": computed,
-            "ack_token": _token(role, envelope["id"], computed)}
-
-
 def _candidates(store, role, *, limit):
     shared = shared_store(store)
     selected = []
@@ -287,25 +279,11 @@ def _candidates(store, role, *, limit):
             continue
         selected.append(((timestamp_order(item["updated_at"]), item["id"]), envelope))
         selected = heapq.nsmallest(limit, selected, key=lambda pair: pair[0])
-    if _page_bytes([]) > MAX_FRAME:
-        raise LimitExceeded("Proposal wait page metadata exceeds byte bound")
     return shared, selected
 
 
 def _events(shared, role, selected, *, persist):
-    events, manifest = [], ()
-    for (_, _), envelope in selected:
-        computed = digest(canonical(envelope))
-        event = _event(role, envelope, computed)
-        if _page_bytes(events + [event]) > MAX_FRAME:
-            if not events:
-                raise LimitExceeded("Proposal wait event exceeds the generic prompt frame bound")
-            break
-        if persist:
-            shared.put(envelope, writer="host.vcs")
-            manifest += shared.freeze(role, [envelope["id"]])
-        events.append(event)
-    return events, manifest
+    return shared.delivery_page(role, [row[1] for row in selected], writer="host.vcs" if persist else None)
 
 
 def delivery(store, role, *, limit=10):
@@ -343,7 +321,7 @@ def readiness_feed(state, store, item):
         if observed is None:
             return
         envelope, computed = observed
-        if shared_store(store).received(state["role"], envelope["id"], computed):
+        if state["shared"].received(state["role"], envelope["id"], computed):
             return
         key = ((timestamp_order(item["updated_at"]), item["id"]), envelope)
     except (Denied, LimitExceeded, OSError, ValueError):

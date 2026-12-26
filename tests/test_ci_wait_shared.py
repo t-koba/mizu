@@ -100,7 +100,7 @@ class SharedCiWaitTests(CiWaitFixture):
             self.assertEqual(event["trust"], "external-untrusted")
             self.assertEqual((event["record_digest"], event["ack_token"]), (computed, entry.ack_token))
             self.assertEqual(entry.role, "worker")
-        self.assertLessEqual(ci_waits._page_bytes(events), MAX_FRAME)
+        self.assertLessEqual(shared_records.wait_page_bytes(events), MAX_FRAME)
         self.assertEqual(ci_waits.shared_store(self.store).policies["ci.wait"].maximum, RECORD_BYTES)
 
     def test_omitted_empty_partial_and_replay_are_explicit(self):
@@ -349,7 +349,7 @@ class SharedCiWaitTests(CiWaitFixture):
         # existing generic 1 MiB frame; JSON prompt escaping is measured exactly.
         self.assertEqual(len(context.wait_events), 4)
         self.assertGreater(len(canonical(context.wait_events)), PREVIEW_BYTES)
-        self.assertLessEqual(ci_waits._page_bytes(context.wait_events), MAX_FRAME)
+        self.assertLessEqual(shared_records.wait_page_bytes(context.wait_events), MAX_FRAME)
         # Prompt-accurate bound, not canonical list framing.
         self.assertLessEqual(
             len(json.dumps({"wait_events": context.wait_events}, ensure_ascii=True).encode()),
@@ -357,7 +357,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.complete(context, [e["ack_token"] for e in context.wait_events])
         replay, _ = self.page()
         self.assertEqual(len(replay) + len(context.wait_events), 4)
-        self.assertLessEqual(ci_waits._page_bytes(replay), MAX_FRAME)
+        self.assertLessEqual(shared_records.wait_page_bytes(replay), MAX_FRAME)
 
     def test_ten_large_rows_fit_generic_frame_without_smaller_aggregate_cap(self):
         # Ten ~25 KiB valid rows exceed 128 KiB in aggregate while fitting the
@@ -371,7 +371,7 @@ class SharedCiWaitTests(CiWaitFixture):
         context = self.context()
         self.assertEqual(len(context.wait_events), 10)
         self.assertGreater(len(canonical(context.wait_events)), PREVIEW_BYTES)
-        self.assertLessEqual(ci_waits._page_bytes(context.wait_events), MAX_FRAME)
+        self.assertLessEqual(shared_records.wait_page_bytes(context.wait_events), MAX_FRAME)
         self.assertLessEqual(
             len(json.dumps({"wait_events": context.wait_events}, ensure_ascii=True).encode()),
             MAX_FRAME)

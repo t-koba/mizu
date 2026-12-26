@@ -52,14 +52,14 @@ class SharedRecordsTests(unittest.TestCase):
 
     def delivery(self):
         record, computed = self.put()
-        manifest = self.store.freeze("worker", [record["id"]])
+        _, manifest = self.store.delivery_page("worker", [record], writer="host.test")
         return record, computed, manifest, asdict(manifest[0])
 
     def test_public_api_has_no_deletion_or_release_surface(self):
         # Retention is permanent until a source owner proves an exact release
         # condition; any new public method needs explicit review against that
         # invariant (docs/shared-records.md).
-        allowed = {"acknowledge", "freeze", "get", "lookup", "put", "read_page", "received",
+        allowed = {"acknowledge", "delivery_page", "get", "lookup", "put", "read_page", "received",
                    "record_name", "records"}
         # dir() includes inherited and dynamically exposed callables, not only
         # the immediate class/instance dicts; both must match the allowlist.
@@ -173,7 +173,7 @@ class SharedRecordsTests(unittest.TestCase):
 
     def test_partial_empty_omitted_selection_and_exact_receipt_retry(self):
         records = [self.put(name)[0] for name in ("one", "two", "three")]
-        manifest = self.store.freeze("worker", [r["id"] for r in records])
+        _, manifest = self.store.delivery_page("worker", records, writer="host.test")
         self.store.acknowledge("worker", manifest=manifest)
         self.store.acknowledge("worker", [], manifest=manifest)
         self.assertFalse((self.root / "shared-record-receipts").exists())
@@ -197,7 +197,7 @@ class SharedRecordsTests(unittest.TestCase):
                 forged = dict(selection, **{field: value})
                 with self.subTest(field=field, value=value), self.assertRaises(Denied):
                     self.store.acknowledge("worker", [forged], manifest=manifest)
-        other = self.store.freeze("worker", ["project/test/two"])[0]
+        _, (other,) = self.store.delivery_page("worker", [envelope("two")], writer="host.test")
         with self.assertRaises(Denied):
             self.store.acknowledge("worker", [selection, asdict(other)], manifest=manifest)
         with self.assertRaises(Denied):
@@ -223,11 +223,11 @@ class SharedRecordsTests(unittest.TestCase):
 
     def test_manifest_bounds_and_duplicate_identities(self):
         record, _ = self.put()
-        for ids in ([record["id"], record["id"]], [record["id"]] * (MANIFEST_ROWS + 1), "not a list"):
+        for rows in ([record, record], [record] * (MANIFEST_ROWS + 1), "not a list"):
             with self.assertRaises(Denied):
-                self.store.freeze("worker", ids)
+                self.store.delivery_page("worker", rows, writer="host.test")
         with self.assertRaises(Denied):
-            self.store.freeze("../worker", [])
+            self.store.delivery_page("../worker", [])
 
     def test_corrupt_receipts_are_never_repaired(self):
         record, computed, manifest, selection = self.delivery()
@@ -438,7 +438,7 @@ class SharedRecordsBackupTests(Fixture):
         store = SharedRecords(self.project.root, policies)
         record = envelope()
         record_digest = store.put(record, writer="host.test")
-        manifest = store.freeze("worker", [record["id"]])
+        _, manifest = store.delivery_page("worker", [record], writer="host.test")
         store.acknowledge("worker", [asdict(manifest[0])], manifest=manifest)
 
         self.project.set_control(paused=True)

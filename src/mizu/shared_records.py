@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from .errors import Denied, LimitExceeded
-from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, MAX_JSON_DEPTH, READ_PAGE_CHARS,
+from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, MAX_FRAME, MAX_JSON_DEPTH, READ_PAGE_CHARS,
                  atomic_write, canonical, digest, identifier, loads_finite, lock, now,
                  safe_read, sync_dir)
 
@@ -415,24 +415,39 @@ class SharedRecords:
                     raise Denied("Shared record canonical identity mismatch")
                 yield envelope, digest(raw)
 
-    def freeze(self, role: str, record_ids: list[str]) -> tuple[Delivery, ...]:
-        """Build the host's current-unit manifest after its eligibility/routing checks.
+    def delivery_page(self, role, envelopes, *, writer=None):
+        """Fit an ordered prefix of eligible envelopes; only a writer freezes it.
 
-        The caller must retain this tuple for that unit only, never accept a
-        model-supplied manifest. This method makes no source eligibility claim.
+        The caller owns selection and holds records.lock. Charge each escaped
+        event once, including its display handle and the JSON list separator.
         """
         identifier(role)
-        if not isinstance(record_ids, list) or len(record_ids) > MANIFEST_ROWS:
-            raise Denied("Invalid shared record manifest")
-        entries = []
-        seen = set()
-        for record_id in record_ids:
-            _, computed = self.get(record_id)
-            if record_id in seen:
-                raise Denied("Duplicate shared record manifest identity")
-            seen.add(record_id)
-            entries.append(Delivery(role, record_id, computed, _token(role, record_id, computed)))
-        return tuple(entries)
+        if not isinstance(envelopes, list) or len(envelopes) > MANIFEST_ROWS:
+            raise Denied("Invalid shared record page")
+        overhead = wait_page_bytes([])
+        remaining = MAX_FRAME - overhead
+        events, manifest, seen = [], [], set()
+        for envelope in envelopes:
+            identity = envelope["id"]
+            computed = digest(canonical(envelope))
+            token = _token(role, identity, computed)
+            event = {**envelope["payload"], "record_id": identity,
+                     "record_digest": computed, "ack_token": token}
+            remaining -= wait_page_bytes([event]) - overhead + (2 if events else 0)
+            if remaining < 0:
+                if not events:
+                    raise LimitExceeded("Delivery exceeds the generic prompt frame bound")
+                break
+            if identity in seen:
+                raise Denied("Invalid shared record page")
+            seen.add(identity)
+            if writer is not None:
+                # put validates the retained bytes on both create and replay.
+                if self.put(envelope, writer=writer) != computed:
+                    raise Denied("Shared record digest mismatch")
+                manifest.append(Delivery(role, identity, computed, token))
+            events.append(event)
+        return events, tuple(manifest)
 
     def read_page(self, role: str, ack_token: str, *, manifest: tuple[Delivery, ...],
                   offset: int = 0, limit: int = READ_PAGE_CHARS) -> dict:

@@ -215,8 +215,12 @@ messages use the separate queue settlement described below. The record
 binds the actual 32-hex run ID, role, and per-source wait manifests. Each binding retains the role,
 record ID, whole-record digest and acknowledgement token. Empty deliveries,
 readiness checks, previews and non-dispatched selector waits create no pins.
-The generic `freeze()` operation itself remains an in-memory operation, not a
-registration API for arbitrary host consumers.
+Under the records lock, `delivery_page` fits the ordered prefix of eligible
+records within the prompt frame, counting escaped JSON and display handles.
+Without a writer it only previews; with an authenticated writer it stores or
+validates each fitted record and returns the exact in-memory manifest. This
+neither registers pins nor consumes receipts. A failed write leaves earlier
+immutable records replayable.
 
 The canonical envelope is exactly `{record, digest}`, where `digest` is SHA-256
 of the canonical `record`. Record schema 1 has exactly `schema`, `run`, `role`,

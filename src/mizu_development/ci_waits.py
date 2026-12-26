@@ -20,12 +20,11 @@ from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
-from mizu.fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
+from mizu.fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, safe_read, sync_dir, touch_directory, write_json)
 from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
-                             _token,
-                             wait_page_bytes as _page_bytes)
+                                 _token)
 from mizu_development.publication import Publication
 from .vcs import SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
@@ -872,42 +871,30 @@ def readiness_feed(state, store, item):
         return
     if item["holder"] != state["role"]:
         return
+    _select(state, store, item, sync=False, persist_notices=True)
+
+
+def _select(state, store, item, *, sync, persist_notices):
+    selected = state["selected"]
     try:
         for envelope, computed in _delivery_candidates(
-                store, item, sync=False, receipt_keys=state["receipt_keys"]):
-            if (computed is not None
-                    and state["shared"].received(state["role"], envelope["id"], computed)):
-                continue
-            state["selected"].append((item["updated_at"], item["id"], envelope))
+                store, item, sync=sync, receipt_keys=state["receipt_keys"],
+                persist_notices=persist_notices):
+            if computed is None or not state["shared"].received(state["role"], envelope["id"], computed):
+                selected.append((item["updated_at"], item["id"], envelope))
     except (Denied, LimitExceeded, OSError, ValueError):
-        return  # one broken waiter cannot hide another holder's evidence
-    state["selected"].sort(key=_delivery_order)
-    del state["selected"][state["limit"]:]
+        pass  # Keep any earlier valid route but always bound the accumulator.
+    selected.sort(key=_delivery_order)
+    del selected[state["limit"]:]
+
+
+def _page(state, *, persist):
+    return state["shared"].delivery_page(
+        state["role"], [row[2] for row in state["selected"]], writer="host.ci" if persist else None)
 
 
 def readiness_events(state):
-    """Finalize the CI readiness accumulator without writes or syncs.
-
-    Preserves the read-only page ordering and generic-frame byte checks.
-    Raises ``LimitExceeded`` exactly like the read-only page when a single
-    valid row cannot fit the frame.
-    """
-    selected = state["selected"]
-    role = state["role"]
-    if _page_bytes([]) > MAX_FRAME:
-        raise LimitExceeded("CI wait page metadata exceeds byte bound")
-    events = []
-    for _, _, envelope in selected:
-        computed = digest(canonical(envelope))
-        event = {**envelope["payload"], "record_id": envelope["id"],
-                 "record_digest": computed,
-                 "ack_token": _token(role, envelope["id"], computed)}
-        if _page_bytes(events + [event]) > MAX_FRAME:
-            if not events:
-                raise LimitExceeded("CI wait event exceeds the generic prompt frame bound")
-            break
-        events.append(event)
-    return events
+    return _page(state, persist=False)[0]
 
 
 # CI and declared host publication outcomes remain source authorities.
@@ -1134,51 +1121,12 @@ def _shared_ack_corrupt(store, item):
 
 
 def _shared_page(store, role, *, limit=10, persist, persist_notices=True):
-    identifier(role)
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise Denied("Invalid CI wait delivery limit")
-    shared = shared_store(store)
-    receipt_keys = _receipt_keys(store)
-    selected = []
+    state = readiness_init(store, role, limit=limit)
     # Pure reads must not create or advance the derived receipt-wait index.
-    # Persisting delivery may use it because that path already owns handoff writes.
-    items = _poll_items(store) if persist else _items(store)
-    for item in items:
-        if item["holder"] != role:
-            continue
-        try:
-            for envelope, computed in _delivery_candidates(
-                    store, item, sync=persist, receipt_keys=receipt_keys,
-                    persist_notices=persist_notices):
-                if computed is not None and shared.received(role, envelope["id"], computed):
-                    continue
-                selected.append((item["updated_at"], item["id"], envelope))
-        except (Denied, LimitExceeded, OSError, ValueError):
-            continue  # one broken waiter cannot hide another holder's evidence
-    selected.sort(key=_delivery_order)
-    del selected[limit:]
-    # No smaller aggregate cap: per-source evidence stays bounded at 128 KiB at
-    # poll/write, each shared envelope at the generic record bound, and the
-    # page at the existing generic 1 MiB frame measured as serialized above.
-    if _page_bytes([]) > MAX_FRAME:
-        raise LimitExceeded("CI wait page metadata exceeds byte bound")
-    events, manifest = [], ()
-    for _, _, envelope in selected:
-        computed = digest(canonical(envelope))
-        event = {**envelope["payload"], "record_id": envelope["id"], "record_digest": computed,
-                 "ack_token": _token(role, envelope["id"], computed)}
-        # Keep a contiguous oldest-first prefix. A full page leaves this and
-        # later rows pending; after the delivered prefix is receipted, replay
-        # starts here. One valid row fits an empty frame under the source bound.
-        if _page_bytes(events + [event]) > MAX_FRAME:
-            if not events:
-                raise LimitExceeded("CI wait event exceeds the generic prompt frame bound")
-            break
-        if persist:
-            shared.put(envelope, writer="host.ci")
-            manifest += shared.freeze(role, [envelope["id"]])
-        events.append(event)
-    return events, manifest
+    for item in (_poll_items(store) if persist else _items(store)):
+        if item["holder"] == role:
+            _select(state, store, item, sync=persist, persist_notices=persist_notices)
+    return _page(state, persist=persist)
 
 
 def delivery(store, role, *, limit=10, persist_notices=True):
