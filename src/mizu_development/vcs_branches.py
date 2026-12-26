@@ -40,7 +40,7 @@ def publish_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     dispatched failures remain unresolved in the caller's durable store.
     Optional ``before_invoke`` has the validation/dispatch contract of ``invoke``.
     """
-    from mizu.publication import _check_projection
+    from mizu_development.publication import _check_projection
     if op not in PUBLISH_OPS:
         raise Denied("vcs_publish cannot publish this operation")
     if not isinstance(params, dict):

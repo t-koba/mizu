@@ -15,7 +15,7 @@ from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, PREVIEW_BYTES, canonical, digest
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.distribution import public_source_identity
 from mizu.runtime import Engine, _role_events_due, should_run
 from mizu.shared_records import RECORD_BYTES

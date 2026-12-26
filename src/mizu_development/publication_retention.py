@@ -70,7 +70,7 @@ def snapshot_roots(project, manifests, waits, resolutions):
     prevent GC instead of hiding a root. Inventory and proofs use existing bounds.
     """
     from . import ci_ancestry
-    from mizu.publication import ReceiptKeyObservation
+    from mizu_development.publication import ReceiptKeyObservation
     from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
     observation = ReceiptKeyObservation(project.root, project.config.publication_evidence,
                                         all_receipts=True)
@@ -147,7 +147,7 @@ def _candidates(store, entries, incoming):
     An unreadable, oversized, changed or invalid receipt is pinned: it may
     hold a reference this collector cannot see, so it is never a victim.
     """
-    from mizu import publication as module
+    from mizu_development import publication as module
     Publication = module.Publication
     project_root = Path(store.root).parent.parent
     incoming_key = incoming["record"]["publication_id"], incoming["kind"]
@@ -208,7 +208,7 @@ def _may_follow(snapshots, checkers, anchor, sid):
 
 def _references(store, policy, candidates, ci, pinned):
     """Return IDs that must be retained, or raise ``Uncertain``."""
-    from mizu.publication import _check_snapshot_binding, _snapshot_store
+    from mizu_development.publication import _check_snapshot_binding, _snapshot_store
     from .work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
     project_root = Path(store.root).parent.parent
     pinned.update(candidate["id"] for candidate in candidates if not candidate["valid"])
@@ -322,7 +322,7 @@ def collect(store, policy, index, entries, keys, incoming):
     pinned.add(incoming["record"]["publication_id"])
     if all(entry["publication_id"] in pinned for entry in entries):
         return None
-    from mizu import publication as module
+    from mizu_development import publication as module
     from . import ci_acceptance
     from mizu.kernel.queues import QueueStore
     # Serialize CI request registration with reference discovery and unlink.
@@ -354,7 +354,7 @@ def collect(store, policy, index, entries, keys, incoming):
 
 
 def _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp, ci):
-    from mizu import publication as module
+    from mizu_development import publication as module
     victims = sorted(
         (candidate for candidate in candidates
          if candidate["valid"] and not candidate["incoming"]

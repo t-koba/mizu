@@ -51,13 +51,13 @@ from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 
-from . import process
+from mizu import process
 from mizu_development import lineage as lineage_module
 from mizu_development.vcs import SHA, check_branch
-from .config import EvidenceBounds
-from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
+from mizu.config import EvidenceBounds
+from mizu.errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
-from .fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,
+from mizu.fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,
                  lock as kernel_lock, mkdir, safe_read, sync_dir, write_json)
 
 RECORD_BYTES = 8192
@@ -116,8 +116,8 @@ def _check_branch_parent(value):
 
 
 def _snapshot_store(project_root):
-    from .config import Limits
-    from .snapshot import Snapshots
+    from mizu.config import Limits
+    from mizu.snapshot import Snapshots
     limits = Limits()
     return Snapshots(Path(project_root), excludes=(), max_file=limits.file_bytes,
                      max_bytes=limits.snapshot_bytes, max_files=limits.snapshot_files,
@@ -138,7 +138,7 @@ def _check_projection(schema, algorithm, projection_digest: str) -> None:
     ``code_digest``. Bounds: the algorithm label is short ASCII (at most 128
     chars). Failure: ``Denied``.
     """
-    from .distribution import (PUBLIC_SOURCE_ALGORITHM,
+    from mizu.distribution import (PUBLIC_SOURCE_ALGORITHM,
                                PUBLIC_SOURCE_ALGORITHM_CHARS, PUBLIC_SOURCE_SCHEMA)
     if type(schema) is not int or schema != PUBLIC_SOURCE_SCHEMA:
         raise Denied("Invalid projection schema for publication")

@@ -18,7 +18,7 @@ from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
-from mizu.publication import KEY_INDEX_DIR, KEY_INDEX_FILE, Publication
+from mizu_development.publication import KEY_INDEX_DIR, KEY_INDEX_FILE, Publication
 from .vcs import SHA
 
 QUEUE = "work_wait_results"

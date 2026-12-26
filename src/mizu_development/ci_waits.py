@@ -26,7 +26,7 @@ from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
                              _token, complete_selected, validate_selected,
                              wait_page_bytes as _page_bytes)
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from .vcs import SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from . import vcs_reads

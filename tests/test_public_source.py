@@ -20,7 +20,7 @@ from mizu.editor import Capsule, export, export_public_source
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock
 from mizu.process import Result
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 
 
 def entry(sha="a" * 64, executable=False, extra_bytes=True):

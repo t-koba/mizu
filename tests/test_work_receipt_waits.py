@@ -10,7 +10,7 @@ from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu_development import ci_waits
 from mizu_development.vcs_proposal_poll import poll_proposals
 from mizu_development.work_current_view import (RECEIPT_WAIT_NAME,

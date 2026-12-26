@@ -21,7 +21,7 @@ from mizu.fs import canonical
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.fs import mkdir, write_json
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 
 DRIVER = (Path(__file__).resolve().parents[1] / "examples" / "development"
@@ -52,7 +52,7 @@ class CiHeadStateTests(Fixture):
 
     def receipt(self, sha, *, branch="main", code_digest="e" * 64):
         stamp = (self.base_time + dt.timedelta(seconds=next(self.ticks))).isoformat()
-        with patch("mizu.publication.now", return_value=stamp):
+        with patch("mizu_development.publication.now", return_value=stamp):
             return Publication.record_external(
                 self.project.root, branch=branch, published_sha=sha,
                 code_digest=code_digest, approval="approval", source_commit=SOURCE,

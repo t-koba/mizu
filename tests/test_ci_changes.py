@@ -8,13 +8,13 @@ import test_ci_waits as existing
 
 from test_ci_waits import CiWaitFixture, SHA
 from mizu_development import vcs_reads
-from mizu import publication
+from mizu_development import publication
 from mizu_development import vcs
 from mizu_development import ci_waits
 from mizu.errors import Denied
 from mizu.fs import read_json
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.distribution import public_source_identity
 from mizu_development.vcs_poll import poll_project_vcs
 from mizu_development.vcs_poll_state import refresh_poll_state

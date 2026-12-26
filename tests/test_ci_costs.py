@@ -23,7 +23,7 @@ from mizu.config import EvidenceBounds
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import lock, read_json
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.runtime import Context
 from mizu_development import vcs_responses
 

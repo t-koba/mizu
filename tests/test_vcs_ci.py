@@ -140,7 +140,7 @@ class CiLogSelectorTests(Fixture):
 def publish(project, branch, sha, code_digest, parent=None):
     """Record one publication receipt and return it."""
     from mizu.distribution import public_source_identity
-    from mizu.publication import Publication
+    from mizu_development.publication import Publication
     publication = Publication(project.root, "e" * 40, code_digest, branch,
                               "push", projection=public_source_identity({}))
     intent, _ = publication.prepare("approval", "run")
@@ -150,7 +150,7 @@ def publish(project, branch, sha, code_digest, parent=None):
 
 def ordered_publications(project, config, *shas, branch="main"):
     """Publish each SHA and return their receipts in the branch's own order."""
-    from mizu.publication import Publication
+    from mizu_development.publication import Publication
     receipts, parent = {}, None
     for sha in shas:
         receipt = publish(project, branch, sha, (sha * 2)[:64], parent=parent)
@@ -456,7 +456,7 @@ class CiStatusTests(Fixture):
     def test_poll_closed_line_of_one_branch_keeps_ranks_for_another_branch(self):
         from unittest.mock import patch
         from mizu.distribution import public_source_identity
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         vcs.inject_refs(self.project.root, {"main": SHA_A, "release": SHA_A})
 
         def record(branch, sha, parent, digest_char):
@@ -466,7 +466,7 @@ class CiStatusTests(Fixture):
                 projection=public_source_identity({}), branch_parent=parent)
 
         stamps = [f"2026-01-01T00:00:{index:02d}+00:00" for index in range(1, 6)]
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu_development.publication.now", side_effect=stamps):
             # main is a rewrite: its head is a line start, so its walk closes.
             record("main", SHA_A, None, "e")
             # release has a three-entry line with the followed run in the middle.
@@ -542,7 +542,7 @@ class CiStatusTests(Fixture):
         # A receipt recorded without a line assertion: the walk cannot place
         # anything beyond it, so the older failure's age stays unknown.
         from mizu.distribution import public_source_identity
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         legacy = Publication(self.project.root, "e" * 40, "b" * 64, "main", "push",
                              projection=public_source_identity({}))
         intent, _ = legacy.prepare("approval", "run")
@@ -607,7 +607,7 @@ class CiStatusTests(Fixture):
                          [{"sha": newer["published_sha"], "check": "unit"}])
 
     def test_poll_reads_only_the_head_line_without_cache_or_followed_reads(self):
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
         self._published(sha=SHA_A, code_digest="c" * 64)
         original = Publication.branch_pages

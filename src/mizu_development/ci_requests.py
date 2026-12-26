@@ -145,7 +145,7 @@ class CiRequests:
 
     def _reject_retired_publication(self, publication: str) -> None:
         """Do not create CI evidence after its receipt was safely retired."""
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         if Publication.retired_entry(self.project_root, publication) is not None:
             raise Denied("Cannot create CI evidence for a retired publication")
 
@@ -600,7 +600,7 @@ class CiRequests:
 
     def _unlink_unowned_locked(self, publication_id: str) -> bool:
         """Recheck ownership under the dispatch lock, including on retry."""
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         store = Publication._receipt_store_for_id(self.project_root, publication_id)
         for kind in ("receipt", "external"):
             try:
@@ -1168,7 +1168,7 @@ class CiRequests:
             return [], True
         if not journal_uncertain and not invalid and entries is None:
             # Only an explicit, exact retirement can replace an empty seek.
-            from mizu.publication import Publication
+            from mizu_development.publication import Publication
             try:
                 retired = Publication.retired_entry(self.project_root, publication_id)
                 if retired and retired["published_sha"] == sha:

@@ -11,7 +11,7 @@ from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import ATOMIC_WRITE_TEMP_PREFIX, now, write_json
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.runtime import Engine
 from mizu.storage import backup, prune
 

@@ -138,7 +138,7 @@ def validate(value):
 
 
 def _publication(root, publication_id, code, snapshot_id):
-    from mizu.publication import Publication
+    from mizu_development.publication import Publication
     record = Publication.read_receipt(root, publication_id)
     if record['code_digest'] != code or record.get('snapshot_id', snapshot_id) != snapshot_id:
         raise Denied('CI publication source or snapshot mismatch')

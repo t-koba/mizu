@@ -18,7 +18,7 @@ from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
 from mizu.project import Project, ProjectSettings, check_project_settings
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.unit_prompts import prompt_for
 from mizu_development.work_history import MAX_EVENT_BYTES
 from mizu.platform import IS_WINDOWS
@@ -108,7 +108,7 @@ class WaitResolutionTests(Fixture):
             self.assertNotIn(target['id'], snapshots._history_ids())
             # Retention uses whole-second recorded_at values before the ID
             # tie-break, so make the older receipt unambiguously older.
-            with patch('mizu.publication.now',
+            with patch('mizu_development.publication.now',
                        return_value='2000-01-01T00:00:00+00:00'):
                 receipt = Publication.record_external(
                     self.project.root, branch='published', published_sha='b' * 40,
@@ -122,7 +122,7 @@ class WaitResolutionTests(Fixture):
             self.assertEqual(evidence['snapshot_id'], target['id'])
             self.assertEqual(evidence['publication_id'], receipt['publication_id'])
             later = self.snapshot('later publication')
-            with patch('mizu.publication.now',
+            with patch('mizu_development.publication.now',
                        return_value='2000-01-01T00:00:01+00:00'):
                 newer = Publication.record_external(
                     self.project.root, branch='published', published_sha='c' * 40,

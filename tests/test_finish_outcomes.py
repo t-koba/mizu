@@ -512,7 +512,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None, branch="published"):
         from mizu.distribution import public_source_identity
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         snap = self.project.snapshots.get()
         publication = Publication(self.project.root, source,
                                   code_digest or snap["code_digest"], branch, "push",
@@ -709,7 +709,7 @@ class BareWaitExternalInflightTests(Fixture):
     def test_newer_publication_cannot_hide_an_unsettled_request(self):
         self._configure()
         self.enable_ci_polling(ci_branch="published")
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         self._publish()
         self._publish(branch="other", source="f" * 40, sha="b" * 40)
         _, older = Publication.list_receipts(self.project.root)["publications"]
@@ -892,7 +892,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_unreadable_receipt_cannot_prove_zero_dispatches(self):
         from unittest.mock import patch
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         self._configure()
         self.enable_ci_polling(ci_branch="published")
         self._publish()

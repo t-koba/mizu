@@ -11,7 +11,7 @@ from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import safe_read, write_json
-from mizu.publication import ObsoletePublicationKeyIndex, Publication
+from mizu_development.publication import ObsoletePublicationKeyIndex, Publication
 from mizu_development.ci_opening import publish_gap_fact
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
@@ -57,7 +57,7 @@ class PublishGapTests(Fixture):
             assertion = {}
         else:  # An explicit, possibly wrong, earlier publication.
             assertion = {"branch_parent": line}
-        with patch("mizu.publication.now", return_value=f"2026-01-01T00:00:0{stamp}+00:00"):
+        with patch("mizu_development.publication.now", return_value=f"2026-01-01T00:00:0{stamp}+00:00"):
             receipt = Publication.record_external(
                 self.project.root, branch=branch, published_sha=letter * 40,
                 code_digest=snap["code_digest"], approval="approval",
@@ -172,7 +172,7 @@ class PublishGapTests(Fixture):
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=2))
         context = self.opening()
-        with patch("mizu.publication.safe_read", wraps=safe_read) as reads:
+        with patch("mizu_development.publication.safe_read", wraps=safe_read) as reads:
             fact = by_branch(publish_gap_fact(context), "main")
         self.assertNotIn(outside["publication_id"] + ".external.json",
                          [call.args[1] for call in reads.call_args_list])
@@ -261,7 +261,7 @@ class PublishGapTests(Fixture):
         receipts = []
         parent = None
         stamps = [f"2026-01-01T00:00:0{number}+00:00" for number in range(1, 5)]
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu_development.publication.now", side_effect=stamps):
             for number, letter in enumerate(("a", "b", "c", "d"), 1):
                 receipt = Publication.record_external(
                     self.project.root, branch="main", published_sha=letter * 40,
@@ -336,7 +336,7 @@ class PublishGapTests(Fixture):
         self.dispatch(ancestor)
         middle = self.publish("b", 2, bound=False)
         head = self.publish("c", 3)
-        with patch("mizu.publication.LIST_PAGE_LIMIT", 2):
+        with patch("mizu_development.publication.LIST_PAGE_LIMIT", 2):
             row = by_branch(publish_gap_fact(self.opening()), "main")
         self.assertEqual(row["gap"], 2)
         self.assertEqual(row["ancestor"]["publication_id"], ancestor["publication_id"])
@@ -348,7 +348,7 @@ class PublishGapTests(Fixture):
         parent = None
         stamps = [f"2026-01-01T00:{number // 60:02d}:{number % 60:02d}+00:00"
                   for number in range(101)]
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu_development.publication.now", side_effect=stamps):
             for number in range(101):
                 receipt = Publication.record_external(
                     self.project.root, branch="main", published_sha=f"{number:040x}",
@@ -390,7 +390,7 @@ class PublishGapTests(Fixture):
                 summary=f"content-{i}")
             snaps.publish(snap)
             stamp = f"2026-01-01T00:00:{i:02d}+00:00"
-            with patch("mizu.publication.now", return_value=stamp):
+            with patch("mizu_development.publication.now", return_value=stamp):
                 receipts.append(Publication.record_external(
                     self.project.root, branch="main",
                     published_sha=f"{i:040x}",
@@ -404,7 +404,7 @@ class PublishGapTests(Fixture):
             self.config.publication_evidence, record_limit=2))
         with patch.object(Publication, "_validate_entries",
                           wraps=Publication._validate_entries) as validated, \
-                patch("mizu.publication.safe_read", wraps=safe_read) as reads:
+                patch("mizu_development.publication.safe_read", wraps=safe_read) as reads:
             fact = by_branch(publish_gap_fact(self.opening()), "main")
         total = sum(len(call.args[0]) for call in validated.call_args_list)
         self.assertEqual(fact["gap"], 1)
@@ -417,7 +417,7 @@ class PublishGapTests(Fixture):
                          [call.args[1] for call in reads.call_args_list])
 
     def test_branch_history_writes_are_change_proportional(self):
-        from mizu import publication as pubmod
+        from mizu_development import publication as pubmod
         main_first = self.publish("a", 1, branch="main")
         other_first = self.publish("b", 2, branch="other")
         other_second = self.publish("c", 3, branch="other")
@@ -478,7 +478,7 @@ class PublishGapTests(Fixture):
         unpublished snapshot between the last two receipts. Writer index work
         is deferred to one repair write so setup stays linear.
         """
-        from mizu import publication as pubmod
+        from mizu_development import publication as pubmod
         snaps = self.project.snapshots
         (self.project.workspace / "app.py").write_text("bulk-base")
         captured = snaps.capture_files(self.project.workspace)
@@ -496,7 +496,7 @@ class PublishGapTests(Fixture):
                                     outcome="wait", summary=f"bulk-{i}")
                 snaps.publish(snap)
                 stamp = f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00"
-                with patch("mizu.publication.now", return_value=stamp):
+                with patch("mizu_development.publication.now", return_value=stamp):
                     receipts.append(Publication.record_external(
                         self.project.root, branch=branch, published_sha=f"{i:040x}",
                         code_digest=snap["code_digest"], approval="approval",
@@ -510,7 +510,7 @@ class PublishGapTests(Fixture):
                                      outcome="wait", summary="bulk-head")
             snaps.publish(head_snap)
             stamp = f"2026-01-01T00:{(total_receipts - 1) // 60:02d}:{(total_receipts - 1) % 60:02d}+00:00"
-            with patch("mizu.publication.now", return_value=stamp):
+            with patch("mizu_development.publication.now", return_value=stamp):
                 receipts.append(Publication.record_external(
                     self.project.root, branch=branch,
                     published_sha=f"{total_receipts - 1:040x}",
@@ -539,7 +539,7 @@ class PublishGapTests(Fixture):
                          [head["publication_id"]])
 
     def test_a_parent_missing_from_history_is_a_broken_line_not_a_gap(self):
-        from mizu import publication as pubmod
+        from mizu_development import publication as pubmod
         first = self.publish("a", 1)
         second = self.publish("b", 2)
         head = self.publish("c", 3)

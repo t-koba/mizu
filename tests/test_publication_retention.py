@@ -25,7 +25,7 @@ from mizu.distribution import public_source_identity
 from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
 from mizu.fs import canonical, digest
 from mizu.project import Project
-from mizu.publication import (EXTERNAL_OP, KEY_INDEX_DIR, KEY_INDEX_FILE,
+from mizu_development.publication import (EXTERNAL_OP, KEY_INDEX_DIR, KEY_INDEX_FILE,
                               RECEIPT_FILE, ObsoletePublicationKeyIndex, Publication)
 
 BRANCH = "published"
@@ -91,7 +91,7 @@ class RetentionFixture(CitationFixture):
         self.index_path = self.root / "evidence" / KEY_INDEX_DIR / KEY_INDEX_FILE
         self.policy = EvidenceBounds(record_limit=3)
         self.clock = [0]
-        patcher = patch("mizu.publication.now", side_effect=self._stamp)
+        patcher = patch("mizu_development.publication.now", side_effect=self._stamp)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -833,7 +833,7 @@ class CollectionTests(RetentionFixture):
                          [second["publication_id"], first["publication_id"], None])
 
     def test_ci_registration_cannot_race_receipt_retirement(self):
-        import mizu.publication as module
+        import mizu_development.publication as module
         self.policy = EvidenceBounds(record_limit=10)
         original_capacity = module.KEY_INDEX_BYTES
         module.KEY_INDEX_BYTES = 1369
@@ -920,7 +920,7 @@ class CollectionTests(RetentionFixture):
             module.KEY_INDEX_BYTES = original_capacity
 
     def test_forward_chain_continues_past_the_old_key_index_capacity(self):
-        import mizu.publication as module
+        import mizu_development.publication as module
         self.policy = EvidenceBounds(record_limit=10)
         original = module.KEY_INDEX_BYTES
         # The former 1,369-byte bound held only two linked full receipts.
@@ -1314,7 +1314,7 @@ class FailureTests(RetentionFixture):
     def test_write_refusal_names_the_name_processing_bound(self):
         self.record(1)
         names = [f"{number:064x}.external.json" for number in range(4)]
-        with patch("mizu.publication.os.listdir", return_value=names):
+        with patch("mizu_development.publication.os.listdir", return_value=names):
             with self.assertRaisesRegex(Denied, "publication_evidence.name_processing_limit"):
                 self.record(2, policy=EvidenceBounds(name_processing_limit=3))
         self.assertEqual(len(self.ids()), 1)  # no receipt committed by the refusal
@@ -1333,12 +1333,12 @@ class FailureTests(RetentionFixture):
 
     def test_rebuild_bounds_name_the_real_setting(self):
         store = Publication._receipt_store(self.root)
-        with patch("mizu.publication.os.listdir", return_value=["x", "y", "z"]):
+        with patch("mizu_development.publication.os.listdir", return_value=["x", "y", "z"]):
             with self.assertRaisesRegex(Denied, "publication_evidence.name_processing_limit"):
                 Publication._build_key_index(
                     store, EvidenceBounds(name_processing_limit=2, record_limit=3))
         names = [f"{i:064x}.external.json" for i in range(2)]
-        with patch("mizu.publication.os.listdir", return_value=names):
+        with patch("mizu_development.publication.os.listdir", return_value=names):
             rebuilt = Publication._build_key_index(
                 store, EvidenceBounds(name_processing_limit=10, record_limit=1))
         # The narrow record budget is a scan budget: directory names are
@@ -1350,7 +1350,7 @@ class FailureTests(RetentionFixture):
     def test_refusal_after_collection_never_names_unlinked_or_incoming(self):
         # Two short-branch receipts fit the byte bound; a third with a long
         # branch name does not, even after collection removes the older one.
-        import mizu.publication as module
+        import mizu_development.publication as module
 
         first = self.record(1)
         second = self.record(2)
@@ -1503,7 +1503,7 @@ class ConfiguredPolicyTests(RetentionFixture):
                 "--projection-schema", str(PROJECTION["schema"]),
                 "--projection-algorithm", PROJECTION["algorithm"],
                 "--projection-digest", PROJECTION["digest"], "--line-start"]
-        with patch("mizu.publication.Publication.record_external",
+        with patch("mizu_development.publication.Publication.record_external",
                    wraps=Publication.record_external) as recorded:
             execute(parser().parse_args(argv))
         self.assertEqual(recorded.call_args.kwargs["policy"], config.publication_evidence)

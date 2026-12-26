@@ -24,7 +24,7 @@ from mizu.fs import (canonical, digest, lock as kernel_lock, mkdir,
                      read_json, write_json)
 from mizu.protocol import tool_definitions
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.distribution import public_source_identity
 from mizu import host_drivers
 from mizu_development import vcs
@@ -1909,7 +1909,7 @@ class CiRequestTests(PublicationFixture):
         return path
 
     def fresh_receipt(self, recorded_at="2036-10-22T12:00:00+00:00"):
-        with patch("mizu.publication.now", return_value=recorded_at):
+        with patch("mizu_development.publication.now", return_value=recorded_at):
             return Publication.record_external(
                 self.project.root, branch="main", published_sha=SHA,
                 code_digest="1" * 64, approval="approval", source_commit="d" * 40,

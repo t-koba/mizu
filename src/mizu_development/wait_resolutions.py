@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 from . import object_waits, work_bounds
 from mizu.kernel.queues import Queue
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
 from mizu.fs import ID, PREVIEW_BYTES, canonical, digest, is_digest, now
 from mizu.snapshot import SnapshotNotDescendant

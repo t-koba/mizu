@@ -17,7 +17,7 @@ from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest
 from support import history_write_json as write_json
 from mizu.project import Project, check_project_settings
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu_development.completion import validate_completion
 
 
@@ -151,7 +151,7 @@ class CIAcceptanceTests(Fixture):
         snapshots.publish(latest)
         self.assertEqual(snapshots._history_ids(), [latest['id']])
         for number in (1, 2):
-            with patch('mizu.publication.now', return_value=f'2099-01-0{number}T00:00:00+00:00'):
+            with patch('mizu_development.publication.now', return_value=f'2099-01-0{number}T00:00:00+00:00'):
                 Publication.record_external(self.project.root, branch='mizu', published_sha=str(number) * 40,
                     code_digest=str(number) * 64, approval='operator-review', projection=public_source_identity({}))
         self.assertEqual(Publication.list_receipts(self.project.root)['total'], 2)

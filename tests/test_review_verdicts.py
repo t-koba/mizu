@@ -14,7 +14,7 @@ from mizu.config import load
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import read_json, write_json
 from mizu.protocol import DEFINITIONS, tool_definitions
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.runtime import Engine
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 

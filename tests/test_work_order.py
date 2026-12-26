@@ -750,7 +750,7 @@ class CiRequestStateDisplayTests(Fixture):
 
     def test_stable_open_hash_includes_display_state(self):
         from mizu_development.work_review import _stable_open_for_hash
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         from mizu.distribution import public_source_identity
         import dataclasses
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True, "wait_driver": "vcs_wait",
@@ -793,7 +793,7 @@ class CiRequestStateDisplayTests(Fixture):
         self.project.config = self.config
         self.project.work_items.vcs = self.project.work_items.vcs = {
             **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"], "wait_driver": "vcs_wait"}
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         from mizu.distribution import public_source_identity
         from mizu_development.ci_requests import CiRequests, request_id
         publication = Publication(self.project.root, "e" * 40, "c" * 64, "published", "push",
@@ -837,7 +837,7 @@ class CiRequestStateDisplayTests(Fixture):
         self.project.config = self.config
         self.project.work_items.vcs = self.project.work_items.vcs = {
             **self.project.work_items.vcs, "poll_enabled": True, "command": ["configured-adapter"], "wait_driver": "vcs_wait"}
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
         from mizu.distribution import public_source_identity
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
                                   projection=public_source_identity({}))

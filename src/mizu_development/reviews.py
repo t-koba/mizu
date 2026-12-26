@@ -15,7 +15,7 @@ from mizu_development import author_notices
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.wake_evidence import is_current_observed_cursor
 from mizu.fs import DIGEST, loads_finite, safe_read, write_json
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from . import review_policy
 
 #: Safety envelope for the small immutable receipt and existing observed cursor.

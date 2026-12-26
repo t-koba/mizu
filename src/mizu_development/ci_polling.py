@@ -18,7 +18,7 @@ from mizu_development.ci_requests import CiRequests
 from .vcs_settings import MAX_CI_CACHE_ROWS
 from mizu.errors import Denied, MizuError
 from mizu.fs import now as now_iso
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu_development.vcs_poll_policy import (_vcs_poll_number, capped_vcs_settings,
                               upstream_fetch_due, vcs_default_branch,
                               vcs_poll_status_timeout)

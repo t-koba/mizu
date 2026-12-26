@@ -6,7 +6,7 @@ from support import Fixture
 from mizu_development import ci_observation, ci_wake
 from mizu_development.ci_observation import ci_cache_limits, wake_ci_failures
 from mizu_development.ci_polling import poll_ci
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.distribution import public_source_identity
 from mizu.fs import write_json
 
@@ -37,7 +37,7 @@ class CiWakeFactTests(Fixture):
 
     def test_poll_cache_drops_rows_of_an_older_line(self):
         stamps = [f"2026-01-01T00:00:0{index}+00:00" for index in range(1, 5)]
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu_development.publication.now", side_effect=stamps):
             first = self.record("a" * 40)
             state = {}
             self.assertTrue(self.poll(state, [{"sha": "a" * 40, "check": "unit",
@@ -60,7 +60,7 @@ class CiWakeFactTests(Fixture):
 
     def test_head_rollup_row_for_an_older_line_is_dropped_on_the_next_poll(self):
         stamps = [f"2026-02-01T00:00:0{index}+00:00" for index in range(1, 3)]
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu_development.publication.now", side_effect=stamps):
             self.record("a" * 40)
             self.record("b" * 40)
         state = {}
@@ -78,7 +78,7 @@ class CiWakeFactTests(Fixture):
 
     def test_poll_drops_and_forgets_successes_of_an_older_line(self):
         stamps = [f"2026-03-01T00:00:0{index}+00:00" for index in range(1, 4)]
-        with patch("mizu.publication.now", side_effect=stamps):
+        with patch("mizu_development.publication.now", side_effect=stamps):
             self.record("a" * 40)
             state = {}
             self.poll(state, [{"sha": "a" * 40, "check": "unit", "state": "success"}])

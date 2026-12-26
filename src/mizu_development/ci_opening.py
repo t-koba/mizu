@@ -45,7 +45,7 @@ from mizu_development.ci_observation import (
     _clean_ci_head_coverage, _valid_ci_run)
 from mizu_development.ci_requests import CiRequests
 from mizu.fs import loads_finite, read_json
-from mizu.publication import ObsoletePublicationKeyIndex, Publication
+from mizu_development.publication import ObsoletePublicationKeyIndex, Publication
 from mizu_development.vcs import REF_STORE_NAME, read_ref
 from mizu_development.vcs_responses import check_ci_name
 from mizu_development.vcs_poll_policy import vcs_poll_enabled, vcs_poll_interval

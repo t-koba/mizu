@@ -22,7 +22,7 @@ class SharedRetentionTests(unittest.TestCase):
 
     def audit(self, pairs):
         receipts = [dict(snapshot_id=s, code_digest=s, publication_id=s, branch='main') for s in pairs]
-        with patch('mizu.publication.ReceiptKeyObservation') as observation:
+        with patch('mizu_development.publication.ReceiptKeyObservation') as observation:
             observation.return_value.retained_receipts.return_value = receipts
             return publication_retention.snapshot_roots(self.project, self.manifests, {}, pairs)[1]
 

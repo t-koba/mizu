@@ -17,7 +17,7 @@ from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
                              _token, complete_selected, validate_selected,
                              wait_page_bytes as _page_bytes)

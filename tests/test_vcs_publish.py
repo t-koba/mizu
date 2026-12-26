@@ -16,7 +16,7 @@ from mizu_development import vcs_approval
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest, lock, mkdir, write_json
 from mizu.project import git_env
-from mizu.publication import Publication, source_commit
+from mizu_development.publication import Publication, source_commit
 from mizu.distribution import public_source_identity
 from mizu.process import Result
 from mizu.runtime import Context, Engine, check_consult_role
@@ -168,7 +168,7 @@ class VcsPublishTests(PublishFixture):
         approve(self, "main", current_digest(self))
         ctx = make_context(self, config, role)
         with patch("mizu_development.vcs_mutations.source_commit", wraps=source_commit) as local_head, \
-                patch("mizu.publication.process.run",
+                patch("mizu_development.publication.process.run",
                       return_value=Result(0, self.source_commit, "", "exited", 0)) as git:
             out = ctx.handle("vcs_publish", {"op": "push", "branch": "main"})
         self.assertTrue(out["published"])
@@ -563,7 +563,7 @@ class PublicationReceiptTests(PublishFixture):
                                 write_json(path, record, **kwargs)
                             raise OSError("durable write failed")
                         write_json(path, record, **kwargs)
-                    with patch("mizu.publication.write_json", side_effect=fail), patch.object(vcs, "run") as adapter:
+                    with patch("mizu_development.publication.write_json", side_effect=fail), patch.object(vcs, "run") as adapter:
                         with self.assertRaisesRegex(Denied, "durable write failed"):
                             ctx.handle("vcs_publish", args)
                     adapter.assert_not_called()
@@ -609,7 +609,7 @@ class PublicationReceiptTests(PublishFixture):
                 raise OSError("receipt failed")
             write_json(path, record, **kwargs)
         with patch.object(vcs, "run", side_effect=self.reply), patch(
-                "mizu.publication.write_json", side_effect=fail_receipt):
+                "mizu_development.publication.write_json", side_effect=fail_receipt):
             with self.assertRaisesRegex(Denied, "receipt failed"):
                 ctx.handle("vcs_publish", args)
         with patch.object(vcs, "run") as adapter:
@@ -665,7 +665,7 @@ class PublicationReceiptTests(PublishFixture):
         adapter.assert_not_called()
         self.assertFalse(store.path("intent").exists())
         for sha in ("abc", "A" * 40, "a" * 41, "a" * 40 + "\n" + "b" * 40):
-            with self.subTest(sha=sha), patch("mizu.publication.process.run",
+            with self.subTest(sha=sha), patch("mizu_development.publication.process.run",
                     return_value=Result(0, sha, "", "exited", 0)), patch.object(vcs, "run") as adapter:
                 with self.assertRaisesRegex(Denied, "local workspace Git HEAD"):
                     ctx.handle("vcs_publish", args)
@@ -695,7 +695,7 @@ class BranchLineTests(PublishFixture):
         captured = self.project.snapshots.capture_files(self.project.workspace)
         self.stamp = getattr(self, "stamp", 0) + 1
         # Distinct stamps keep the receipt order deterministic within a second.
-        with patch("mizu.publication.now",
+        with patch("mizu_development.publication.now",
                    return_value=f"2026-01-01T00:00:0{self.stamp}+00:00"):
             return Publication.record_external(
                 self.project.root, branch="main", published_sha=sha,

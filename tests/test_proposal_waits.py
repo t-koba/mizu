@@ -13,7 +13,7 @@ from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.runtime import Context, Engine, _role_events_due
 from mizu_development.vcs_proposal_poll import poll_proposals
 from mizu_development import vcs_responses

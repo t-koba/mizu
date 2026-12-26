@@ -4,7 +4,7 @@ from __future__ import annotations
 from mizu_development import author_notices
 from mizu.errors import Denied, MizuError
 from mizu.fs import lock
-from mizu.publication import Publication, repository_contains, source_commit
+from mizu_development.publication import Publication, repository_contains, source_commit
 from . import reviews, vcs_approval, vcs_branches, vcs_proposals, vcs_responses
 
 #: Distinguishes "cannot decide" from an asserted line start (None).

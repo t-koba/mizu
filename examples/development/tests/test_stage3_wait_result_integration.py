@@ -30,7 +30,7 @@ from mizu import delivery_settlement
 from mizu.message_acks import Source
 from mizu.project import Project
 from mizu.runtime import Engine
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu_development.vcs_proposal_poll import poll_proposals
 
 WORKER = "role:worker"

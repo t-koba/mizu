@@ -11,7 +11,7 @@ from mizu_development.ci_requests import (MAX_COVERED_BYTES, MAX_COVERED_ITEMS, 
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, now, write_json
 from mizu_development import lifecycle
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 
 
 def _replay_owner(rows, sha, workflows, attempt, batch):

@@ -6,7 +6,7 @@ from mizu import host_drivers
 from mizu_development import lineage
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import loads_finite, write_json
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu_development.ci_requests import CiRequests
 
 

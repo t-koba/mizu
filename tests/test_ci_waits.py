@@ -21,7 +21,7 @@ from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
 from mizu.project import Project
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu_development import open_pages, waits, work_rows
 from mizu.distribution import public_source_identity
 from mizu.runtime import Context, Engine, _role_events_due, should_run
@@ -2449,7 +2449,7 @@ class PublicationCiWaitTests(CiWaitFixture):
 
         self.project = Project(self.config, "sample")
         self.store, self.state = self.project.work_items, {}
-        with patch("mizu.publication.os.listdir", side_effect=AssertionError("receipt directory scan")):
+        with patch("mizu_development.publication.os.listdir", side_effect=AssertionError("receipt directory scan")):
             self.poll_until_observed()
         event = next(event for event in self.delivery_context().wait_events if event["kind"] == "ci")
         self.assertEqual(event["observed_snapshot"],

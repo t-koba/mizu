@@ -398,7 +398,7 @@ class Fixture(unittest.TestCase):
 
     def ci_wait_receipt(self):
         from mizu.distribution import public_source_identity
-        from mizu.publication import Publication
+        from mizu_development.publication import Publication
 
         self.enable_ci_polling()
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",

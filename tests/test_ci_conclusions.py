@@ -8,7 +8,7 @@ from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 
 
 SHA = "a" * 40

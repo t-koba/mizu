@@ -11,12 +11,12 @@ from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from support import Fixture, set_project_target, with_vcs_wait_driver
-from mizu import publication
+from mizu_development import publication
 from mizu.cli import execute, parser
 from mizu.config import EvidenceBounds
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, mkdir
-from mizu.publication import Publication
+from mizu_development.publication import Publication
 from mizu.distribution import public_source_identity
 from mizu.runtime import Context, should_run
 
@@ -157,7 +157,7 @@ class ExternalPublicationTests(Fixture):
 
     def test_list_receipts_filters_by_digest_and_branch_and_skips_invalid_records(self):
         # Control recorded_at so the newest-first order is unambiguous.
-        with patch("mizu.publication.now", side_effect=[
+        with patch("mizu_development.publication.now", side_effect=[
                 "2026-01-02T00:00:00+00:00", "2026-01-03T00:00:00+00:00"]):
             first = self.record()
             second = self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST, branch="other")
@@ -213,7 +213,7 @@ class ExternalPublicationTests(Fixture):
     def test_listing_pages_through_every_receipt_newest_first(self):
         stamps = [f"2026-02-{index + 1:02d}T00:00:00+00:00" for index in range(5)]
         records = []
-        with patch("mizu.publication.now", side_effect=stamps), self.retained():
+        with patch("mizu_development.publication.now", side_effect=stamps), self.retained():
             for index in range(5):
                 records.append(self.record(
                     branch=BRANCH if index < 3 else "other",
@@ -334,7 +334,7 @@ class ExternalPublicationTests(Fixture):
                 self.assertFalse(found["scan_stopped"])
 
     def test_equal_instants_break_by_publication_id_descending(self):
-        with patch("mizu.publication.now", return_value="2026-03-01T00:00:00+00:00"), \
+        with patch("mizu_development.publication.now", return_value="2026-03-01T00:00:00+00:00"), \
                 self.retained():
             ids = [self.record(published_sha="%040x" % index,
                                code_digest="%064x" % index)["publication_id"]
@@ -380,7 +380,7 @@ class ExternalPublicationTests(Fixture):
             (EvidenceBounds(record_limit=1), {names[1].split(".")[0]}),
         ):
             with self.subTest(policy=policy):
-                with patch("mizu.publication.os.listdir", return_value=list(reversed(names))):
+                with patch("mizu_development.publication.os.listdir", return_value=list(reversed(names))):
                     direct = Publication.list_receipts(self.root, policy=policy)
                 self.assertEqual({r["publication_id"] for r in direct["publications"]}, expected_ids)
                 self.assertEqual(direct["total"], len(expected_ids))
@@ -422,7 +422,7 @@ class ExternalPublicationTests(Fixture):
         self.assertEqual(complete["total"], 3)
 
     def test_unusable_index_falls_back_to_the_bounded_scan(self):
-        with patch("mizu.publication.now", side_effect=[
+        with patch("mizu_development.publication.now", side_effect=[
                 "2026-04-01T00:00:00+00:00", "2026-04-02T00:00:00+00:00",
                 "2026-04-03T00:00:00+00:00"]), self.retained():
             records = [self.record(published_sha="%040x" % index,
@@ -660,7 +660,7 @@ class ExternalPublicationTests(Fixture):
         self.assertFalse((self.root / "evidence/publications").exists())
 
     def test_line_assertion_recorded_and_summarized(self):
-        with self.retained(), patch("mizu.publication.now",
+        with self.retained(), patch("mizu_development.publication.now",
                                     side_effect=lambda i=iter(range(1, 10)):
                                     f"2026-01-01T00:00:0{next(i)}+00:00"):
             first = self.record()
@@ -708,7 +708,7 @@ class ExternalPublicationTests(Fixture):
     def _three(self, stamps):
         chain = {"a" * 40: set(), "b" * 40: {"a" * 40},
                  "c" * 40: {"a" * 40, "b" * 40}}
-        with self.retained(), patch("mizu.publication.now", side_effect=stamps):
+        with self.retained(), patch("mizu_development.publication.now", side_effect=stamps):
             receipts = [self.record(published_sha=sha) for sha in ("a" * 40, "b" * 40, "c" * 40)]
         return receipts, self._chain_contains(chain)
 
@@ -739,7 +739,7 @@ class ExternalPublicationTests(Fixture):
     def test_complete_lines_starts_a_new_line_when_the_predecessor_is_not_contained(self):
         chain = {"a" * 40: set(), "b" * 40: {"a" * 40}, "c" * 40: set()}
         with self.retained(), patch(
-                "mizu.publication.now",
+                "mizu_development.publication.now",
                 side_effect=["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
                              "2026-01-01T00:00:03+00:00"]):
             receipts = [self.record(published_sha=sha)
@@ -773,7 +773,7 @@ class ExternalPublicationTests(Fixture):
     def test_complete_lines_keeps_a_recorded_line_start(self):
         chain = {"a" * 40: set(), "b" * 40: {"a" * 40}, "c" * 40: {"a" * 40, "b" * 40}}
         with self.retained(), patch(
-                "mizu.publication.now",
+                "mizu_development.publication.now",
                 side_effect=["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
                              "2026-01-01T00:00:03+00:00"]):
             first = self.record(published_sha="a" * 40)
@@ -795,7 +795,7 @@ class ExternalPublicationTests(Fixture):
     def test_complete_lines_stops_when_recorded_order_contradicts_ancestry(self):
         chain = {"a" * 40: set(), "b" * 40: {"a" * 40}}
         with self.retained(), patch(
-                "mizu.publication.now",
+                "mizu_development.publication.now",
                 side_effect=["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00"]):
             newer = self.record(published_sha="b" * 40)
             older = self.record(published_sha="a" * 40)
