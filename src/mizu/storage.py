@@ -30,7 +30,7 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
 from . import acceptance, lock_diagnostics
 from .project import (Project, _check_project_paths, _directory_identity,
-                      _discard_project_stage, _project_parents, check_project_settings, read_goal)
+                      _discard_project_stage, _project_parents, check_project_settings, read_goal, settings_bytes)
 from .snapshot import open_store
 
 #: Fixed archive-member read chunk; restore(max_bytes, max_members) separately bound totals/work.
@@ -1750,7 +1750,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
         if checkpoint.get("skipped"):
             raise Denied("Checkpoint omitted unsupported filesystem objects")
         # Parse operator-owned fields before publishing a usable project.
-        settings = tomllib.loads((stage / "project.toml").read_text(encoding="utf-8"))
+        settings = tomllib.loads(settings_bytes(stage).decode("utf-8"))
         roles, _, _, _ = check_project_settings(settings)
         if not roles or any(r not in config.roles for r in roles):
             raise Denied("Backup roles are not configured on this installation")

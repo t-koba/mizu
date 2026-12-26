@@ -533,11 +533,13 @@ class State:
                 key = matched['scope'] + ':' + target
                 if 'probe_seconds' in matched:
                     from .probes import target_binding, sponsor_binding
+                    from .project import ProjectSettings
                     sponsor, role = decision['facts']['project'], decision['facts']['role']
                     binding = decision.get('probe_target') or target_binding(self.config, profile)
                     state['contributions'][identity] = {
                         'key': key, 'profile': profile, 'sponsor': sponsor, 'role': role,
-                        'sponsor_binding': decision.get('probe_sponsor') or sponsor_binding(self.config, sponsor, role),
+                        'sponsor_binding': decision.get('probe_sponsor') or sponsor_binding(
+                            ProjectSettings(self.config, sponsor), role),
                         'target': binding, 'selector': decision['selector'], 'rule': decision['rule'],
                         'error_rule': matched['rule'], 'created_at': at, 'until': matched['until'],
                         'probe_seconds': matched['probe_seconds'], 'next_probe_at': timestamp(at + matched['probe_seconds']),
@@ -1001,10 +1003,11 @@ def select(config, role, facts, sources, *, at=None, classification=None):
     decision['next_unblock_at'] = min(unblocks) if unblocks and not decision['profile'] else None
     if decision['profile'] and any('probe_seconds' in r for r in spec.get('on_error', [])):
         from .probes import target_binding, sponsor_binding
+        from .project import ProjectSettings
         # Capture the authority BEFORE execution, not after mutable native files
         # may have changed during the failed request. Preview reads only.
         decision['probe_target'] = target_binding(config, decision['profile'])
-        decision['probe_sponsor'] = sponsor_binding(config, facts['project'], facts['role'])
+        decision['probe_sponsor'] = sponsor_binding(ProjectSettings(config, facts['project']), facts['role'])
     return bounded(decision, 262144)
 
 

@@ -946,6 +946,17 @@ class ConfigTests(Fixture):
             check_verify(["echo hi\necho lo"])
         self.assertEqual(check_verify(["make check"]), ("make check",))
 
+    def test_initialize_bounds_encoded_project_settings_before_publication(self):
+        from mizu.project import initialize
+        args = self.config, "bounded", self.root / "source", self.goal, ["worker"]
+        command = "echo " + "\U0001f30e" * 16384
+        with self.assertRaisesRegex(ConfigError, "project.toml"):
+            initialize(*args, [command])
+        self.assertFalse((self.project.root.parent / "bounded").exists())
+        project = initialize(*args, [command[:20]])
+        self.addCleanup(project.close)
+        self.assertEqual(project.verify, (command[:20],))
+
     def test_profile_values_reject_newlines(self):
         text = self.file.read_text().replace('model = "test-model"', 'model = "a\\nb"')
         self.file.write_text(text)

@@ -24,10 +24,12 @@ class DaemonProjectTests(Fixture):
             path.write_text('roles = ["searcher"]\nverify = ["check"]')
             reader.refresh_settings()
             self.assertEqual(reader.verify, ("check",))
+            writer = ProjectSettings(self.config, root.name, _read_only=False)
             path.write_text(path.read_text() + " " * 65536)
-            with self.assertRaisesRegex(ConfigError, "bounded project settings"):
-                reader.refresh_settings()
-            self.assertEqual((reader.settings, reader.roles, reader.verify), ({}, [], ()))
+            for project in (reader, writer):
+                with self.assertRaisesRegex(ConfigError, "bounded project settings"):
+                    project.refresh_settings()
+                self.assertEqual((project.settings, project.roles, project.verify), ({}, [], ()))
         self.assertEqual(list(root.iterdir()), [path])
 
     def run_polls(self, configs, *, ready_side_effect=None):

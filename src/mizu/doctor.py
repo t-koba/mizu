@@ -15,7 +15,7 @@ from . import platform as _platform
 from .budget import Budget
 from .config import Config, MEBIBYTE_BYTES, resolve_timezone
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
-from .fs import identifier, mkdir, safe_read
+from .fs import identifier, mkdir
 from .pi import credentials
 from .process import run, stop_note
 from .sandbox import CHECKPOINT_ANNOTATION, CHECKPOINT_INSPECT_MAXIMUM, Sandbox, ensure_single, inspect_text_has_valueless_env, inspect_text_is_checkpoint, runtime_base, runtime_env
@@ -487,12 +487,6 @@ def help_has_flag(text: str, flag: str) -> bool:
     return re.search(r"(?:^|\s)" + re.escape(flag) + r"(?:[\s,=]|$)", text) is not None
 
 
-#: Bounded project-settings read for the check-runner diagnostic. The doctor
-#: reads untrusted local files, so the settings stay under the same bound the
-#: project lifecycle enforces; anything unreadable or malformed fails closed.
-_CHECK_RUNNER_SETTINGS_MAXIMUM = 65536
-
-
 def _check_job_projects(config: Config) -> list[str]:
     """Initialized projects with an active role granting ``check_job``.
 
@@ -512,7 +506,7 @@ def _check_job_projects(config: Config) -> list[str]:
     except OSError as exc:
         raise ConfigError(f"Cannot list initialized projects: {exc}") from exc
     needing: list[str] = []
-    from .project import check_project_settings
+    from .project import check_project_settings, settings_bytes
 
     for candidate in entries:
         try:
@@ -532,7 +526,7 @@ def _check_job_projects(config: Config) -> list[str]:
         except OSError as exc:
             raise ConfigError(f"{entry.name}: cannot stat project settings: {exc}") from exc
         try:
-            raw = safe_read(entry, "project.toml", _CHECK_RUNNER_SETTINGS_MAXIMUM)
+            raw = settings_bytes(entry)
         except (OSError, ValueError, Denied, LimitExceeded) as exc:
             raise ConfigError(f"{entry.name}: cannot read bounded project settings: {exc}") from exc
         try:

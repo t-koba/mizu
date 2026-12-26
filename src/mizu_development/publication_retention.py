@@ -50,8 +50,9 @@ class Uncertain(Exception):
 
 def _project_lineage_target(project_root: Path):
     """Read the trusted configured promotion target, or None when absent."""
+    from mizu.project import settings_bytes
     try:
-        raw = safe_read(project_root, "project.toml", 65536)
+        raw = settings_bytes(project_root)
     except FileNotFoundError:
         return None
     except UNCERTAIN as exc:

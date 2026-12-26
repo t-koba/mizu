@@ -16,7 +16,7 @@ from .budget import Budget
 from .config import (Config, ProjectImport, keys, strings,
                      wait_writer_roles)
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
-from .fs import ID, SCRIPT_MAX, atomic_write, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
+from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
 from .check_job_index import CHECK_JOBS, CheckJobSource
 from .kernel import QueueStore
 from .kernel.queues import allows
@@ -62,6 +62,14 @@ def session_persistence_scope(config: Config, role_name: str | None) -> str:
     return "conditional"
 
 
+# Project metadata format bound, including generated roles and commands.
+PROJECT_SETTINGS_BYTES = 64 * 1024
+
+
+def settings_bytes(root: Path) -> bytes:
+    return safe_read(root, "project.toml", PROJECT_SETTINGS_BYTES)
+
+
 class ProjectSettings:
     """Validated project identity and settings without record stores or indexes."""
 
@@ -79,6 +87,7 @@ class ProjectSettings:
     def _clear_settings(self) -> None:
         """Disable stale project authority after a settings read or validation failure."""
         self.settings = {}
+        self.settings_digest = None
         self.roles = []
         self.verify = ()
         self.recorded_batches = {}
@@ -94,29 +103,19 @@ class ProjectSettings:
         targets. A failed refresh clears those settings before raising so stale
         authority cannot be used after a caller handles the error.
         """
-        self._queue_preparers = {}
-        self._consumer_wakes = {}
+        self._clear_settings()
         try:
-            if self._settings_read_only:
-                raw_settings = safe_read(self.root, "project.toml", 65536)
-                settings = tomllib.loads(raw_settings.decode("utf-8"))
-            else:
-                settings = tomllib.loads((self.root / "project.toml").read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, Denied, LimitExceeded) as exc:
-            self._clear_settings()
-            complaint = ("Cannot read bounded project settings" if self._settings_read_only
-                         else f"Project is not initialized: {self.name}")
-            raise ConfigError(complaint) from exc
-        try:
-            roles, verify, recorded_batches, lineage_target = check_project_settings(settings)
-            if not roles or any(role not in self.config.roles for role in roles):
-                raise ConfigError("Project roles must refer to configured roles")
-            published_waits.apply_defaults(settings)
-            self._queue_preparers, self._consumer_wakes = consumers.bind(
-                self.config, settings, roles, read_only=self._settings_read_only)
-        except ConfigError:
-            self._clear_settings()
-            raise
+            raw = settings_bytes(self.root)
+            settings = tomllib.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, RecursionError, Denied, LimitExceeded) as exc:
+            raise ConfigError(f"Cannot read bounded project settings: {self.name}") from exc
+        roles, verify, recorded_batches, lineage_target = check_project_settings(settings)
+        if not roles or any(role not in self.config.roles for role in roles):
+            raise ConfigError("Project roles must refer to configured roles")
+        published_waits.apply_defaults(settings)
+        self._queue_preparers, self._consumer_wakes = consumers.bind(
+            self.config, settings, roles, read_only=self._settings_read_only)
+        self.settings_digest = digest(raw)
         self.settings = settings
         self.roles = roles
         self.verify = verify
@@ -644,7 +643,7 @@ def _import_source(config: Config, source: Path):
             from .delegation_jobs import DelegationJobs
             DelegationJobs.guard(root)
             # A missing/unsafe initialization marker is unknown, not external.
-            safe_read(root, "project.toml", 65536)
+            settings_bytes(root)
             # Internal locks are control state, not imported content. Never
             # reopen the held workspace lock during a project-root capture;
             # same-named directories inside actual source remain visible.
@@ -748,6 +747,14 @@ def initialize(config: Config, name: str, source: Path, goal_file: Path,
         if not roles or any(role not in config.roles for role in roles):
             raise ConfigError("Choose existing roles")
         check_verify(verification)
+        # TOML accepts UTF-8 scalars, not surrogate pairs or literal DEL.
+        commands = json.dumps(verification, ensure_ascii=False).replace("\x7f", r"\u007f")
+        try:
+            metadata = f"roles = {json.dumps(roles)}\nverify = {commands}\n".encode()
+        except UnicodeEncodeError as exc:
+            raise ConfigError("project.verify must be UTF-8") from exc
+        if len(metadata) > PROJECT_SETTINGS_BYTES:
+            raise ConfigError(f"project.toml exceeds {PROJECT_SETTINGS_BYTES} bytes")
         parent, staging, identities = _project_parents(config, _smoke_root)
         with lock(config.data / "locks" / f"init-{name}.lock", blocking=False):
             if destination.exists():
@@ -764,8 +771,7 @@ def initialize(config: Config, name: str, source: Path, goal_file: Path,
                     _import_plain_directory(source, stage / "workspace", stage, config,
                                             exclude_dirs=exclude_dirs)
                 atomic_write(stage / "PROJECT.md", goal.encode())
-                text = f"roles = {json.dumps(roles)}\nverify = {json.dumps(verification)}\n"
-                atomic_write(stage / "project.toml", text.encode())
+                atomic_write(stage / "project.toml", metadata)
                 write_json(stage / "control.json", {"armed": armed, "paused": not armed,
                                                     "draining": False,
                                                     "wake_generation": uuid.uuid4().hex, "updated_at": now(),

@@ -81,17 +81,12 @@ def target_binding(config, profile):
                              'native': local_settings_digest(config, engine), 'sources': sources}))
 
 
-def sponsor_binding(config, sponsor, role):
-    root = config.data / 'projects' / sponsor
-    path = root / 'project.toml'
-    if root.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-        raise ConfigError('Probe sponsor unavailable')
-    project = Project(config, sponsor)
-    if role not in project.roles or role not in config.roles:
+def sponsor_binding(project, role):
+    if role not in project.roles or role not in project.config.roles:
         raise ConfigError('Probe sponsoring role unavailable')
-    stat = root.stat()
-    return digest(canonical({'project': sponsor, 'role': role, 'device': stat.st_dev,
-                             'inode': stat.st_ino, 'settings': digest(path.read_bytes())}))
+    stat = project.root.stat()
+    return digest(canonical({'project': project.name, 'role': role, 'device': stat.st_dev,
+                             'inode': stat.st_ino, 'settings': project.settings_digest}))
 
 
 def authorization(config, c, stop):
@@ -105,9 +100,9 @@ def authorization(config, c, stop):
 def sponsor_authorization(config, c):
     """Sponsor check, also usable for read-only status (never admission caching)."""
     try:
-        if sponsor_binding(config, c['sponsor'], c['role']) != c['sponsor_binding']:
-            return 'sponsor_changed', None
         project = Project(config, c['sponsor'])
+        if sponsor_binding(project, c['role']) != c['sponsor_binding']:
+            return 'sponsor_changed', None
     except (ConfigError, OSError, ValueError):
         return 'sponsor_missing', None
     control = project.control()

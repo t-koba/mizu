@@ -4026,9 +4026,13 @@ repeatable `verify` command strings, optional `attributes`, `work_item_wait_reso
 of operator-owned named custom batches. These are outside the workspace and
 are not exposed as writable model tools. Alter them as operator while paused.
 
+`project.toml` must be a regular file of at most 65,536 bytes, not a symlink
+or hard link. Initialization checks the encoded size before publication.
+Writable projects, read-only readers and restore enforce the same file bound.
+Probe sponsorship binds the exact bytes used to validate role membership.
+
 For host-side acceptance reads, `mizu.project.ProjectSettings(config, name)`
-validates the managed project identity and reads up to 65,536 bytes of
-`project.toml` without opening stores or building indexes. Use it with
+validates project settings without opening stores or building indexes. Use it with
 `acceptance.effective` to select proof for a snapshot, not to retain proof.
 `refresh_settings()` repeats the read and validation; on failure it clears
 settings and raises `ConfigError` without retrying. A full `Project` still
