@@ -245,7 +245,7 @@ class PersistentExecTests(Fixture):
     def test_missing_completion_and_cleanup_failure_poison_context(self):
         self.call(':')
         session = self.ctx.exec_session
-        with self.assertRaisesRegex(Denied, 'next_step requires'):
+        with self.assertRaisesRegex(Denied, 'no next_step was given'):
             self.ctx._op_finish({'summary': 'done', 'outcome': 'continue'})
         self.assertIs(self.ctx.exec_session, session)
         self.assertFalse(session.closed)

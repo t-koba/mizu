@@ -12,9 +12,6 @@ from mizu_development import open_pages
 from mizu_development.work_queue_store import QueueWorkStore
 from support import Fixture, ScriptDriver
 
-HANDOFF_REFUSAL = "Next-step handoff unavailable:"
-READY_FACT = "Ready work and progress are observed facts recorded at finish"
-
 
 class UnitFinishTests(Fixture):
     author_roles = ("worker",)
@@ -86,16 +83,6 @@ class UnitFinishTests(Fixture):
         self.assertIs(ctx.finish_ready_work, True)
         self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
 
-    def test_refusal_names_missing_next_step(self):
-        self.ready()
-        ctx = self.context()
-        with self.assertRaises(Denied) as caught:
-            ctx._record_writer_finish_facts({"outcome": "continue",
-                "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")})
-        message = str(caught.exception)
-        self.assertIn("no next_step was given", message)
-        self.assertIn(HANDOFF_REFUSAL + " no next_step was given.", message)
-
     def test_repeated_parent_step_is_a_valid_handoff(self):
         step = "Inspect the inputs"
         store = self.project.snapshots
@@ -121,14 +108,13 @@ class UnitFinishTests(Fixture):
         self.assertFalse(progress["has_progress"])
 
     def test_refusal_names_missing_parent_snapshot(self):
-        self.ready()
-        ctx = self.context()
-        ctx.progress_tool = True
-        ctx.snapshot = {**ctx.snapshot, "id": "f" * 64}
-        with self.assertRaisesRegex(Denied, "published parent snapshot is missing"):
-            ctx._op_finish(
-                {"outcome": "continue", "summary": "Checked the inputs",
-                 "state": "Inputs checked", "next_step": "Inspect the inputs"})
+        for bound in (None, "tools"):
+            ctx = self.context()
+            ctx.bound_hit = bound
+            ctx.snapshot = {**ctx.snapshot, "id": "f" * 64}
+            with self.assertRaisesRegex(Denied, "published parent snapshot is missing"):
+                ctx._op_finish({"outcome": "continue", "summary": "Checked the inputs",
+                                "state": "Inputs checked", "next_step": "Inspect the inputs"})
 
     def test_ready_work_is_recorded_when_continuation_is_not_configured(self):
         self.ready()
@@ -164,44 +150,18 @@ class UnitFinishTests(Fixture):
         self.assertEqual(ctx.finish_ready_inventory["total"], 1)
         self.assertNotIn("item-transition grant", str(ctx.finished))
 
-    def test_missing_handoff_lists_configured_finishes_and_contract(self):
-        self.ready()
+    def test_missing_handoff_returns_the_active_role_contract_before_sealing(self):
         ctx = self.context()
+        ctx.role = dataclasses.replace(ctx.role, finish_outcomes=("resume", "blocked"),
+                                       outcome_effects={"continuation": ("resume",)})
         with self.assertRaises(Denied) as caught:
-            ctx._record_writer_finish_facts({"outcome": "continue",
-                "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")})
+            ctx.handle("finish", {"outcome": "resume", "summary": "pending", "state": "saved"})
         message = str(caught.exception)
-        contract = _writer_continuation_contract(
-            ("continue", "wait", "blocked", "done"), self.config, self.config.roles["worker"])
-        self.assertEqual(message.count(contract), 1)
-        self.assertEqual(message.count("Finish effects:"), 1)
-        self.assertNotIn("Finishes available:", message)
-        self.assertIn("Finish effects: continue=[progress, no_progress, continuation, idle]",
-                      message)
-        self.assertIn("; wait=[progress, no_progress, idle, waiting]", message)
-        self.assertNotIn("ready item(s)", message)
-        self.assertIn(HANDOFF_REFUSAL, message)
-        self.assertIn(READY_FACT, message)
-
-    def test_refusal_uses_role_outcomes_and_bound(self):
-        self.ready("other ready")
-        ctx = self.context()
-        narrowed = dataclasses.replace(ctx.role, finish_outcomes=("continue", "blocked"))
-        self.project.config = dataclasses.replace(
-            self.config, roles={**self.config.roles, "worker": narrowed})
-        ctx.bound_hit = "drain"
-        with self.assertRaises(Denied) as caught:
-            ctx._record_writer_finish_facts({"outcome": "continue",
-                "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")})
-        message = str(caught.exception)
-        self.assertEqual(message.count("Finish effects:"), 1)
-        self.assertIn("Finish effects: continue=[", message)
-        self.assertIn("blocked=[no_progress]", message)
-        self.assertNotIn("bounded=[", message)
+        self.assertIn("no next_step was given", message)
+        self.assertIn("Finish effects: resume=[continuation]; blocked=[no_progress]", message)
         self.assertNotIn("wait=[", message)
-        self.assertNotIn("done=[", message)
-        self.assertNotIn("ready item(s)", message)
-        self.assertIn(HANDOFF_REFUSAL, message)
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
 
     def test_ready_count_is_recorded_without_a_refusal(self):
         self.ready("first-ready")

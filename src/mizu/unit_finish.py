@@ -83,13 +83,8 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
 class ContextFinishMixin:
     def _handoff_refusal(self, reason: str) -> str:
         """Name the invalid handoff and the resolved finish-effect contract."""
-        config = self.project.config
-        roles = getattr(config, "roles", None)
-        role = roles.get(self.role.name) if isinstance(roles, dict) else None
-        role = role or self.role
-        outcomes = tuple(role.finish_outcomes)
         return (f"Next-step handoff unavailable: {reason}. "
-                + _writer_continuation_contract(outcomes, config, role))
+                + _writer_continuation_contract(self.role.finish_outcomes, self.config, self.role))
 
     def _finish_only(self) -> bool:
         """Whether this unit made no tool call other than finish."""
@@ -104,25 +99,13 @@ class ContextFinishMixin:
         from mizu_development import finish
 
         finish.record_author_notices(self)
-        self._validate_writer_handoff(finished)
+        if "next_step" in finished and finished["finish_effects"]["continuation"]:
+            try:
+                self.project.snapshots.get(self.snapshot["id"])
+            except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
+                    KeyError, AttributeError, RecursionError):
+                raise Denied(self._handoff_refusal("published parent snapshot is missing or malformed")) from None
         finish.record_parking_facts(self, finished)
-
-    def _validate_writer_handoff(self, finished):
-        """Require a readable parent and typed step only for a continuation."""
-        if "bound" in finished or not finished["finish_effects"]["continuation"]:
-            return
-        try:
-            self.project.snapshots.get(self.snapshot["id"])
-        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
-                KeyError, AttributeError, RecursionError):
-            raise Denied(self._handoff_refusal("published parent snapshot is missing or malformed")) from None
-        step = finished.get("next_step")
-        if step is None:
-            raise Denied(self._handoff_refusal("no next_step was given"))
-        try:
-            validate_next_step(step)
-        except (Denied, OSError, ValueError, TypeError):
-            raise Denied(self._handoff_refusal("next_step is malformed")) from None
 
     def _op_finish(self, args: dict) -> dict:
         _, schema = finish_definition(self.role.finish_outcomes, config=self.config, role=self.role)
@@ -137,10 +120,12 @@ class ContextFinishMixin:
             return self._seal(answer)
         effects = outcome_effects(self.config, self.role)
         seal = BOUND_OUTCOME if self.bound_hit is not None else args["outcome"]
-        if ("next_step" in args
-                or (self.role.workspace == "write"
-                    and args["outcome"] in effects.continuation)):
-            validate_next_step(args.get("next_step"))
+        # The declared outcome requires the step. A host-imposed bound can
+        # change which effects apply, but cannot invent a declaration.
+        if "next_step" in args:
+            validate_next_step(args["next_step"])
+        elif self.role.workspace == "write" and args["outcome"] in effects.continuation:
+            raise Denied(self._handoff_refusal("no next_step was given"))
         receipt = reviews.finish(self, args)
         raw_handles = args.get("ack_events", [])
         routed_failures = {event["ack_token"]: event

@@ -229,9 +229,10 @@ printable characters with no surrounding whitespace; empty values and
 `none`/`nothing`/`n/a` placeholders (case-insensitive, ignoring trailing periods)
 are invalid. This is an explicit writer declaration, not natural-language
 classification: use `wait` with the exact check or a deadline when the next
-step is not actionable yet. A configured writer `continue`/`bounded` handoff
-with no valid `next_step` is refused before sealing or acknowledgement side
-effects. Correct `next_step` and retry `finish` in the same unit. Other outcomes
+step is not actionable yet. A writer declaring a configured continuation
+outcome must supply `next_step`. A missing step returns the active role's
+finish effects before sealing or acknowledgement side effects. Correct
+`next_step` and retry `finish` in the same unit. Other outcomes
 and read-only roles need not supply it; any supplied field must be valid. The
 field requests a handoff only under a configured continuation outcome and the
 normal admission gates; it cannot override pause, authority or daemon-spacing
@@ -254,8 +255,9 @@ At finish, a writer reads the role-scoped `open_pages.page_ready` inventory unde
 100-row API bound. The full rows and inventory fingerprint are stored as raw
 progress facts when coverage is complete; overflow, truncation or unavailable
 evidence is recorded as unknown. Ready work and unchanged progress never block
-sealing. A `continue`/`bounded` finish still needs a structurally valid typed
-`next_step` when continuation is configured. The declared daemon-spacing bound
+sealing. A host-imposed `bounded` outcome does not itself require a step.
+If the effective outcome carries continuation and a step was supplied, the
+host checks its published parent even under a bound. The declared daemon-spacing bound
 controls automatic self-admission; progress remains recorded evidence, not a
 handoff gate. A host-imposed bounded yield may retain ready work.
 
