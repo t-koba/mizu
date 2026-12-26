@@ -1,9 +1,14 @@
 """The shipped template and example userland share the core queue model."""
+import re
+import shutil
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 
 import support  # noqa: F401  (puts src on the path)
+from mizu.config import load
+from mizu.errors import ConfigError
 from mizu.kernel import parse_queues
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,3 +109,24 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertIn("answer", queues["questions"].fields)
                 self.assertFalse(queues["questions"].fields["question"].required)
                 self.assertFalse(queues["questions"].fields["default"].required)
+
+    def test_reviewer_removal_is_configuration_only(self):
+        def variant(text):
+            temporary = tempfile.TemporaryDirectory(prefix="mizu-noreview-")
+            self.addCleanup(temporary.cleanup)
+            shutil.copytree(support.default_config_tree(), Path(temporary.name) / "config")
+            path = Path(temporary.name) / "config/config.toml"
+            path.write_text(text, encoding="utf-8")
+            return path
+
+        text = (support.default_config_tree() / "config.toml").read_text(encoding="utf-8")
+        without_role = re.sub(r"\[roles\.reviewer\]\n(?:.*\n)*?(?=\[roles\.)", "", text, count=1)
+        self.assertNotIn("[roles.reviewer]", without_role)
+        # A stale consumer reference fails closed and names the section to fix.
+        with self.assertRaisesRegex(ConfigError, "observer_ready"):
+            load(variant(without_role))
+        config = load(variant(without_role.replace(
+            'roles = ["searcher", "reviewer"]', 'roles = ["searcher"]')))
+        self.assertNotIn("reviewer", config.roles)
+        self.assertEqual(config.publication.reviewers, ())
+        self.assertEqual(config.publication.required_approvals, 0)
