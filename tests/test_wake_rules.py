@@ -168,7 +168,6 @@ class CollectorTests(support.Fixture):
                                    wake_rules=(WakeRule(queue="proposals", pending=1),))
         self.config = dataclasses.replace(self.config,
                                           roles={**self.config.roles, "worker": role})
-        self.project.config = self.config
         self.project.kernel_queues.append(
             "proposals", {"title": "threshold", "body": "b"}, "role:searcher")
         state = Engine(self.config)._dispatch_state(
@@ -197,8 +196,8 @@ class CollectorTests(support.Fixture):
                 patch("mizu.role_admission.failure_events.pending", return_value={"events": True}):
             kinds = _role_event_kinds_due(self.project, "worker")
         self.assertIn("unit_failure", kinds)
-        self.assertFalse(_wake_rule_due(self.project, "worker", time.time(), event_kinds=()))
-        self.assertTrue(_wake_rule_due(self.project, "worker", time.time(), event_kinds=kinds))
+        self.assertFalse(_wake_rule_due(self.project, role, time.time(), event_kinds=()))
+        self.assertTrue(_wake_rule_due(self.project, role, time.time(), event_kinds=kinds))
 
 
 class DeadlineTests(support.Fixture):

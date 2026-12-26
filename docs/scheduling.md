@@ -5,6 +5,9 @@ It separates the code mechanisms (admission, locks, service rendering) from
 the schedule settings (`daemon` / `interval_seconds` / `calendar`, event
 subscriptions, `wake_rules`, and `on_change`) that operator policy selects and
 `src/mizu/config.py` validates.
+Wake-rule thresholds and failure subscriptions use the effective role for the
+admission attempt. Queue preparation is shared by the direct wake and rule
+probes; a dispatch hold prepares independently.
 
 ## Schedule modes and additive subscriptions
 

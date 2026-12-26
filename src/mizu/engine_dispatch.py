@@ -96,7 +96,7 @@ class EngineDispatchMixin:
         if consumer_wake:
             rule_events.add(consumer_wake)
         wake_rule_due = bool(role.wake_rules and _wake_rule_due(
-            project, role_name, time.time(), event_kinds=rule_events,
+            project, role, time.time(), event_kinds=rule_events,
             snapshot=snapshot, cursor=cursor,
             observed=code_unchanged if role.on_change else None))
         facts = _scheduling.DispatchFacts(
