@@ -1,10 +1,15 @@
 """Operator commands for development publication evidence."""
 
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import loads_finite
 
 
 def add_commands(sub) -> None:
+    p = sub.add_parser("publisher-record", help="Trusted host publisher terminal record; no model writer")
+    p.add_argument("project")
+    p.add_argument("--kind", required=True)
+    p.add_argument("--subject", required=True, help="Exact snapshot subject as JSON")
+    p.add_argument("--payload", required=True, help="Declared bounded payload as JSON")
     p = sub.add_parser("publication", help="Record or list durable publication evidence")
     publication = p.add_subparsers(dest="publication_command", required=True)
     record = publication.add_parser("record", help="Record an operator-run publication receipt; create-only and idempotent")
@@ -43,6 +48,13 @@ def add_commands(sub) -> None:
 
 def run(config, args):
     from mizu.project import Project
+    if args.command == "publisher-record":
+        from .publisher import write_publisher
+        from mizu.shared_records import RECORD_BYTES
+        if len(args.subject.encode()) + len(args.payload.encode()) > RECORD_BYTES:
+            raise ConfigError("Publisher record input exceeds frame bound")
+        return write_publisher(Project(config, args.project), kind=args.kind,
+                               subject=loads_finite(args.subject), payload=loads_finite(args.payload))
     command = args.publication_command
     handler = {"record": _record, "list": _list, "complete-lines": _complete_lines}[command]
     return handler(config, Project(config, args.project, read_only=command == "list"), args)

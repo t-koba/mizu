@@ -1180,43 +1180,8 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             continue
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
-    # Permanent declared host records retain exact candidate/replacement manifests.
-    # A malformed source cannot authorize reclamation by hiding its references.
-    from .host_records import store as host_record_store
-    from .shared_records import ScanProgress
-    host_record_ids: set[str] = set()
-    host_record_scan_limit = project.config.limits.host_record_reference_scan_entries
-    host_record_scan = ScanProgress()
-    try:
-        records = host_record_store(
-            root, project.snapshots, project.config.record_kinds).records(
-                namespace="host", scan_limit=host_record_scan_limit,
-                scan_progress=host_record_scan)
-        try:
-            for envelope, _ in records:
-                # The host partition may hold a canonically stored record of
-                # another declared family; only a validated snapshot subject
-                # proves which snapshot the outcome retains.
-                subject = envelope["subject"].get("snapshot_id")
-                if not isinstance(subject, str) or DIGEST.fullmatch(subject) is None:
-                    raise Denied("Invalid host record snapshot reference")
-                host_record_ids.add(subject)
-                for value in envelope["payload"].values():
-                    if isinstance(value, dict) and "snapshot_id" in value:
-                        reference = value["snapshot_id"]
-                        if (not isinstance(reference, str)
-                                or DIGEST.fullmatch(reference) is None):
-                            raise Denied("Invalid host record snapshot reference")
-                        host_record_ids.add(reference)
-        finally:
-            records.close()
-        # SharedRecords deliberately avoids a lookahead read at the requested
-        # entry limit. Exact EOF at the limit is therefore incomplete too:
-        # never let omitted host outcomes prove that a snapshot is unreferenced.
-        if host_record_scan.entries_examined == host_record_scan_limit:
-            skipped_references.add(root / "shared-records" / "host")
-    except (Denied, LimitExceeded, OSError, ValueError):
-        skipped_references.add(root / "shared-records" / "host")
+    from mizu_development.publisher import retained_snapshots
+    host_record_ids = retained_snapshots(project, skipped_references)
     from mizu_development.publication_retention import audit_roots
     (work_item_ids, work_item_skipped_paths, receipt_ids,
      receipt_proof_ids) = audit_roots(project, manifests, skipped_references)

@@ -90,7 +90,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `sandbox.py`, `process.py` | Bounded execution, termination, cleanup | Experiment usefulness |
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
 | `shared_records.py` | Bounded canonical host source records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy or lifecycle |
-| `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
+| `mizu_development/publisher.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
 | `mizu_development/work_history.py` | Durable `queues/work_history` replay and reader validation, ledger-indexed reads and bounded by-ID history (writes owned by `mizu_development/work_queue_store.py`) | Work-item scheduling and policy |
 | `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` evidence, direct publication notices and bounded terminal-CI source observations | CI polling or publication itself (status observation uses `vcs_responses`) |
 | `mizu_development/proposal_waits.py` | Exact `proposal_merged` wait evidence and bounded host source observations from complete merge inventories | Proposal polling (host) or deciding what a merge means |

@@ -8,7 +8,8 @@ from test_ci_waits import CiWaitFixture, SHA
 from test_host_records import DECLARATION, KIND
 from mizu_development import open_pages
 from support import ScriptDriver, forget_work_view
-from mizu import host_records, protocol, shared_records
+from mizu import protocol, shared_records
+from mizu_development import publisher
 from mizu_development import ci_waits, work_wait_results
 from mizu.shared_records import ack_handle
 from mizu.config import load
@@ -754,7 +755,7 @@ class PublicationNoticeTests(CiWaitFixture):
         token, = [event["ack_token"] for event in context.wait_events
                   if event["kind"] == "publication_recorded"]
         subject = {key: item["wait"][key] for key in ("snapshot_id", "code_digest")}
-        host_records.write_publisher(self.project, kind=KIND, subject=subject, payload=payload)
+        publisher.write_publisher(self.project, kind=KIND, subject=subject, payload=payload)
         self.assertIsNone(ci_waits.publication_notice(self.store, item))
         self.complete(context, [token])
         self.assertEqual([event["kind"] for event in self.pending()], ["publication_outcome"])

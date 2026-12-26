@@ -714,7 +714,7 @@ def status_diagnostics(store, role, publication, data, *, policy=None):
 
 
 def _evidence(store, item, *, sync=True, receipt_keys=None):
-    from mizu.host_records import publication_result
+    from .publisher import publication_result
     outcome = publication_result(store, item, sync=sync)
     record = _read(store, item)
     if record is None:
@@ -811,7 +811,7 @@ def publication_notice(store, item, *, receipt_keys=None):
     if not isinstance(item, dict) or (item.get("wait") or {}).get("kind") != "publication_ci":
         return None
     try:
-        from mizu.host_records import publication_result
+        from .publisher import publication_result
         if publication_result(store, item, sync=False) is not None:
             return None
         wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)

@@ -111,11 +111,6 @@ def _probe_commands(sub) -> None:
 
 
 def _host_commands(sub) -> None:
-    p = sub.add_parser("publisher-record", help="Trusted host publisher terminal record; no model writer")
-    p.add_argument("project")
-    p.add_argument("--kind", required=True)
-    p.add_argument("--subject", required=True, help="Exact snapshot subject as JSON")
-    p.add_argument("--payload", required=True, help="Declared bounded payload as JSON")
     p = sub.add_parser("queue", help="Write, read or inspect declared queue messages as operator or host",
                        usage="mizu queue PROJECT write QUEUE --body JSON|- [--id ID] [--ref ID ...] [--deliver-at ISO] [--replaces ID] [--host]\n"
                              "       mizu queue PROJECT read QUEUE [--cursor SEQ] [--limit N] [--host]\n"
@@ -681,17 +676,9 @@ def _execute(config, args):
         if args.audit:
             return Project(config, args.project).work_items.audit(repair=args.repair)
         return _cmd_work_items(config, Project(config, args.project, read_only=True), args)
-    if args.command == "publication":
+    if args.command in ("publication", "publisher-record"):
         from mizu_development import publication_cli
         return publication_cli.run(config, args)
-    if args.command == "publisher-record":
-        from .host_records import write_publisher
-        from .fs import loads_finite
-        from .shared_records import RECORD_BYTES
-        if len(args.subject.encode()) + len(args.payload.encode()) > RECORD_BYTES:
-            raise ConfigError("Publisher record input exceeds frame bound")
-        return write_publisher(Project(config, args.project), kind=args.kind,
-                               subject=loads_finite(args.subject), payload=loads_finite(args.payload))
     project = Project(config, args.project)
     try:
         if args.command == "ci-acceptance":

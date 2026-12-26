@@ -5,7 +5,8 @@ import json
 from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture
-from mizu import delivery_settlement, host_records
+from mizu import delivery_settlement
+from mizu_development import publisher
 from mizu_development import ci_waits, work_wait_results
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
@@ -47,12 +48,12 @@ class HostRecordTests(CiWaitFixture):
         self.refused = {'outcome': 'refused', 'reason': 'Publication approval was refused'}
 
     def write(self, payload=None, subject=None):
-        return host_records.write_publisher(self.project, kind=KIND,
+        return publisher.write_publisher(self.project, kind=KIND,
             subject=self.subject if subject is None else subject,
             payload=self.refused if payload is None else payload)
 
     def shared(self):
-        return host_records.store(self.project.root, self.project.snapshots, self.config.record_kinds)
+        return publisher.store(self.project.root, self.project.snapshots, self.config.record_kinds)
 
     def newer(self, publish=True):
         snap = self.project.snapshots.create(self.project.snapshots.capture_files(self.project.workspace),
@@ -62,7 +63,7 @@ class HostRecordTests(CiWaitFixture):
         return {'snapshot_id': snap['id'], 'code_digest': snap['code_digest']}
 
     def test_configuration_is_bounded_declarative_and_closed_by_default(self):
-        self.assertEqual(host_records.configuration(), {})
+        self.assertEqual(publisher.configuration(), {})
         policy = self.config.record_kinds[KIND]
         invalid = [None, [], {'extra': True}]
         for field, value in [('writer', 'role.worker'), ('route', 'addressee'),
@@ -76,9 +77,9 @@ class HostRecordTests(CiWaitFixture):
         invalid.append({**policy, 'variants': {'unknown': {}}})
         for value in invalid:
             with self.subTest(value=value), self.assertRaises(ConfigError):
-                host_records.configuration({KIND: value})
+                publisher.configuration({KIND: value})
         with self.assertRaises(ConfigError):
-            host_records.configuration({KIND: policy, 'other': policy})
+            publisher.configuration({KIND: policy, 'other': policy})
         with patch.object(self.project, 'config', dataclasses.replace(self.config, record_kinds={})), self.assertRaises(Denied):
             self.write()
 
@@ -142,6 +143,8 @@ class HostRecordTests(CiWaitFixture):
         with patch.object(self.project.snapshots, '_history_ids', return_value=[]):
             result = self.write(payload)
             self.assertEqual(self.write(payload), result)
+            with self.assertRaises(Denied):
+                self.write(self.refused)
             event = self.delivery_context().wait_events[0]
             self.assertEqual(event['outcome'], payload)
             self.assertEqual(ci_waits.pending(self.store, 'worker')[0]['outcome'], payload)
@@ -206,6 +209,8 @@ class HostRecordTests(CiWaitFixture):
         for change in ({'subject': newer}, {'writer': 'unknown.host'},
                        {'payload': {'outcome': 'unknown'}}, {'payload': {}}):
             path.write_bytes(canonical({**result['record'], **change}))
+            if 'subject' in change:
+                self.assertEqual(audit(self.project)['reference_records_skipped'], 1)
             self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
         path.write_bytes(b'{')
         corrupt = audit(self.project)
@@ -262,7 +267,7 @@ class HostRecordTests(CiWaitFixture):
         kinds = {KIND: {**self.config.record_kinds[KIND], 'wake': False}}
         with patch.object(self.project, 'config', dataclasses.replace(self.config, record_kinds=kinds)), \
                 patch.object(self.store, 'record_kinds', kinds), \
-                patch('mizu.host_records.touch_directory') as wake_hint:
+                patch('mizu_development.publisher.touch_directory') as wake_hint:
             self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
             self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['total'], 0)
             self.write()
@@ -298,15 +303,19 @@ class HostRecordTests(CiWaitFixture):
         for variants in ({'unknown': {}}, {'refused': {}}):
             kinds = {KIND: {**self.config.record_kinds[KIND], 'variants': variants}}
             with self.subTest(variants=variants), self.assertRaises(ConfigError):
-                host_records.configuration(kinds)
+                publisher.configuration(kinds)
 
     def test_interrupted_source_sync_replays_exact_record_before_delivery(self):
         self.block()
         with patch('mizu.fs.sync_dir', side_effect=OSError('synthetic sync failure')), \
-                patch('mizu.host_records.sync_dir', side_effect=OSError('synthetic sync failure')):
+                patch('mizu.shared_records.sync_dir', side_effect=OSError('synthetic sync failure')):
             with self.assertRaises(OSError):
                 self.write()
             self.assertEqual(self.delivery_context().wait_events, [])
         result = self.write()
-        self.assertEqual(self.write(), result)
+        from mizu import cli
+        args = cli.parser().parse_args(['publisher-record', 'sample', '--kind', KIND,
+                                        '--subject', json.dumps(self.subject),
+                                        '--payload', json.dumps(self.refused)])
+        self.assertEqual(cli._execute(self.config, args), result)
         self.assertEqual(self.delivery_context().wait_events[0]['source_digest'], result['record_digest'])

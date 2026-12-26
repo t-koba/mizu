@@ -2063,7 +2063,7 @@ def load(file: Path) -> Config:
     data, input_files = _load_merged(file)
     keys(data, ROOT_KEYS, "root")
     data.pop("include", None)
-    from .host_records import configuration as kind_configuration
+    from mizu_development.publisher import configuration as kind_configuration
     kinds = kind_configuration(data.get("record_kinds", {}))
     environments = _environments(data, file)
     limits = _limits(data)

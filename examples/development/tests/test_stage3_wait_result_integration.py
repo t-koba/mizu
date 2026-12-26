@@ -67,7 +67,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.store = self.project.work_items
 
     def enable_publisher_outcomes(self):
-        from mizu import host_records
+        from mizu_development import publisher
         from mizu.config import load
 
         self.file.write_text(self.file.read_text(encoding="utf-8") + PUBLISHER_DECLARATION, encoding="utf-8")
@@ -78,7 +78,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.queues = self.project.kernel_queues
         self.ctx = self.context()
         self.query = partial(self.ctx.dispatch, "queue_query")
-        return host_records
+        return publisher
 
     def wait_event(self, item):
         record = self.store.get(item["id"])
@@ -371,13 +371,13 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
 
     def test_declared_publisher_outcome_is_projected_as_a_queue_result(self):
-        host_records = self.enable_publisher_outcomes()
+        publisher = self.enable_publisher_outcomes()
         snapshot = self.project.snapshots.get()
         wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
                 "checks": self.wait["checks"]}
         item = self.block("publisher-outcome", wait=wait)
         outcome = {"outcome": "refused", "reason": "Approval refused"}
-        source = host_records.write_publisher(
+        source = publisher.write_publisher(
             self.project, kind="publisher.outcome",
             subject={"snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]},
             payload=outcome)

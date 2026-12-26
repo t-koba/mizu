@@ -279,19 +279,32 @@ class SharedRecords:
         A digest pin detects changed payloads, not just misplaced record IDs.
         Without a pin this reads the immutable object's current canonical bytes.
         """
-        raw = self._read(self.record_name(record_id), RECORD_BYTES)
-        if raw is None:
+        result = self.lookup(record_id)
+        if result is None:
             raise Denied("Shared record is unavailable")
+        if expected_digest is not None and result[1] != expected_digest:
+            raise Denied("Shared record digest mismatch")
+        return result
+
+    def lookup(self, record_id: str, *, sync=False) -> tuple[dict, str] | None:
+        """Validate one read; only absence returns None.
+
+        A source recovering an interrupted create may require the parent
+        directory sync before acknowledging or handing off a visible record.
+        """
+        name = self.record_name(record_id)
+        raw = self._read(name, RECORD_BYTES)
+        if raw is None:
+            return None
         try:
             envelope = loads_finite(raw)
         except (ValueError, UnicodeError) as exc:
             raise Denied("Corrupt shared record JSON") from exc
         if self._validate(envelope) != raw or envelope["id"] != record_id:
             raise Denied("Shared record canonical identity mismatch")
-        computed = digest(raw)
-        if expected_digest is not None and computed != expected_digest:
-            raise Denied("Shared record digest mismatch")
-        return envelope, computed
+        if sync:
+            sync_dir((self.root / name).parent)
+        return envelope, digest(raw)
 
     def _retire(self, record_id: str, *, writer: str, role: str, expected_digest: str) -> None:
         """Remove one exact record and its sole possible receipt, under the source lock.

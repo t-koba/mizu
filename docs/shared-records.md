@@ -31,9 +31,7 @@ type = "newer_snapshot"
 ```
 
 The declaration names the kind, authenticated writer, supported route, wake
-policy, retention, acknowledgement and exact subject format. Schema-v1 allows at
-most 16 kind/variant/field entries per mapping, exact keys and no optional payload
-fields. Kind/field/tag names follow SharedRecords name grammar; the resulting
+policy, retention, acknowledgement and exact subject format. The schema requires exact keys and has no optional payload fields. Kind/field/tag names follow SharedRecords name grammar; the resulting
 record ID also fits its 256-character bound. For publisher outcomes only the implemented publisher
 principal and publication-wait route are supported, with one declared kind for
 that route (never a search among competing authorities). Maximum envelope bytes
@@ -76,7 +74,9 @@ is not rechecked, so an existing blocked wait can still receive an outcome after
 its candidate leaves the rolling index. Same-content retries reuse the original
 timestamp; a conflicting terminal report is refused, not overwritten. Exact
 retries and reads revalidate retained immutable identities.
-Directory-sync failures can be repaired by exact replay. Source records and their
+`SharedRecords.lookup` distinguishes absence from corruption in one validated read.
+It can sync the parent directory before handoff or exact replay to repair an
+interrupted write; it never creates, replaces or retires a record. Source records and their
 candidate/replacement manifests are permanently retained by the existing storage
 audit; unknown/corrupt source records prevent reclamation rather than hide roots.
 There is no new index, cursor, source store or cancellation/deletion operation.
@@ -204,7 +204,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 | Receipt-pinned CI wait source evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
 | Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; candidate pages and result appends are bounded per tick, and a history-head-bound cursor resumes work without repeating unchanged scans. |
 | Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | A worker-only envelope is retained through result retries, then retired after the result is durable or its exact wait is superseded; non-worker evidence follows its existing SharedRecords receipt lifecycle. |
-| Declared host publisher outcomes | `host_records` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
+| Declared host publisher outcomes | `mizu_development.publisher` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | SharedRecords source acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
 ### Runtime delivery settlement

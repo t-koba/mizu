@@ -59,7 +59,7 @@ class SharedRecordsTests(unittest.TestCase):
         # Retention is permanent until a source owner proves an exact release
         # condition; any new public method needs explicit review against that
         # invariant (docs/shared-records.md).
-        allowed = {"acknowledge", "freeze", "get", "put", "read_page", "received",
+        allowed = {"acknowledge", "freeze", "get", "lookup", "put", "read_page", "received",
                    "record_name", "records"}
         # dir() includes inherited and dynamically exposed callables, not only
         # the immediate class/instance dicts; both must match the allowlist.
