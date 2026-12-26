@@ -335,8 +335,13 @@ system context and cache remain unchanged. Independent events keep precedence;
 `--event` probes still require their existing subscribed event, not `next_step` alone.
 
 `mizu status` (`progress.disposition`) and `mizu explain`
-(`project_facts.snapshot.record.progress_disposition`) report a progress-only
-diagnostic, not live eligibility. A valid, matching writer progress record
+(`role_facts.progress_disposition`, schema 2) report a progress-only
+diagnostic, not live eligibility. Status evaluates the publication. Explain
+evaluates the selected role’s admission baseline: the same publication for
+a writer (`unavailable` if unreadable), or one bounded cursor read for an
+observer (`missing_progress` without a usable cursor). The snapshot under
+`project_facts` always describes the publication, never the observer.
+A valid, matching writer progress record
 reports `not_applicable` regardless of which signals fired: writer handoffs
 are not progress-gated, and no allowance or elapsed backoff authorizes a writer
 run. `should_run` checks the actual handoff and independent wake sources; a

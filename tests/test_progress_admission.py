@@ -274,7 +274,7 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertEqual(status["progress"]["record"]["no_progress_count"], 1)
         report = explain(self.config, self.project, "worker")
         projected = report["project_facts"]["snapshot"]["record"]
-        self.assertEqual(projected["progress_disposition"], "not_applicable")
+        self.assertEqual(report["role_facts"]["progress_disposition"], "not_applicable")
         self.assertEqual(projected["progress"], status["progress"]["record"])
         self.assertEqual(projected["progress"]["role"], "worker")
         self.assertEqual(projected["progress"]["signals"], snapshot["progress"]["signals"])
@@ -690,6 +690,8 @@ class ReadOnlyProgressTests(Fixture):
         self.config.roles["reviewer"] = dataclasses.replace(
             role, finish_outcomes=("wait",), progress_outcomes=(),
             outcome_effects={"continuation": (), "no_progress": ()})
+        report = explain(self.config, self.project, "reviewer")
+        self.assertEqual(report["role_facts"]["progress_disposition"], "self_admit_progress")
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="reviewer"))
         self.assertEqual(self.run_observer(outcome="wait")["status"], "completed")
         self.assertEqual(self.run_observer(outcome="wait")["skipped"], "unchanged")

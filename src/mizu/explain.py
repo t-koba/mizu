@@ -15,6 +15,7 @@ from pathlib import Path
 from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import now, safe_read
+from mizu_development.finish import WakeBase
 from mizu_development.progress import progress_disposition, progress_projection
 
 # These records are small control-plane facts, never histories or logs.
@@ -224,9 +225,9 @@ def _selection_wait(project, role_name: str) -> dict:
             "record": {"next_evaluation_at": at, "run": run}}
 
 
-def _snapshot(project, config=None, role_name: str | None = None) -> dict:
+def _snapshot(base: WakeBase) -> dict:
     try:
-        snapshot = project.snapshots.get()
+        snapshot = base.snapshot
     except (Denied, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return {"status": "unavailable", "scope": "project", "record": None}
     return {"status": "current", "scope": "project", "record": {
@@ -234,7 +235,6 @@ def _snapshot(project, config=None, role_name: str | None = None) -> dict:
         "created_at": snapshot["created_at"], "outcome": snapshot["outcome"],
         "wake_at": snapshot.get("wake_at"),
         "progress": progress_projection(snapshot.get("progress")),
-        "progress_disposition": progress_disposition(snapshot, config, role_name),
     }}
 
 
@@ -257,6 +257,10 @@ def explain(config, project, role_name: str) -> dict:
     if role_name not in project.roles or role_name not in config.roles:
         raise ConfigError("Role is not enabled for this project")
     role = config.roles[role_name]
+    base = WakeBase(project, role)
+    snapshot = _snapshot(base)
+    disposition = (progress_disposition(base.record, config, role_name)
+                   if base.observer or snapshot["status"] == "current" else "unavailable")
     health = _role_record(project, role_name, "health",
                           ("consecutive_failures", "last_run", "updated_at"))
     active = _role_record(project, role_name, "active",
@@ -267,17 +271,18 @@ def explain(config, project, role_name: str) -> dict:
                 "calendar": list(role.calendar), "on_change": role.on_change,
                 "event_wakes": list(role.event_wakes)}
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": now(),
         "observation": "Non-atomic read of recorded state; not a scheduler verdict.",
         "project": project.name,
         "role": role_name,
         "project_facts": {
             "control": _control(project),
-            "snapshot": _snapshot(project, config, role_name),
+            "snapshot": snapshot,
             "budget": _budget(config, project.name),
         },
         "role_facts": {
+            "progress_disposition": disposition,
             "health": health,
             "active": {**active, "process_liveness": "unknown", "yieldability": "unknown"},
             "selection_constraints": _selection(config, role),

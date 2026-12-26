@@ -475,8 +475,9 @@ Snapshots may omit progress. When present, the snapshot digest binds a writer
 seal (schema 8); read-only completion cursors instead carry schema 12. Neither
 can stand in for the other. Invalid progress makes a snapshot unavailable.
 `mizu status` and `mizu explain` project the validated snapshot progress
-except `obligations_digest` and report a progress disposition,
-not a scheduler prediction.
+except `obligations_digest`. The [progress disposition](scheduling.md) describes
+the publication in status and the selected role’s wake baseline in explain;
+neither predicts dispatch.
 
 ## Current state
 

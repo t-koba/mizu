@@ -43,7 +43,7 @@ class ExplainTests(Fixture):
         self.assertEqual(before, self._tree_state(self.config.data))
         self.assertEqual(result["project"], "sample")
         self.assertEqual(result["role"], "worker")
-        self.assertEqual(result["schema_version"], 1)
+        self.assertEqual(result["schema_version"], 2)
         self.assertTrue(result["generated_at"])
         self.assertIn("Non-atomic", result["observation"])
         self.assertEqual(result["project_facts"]["snapshot"]["scope"], "project")
@@ -153,12 +153,12 @@ class ExplainTests(Fixture):
         self.assertFalse((self.project.root / "snapshots").exists())
 
     def test_deeply_nested_snapshot_is_reported_unavailable(self):
-        from mizu.explain import _snapshot
-
         snapshot = self.project.snapshots.get()
         path = self.project.root / "snapshots" / (snapshot["id"] + ".json")
         path.write_text("[" * 10000 + "]" * 10000)
-        self.assertEqual(_snapshot(self.project), {
+        report = execute(self._args("--role", "worker"))
+        self.assertEqual(report["role_facts"]["progress_disposition"], "unavailable")
+        self.assertEqual(report["project_facts"]["snapshot"], {
             "status": "unavailable", "scope": "project", "record": None})
 
     def test_last_outcome_reports_bounded_run_record(self):
