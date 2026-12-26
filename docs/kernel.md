@@ -609,7 +609,7 @@ route). Several roles may report to the same queue. For example:
 [queues.timeline]
 write = ["host"]
 read = ["role:writer"]
-retain_last = 100
+retain_last = 64
 ```
 
 A reader with `queues` can use `queue_read` with `cursor = 0` to include

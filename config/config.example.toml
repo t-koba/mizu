@@ -104,7 +104,7 @@ reaction_rules = [
 # [queues.timeline]
 # write = ["host"]
 # read = ["role:worker"]
-# retain_last = 100
+# retain_last = 64
 
 [queues.proposals]       # knowledge and ideas for the product
 write = ["role:*", "operator", "host"]
@@ -655,7 +655,9 @@ diagnostic_bytes = 2048      # Failed adapter stderr tail sent to the model; 0 d
 [roles.worker]
 # Defaults apply only to this caller. Omit to require explicit child names.
 child_defaults.consult = "consult"
-# child_defaults.delegate = "implementer"  # Requires delegate and a configured target.
+# For live edits enable roles.implementer below and add "delegate" to capabilities.
+# Add "delegate_join" as well to allow asynchronous starts and exact job joins.
+# child_defaults.delegate = "implementer"
 # unit_queue = "timeline"
 # child_queue = "timeline"  # Only if readers may see child answers.
 # compaction_summary_instructions = ""  # Pi engines: override profile; empty delegates to the SDK.
@@ -756,6 +758,15 @@ policy = ["policies/shared.md", "policies/reporter.md"]
 workspace = "read"
 capabilities = ["files", "read", "diff", "queues", "report", "work_items_read", "finish"]
 calendar = ["07:00", "19:00"]
+
+# Optional child only: do not add it to the project's top-level roles.
+# During delegation the worker lends its writable workspace to this role.
+# [roles.implementer]
+# child_modes = ["delegate"]
+# profile = "alternate"
+# policy = "policies/shared.md"
+# workspace = "none"
+# capabilities = ["files", "read", "edit", "finish"]
 
 [roles.consult]
 # Accept isolated calls only. Omission disables child execution.

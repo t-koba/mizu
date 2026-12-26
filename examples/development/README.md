@@ -6,17 +6,18 @@ declarations and role policy text on the kernel
 includes it from its own configuration and changes it freely. The kernel reads
 nothing here specially.
 
-- To keep child answers available across worker units, set
-  `child_queue = "answers"` in `[roles.worker]` and declare the queue below.
-  It grants no additional child tools and does not wake the worker. See
-  [unit observations](../../docs/kernel.md#unit-observations) for delivery limits.
-
-  ```toml
-  [queues.answers]
-  write = ["host"]
-  read = ["role:worker"]
-  retain_last = 100
-  ```
+- For a file-only implementation child, enable `[roles.implementer]` and
+  `child_defaults.delegate` in the [example config](../../config/config.example.toml).
+  Add `delegate` and `delegate_join` to the worker's capabilities. For example,
+  call `mizu_child` with `{"mode":"delegate","request":"Update the CLI help text to match the new option names.","async_mode":true}`.
+  Use `mizu_delegate_join` with the returned job ID to confirm handback before
+  reviewing the edits and verifying them. A failed child can leave edits too.
+  Omit `delegate_join` and `async_mode` for synchronous calls only.
+- To keep answers across units, independently enable `[queues.timeline]` and
+  `child_queue = "timeline"` on the worker in that example. The queue does not
+  wake the worker. It may contain sensitive input quoted in answers; keep its
+  readers restricted. These [observations](../../docs/kernel.md#unit-observations)
+  are best effort and never replace a join.
 
 - `queues.toml` declares `proposals` (product knowledge and ideas), `questions`
   (operator decisions and their answers), `notices` (operator and host facts),
