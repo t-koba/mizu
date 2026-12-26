@@ -268,7 +268,8 @@ class EventWakesGateTests(Fixture):
         deadlines = []
         self.assertFalse(should_run(self.project, changed, current_time=now, role_name="consult",
                                     deadlines=deadlines))
-        self.assertEqual(deadlines, [now + 900])
+        # The code rule can wake this observer before its explicit wait expires.
+        self.assertCountEqual(deadlines, [now + 900, cursor["wake_at"]])
         self.assertTrue(should_run(self.project, changed, current_time=now + 900, role_name="consult"))
         self._role("consult", wake_rules=(WakeRule(event="code"),))
         result = engine.run(self.project, "consult", event_trigger=True)
