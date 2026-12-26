@@ -31,7 +31,7 @@ exact current acknowledgements per role/queue. Retry on lock contention.
 import argparse
 import json
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -45,7 +45,7 @@ from mizu.fs import (PREVIEW_BYTES, canonical, lock,  # noqa: E402
 from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
 from mizu.project import Project  # noqa: E402
-from mizu.storage import check_receipt_paths  # noqa: E402
+from mizu.storage import check_retired_paths  # noqa: E402
 from mizu_development.work_history import HISTORY_QUEUE, _directory, _present  # noqa: E402
 
 
@@ -119,7 +119,6 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
     if (apply and report) or (item is not None and not report):
         raise Denied("Invalid receipt mode")
     root = items.root
-    check_receipt_paths(root)
     routes = notices.receipt_routes(project, resolutions)
     queues = QueueStore(root, items.queues)
     with ExitStack() as stack:
@@ -132,7 +131,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
             else:
                 absent.append(path)
         stack.enter_context(reuse_owned_locks(locks))
-        items.require_writes_allowed()
+        check_retired_paths(root)
         if work_notices._pending(items):
             raise Denied("Work notice awaits recovery")
         if not report:
@@ -197,11 +196,11 @@ def main(argv=None):
         if root.is_symlink() or args.config.is_symlink() or not args.config.is_file():
             raise Denied("Use a real project directory and configuration file")
         cfg = load(args.config)
-        project = Project(cfg, root.name, read_only=True)
-        if project.root.resolve(strict=True) != root.resolve(strict=True):
-            raise Denied("Project root does not match configuration")
-        result = run(project, apply=args.apply, report=args.report, item=args.item, resolutions=args.resolutions)
-        print(json.dumps(dict(project=project.name, **result)))
+        with closing(Project(cfg, root.name, read_only=True)) as project:
+            if project.root.resolve(strict=True) != root.resolve(strict=True):
+                raise Denied("Project root does not match configuration")
+            result = run(project, apply=args.apply, report=args.report, item=args.item, resolutions=args.resolutions)
+            print(json.dumps(dict(project=project.name, **result)))
         return 0
     except (MizuError, OSError, ValueError, RecursionError) as exc:
         print(f"work_receipts: {str(exc)[:600]}", file=sys.stderr)
