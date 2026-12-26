@@ -1,13 +1,13 @@
-"""The extracted VCS retirement handler keeps its dispatch and refusal behaviour."""
+"""VCS retire grants, dispatch and evidence."""
 import dataclasses
 import unittest
 from unittest.mock import Mock, patch
 
 from support import Fixture
 from mizu.errors import Denied
-from mizu.runtime import Context
+from mizu_development import vcs_mutations
 
-OWNER = "mizu.context_vcs_retire_tools"
+OWNER = "mizu_development.vcs_mutations"
 ARGS = {"branch": "mizu/x-1", "expected_sha": "a" * 40}
 DATA = {"branch": "mizu/x-1", "sha": "b" * 40, "classification": "owned",
         "live_refs": [], "deleted": True}
@@ -41,14 +41,14 @@ class ContextVcsRetireDispatchTests(Fixture):
         retire_via.assert_not_called()
 
 
-class ContextVcsRetireMixinTests(unittest.TestCase):
+class ContextVcsRetireHandlerTests(unittest.TestCase):
     def test_live_proposal_references_block_before_mutation_or_adapter(self):
         context = _context()
         with patch(f"{OWNER}.vcs_responses.live_proposal_refs",
                    return_value=["forge:owner/repo#7", "forge:owner/repo#9"]) as refs, \
                 patch(f"{OWNER}.vcs_branches.retire_via") as retire_via:
             with self.assertRaises(Denied) as refused:
-                Context._op_vcs_retire(context, ARGS)
+                vcs_mutations.retire(context, ARGS)
         self.assertEqual(str(refused.exception),
                          "Branch retirement is blocked by open proposal reference(s) "
                          "forge:owner/repo#7, forge:owner/repo#9; dispose the proposal "
@@ -62,7 +62,7 @@ class ContextVcsRetireMixinTests(unittest.TestCase):
         before_local, observe = context._mutation_evidence.return_value
         with patch(f"{OWNER}.vcs_responses.live_proposal_refs", return_value=[]) as refs, \
                 patch(f"{OWNER}.vcs_branches.retire_via", return_value=DATA) as retire_via:
-            result = Context._op_vcs_retire(context, ARGS)
+            result = vcs_mutations.retire(context, ARGS)
         refs.assert_called_once_with(context.project, ARGS["branch"])
         context._mutation_evidence.assert_called_once_with(
             "vcs-retire", "retire",
@@ -82,7 +82,7 @@ class ContextVcsRetireMixinTests(unittest.TestCase):
         with patch(f"{OWNER}.vcs_responses.live_proposal_refs", return_value=[]), \
                 patch(f"{OWNER}.vcs_branches.retire_via", side_effect=failure):
             with self.assertRaises(Denied) as refused:
-                Context._op_vcs_retire(context, ARGS)
+                vcs_mutations.retire(context, ARGS)
         self.assertEqual(str(refused.exception),
                          "Branch retirement is unavailable: adapter down")
         self.assertIs(refused.exception.__cause__, failure)

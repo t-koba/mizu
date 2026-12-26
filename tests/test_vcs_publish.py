@@ -167,7 +167,7 @@ class VcsPublishTests(PublishFixture):
             publication=dataclasses.replace(config.publication, source_commit_timeout_seconds=13))
         approve(self, "main", current_digest(self))
         ctx = make_context(self, config, role)
-        with patch("mizu.context_vcs_publish_tools.source_commit", wraps=source_commit) as local_head, \
+        with patch("mizu_development.vcs_mutations.source_commit", wraps=source_commit) as local_head, \
                 patch("mizu.publication.process.run",
                       return_value=Result(0, self.source_commit, "", "exited", 0)) as git:
             out = ctx.handle("vcs_publish", {"op": "push", "branch": "main"})
@@ -455,7 +455,7 @@ class PublicationReceiptTests(PublishFixture):
 
         retry = make_context(self, ctx.config, ctx.role)
         with patch.object(vcs, "run") as adapter, \
-                patch("mizu.context_vcs_publish_tools.held_fact_events.emit_snapshot_fact") as emit:
+                patch("mizu_development.vcs_mutations.held_fact_events.emit_snapshot_fact") as emit:
             replay = retry.handle("vcs_publish", args)
         adapter.assert_not_called()
         emit.assert_not_called()
@@ -706,23 +706,23 @@ class BranchLineTests(PublishFixture):
             env=git_env(), check=True, capture_output=True, text=True).stdout.strip()
 
     def test_branch_parent_asserts_only_what_the_workspace_proves(self):
-        from mizu.context_vcs_publish_tools import _UNKNOWN
+        from mizu_development.vcs_mutations import _UNKNOWN, _branch_parent
         context = self.context()
         # No receipt yet: the branch's first line starts here.
-        self.assertIsNone(context._branch_parent("main", self.source_commit))
+        self.assertIsNone(_branch_parent(context, "main", self.source_commit))
         first = self.record(self.source_commit)
-        self.assertEqual(context._branch_parent("main", self.source_commit),
+        self.assertEqual(_branch_parent(context, "main", self.source_commit),
                          first["publication_id"])
         self.git("-c", "user.name=T", "-c", "user.email=t@example.invalid",
                  "commit", "--allow-empty", "-m", "next")
         next_sha = self.git("rev-parse", "HEAD")
-        self.assertEqual(context._branch_parent("main", next_sha),
+        self.assertEqual(_branch_parent(context, "main", next_sha),
                          first["publication_id"])
         self.record(next_sha, branch_parent=first["publication_id"])
         # An earlier commit is not on the recorded head's line.
-        self.assertIsNone(context._branch_parent("main", self.source_commit))
+        self.assertIsNone(_branch_parent(context, "main", self.source_commit))
         # A commit this repository does not have cannot be placed.
-        self.assertIs(_UNKNOWN, context._branch_parent("main", "f" * 40))
+        self.assertIs(_UNKNOWN, _branch_parent(context, "main", "f" * 40))
 
 
 class PublicationLineageTests(PublishFixture):

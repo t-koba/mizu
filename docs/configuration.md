@@ -2691,6 +2691,11 @@ Grants, handler semantics, retries and evidence requirements do not change.
 Configures the operator-owned upstream-sync adapter. `src/mizu/vcs.py`
 (`invoke`/`fetch_refs`, plus host-side `inject_refs`/`list_refs`/`read_ref`)
 implements the single-invocation contract and read-only ref injection.
+The runtime dispatches granted VCS operations directly to the installed
+`mizu_development` handlers: `vcs_read_tool` for evidence and adapter reads,
+`vcs_request_tool` for CI dispatch and covered waits, and `vcs_mutations`
+for publication, proposal disposition and branch retirement. The host retains
+workspace access, process execution and durable receipt storage.
 `src/mizu_development/vcs_responses.py` owns the CI status-run/check and
 proposal response schemas, exact-SHA/wait metadata filtering, proposal
 observation facts and the single status/proposal read boundary built on

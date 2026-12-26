@@ -49,11 +49,7 @@ from .context_role_tools import ContextRoleToolsMixin
 from .context_join_tools import ContextJoinToolsMixin
 from mizu_development import work_tools as installed_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
-from .context_vcs_read_tools import ContextVcsReadToolsMixin
-from .context_vcs_publish_tools import ContextVcsPublishMixin
-from .context_vcs_dispose_tools import ContextVcsDisposeMixin
-from .context_vcs_retire_tools import ContextVcsRetireMixin
-from .context_vcs_request_tools import ContextVcsRequestToolsMixin
+from mizu_development import vcs_read_tool, vcs_request_tool, vcs_mutations
 from .engine_admission import EngineAdmissionMixin
 from .engine_dispatch import EngineDispatchMixin
 from .engine_delegation import (EngineDelegationMixin, CONSULT_FORBIDDEN,
@@ -79,9 +75,6 @@ from .protocol import (DEFINITIONS, finish_definition, DRIVER_CALL_OPERATION, DR
                       operation_allowed, tool_definitions, validate)
 from .report import publish
 from .sandbox import Sandbox, cleanup
-from . import vcs as _vcs
-# source_commit keeps its established runtime re-export seam.
-from .publication import source_commit
 from .web import Web
 from .web_worker import sandbox_decoder
 # Deferred-fault classification belongs to the protocol owner; runtime keeps
@@ -197,9 +190,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 ContextCheckToolsMixin, ContextReadToolsMixin,
                 ContextRoleToolsMixin, ContextJoinToolsMixin,
                 ContextGrantReadToolsMixin,
-                ContextVcsReadToolsMixin, ContextVcsPublishMixin,
-                ContextVcsRetireMixin, ContextVcsDisposeMixin,
-                ContextVcsRequestToolsMixin, ContextHostToolsMixin):
+                ContextHostToolsMixin):
     request_count = _spend_counter("request_count")
     tool_count = _spend_counter("tool_count")
     wrap_up_requests = _spend_counter("wrap_up_requests")
@@ -616,11 +607,12 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "message_read": ContextKernelToolsMixin._op_message_read,
         "message_refs": ContextKernelToolsMixin._op_message_refs,
         "queue_remove": ContextKernelToolsMixin._op_queue_remove,
-        "sync": ContextHostToolsMixin._op_sync, "vcs_read": ContextVcsReadToolsMixin._op_vcs_read,
-        "vcs_publish": ContextVcsPublishMixin._op_vcs_publish,
-        "vcs_request": ContextVcsRequestToolsMixin._op_vcs_request,
-        "vcs_retire": ContextVcsRetireMixin._op_vcs_retire,
-        "vcs_dispose": ContextVcsDisposeMixin._op_vcs_dispose,
+        "sync": ContextHostToolsMixin._op_sync,
+        "vcs_request": vcs_request_tool.request,
+        "vcs_read": vcs_read_tool.read,
+        "vcs_publish": vcs_mutations.publish,
+        "vcs_retire": vcs_mutations.retire,
+        "vcs_dispose": vcs_mutations.dispose,
         "materialize": ContextRoleToolsMixin._op_materialize,
         "driver_call": _driver_tools.op_driver_call,
         "consult": ContextJoinToolsMixin._op_consult, "delegate": ContextJoinToolsMixin._op_delegate,

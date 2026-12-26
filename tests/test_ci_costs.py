@@ -410,9 +410,10 @@ class CostReadTests(Fixture):
     def test_eight_distinct_receipts_never_exceed_eight_status_calls(self):
         for i in range(9):
             self.dispatch(publication=f"{i:064x}")
-        with patch.object(self.ctx, "_op_vcs_read", wraps=self.ctx._op_vcs_read) as read:
+        from mizu_development import vcs_read_tool
+        with patch.object(vcs_read_tool, "read", wraps=vcs_read_tool.read) as read:
             self.ctx.handle("vcs_read", {"op": "ci_costs"})
-        self.assertEqual(sum(call.args[0]["op"] == "status" for call in read.call_args_list), 8)
+        self.assertEqual(sum(call.args[1]["op"] == "status" for call in read.call_args_list), 8)
 
     def test_bounds_and_op_specific_arguments_fail_closed(self):
         with patch("mizu.vcs.invoke", side_effect=AssertionError("no provider")):

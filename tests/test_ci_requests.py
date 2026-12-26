@@ -184,7 +184,7 @@ class CiRequestTests(PublicationFixture):
             raise AssertionError("provider invocation must not follow registration failure")
 
         with patch("mizu_development.ci_conclusions.note_pending", return_value=False), \
-             patch("mizu.context_vcs_request_tools.host_drivers.invoke", side_effect=invoke) as driver:
+             patch("mizu_development.vcs_request_tool.host_drivers.invoke", side_effect=invoke) as driver:
             with self.assertRaisesRegex(Denied, "persist CI conclusion requester"):
                 self.request(ctx)
         driver.assert_called_once()
@@ -236,7 +236,7 @@ class CiRequestTests(PublicationFixture):
                "url": "https://ci.invalid/1"}
         response = [{"workflow": "ci", "attempt": 1, "request_id": identity,
                      "outcome": "run", "run": run}]
-        with patch("mizu.context_vcs_request_tools._ci.reconcile_runs_via",
+        with patch("mizu_development.vcs_request_tool._ci.reconcile_runs_via",
                    return_value=response):
             replay = self.request(replay_ctx)
         self.assertTrue(replay["replayed"])
@@ -258,7 +258,7 @@ class CiRequestTests(PublicationFixture):
                 raise Denied("queue projection interrupted")
             return original_report(config, project, driver_name, body, id=id)
 
-        with patch("mizu.context_vcs_request_tools.host_drivers.report",
+        with patch("mizu_development.vcs_request_tool.host_drivers.report",
                    side_effect=fail_second):
             with self.assertRaisesRegex(Denied, "projection interrupted"):
                 self.request(ctx, workflows=("ci", "lint"))
@@ -323,10 +323,10 @@ class CiRequestTests(PublicationFixture):
                 ctx.handle("vcs_request", {**args, "workflows": ["ci"]})
 
     def test_a_branch_target_retries_once_when_the_head_moves(self):
-        from mizu.context_vcs_request_tools import ContextVcsRequestToolsMixin
+        from mizu_development import vcs_request_tool
         later = self.publish_snapshot(self.project.snapshots.get(), "f" * 40)
         ctx = self.context(None, settings=self.refusal_then_run(later["publication_id"]))
-        real = ContextVcsRequestToolsMixin._latest_publication
+        real = vcs_request_tool._latest_publication
         calls = []
 
         def resolve_once_stale(itself, branch):
@@ -336,7 +336,7 @@ class CiRequestTests(PublicationFixture):
                 return {key: later[key] for key in ("publication_id", "published_sha")}
             return real(itself, branch)
 
-        with patch.object(ContextVcsRequestToolsMixin, "_latest_publication", resolve_once_stale):
+        with patch.object(vcs_request_tool, "_latest_publication", resolve_once_stale):
             out = ctx.handle("vcs_request", {"branch": self.receipt["branch"],
                                              "workflows": ["ci"]})
         self.assertEqual(len(calls), 2)
@@ -568,7 +568,7 @@ class CiRequestTests(PublicationFixture):
     def test_reconciliation_binds_runs_without_dispatch_and_replays(self):
         store, identity, marker = self.pending_marker()
         ctx = self.context({**runs(), "request_id": identity, "attempt": 1})
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch, \
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch, \
                 patch("mizu.kernel.invoke", wraps=kernel_invoke) as invoke:
             result = self.request(ctx)
         dispatch.assert_not_called()
@@ -605,11 +605,11 @@ class CiRequestTests(PublicationFixture):
             Denied("adapter call lost")]
         for payload in bad:
             with self.subTest(payload=payload), \
-                    patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch, \
+                    patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch, \
                     patch("mizu.kernel.invoke", **({"side_effect": payload} if isinstance(payload, Exception)
                                               else {"return_value": payload})):
                 ctx = self.context({})
-                with patch("mizu.context_vcs_request_tools.now", return_value="2036-10-21T00:00:00+00:00"):
+                with patch("mizu_development.vcs_request_tool.now", return_value="2036-10-21T00:00:00+00:00"):
                     with self.assertRaises(Denied):
                         self.request(ctx)
                     with self.assertRaisesRegex(Denied, "preceding"):
@@ -626,7 +626,7 @@ class CiRequestTests(PublicationFixture):
         store, identity, _ = self.pending_marker()
         ctx = self.context({"outcome": "not_dispatched", "request_id": identity,
                             "attempt": 1, "reason_code": "provider_rejected"})
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             result = self.request(ctx)
         dispatch.assert_not_called()
         self.assertEqual(result["reason_code"], "provider_rejected")
@@ -641,7 +641,7 @@ class CiRequestTests(PublicationFixture):
         payload = {"outcome": "unknown", "request_id": identity, "attempt": 1,
                    "diagnostic": "abcdefgh"}
         ctx = self.context(payload, diagnostic_bytes=4)
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             result = self.request(ctx)
         dispatch.assert_not_called()
         self.assertEqual(result["outcomes"][0]["outcome"], "unknown")
@@ -659,7 +659,7 @@ class CiRequestTests(PublicationFixture):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         ctx = self.context({"outcome": "unknown", "request_id": identity, "attempt": 1},
                            poll_enabled=True)
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             result = self.request_covered(ctx, [covered])
         self.assertEqual(result["outcomes"][0]["outcome"], "unknown")
         dispatch.assert_not_called()
@@ -679,7 +679,7 @@ class CiRequestTests(PublicationFixture):
             self.request_covered(ctx, [covered])
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         ctx = self.context({**runs(), "request_id": identity, "attempt": 1}, poll_enabled=True)
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             result = self.request_covered(ctx, [other])
         dispatch.assert_not_called()
         self.assertEqual(result["coverage"]["not_applied"], [other["id"]])
@@ -761,7 +761,7 @@ class CiRequestTests(PublicationFixture):
         for attempt, reason in ((4, "corrupt"),):
             with self.subTest(problem=reason):
                 with patch("mizu.kernel.invoke") as invoke, \
-                        patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+                        patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
                     with self.assertRaisesRegex(Denied, "preceding"):
                         self.request(self.context(runs()), attempt=attempt)
                     dispatch.assert_not_called()
@@ -770,7 +770,7 @@ class CiRequestTests(PublicationFixture):
         store._path(first, "request").unlink()
         store._path(first, "dispatch").unlink()
         with patch("mizu.kernel.invoke") as invoke, \
-                patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+                patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             with self.assertRaisesRegex(Denied, "preceding"):
                 self.request(self.context(runs()), attempt=4)
             dispatch.assert_not_called()
@@ -808,7 +808,7 @@ class CiRequestTests(PublicationFixture):
         store.record_outcome(second_id, record)
         third_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 3)
         with patch("mizu.kernel.invoke") as invoke, \
-                patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+                patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             ctx = self.context({"malformed": True})
             with self.assertRaisesRegex(Denied, "preceding"):
                 self.request(ctx, attempt=3)
@@ -896,7 +896,7 @@ class CiRequestTests(PublicationFixture):
         expected = "\nAdapter diagnostic (external-untrusted; CI driver; tail capped at 4 bytes):\nefgh"
         self.assertEqual(first["diagnostic"], expected)
         self.assertEqual(CiRequests(self.project.root).outcome(identity)["diagnostic"], expected)
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via",
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via",
                    side_effect=AssertionError("terminal replay cannot call the adapter")):
             replay = self.request(self.context(runs()))
         self.assertTrue(replay["replayed"])
@@ -940,7 +940,7 @@ class CiRequestTests(PublicationFixture):
         activity = ctx.ci_request_summary()["requests"][0]
         self.assertEqual((activity["state"], activity["attempt"], activity["reason_code"]),
                          ("not_dispatched", 1, "pre_dispatch_refusal"))
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via",
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via",
                    side_effect=AssertionError("terminal replay cannot call the adapter")):
             again = self.request(self.context(runs()))
         self.assertTrue(again["replayed"])
@@ -984,7 +984,7 @@ class CiRequestTests(PublicationFixture):
         item = self.covered_item()
         ctx = self.context(runs(), poll_enabled=True)
         (self.project.root / "smoke-ownership.json").touch()
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
                 self.request_covered(ctx, [item])
             dispatch.assert_not_called()
@@ -1032,7 +1032,7 @@ class CiRequestTests(PublicationFixture):
         item = store.daily()["days"][0]["items"][0]
         self.assertEqual(item["state"], "unresolved")
         self.assertEqual(item["runs"], [])
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via",
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via",
                    side_effect=AssertionError("an existing dispatch must not be retried")):
             with self.assertRaises(Denied):
                 self.request(self.context(runs()))
@@ -1049,7 +1049,7 @@ class CiRequestTests(PublicationFixture):
         record["covered"][0]["id"] = other_item["id"]
         path.write_text(json.dumps(record), encoding="utf-8")
 
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via",
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via",
                    side_effect=AssertionError("an existing dispatch must not be retried")):
             with self.assertRaises(Denied):
                 self.request_covered(self.context(runs(), poll_enabled=True), [other_item])
@@ -1429,7 +1429,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual({identity for identity, _ in entries}, {ci_id, lint_id})
         # Exact replay must reconcile without a new dispatch.
         ctx = self.context({"runs": [ci_run, lint_run]})
-        with patch("mizu.context_vcs_request_tools._ci.request_runs_via") as dispatch:
+        with patch("mizu_development.vcs_request_tool._ci.request_runs_via") as dispatch:
             dispatch.side_effect = AssertionError("must not redispatch after commit")
             result = self.request(ctx, workflows=workflows)
         self.assertTrue(result["replayed"])
@@ -2221,7 +2221,7 @@ class CiRequestTests(PublicationFixture):
             return answer if state["dispatched"] else dispatch
 
         ctx = self.context(runs(), poll_enabled=True)
-        with patch("mizu.context_vcs_request_tools.now", clock), \
+        with patch("mizu_development.vcs_request_tool.now", clock), \
                 patch.object(CiRequests, "mark_workflows", mark_workflows):
             out = self.request(ctx)
         # The answer really did arrive on the next day.

@@ -27,7 +27,7 @@ from mizu_development.ci_opening import ci_head_state_facts, ci_summary_facts
 from mizu.errors import Denied
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queues import allows
-from mizu.runtime import Context
+from mizu_development import vcs_read_tool
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = SOURCE_ROOT / "examples" / "development"
@@ -460,7 +460,7 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             context = SimpleNamespace(
                 config=config, project=project, run_dir=run_dir,
                 _new_invocation_evidence=lambda op: ("eid-1", "vcs-read/eid-1.json"))
-            result = Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
+            result = vcs_read_tool._ci_costs(context, {"op": "ci_costs"})
 
             self.assertEqual(result["op"], "ci_costs")
             self.assertEqual(result["trust"], "external-untrusted")
@@ -531,7 +531,7 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             summary_rows = []
             try:
                 os.chdir(foreign)
-                result = Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
+                result = vcs_read_tool._ci_costs(context, {"op": "ci_costs"})
                 write_json(root / "vcs-poll.json", {
                     "last_poll": time.time(), "last_poll_ok": True,
                     "failures": {}, "successes": {}})

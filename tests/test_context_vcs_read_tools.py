@@ -1,19 +1,13 @@
-"""Context VCS read listings are owned by an extracted mixin.
-
-The three internal helpers keep their filters, defaults, evidence records and
-patch seams while reaching their own modules with the trusted Context.
-"""
+"""VCS local listings, status diagnostics and driver evidence."""
 import json
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from mizu.errors import Denied
-from mizu.runtime import Context
+from mizu_development import vcs_read_tool
 
-OWNER = "mizu.context_vcs_read_tools"
-HANDLERS = ("_op_vcs_read_publications", "_op_vcs_read_ci_requests",
-            "_op_vcs_read_ci_costs")
+OWNER = "mizu_development.vcs_read_tool"
 EVIDENCE = "vcs-read/eid-1.json"
 
 
@@ -40,11 +34,11 @@ class ContextVcsReadToolsTests(unittest.TestCase):
 
     def test_unknown_filters_are_refused_with_unchanged_messages(self):
         cases = (
-            ("_op_vcs_read_publications", {"limit": 1},
+            ("publications", {"limit": 1},
              "publication listing takes only code_digest, branch, published_sha and cursor filters"),
-            ("_op_vcs_read_ci_requests", {"code_digest": "b" * 64},
+            ("ci_requests", {"code_digest": "b" * 64},
              "CI request listing takes no filters"),
-            ("_op_vcs_read_ci_costs", {"branch": "main"},
+            ("ci_costs", {"branch": "main"},
              "CI costs take only limit and offset"),
         )
         for name, extra, message in cases:
@@ -54,7 +48,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                         patch(f"{OWNER}.write_json") as write, \
                         patch(f"{OWNER}.Publication") as publication, \
                         patch(f"{OWNER}.CiRequests") as requests:
-                    getattr(Context, name)(context, {"op": name, **extra})
+                    vcs_read_tool.read(context, {"op": name, **extra})
                 publication.list_receipts.assert_not_called()
                 requests.assert_not_called()
                 write.assert_not_called()
@@ -68,7 +62,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         with patch(f"{OWNER}.Publication") as publication, \
                 patch(f"{OWNER}.write_json") as write:
             publication.list_receipts.return_value = listing
-            result = Context._op_vcs_read_publications(context, args)
+            result = vcs_read_tool._publications(context, args)
         publication.list_receipts.assert_called_once_with(
             context.project.root, code_digest=args["code_digest"], branch="main",
             published_sha=args["published_sha"], limit=100, cursor=None,
@@ -87,7 +81,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         with patch(f"{OWNER}.Publication") as publication, \
                 patch(f"{OWNER}.write_json"):
             publication.list_receipts.return_value = {"publications": [], "next_cursor": None}
-            Context._op_vcs_read_publications(context, args)
+            vcs_read_tool._publications(context, args)
         publication.list_receipts.assert_called_once_with(
             context.project.root, code_digest=None, branch=None, published_sha=None,
             limit=100, cursor=cursor, policy=context.config.publication_evidence)
@@ -98,7 +92,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         with patch(f"{OWNER}.CiRequests") as requests, \
                 patch(f"{OWNER}.write_json") as write:
             requests.return_value.daily.return_value = listing
-            result = Context._op_vcs_read_ci_requests(context, {"op": "ci_requests"})
+            result = vcs_read_tool._ci_requests(context, {"op": "ci_requests"})
         requests.assert_called_once_with(context.project.root, context.config.ci_requests)
         requests.return_value.daily.assert_called_once_with(limit=100)
         context._new_invocation_evidence.assert_called_once_with("vcs-read")
@@ -113,7 +107,6 @@ class ContextVcsReadToolsTests(unittest.TestCase):
             with self.subTest(args=args):
                 context = _context()
                 listing = {"observed_wall_seconds": 60, "total": 1}
-                context._op_vcs_read.return_value = {"result": "status"}
 
                 publication = "a" * 64
                 page = {"items": [{"state": "resolved", "publication_id": publication}],
@@ -130,16 +123,17 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                         "observed_at": "2026-07-21T00:00:00+00:00",
                         "detail": json.dumps(listing)}]}
 
-                with patch(f"{OWNER}.CiRequests") as requests, \
+                with patch(f"{OWNER}.read", return_value={"result": "status"}) as read, \
+                        patch(f"{OWNER}.CiRequests") as requests, \
                         patch(f"{OWNER}.host_drivers.observe", side_effect=observe) as driver, \
                         patch(f"{OWNER}.write_json") as write:
                     requests.return_value.page.return_value = page
-                    result = Context._op_vcs_read_ci_costs(context, args)
+                    result = vcs_read_tool._ci_costs(context, args)
                 requests.assert_called_once_with(context.project.root, context.config.ci_requests)
                 requests.return_value.page.assert_called_once_with(limit=limit, offset=offset)
                 driver.assert_called_once_with(context.config, context.project, "ci_costs",
                                               {"page": page, "statuses": statuses})
-                context._op_vcs_read.assert_called_once_with(
+                read.assert_called_once_with(context,
                     {"op": "status", "publication_id": publication})
                 context._new_invocation_evidence.assert_called_once_with("vcs-read")
                 expected = {"op": "ci_costs", "trust": "external-untrusted",
@@ -164,7 +158,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                     patch(f"{OWNER}.write_json") as write:
                 requests.return_value.page.return_value = {"items": [], "total": 0}
                 with self.assertRaises(Denied):
-                    Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
+                    vcs_read_tool._ci_costs(context, {"op": "ci_costs"})
             write.assert_not_called()
             context._new_invocation_evidence.assert_not_called()
 
@@ -189,7 +183,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                     patch(f"{OWNER}.write_json") as write:
                 requests.return_value.page.return_value = {"items": [], "total": 0}
                 with self.assertRaises(Denied):
-                    Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
+                    vcs_read_tool._ci_costs(context, {"op": "ci_costs"})
             write.assert_not_called()
             context._new_invocation_evidence.assert_not_called()
 
@@ -212,9 +206,9 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                 context = _context()
                 context.role.workspace = workspace
                 with self.assertRaisesRegex(Denied, message), \
-                        patch(f"{OWNER}.vcs_responses.read_via") as read, \
+                        patch(f"{OWNER}.vcs_reads.read_via") as read, \
                         patch(f"{OWNER}.write_json") as write:
-                    Context._op_vcs_read(context, args)
+                    vcs_read_tool.read(context, args)
                 read.assert_not_called()
                 write.assert_not_called()
                 context._new_invocation_evidence.assert_not_called()
@@ -229,13 +223,13 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                 "lineage_reason": "fresh", "status": "complete"}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}.vcs_responses.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.vcs_reads.read_via", return_value=data) as read, \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}) as status, \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}) as validate, \
                 patch(f"{OWNER}.ci_waits.status_diagnostics") as diagnostics, \
                 patch(f"{OWNER}.write_json") as write:
             publication.read_receipt.return_value = receipt
-            result = Context._op_vcs_read(context, args)
+            result = vcs_read_tool.read(context, args)
 
         publication.read_receipt.assert_called_once_with(
             context.project.root, receipt["publication_id"])
@@ -245,7 +239,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                          {"branch": receipt["branch"], "sha": receipt["published_sha"],
                           "publication_id": receipt["publication_id"]})
         self.assertIs(read.call_args.kwargs["cancel"], context.tools_cancelled)
-        self.assertNotIn("preserve_status_rows", read.call_args.kwargs)
+        self.assertFalse(read.call_args.kwargs.get("preserve_status_rows"))
         diagnostics.assert_not_called()
         status.assert_called_once_with(
             receipt, observation, "fresh", context.project.lineage_target)
@@ -274,13 +268,13 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         diagnostics = {"items": [{"work_item": "wi_1"}], "observed": 1}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}.vcs_responses.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.vcs_reads.read_via", return_value=data) as read, \
                 patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=diagnostics) as diag, \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
                 patch(f"{OWNER}.write_json") as write:
             publication.read_receipt.return_value = receipt
-            result = Context._op_vcs_read(context, args)
+            result = vcs_read_tool.read(context, args)
 
         read.assert_called_once()
         self.assertTrue(read.call_args.kwargs["preserve_status_rows"])
@@ -308,13 +302,13 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                        "ci_request_state": {"state": "not_requested", "request_ids": [], "truncated": False}}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}.vcs_responses.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.vcs_reads.read_via", return_value=data) as read, \
                 patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=diagnostics) as diag, \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
                 patch(f"{OWNER}.write_json"):
             publication.read_receipt.return_value = receipt
-            result = Context._op_vcs_read(context, args)
+            result = vcs_read_tool.read(context, args)
         # One adapter call; the request state rides the same diagnostics, no extra network.
         read.assert_called_once()
         self.assertEqual(result["result"]["ci_waits"], diagnostics)
@@ -330,13 +324,13 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         data = {"checks": [], "lineage_observation": {"head": sha}, "lineage_reason": "fresh"}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}.vcs_responses.read_via", return_value=data), \
+                patch(f"{OWNER}.vcs_reads.read_via", return_value=data), \
                 patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=None), \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
                 patch(f"{OWNER}.write_json"):
             publication.read_receipt.return_value = receipt
-            result = Context._op_vcs_read(context, args)
+            result = vcs_read_tool.read(context, args)
         self.assertNotIn("ci_waits", result["result"])
         self.assertNotIn("ci_request_state", result["result"])
 

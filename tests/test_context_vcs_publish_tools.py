@@ -1,15 +1,15 @@
-"""The VCS publication handler keeps its dispatch and receipt behaviour after extraction."""
+"""VCS publish grants, dispatch and evidence."""
 import contextlib
 import unittest
 from pathlib import Path
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import Mock, patch
 
 from support import Fixture
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
-from mizu.runtime import Context
+from mizu_development import vcs_mutations
 
-OWNER = "mizu.context_vcs_publish_tools"
+OWNER = "mizu_development.vcs_mutations"
 DIGEST = "a" * 64
 SHA = "b" * 40
 SOURCE = "source-sha"
@@ -45,7 +45,7 @@ class ContextVcsPublishDispatchTests(Fixture):
         self.assertEqual(str(refused.exception), "Publication requires a writable workspace")
 
 
-class ContextVcsPublishMixinTests(unittest.TestCase):
+class ContextVcsPublishHandlerTests(unittest.TestCase):
     def test_dispatch_records_the_receipt_and_observes_it(self):
         context = _fake_context()
         receipt = {"publication_id": "pub-1", "published_sha": SHA, "approval": "message-1"}
@@ -57,6 +57,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
                 patch(f"{OWNER}.vcs_branches.publish_via", return_value=data) as publish_via, \
                 patch(f"{OWNER}.lock", return_value=contextlib.nullcontext()) as locked, \
                 patch(f"{OWNER}.Publication") as publication_cls:
+            publication_cls.branch_pages.return_value = ({}, False)
             publication = publication_cls.return_value
             publication.id = "pub-1"
             publication.lock = "/project/locks/pub-1.lock"
@@ -64,7 +65,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
             publication.prepare.return_value = ("intent", None)
             publication.complete.return_value = receipt
             publication.path.return_value = Path("/project") / RECEIPT_PATH
-            result = Context._op_vcs_publish(context, {"op": "push", "branch": "main"})
+            result = vcs_mutations.publish(context, {"op": "push", "branch": "main"})
 
         context.close_exec.assert_called_once_with()
         context.project.snapshots.capture_files.assert_called_once_with(context.workspace)
@@ -94,7 +95,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         publication.mark_dispatch.assert_called_once_with()
         publication.complete.assert_called_once_with(
             "intent", SHA, {"pushed": True}, lineage_target=context.project.lineage_target,
-            snapshot_id=None, snapshots=context.project.snapshots, branch_parent=ANY,
+            snapshot_id=None, snapshots=context.project.snapshots, branch_parent=None,
             policy=context.config.publication_evidence)
         expected = {**receipt, "published": True, "review": [{"role": "reviewer"}],
                     "receipt": RECEIPT_PATH, "trust": "external-untrusted", "result": data}
@@ -115,7 +116,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
             publication.id = "pub-1"
             publication.prepare.return_value = ("intent", receipt)
             publication.path.return_value = Path("/project") / RECEIPT_PATH
-            Context._op_vcs_publish(context, {"op": "push", "branch": "main"})
+            vcs_mutations.publish(context, {"op": "push", "branch": "main"})
 
         publish_via.assert_not_called()
         publication.complete.assert_not_called()
@@ -137,7 +138,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
                 patch(f"{OWNER}.source_commit") as commit, \
                 patch(f"{OWNER}.vcs_branches.publish_via") as publish_via:
             with self.assertRaises(Denied) as refused:
-                Context._op_vcs_publish(context, {"op": "push", "branch": "main"})
+                vcs_mutations.publish(context, {"op": "push", "branch": "main"})
         self.assertEqual(str(refused.exception),
                          "No recorded human approval 'GO main' from the operator in queue proposals")
         reviews.assert_not_called()
@@ -181,7 +182,7 @@ class ContextVcsPublishWakeTests(Fixture):
                 "intent", self.receipt if durable else None)
             publication.complete.return_value = self.receipt
             publication.path.return_value = self.project.root / RECEIPT_PATH
-            result = Context._op_vcs_publish(self.ctx, {"op": "push", "branch": "main"})
+            result = vcs_mutations.publish(self.ctx, {"op": "push", "branch": "main"})
         self.assertEqual(result, {"published": True})
         return publish_via
 

@@ -1,47 +1,17 @@
-"""The extracted VCS CI request handler keeps its dispatch and fail-closed gates.
-
-The handler and its three private coverage helpers now live with their owner;
-``Context`` inherits them and the ``vcs_request`` dispatch name resolves to the
-same method object. These tests cover that identity plus the referenced
-no-spend refusals, without repeating the full CI request suites.
-"""
+"""Coverage and retry refusals before provider dispatch."""
 import unittest
 from unittest.mock import Mock, patch
 
 from mizu_development.ci_requests import request_id
-from mizu.context_vcs_request_tools import (MAX_COVERED_BYTES,
-                                            ContextVcsRequestToolsMixin)
+from mizu_development import vcs_request_tool
 from mizu.errors import Denied
-from mizu.runtime import Context
 
-OWNER = "mizu.context_vcs_request_tools"
-HANDLER = ContextVcsRequestToolsMixin._op_vcs_request
-HELPERS = ("_covered_waits", "_coverage_state", "_recorded_coverage")
+OWNER = "mizu_development.vcs_request_tool"
+HANDLER = vcs_request_tool.request
 PUB = "a" * 64
 SHA = "b" * 40
 REQUEST = request_id(PUB, SHA, ["ci"])
 RECEIPT = {"publication_id": PUB, "published_sha": SHA}
-
-
-class ContextVcsRequestDispatchTests(unittest.TestCase):
-
-    def test_helpers_are_owned_by_the_mixin_and_inherited_by_context(self):
-        for name in HELPERS:
-            with self.subTest(name=name):
-                method = getattr(ContextVcsRequestToolsMixin, name)
-                self.assertIs(getattr(Context, name), method)
-                self.assertEqual(method.__module__, OWNER)
-
-    def test_constant_moves_with_the_owner_and_runtime_drops_it(self):
-        import mizu.runtime as runtime
-        self.assertEqual(MAX_COVERED_BYTES, 2048)
-        self.assertFalse(hasattr(runtime, "MAX_COVERED_BYTES"))
-        self.assertFalse(hasattr(runtime, "CiRequests"))
-        self.assertFalse(hasattr(runtime, "ci_request_id"))
-        self.assertFalse(hasattr(runtime, "Publication"))
-        # Explicit re-export seams stay in runtime.
-        self.assertTrue(hasattr(runtime, "source_commit"))
-        self.assertTrue(hasattr(runtime, "_vcs"))
 
 
 def _coverage_context(capabilities=("work_items_transition",), poll=True):
@@ -55,7 +25,7 @@ def _coverage_context(capabilities=("work_items_transition",), poll=True):
 class InvalidCoveredItemsTests(unittest.TestCase):
     def test_empty_coverage_is_allowed(self):
         context = _coverage_context(capabilities=(), poll=False)
-        self.assertEqual(ContextVcsRequestToolsMixin._covered_waits(context, None, RECEIPT, REQUEST), [])
+        self.assertEqual(vcs_request_tool._covered_waits(context, None, RECEIPT, REQUEST), [])
 
     def test_invalid_covered_item_shapes_are_refused_before_normalization(self):
         item = {"id": "wi_" + "0" * 32, "rev": 1, "checks": ["unit"]}
@@ -71,7 +41,7 @@ class InvalidCoveredItemsTests(unittest.TestCase):
             with self.subTest(message=message), \
                     patch("mizu_development.ci_waits.normalize") as normalize:
                 with self.assertRaisesRegex(Denied, message):
-                    ContextVcsRequestToolsMixin._covered_waits(context, raw, RECEIPT, REQUEST)
+                    vcs_request_tool._covered_waits(context, raw, RECEIPT, REQUEST)
                 normalize.assert_not_called()
 
     def test_duplicate_and_oversized_coverage_are_refused(self):
@@ -81,13 +51,13 @@ class InvalidCoveredItemsTests(unittest.TestCase):
         one = {"id": "wi_" + "0" * 32, "rev": 1, "checks": []}
         with patch("mizu_development.ci_waits.normalize", return_value=wait) as normalize:
             with self.assertRaisesRegex(Denied, "Duplicate covered work item"):
-                ContextVcsRequestToolsMixin._covered_waits(context, [one, one], RECEIPT, REQUEST)
+                vcs_request_tool._covered_waits(context, [one, one], RECEIPT, REQUEST)
             normalize.assert_called_once()
         # Sixteen items whose records push the canonical set past the moved bound.
         bulky = [{"id": "wi_%032d" % i, "rev": "r" * 200, "checks": []} for i in range(16)]
         with patch("mizu_development.ci_waits.normalize", return_value=wait):
             with self.assertRaisesRegex(Denied, "The covered work-item set exceeds 2048 UTF-8 bytes"):
-                ContextVcsRequestToolsMixin._covered_waits(context, bulky, RECEIPT, REQUEST)
+                vcs_request_tool._covered_waits(context, bulky, RECEIPT, REQUEST)
 
 
 def _state_context(items):
@@ -114,21 +84,21 @@ class CoverageCannotTakeWaitTests(unittest.TestCase):
             with self.subTest(item_id=item_id):
                 with self.assertRaisesRegex(
                         Denied, "Covered work item %s cannot take the CI wait" % item_id):
-                    ContextVcsRequestToolsMixin._coverage_state(
+                    vcs_request_tool._coverage_state(
                         context, [_wait_entry(item_id, rev)], "req-1", register=False)
         context.project.work_items.transition.assert_not_called()
 
     def test_a_moved_revision_is_refused_before_registration(self):
         context = _state_context({"moved": {"status": "open", "rev": 7}})
         with self.assertRaisesRegex(Denied, "Covered work item moved changed; "):
-            ContextVcsRequestToolsMixin._coverage_state(
+            vcs_request_tool._coverage_state(
                 context, [_wait_entry("moved", 1)], "req-1", register=False)
         context.project.work_items.transition.assert_not_called()
 
     def test_an_already_registered_item_reports_waiting_without_a_second_transition(self):
         wait = {"kind": "ci", "publication_id": PUB}
         context = _state_context({"held": {"status": "blocked", "rev": 2, "wait": wait}})
-        state = ContextVcsRequestToolsMixin._coverage_state(
+        state = vcs_request_tool._coverage_state(
             context, [_wait_entry("held", 2, wait)], "req-1", register=True)
         self.assertEqual(state["waiting"], ["held"])
         self.assertEqual(state["registered"], [])
@@ -140,8 +110,6 @@ class RetryGateTests(unittest.TestCase):
         # The handler authorizes each workflow through every preceding exact
         # attempt; a refusal must precede any adapter call or reservation.
         context = Mock()
-        context._request_publication = ContextVcsRequestToolsMixin._request_publication.__get__(context)
-        context._covered_waits.return_value = []
         def require(publication_id, sha, workflow, attempt, *, rows):
             if workflow == fail_workflow:
                 raise Denied(
@@ -176,8 +144,6 @@ class RetryGateTests(unittest.TestCase):
         for problem in ("missing", "corrupt"):
             with self.subTest(problem=problem):
                 context = Mock()
-                context._request_publication = ContextVcsRequestToolsMixin._request_publication.__get__(context)
-                context._covered_waits.return_value = []
                 store = Mock()
                 store.attempt_records.return_value = (None, None)
                 store.pending_batch.return_value = None

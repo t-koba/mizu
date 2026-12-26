@@ -1,4 +1,4 @@
-"""The extracted VCS disposition handler keeps its dispatch, gates and records."""
+"""VCS dispose grants, dispatch and evidence."""
 import dataclasses
 import unittest
 from pathlib import Path
@@ -6,11 +6,11 @@ from unittest.mock import Mock, patch
 
 from support import Fixture
 import test_vcs_dispose as dispose
-from mizu.context_vcs_dispose_tools import ContextVcsDisposeMixin
+from mizu_development import vcs_mutations
 from mizu.errors import Denied
 
-OWNER = "mizu.context_vcs_dispose_tools"
-HANDLER = ContextVcsDisposeMixin._op_vcs_dispose
+OWNER = "mizu_development.vcs_mutations"
+HANDLER = vcs_mutations.dispose
 PINS = dispose.CLOSE_IF_PINS
 CLOSE_IF_ARGS = dispose.close_if_args()
 CLOSE_ARGS = dispose.close_args()
@@ -63,7 +63,7 @@ class ContextVcsDisposeDispatchTests(Fixture):
         dispose_via.assert_not_called()
 
 
-class ContextVcsDisposeMixinTests(unittest.TestCase):
+class ContextVcsDisposeHandlerTests(unittest.TestCase):
     def test_invalid_arguments_are_refused_before_evidence_or_adapter(self):
         context = _context()
         invalid = (

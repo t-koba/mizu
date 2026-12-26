@@ -15,7 +15,7 @@ from unittest.mock import patch
 from support import ci_binding, Fixture
 from mizu import prompt_sections, queue_facts
 from mizu_development import ci_opening
-from mizu.context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
+from mizu_development.vcs_read_tool import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
 from mizu.fs import canonical
 from mizu_development.ci_requests import CiRequests, request_id
