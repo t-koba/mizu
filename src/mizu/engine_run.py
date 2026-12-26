@@ -24,7 +24,7 @@ from mizu_development import reviews, work_wait_results
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .config import (failure_reaction, recorded_finish_effects,
-                     role_cooldown_seconds, role_policy_bytes, role_progress_signals)
+                     role_cooldown_seconds, role_policy_bytes)
 from .context_lifecycle import WRAP_UP_OPS
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denied,
@@ -36,30 +36,11 @@ from .fs import canonical, digest, lock, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
-from mizu_development.finish import committed_handoff, finish_facts, progress_record
+from mizu_development.finish import committed_handoff, writer_progress
 from mizu_development.progress import requires_successor
-from .wake_evidence import (
-    OBSERVED_CURSOR_SCHEMA, _operator_woke, _wake_generation_digest,
-)
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context, Project
-
-
-def finish_progress(context, previous, finished, *, captured=None, state_digest=None):
-    """Compare a writer capture or observer cursor and add policy observations."""
-    if captured is not None:
-        code = captured["code_digest"] != previous["code_digest"]
-        state = finished["state"] != previous["state"]
-    else:
-        code = False
-        state = state_digest != previous.get(
-            "state_digest", digest(context.snapshot["state"].encode()))
-    signals = {"tool": context.progress_tool, "code": code, "state": state,
-               "message": context.progress_message, "input": context.progress_input}
-    selected = tuple(role_progress_signals(context.config, context.role))
-    return progress_record(previous, context.role.name, selected, signals, finished["outcome"],
-                           **finish_facts(context))
 
 
 def _bound_started_evidence(record, queue, maximum=MAX_STARTED_EVIDENCE_BYTES):
@@ -684,7 +665,7 @@ class EngineRunMixin:
             if effects["terminal"] and not (
                     verification and verification["passed"]):
                 raise Denied("Code changed after verification; completion refused")
-            progress = finish_progress(state.context, state.context.snapshot, finished, captured=captured)
+            progress = writer_progress(state.context, finished, captured)
             snapshot = state.project.snapshots.create(
                 captured, goal=state.context.goal, state=finished["state"], run=state.run_id,
                 outcome=finished["outcome"], summary=finished["summary"], verification=verification,
@@ -723,24 +704,17 @@ class EngineRunMixin:
         write_json(state.run_dir / "result.json", result)
         if "bound" not in finished and not state.context.bound_hit:
             self._release_finish_checks(state.project, state.role_name, state.context, finished, snapshot)
-        if not finished.get("wait_for_check"):
-            observed = {"schema": OBSERVED_CURSOR_SCHEMA, "finished_at": now(),
-                        **reviews.observation(snapshot, review_snapshot)}
-            if state.role.workspace != "write":
-                state_digest = digest(finished.get("state", "").encode())
-                progress = finish_progress(state.context, state.context.role_cursor, finished,
-                                           state_digest=state_digest)
-                observed.update(
-                    wake_generation_digest=_wake_generation_digest(state.context.wake_generation),
-                    state_digest=state_digest, outcome=finished["outcome"],
-                    finish_effects=effects, progress=progress)
-            if state.role.workspace == "write":
-                write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
+        base = state.dispatch_state["wake_base"]
+        if check_wait is None:
+            path = state.project.root / "observed" / f"{state.role_name}.json"
+            cursor = base.completion_cursor(state.context, snapshot, review_snapshot, effects, now())
+            if not base.observer:
+                write_json(path, cursor)
         self._settle_delivery(state.context, state.project, state.role_name, state.run_id, snapshot, finished, check_wait)
-        # Do not consume a read-only observation until finalization
-        # succeeds: an interrupted finish must remain runnable.
-        if state.role.workspace != "write" and not finished.get("wait_for_check"):
-            write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
+        # Observers commit only after finalization: interruptions remain runnable.
+        if check_wait is None and base.observer:
+            write_json(path, cursor)
+            progress = cursor["progress"]
             if notify is not None:
                 notify()
         _observe_unit(state, result, progress)
@@ -1144,16 +1118,7 @@ class EngineRunMixin:
         context.failure_events = dispatch_state["failure_events"]
         context.wait_events = wait_events
         context.wait_manifests = dispatch_state["wait_manifests"]
-        context.role_cursor = dispatch_state["role_cursor"]
-        # A writer's own wait deadline expiring is not new input: it learned
-        # nothing it did not already know, so only real deliveries and
-        # operator wakes mark input progress. Counting the self-wake would
-        # reset the no-progress streak on every idle re-dispatch and defeat
-        # the persistent-session rotation that breaks self-imitation loops.
-        context.progress_input = (
-            _operator_woke({"wake_generation": context.wake_generation}, context.role_cursor,
-                           observer=role.workspace != "write")
-            or bool(queues or context.failure_events or wait_events))
+        dispatch_state["wake_base"].bind_opening(context)
         # Capture the completion index with the opening prompt: its
         # terminal IDs are seeded as seen and filtered as `already`,
         # while changes omitted by the bounded prompt stay eligible.

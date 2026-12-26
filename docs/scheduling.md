@@ -97,6 +97,9 @@ Each admission or hold probe uses one wake baseline. Publishers compare operator
 wakes and goal changes with the publication; observers compare operator wakes
 with their own completion cursor. Code and elapsed-time rules use the role’s
 own cursor even for publishers. The probe reads each cursor only if needed.
+The admitted unit keeps that baseline for opening input and finish progress.
+Only deliveries and an operator wake count as input, not the expiry of the
+unit’s own wait. A deferred check wait advances no completion cursor.
 
 `should_run` (`src/mizu/role_admission.py`, re-exported from `mizu.runtime`) is the
 `signals` daemon readiness gate. It requires a single configured project role;

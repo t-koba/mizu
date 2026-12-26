@@ -7,7 +7,7 @@ from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract
 from mizu.runtime import Engine
 from mizu_development.progress import progress_projection, validate_progress
-from mizu.engine_run import finish_progress
+from mizu_development.finish import writer_progress
 from mizu_development import open_pages
 from mizu_development.work_queue_store import QueueWorkStore
 from support import Fixture, ScriptDriver
@@ -64,8 +64,8 @@ class UnitFinishTests(Fixture):
                                          "state": "No qualifying signal",
                                          "next_step": "Inspect the inputs"}), {"sealed": True})
         self.assertEqual(ctx.finish_ready_inventory["items"][0]["id"], item["id"])
-        self.assertFalse(finish_progress(
-            ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)["has_progress"])
+        self.assertFalse(writer_progress(
+            ctx, ctx.finished, ctx.snapshot)["has_progress"])
 
     def test_wait_and_continue_with_ready_work_are_not_refused(self):
         self.ready()
@@ -105,7 +105,7 @@ class UnitFinishTests(Fixture):
         self.assertEqual(ctx._op_finish({"outcome": "continue", "summary": "Checked inputs",
                                          "state": "Inputs checked",
                                          "next_step": "Inspect the inputs"}), {"sealed": True})
-        progress = finish_progress(ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)
+        progress = writer_progress(ctx, ctx.finished, ctx.snapshot)
         self.assertFalse(progress["has_progress"])
 
     def test_refusal_names_missing_parent_snapshot(self):
@@ -177,8 +177,7 @@ class UnitFinishTests(Fixture):
         ctx = self.context()
         for items in ([], [{}]):
             with patch.object(open_pages, "page_ready", return_value={"items": items}) as probe:
-                progress = finish_progress(ctx, ctx.snapshot, {"outcome": "wait", "state": ""},
-                                           captured=ctx.snapshot)
+                progress = writer_progress(ctx, {"outcome": "wait", "state": ""}, ctx.snapshot)
             probe.assert_called_once_with(ANY, limit=1, role_name="worker")
             self.assertIsInstance(probe.call_args.args[0], QueueWorkStore)
             self.assertIs(progress["ready_work"], bool(items))
@@ -208,7 +207,7 @@ class UnitFinishTests(Fixture):
                              {"sealed": True})
             self.assertIsNone(ctx.finish_ready_work)
             self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
-        progress = finish_progress(ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)
+        progress = writer_progress(ctx, ctx.finished, ctx.snapshot)
         validate_progress(progress)
         self.assertIsNone(progress["ready_work"])
         self.assertEqual(progress["ready_inventory"], {"status": "unknown"})

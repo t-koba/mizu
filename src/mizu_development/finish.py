@@ -13,10 +13,11 @@ import math
 from functools import cached_property
 
 from mizu_development import author_notices
-from mizu.config import recorded_finish_effects
+from mizu.config import recorded_finish_effects, role_progress_signals
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
-from mizu.wake_evidence import _operator_woke, _role_cursor
+from mizu.wake_evidence import (OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cursor,
+                                _wake_generation_digest)
 
 from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
@@ -158,13 +159,42 @@ class WakeBase:
             return writer_next_task(self.project, self.snapshot, self.role), False
         return None, progress_self_admits(self.cursor, config, self.role.name, current_time, deadlines=deadlines)
 
+    def bind_opening(self, context):
+        # Only delivered facts and operator wakes count as input. Expiring
+        # our own timer must not reset the no-progress streak.
+        context.role_cursor = self.record
+        context.progress_input = (bool(context.queues or context.failure_events or context.wait_events)
+                                  or self.operator_woke({"wake_generation": context.wake_generation}))
 
-def finish_facts(context) -> dict:
-    """Observers retain the opening baseline; writers prefer even an unknown seal."""
-    signature = getattr(context, "ready_work_signature", None)
-    if context.role.workspace != "write":
-        return dict(ready_work=None, ready_work_signature=signature, ready_inventory=None,
-                    ready_work_event_signature=getattr(context, "ready_work_event_signature", None))
+    def completion_cursor(self, context, snapshot, receipt, effects, at):
+        """Publisher progress is already sealed. Observers keep it on their own cursor."""
+        from .reviews import observation
+
+        cursor = {"schema": OBSERVED_CURSOR_SCHEMA, "finished_at": at, **observation(snapshot, receipt)}
+        if self.observer:
+            finished = context.finished
+            state = digest(finished.get("state", "").encode())
+            previous = (self.cursor["state_digest"] if "state_digest" in self.cursor
+                        else digest(self.snapshot["state"].encode()))
+            progress = _progress(context, self.cursor, finished, code=False, state=state != previous,
+                ready_work=None, ready_inventory=None,
+                ready_work_event_signature=getattr(context, "ready_work_event_signature", None))
+            cursor.update(wake_generation_digest=_wake_generation_digest(context.wake_generation),
+                          state_digest=state, outcome=finished["outcome"], finish_effects=effects,
+                          progress=progress)
+        return cursor
+
+
+def _progress(context, previous, finished, *, code, state, **facts):
+    signals = {"tool": context.progress_tool, "code": code, "state": state,
+               "message": context.progress_message, "input": context.progress_input}
+    selected = tuple(role_progress_signals(context.config, context.role))
+    return progress_record(previous, context.role.name, selected, signals, finished["outcome"],
+                           ready_work_signature=getattr(context, "ready_work_signature", None), **facts)
+
+
+def writer_progress(context, finished, captured):
+    """Compare the final capture to the input publication, preferring even an unknown seal."""
     ready = getattr(context, "finish_ready_work", None)
     if not getattr(context, "_finish_ready_recorded", False):
         # Only a writer without a full seal observation needs the fallback probe.
@@ -173,9 +203,11 @@ def finish_facts(context) -> dict:
                 QueueWorkStore(context.project), limit=1, role_name=context.role.name)["items"])
         except (Denied, OSError):
             pass
-    return dict(ready_work=ready, ready_work_signature=signature,
-                ready_inventory=getattr(context, "finish_ready_inventory", {"status": "unknown"}),
-                parked_with_undelivered_facts=getattr(context, "parked_with_undelivered_facts", None))
+    previous = context.snapshot
+    return _progress(context, previous, finished, code=captured["code_digest"] != previous["code_digest"],
+                     state=finished["state"] != previous["state"], ready_work=ready,
+                     ready_inventory=getattr(context, "finish_ready_inventory", {"status": "unknown"}),
+                     parked_with_undelivered_facts=getattr(context, "parked_with_undelivered_facts", None))
 
 
 def resolve_parking(context, finished) -> int:

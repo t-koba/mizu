@@ -8,7 +8,7 @@ from support import ci_binding, external_wait, Fixture, ScriptDriver, corrupt_hi
 from test_ci_waits import CiWaitFixture, SHA
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.config import wait_writer_roles
-from mizu.engine_run import finish_progress
+from mizu_development.finish import writer_progress
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import now, read_json
 from mizu.runtime import Engine, prompt_for, should_run
@@ -423,8 +423,8 @@ class WriterParkingTests(Fixture):
             ctx = self.context()
             with self.subTest(status=status, outcome="continue"):
                 self.assertTrue(self.finish(ctx, "continue")["sealed"])
-                self.assertFalse(finish_progress(
-                    ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)["has_progress"])
+                self.assertFalse(writer_progress(
+                    ctx, ctx.finished, ctx.snapshot)["has_progress"])
                 self.assertEqual(ctx.finish_ready_inventory["items"][0]["id"], item["id"])
         self.assertEqual(self.project.work_items.get(item["id"])["status"], "doing")
 

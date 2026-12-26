@@ -112,7 +112,7 @@ class EngineDispatchMixin:
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
-        return {'role_cursor': base.record, 'next_task': next_task, 'wait_manifests': wait_manifests,
+        return {'wake_base': base, 'next_task': next_task, 'wait_manifests': wait_manifests,
                 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,
