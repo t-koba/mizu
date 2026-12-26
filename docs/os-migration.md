@@ -641,3 +641,19 @@ calendar/timer grammar.
 - `src/mizu` contains no role type, record state or lifecycle, decision or
   answer vocabulary, forge or CI concept, or behavioural prompt text.
 - A deployment using `examples/development/` behaves as today.
+
+Recorded status at eca3cdc5: the kernel criteria above are met
+(`src/mizu/kernel` has no forge or CI vocabulary, no role types beyond the
+normative `host`/`operator` principals, and no imports from the development
+policy package); adding a queue or a role and removing review are
+configuration-only, pinned by tests; `examples/development/` behaves as
+today. One criterion is not yet met: `src/mizu` outside the kernel still
+statically imports the shipped `src/mizu_development` policy package
+(58 import sites in 24 modules, including CI receipt validation through
+`ci_acceptance`), with no configuration or dynamic selection. A deployment
+therefore cannot yet supply its own workflow implementation without
+editing shipped product code. Closing this gap means either making the
+policy implementation selectable by configuration, or amending the
+criteria above to accept the shipped policy package as the design; until
+that decision is implemented, the migration is not complete under its own
+criteria, whatever the stage implementations contain.
