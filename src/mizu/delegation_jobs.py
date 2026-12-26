@@ -53,16 +53,15 @@ not validation. Matching configuration still grants no execution rights.
 Requests are bounded to 128 KiB canonical UTF-8 (task <= 65536 UTF-8 bytes),
 results to 128 KiB UTF-8. The ledger covers all job envelopes, one active
 request and binding/intent inventory, and one JSON-escaped retained result.
-Terminal handback clears the request. Only the latest terminal result is retained; old
-jobs retain small identity/status/result-digest tombstones indefinitely. The
-1024-job history cap is shared project-state capacity policy: exhaustion refuses
-new starts rather than forgetting a key. The
-byte ceilings and schema are private format/safety limits, not scheduling policy.
+Terminal handback clears the request and evicts the previous result. An
+Engine key [parent_run, identifier] retires with its result. Coordinator
+identifier keys retain tombstones indefinitely; the 1024-job capacity refuses
+new starts rather than forgetting one. The byte ceilings and schema are private format/safety limits, not scheduling policy.
 
 Every mutation uses a dedicated file lock and one fsynced atomic replacement.
 Start commits identity AND reservation before returning; an interrupted write
 leaves the complete old or new ledger. Retry the same owner/key/exact request:
-it returns the original job even after completion/result eviction. Conflicting
+it returns the original job while retained, even after completion. Conflicting
 reuse is always denied. An interrupted first initialization fails closed if the
 new directory exists without a ledger. Never delete state to recover a job.
 
@@ -81,8 +80,8 @@ before inspection. Cancellation is
 a durable request, not a kill acknowledgement. Recovery is inspection only: running jobs
 are NEVER requeued, claimed twice, or automatically replayed. A supervisor must
 reconcile uncertain execution and prove quiescence before handback. Result
-text is untrusted evidence, not verification or publication authority. Missing
-results are reported as evicted; tombstones still prevent duplicate execution.
+text is untrusted evidence, not verification or publication authority. Evicted
+unit jobs are unavailable; coordinator tombstones still report eviction.
 """
 from __future__ import annotations
 
@@ -320,7 +319,10 @@ def _bound(job):
 
 def _identity(owner, key):
     identifier(owner)
-    identifier(key)
+    if type(key) is list and len(key) == 2 and _run_id(key[0]):
+        identifier(key[1])
+    else:
+        identifier(key)
     return digest(canonical([owner, key]))
 
 
@@ -346,6 +348,7 @@ class _WorkspaceLease:
     def __init__(self, engine, parent, stack):
         self.root = parent.project.root.resolve(strict=True)
         self.owner = parent.role.name
+        self.run = parent.run_dir.name
         self.engine, self.parent = engine, parent
         self.mutex = threading.RLock()
         self.active = True
@@ -373,11 +376,12 @@ class _WorkspaceLease:
             if (not self.active or self.engine is not engine or self.parent is not parent
                     or parent.closed or parent.finished is not None or not parent._slot_lease
                     or self.root != Path(project_root).resolve(strict=True)
+                    or self.run != parent.run_dir.name
                     or self.owner != owner or parent.role.name != owner
                     or parent.role.workspace != 'write'
                     or not held(self.root / 'locks' / 'workspace.lock')):
                 raise Denied('Stale or mismatched admitted workspace lease')
-            _identity(owner, key)
+            identifier(key)
             request = loads_finite(canonical(request))
             _unresolved_request(request)
             if request['source_snapshot'] != parent.snapshot['id']:
@@ -387,7 +391,7 @@ class _WorkspaceLease:
             if self.attempt is not None and self.attempt != attempt:
                 raise Denied('Workspace lease already used for another start')
             self.attempt = attempt
-            yield request
+            yield [self.run, key], request
 
 
 class DelegationJobs:
@@ -602,6 +606,10 @@ class DelegationJobs:
 
     def start(self, owner, key, request):
         """Atomically reserve or return the exact original start; never launch."""
+        return self._start(owner, identifier(key), request)
+
+    def _start(self, owner, key, request):
+        """Only the admitted lease path can supply a run-scoped key."""
         job_id = _identity(owner, key)
         fingerprint = _request(request)
         # Detach caller-owned mutable input before committing it.
@@ -1132,8 +1140,16 @@ class DelegationJobs:
 
     @staticmethod
     def _terminal(state, job, result, outcome):
-        for old in state['jobs'].values():
-            old['result'] = None
+        # A later handback requires a different workspace lease. No caller
+        # can mint the previous run's key again. Independent coordinator
+        # keys lack that fence and must keep their idempotency tombstones.
+        for old_id, old in state['jobs'].items():
+            if old['result'] is not None:
+                if type(old['key']) is list:
+                    del state['jobs'][old_id]
+                else:
+                    old['result'] = None
+                break
         job.update(status='terminal', token=None, request=None, binding=None, intent=None,
                    execution=outcome, result=result, result_digest=digest(result.encode()))
         state['active'] = None

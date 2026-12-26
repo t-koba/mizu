@@ -127,7 +127,7 @@ class DelegationHandoffTests(Fixture):
                   for p in self.project.root.rglob('*') if p.is_file()}
         with contextlib.ExitStack() as stack:
             for target, method in ((engine, 'resolve'), (engine, 'delegate'), (engine, '_execute'),
-                                   (jobs.DelegationJobs, 'start'), (jobs.DelegationJobs, 'runner_bind'),
+                                   (jobs.DelegationJobs, '_start'), (jobs.DelegationJobs, 'runner_bind'),
                                    (jobs.DelegationJobs, 'runner_started')):
                 stack.enter_context(patch.object(target, method, side_effect=AssertionError('launch/write')))
             try:
@@ -427,7 +427,7 @@ class DelegationHandoffTests(Fixture):
 
     def test_concurrent_direct_dispatch_waits_for_gate_refresh(self):
         entered, release, dispatching = threading.Event(), threading.Event(), threading.Event()
-        real_start = jobs.DelegationJobs.start
+        real_start = jobs.DelegationJobs._start
         def work(ctx):
             def start(store, *args):
                 result = real_start(store, *args)
@@ -439,7 +439,7 @@ class DelegationHandoffTests(Fixture):
                 dispatching.set()
                 return ctx.dispatch('files', {})
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool, \
-                    patch.object(jobs.DelegationJobs, 'start', start), \
+                    patch.object(jobs.DelegationJobs, '_start', start), \
                     patch.dict(Context._DISPATCH, files=Mock()) as handlers:
                 pending = pool.submit(self.reserve, ctx)
                 try:

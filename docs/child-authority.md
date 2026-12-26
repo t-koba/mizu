@@ -67,7 +67,11 @@ request/key is accepted, including after an uncertain commit acknowledgement.
 Changed or unavailable authority never clears a durable reservation. Inspect or
 retry the exact retained request under workspace exclusion; never reset the store.
 
-Terminal tombstones are preserved, readable and exactly retryable. `runner_bind`
+Coordinator keys retain terminal tombstones for exact retry. Engine keys
+`[parent_run, request_key]` can only be created under that run's one-start
+workspace lease. A fresh context can look up a retained key but cannot create
+one for a different run. The next terminal handback necessarily follows lease
+revocation, so it removes the prior Engine job with its result. `runner_bind`
 and `runner_started` refuse missing or mismatched authority. A future runner
 integration must use the shared resolver to supply a freshly resolved matching
 `authority_digest`, **not copy the saved hash**; the store itself does no

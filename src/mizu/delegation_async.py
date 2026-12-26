@@ -26,7 +26,7 @@ from .admission import role_exclusion
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_collaboration import observe_child
 from .errors import Busy, Denied
-from .fs import canonical, loads_finite, lock
+from .fs import canonical, digest, loads_finite, lock
 
 
 @dataclass
@@ -103,7 +103,7 @@ def _abort(child: _Child, parent, reason: str) -> None:
             shutil.rmtree(child.run_dir, ignore_errors=True)
 
 
-def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> dict:
+def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict) -> dict:
     """Reserve, claim and launch one in-process child; return its durable id."""
     from .runtime import now, write_json
 
@@ -112,7 +112,8 @@ def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> di
     # Serialize lookup and reservation on the admitted owner. The ledger is
     # the only retry authority, even if the original process is still alive.
     with parent.mutex:
-        view = store.lookup_start(owner, key)
+        key = digest(canonical([role_name, task, snap['id']]))[:32]
+        view = store.lookup_start(owner, [parent_run, key])
         if view is not None:
             job_id = view['id']
             if view['status'] == 'terminal':
@@ -122,6 +123,8 @@ def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> di
                 raise Denied('Delegation run identity is unavailable')
             parent._reservation_view = DelegationJobs.reservation_projection(parent.project.root)
             return view | {'run': run}
+        if parent_run != parent.run_dir.name:
+            raise Denied('Delegation start is outside the admitted parent run')
         view = engine._reserve_delegation(parent, key, {
             'role': role_name, 'task': task, 'profile': None, 'source_snapshot': snap['id']})
 

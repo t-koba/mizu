@@ -2326,8 +2326,11 @@ text or the authority digest. If refresh cannot read the state, the gate remains
 unknown and denies all calls. Neither exceptions nor lease expiry delete a durable reservation.
 
 Schema v5 requires digest-bearing requests `{role, task, profile,
-source_snapshot, authority_digest}` with a resolved profile. Only valid requests and
-tombstones support exact retry. Before installation, settle outstanding jobs
+source_snapshot, authority_digest}` with a resolved profile. An admitted parent can retry its exact start
+through handback. Its key includes the parent run, so a later unit submitting
+the same task starts new work. The next terminal handback retires the old
+unit key and result together; joins then report the job unavailable. Independent
+coordinator keys keep their retry tombstones. Before installation, settle outstanding jobs
 under their original authority; never supply missing evidence from current
 settings. The active request and the latest terminal result each have a
 128 KiB UTF-8 bound. This accommodates even fully JSON-escaped task and answer

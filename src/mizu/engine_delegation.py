@@ -167,10 +167,11 @@ class EngineDelegationMixin:
             if type(lease) is not _WorkspaceLease:
                 raise Denied("Missing admitted workspace lease")
             with lease.start_scope(parent.project.root, parent.role.name,
-                                   self, parent, key, request) as pinned_request:
+                                   self, parent, key, request) as (unit_key, pinned_request):
                 parent._reservation_view = {}  # Fail closed on uncertain I/O.
                 try:
-                    DelegationJobs(parent.project.root).start(parent.role.name, key, pinned_request)
+                    DelegationJobs(parent.project.root)._start(
+                        parent.role.name, unit_key, pinned_request)
                 finally:
                     parent._reservation_view = DelegationJobs.reservation_projection(parent.project.root)
                 return loads_finite(canonical(parent._reservation_view))

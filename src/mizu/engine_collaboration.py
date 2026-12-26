@@ -90,7 +90,6 @@ class EngineCollaborationMixin:
 
     def delegate(self, parent: Context, args: dict) -> dict:
         from .runtime import (Busy, Denied, delegation_gates)
-        from .fs import canonical, digest
 
         role = self._child_role(args.get("role"), lender=parent.role)
         task = args.get("task") or ""
@@ -110,8 +109,7 @@ class EngineCollaborationMixin:
             # below stays byte-for-byte synchronous.
             from .delegation_async import start
             snap = parent.snapshot
-            key = digest(canonical([parent.run_dir.name, role.name, task, snap["id"]]))[:32]
-            return start(self, parent, key, role.name, task, snap)
+            return start(self, parent, parent.run_dir.name, role.name, task, snap)
         snap = _capture_input(parent, "Delegation")
         run_dir = parent.project.root / "runs" / uuid.uuid4().hex
         result = self._delegate_child(parent, role, task, snap, run_dir)

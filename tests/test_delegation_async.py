@@ -13,7 +13,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu import delegation_async
 from mizu.admission import role_exclusion
-from mizu.delegation_jobs import DelegationJobs, digest, canonical
+from mizu.delegation_jobs import DelegationJobs, digest
 from mizu.errors import Busy, Denied
 from mizu.fs import lock
 from mizu.config import load
@@ -228,6 +228,26 @@ class AsyncDelegationTests(Fixture):
         self.assertIsNone(store.reservation())
         self.assertEqual(store.status('worker', accepted['id'])['status'], 'terminal')
 
+    def test_unit_keys_retire_with_the_result_not_the_workspace(self):
+        jobs = []
+        def work(ctx, *_):
+            if ctx.role.name != 'worker':
+                return
+            args = {'role': 'helper', 'task': self.task, 'async_mode': True}
+            job = ctx.handle('delegate', args)
+            self.assertNotIn(job['id'], jobs)
+            result = _join_until_terminal(ctx, job['id'])
+            self.assertEqual(ctx.handle('delegate', args), result)
+            if jobs:
+                with self.assertRaises(Denied):
+                    ctx.handle('delegate_join', {'job_id': jobs[-1]})
+            jobs.append(job['id'])
+
+        with patch('mizu.delegation_jobs.MAX_JOBS', 2):
+            for _ in range(3):
+                self.run_parent(work)
+        self.assertEqual(len(jobs), 3)
+
     def test_spend_is_shared_and_child_has_no_collaboration_tools(self):
         seen = {}
 
@@ -266,12 +286,11 @@ class AsyncDelegationTests(Fixture):
             accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
                                                'async_mode': True})
             self.assertTrue(child_started.wait(5))
-            key = digest(canonical([ctx.run_dir.name, 'helper', self.task, snap['id']]))[:32]
             # Model a restarted owner: a fresh context with only the durable
             # reservation projection, while the original child is nonterminal.
             fresh = self.context(reservation_view=DelegationJobs.reservation_projection(
                 self.project.root))
-            retry = delegation_async.start(Engine(self.config), fresh, key, 'helper',
+            retry = delegation_async.start(Engine(self.config), fresh, ctx.run_dir.name, 'helper',
                                            self.task, snap)
             self.assertEqual(retry['id'], accepted['id'])
             self.assertEqual(retry['run'], count[0])
@@ -323,7 +342,6 @@ capabilities = ["files", "read", "finish"]
 import json, sys, time
 from pathlib import Path
 from mizu.config import load
-from mizu.delegation_jobs import canonical, digest
 from mizu.project import Project
 from mizu.runtime import Engine
 
@@ -342,9 +360,7 @@ class Driver:
             return
         accepted = ctx.handle('delegate', {'role': 'helper', 'task': task,
                                            'async_mode': True})
-        snap = ctx.snapshot
-        key = digest(canonical([ctx.run_dir.name, 'helper', task, snap['id']]))[:32]
-        (marker_dir / 'accepted').write_text(json.dumps({'accepted': accepted, 'key': key}))
+        (marker_dir / 'accepted').write_text(json.dumps({'accepted': accepted, 'parent': ctx.run_dir.name}))
         time.sleep(30)
 
 Engine(config, driver=Driver()).run(project, 'worker')
@@ -380,7 +396,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
             self.assertEqual(after, before)
             fresh = self.context('worker', reservation_view=DelegationJobs.reservation_projection(
                 project.root))
-            retry = delegation_async.start(Engine(config), fresh, accepted_info['key'],
+            retry = delegation_async.start(Engine(config), fresh, accepted_info['parent'],
                                            'helper', 'Implement the focused slice',
                                            project.snapshots.get())
             self.assertEqual(retry['id'], accepted['id'])
