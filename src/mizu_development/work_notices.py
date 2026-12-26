@@ -11,9 +11,8 @@ import json
 from contextlib import contextmanager
 
 from mizu.errors import Denied
-from mizu.fs import DIGEST, canonical, digest, safe_read, sync_dir, write_json
+from mizu.fs import DIGEST, canonical, digest, path_present, record_lock, safe_read, sync_dir, write_json
 from mizu.kernel.queues import AckSource, QueueStore
-from mizu.fs import record_lock
 
 from . import notices
 from .creation import ITEM_ID
@@ -120,22 +119,14 @@ def committing(store, previous, current):
     _clear(store)
 
 
-def _pending(store):
-    try:
-        (store.root / INTENT_NAME).lstat()
-        return True
-    except FileNotFoundError:
-        return False
-
-
 def recover(store):
-    if _pending(store):
+    if path_present(store.root / INTENT_NAME):
         with record_lock(store.root):
             recover_locked(store)
 
 
 def recover_locked(store):
-    if not _pending(store):
+    if not path_present(store.root / INTENT_NAME):
         return
     store._recover_history()
     raw = safe_read(store.root, INTENT_NAME, INTENT_MAX_BYTES)

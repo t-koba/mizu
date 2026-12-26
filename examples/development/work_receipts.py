@@ -132,7 +132,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
                 absent.append(path)
         stack.enter_context(reuse_owned_locks(locks))
         check_retired_paths(root)
-        if work_notices._pending(items):
+        if path_present(items.root / work_notices.INTENT_NAME):
             raise Denied("Work notice awaits recovery")
         if not report:
             control = json.loads(safe_read(root, "control.json", PREVIEW_BYTES), object_pairs_hook=_unique)

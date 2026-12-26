@@ -48,6 +48,11 @@ proofs. Nested fields (including `wait_request` and `wait_result` contents)
 are unchanged. Duplicate, null or undeclared body fields fail replay. Neither
 the stored record nor the reconstructed event gains any extra byte allowance.
 
+Opening a project for execution without this declaration is refused if the
+history directory or its first pending append remains. Restore the declaration
+before resuming; removing configuration does not retire work or cancel waits.
+Read-only inspection does not run notice recovery.
+
 Adding fields does not rewrite old records. Keep declarations for every field
 already stored in a body; removing one makes that history unreadable. Changing
 the field set invalidates the derived work view and its change cursors; the

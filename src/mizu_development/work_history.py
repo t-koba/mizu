@@ -30,7 +30,6 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock, path_present,
                  can_reuse_lock, shared_lock)
 from mizu.kernel import Queue, QueueField, QueueStore
-from mizu.kernel.queues import MAX_MESSAGE_BYTES
 
 from .work_records import MAX_REVISIONS
 
@@ -93,15 +92,17 @@ def _queue_read_stable(root: Path, *, blocking=True):
 
 
 def _check_source(root, queues):
-    if HISTORY_QUEUE in queues or path_present(root / "queues" / HISTORY_QUEUE):
+    if HISTORY_QUEUE in queues:
         _history_decl(queues)
-    elif path_present(root / "queues/intent.json"):
-        # The first durable append intent may precede its queue directory.
-        intent = QueueStore(root, queues)._retention_json(
-            "queues/intent.json", "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
-        if intent and (not isinstance(intent.get("message"), dict)
-                       or intent["message"].get("queue") == HISTORY_QUEUE):
-            raise Denied("Undeclared or malformed pending queue operation")
+        return
+    # The first durable append intent may precede its queue directory.
+    if path_present(root / "queues/intent.json"):
+        with _queue_read_stable(root):
+            intent = QueueStore(root, queues)._pending_operation()
+        if intent is not None and intent["message"]["queue"] == HISTORY_QUEUE:
+            raise Denied("Undeclared pending work history operation")
+    if path_present(root / "queues" / HISTORY_QUEUE):
+        _history_decl(queues)
 
 
 def _predecessors(item_id, ordinal):

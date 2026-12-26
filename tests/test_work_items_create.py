@@ -136,9 +136,15 @@ class DirectWorkItemTests(Fixture):
             with self.assertRaises(OSError):
                 self.create()
         self.assertTrue(intent.exists())
+        without_history = dataclasses.replace(self.config, queues={}, queue_consumers={})
+        with self.assertRaises(Denied):
+            Project(without_history, self.project.name)
+        self.assertTrue(intent.exists())
         replay = self.create()
         self.assertFalse(replay["created"])
         self.assertFalse(intent.exists())
+        with self.assertRaises(Denied):
+            Project(without_history, self.project.name)
         seed = replay["record"]["work_item"]
         self.assertEqual(self.store.get(seed["id"]), seed)
         self.assertEqual(self.store.page_open()["total"], 1)

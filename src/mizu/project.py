@@ -25,7 +25,6 @@ from .snapshot import open_store
 from mizu_development.progress import (no_progress_recovery_due,
                                          progress_disposition, progress_projection)
 from .ledger import Ledger
-from mizu_development.work_queue_store import QueueWorkStore
 
 
 def session_persistence_scope(config: Config, role_name: str | None) -> str:
@@ -135,11 +134,8 @@ class Project(ProjectSettings):
         self.snapshots = open_store(self.root, config, create_dirs=not read_only)
         #: Current-state index shared by the project's record stores.
         self.ledger = Ledger(self.root)
-        self.work_items = QueueWorkStore(self)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
-        if not read_only:
-            from mizu_development import work_notices
-            work_notices.recover(self.work_items)
+        self.work_items = project_config.open_work_store(self, read_only=read_only)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)

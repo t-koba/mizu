@@ -22,3 +22,17 @@ def bind(config, settings, roles, *, read_only):
                 holder, prepare = binding
                 preparers[holder] = prepare
     return preparers, observers
+
+
+def open_work_store(project, *, read_only):
+    """A removed declaration must not turn retained work into an empty workflow."""
+    from . import work_notices
+    from .work_history import HISTORY_QUEUE
+    from .work_queue_store import QueueWorkStore
+
+    store = QueueWorkStore(project)
+    if not read_only:
+        if HISTORY_QUEUE not in store.queues:
+            store.check_source()
+        work_notices.recover(store)
+    return store

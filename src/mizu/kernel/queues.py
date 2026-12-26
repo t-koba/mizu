@@ -2589,20 +2589,28 @@ class QueueStore:
         for principal in woken:
             self._touch_wake(principal)
 
-    def _recover(self) -> None:
-        name = self._relative("intent.json")
-        path = self.root / name
-        intent = self._retention_json(name, "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
+    def _pending_operation(self) -> dict | None:
+        """Read the journal target without applying or authorizing the operation."""
+        intent = self._retention_json(self._relative("intent.json"), "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
         if intent is None:
-            return
-        if not isinstance(intent.get("message"), dict) or "operation" not in intent:
+            return None
+        message = intent.get("message")
+        if not isinstance(message, dict) or "operation" not in intent:
             raise Denied("Corrupt queue operation intent")
-        kind = intent.get("kind", "append")
-        message = intent["message"]
         queue, seq = message.get("queue"), message.get("seq")
         if (not isinstance(queue, str) or not NAME.fullmatch(queue)
                 or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT):
             raise Denied("Corrupt queue operation intent")
+        return intent
+
+    def _recover(self) -> None:
+        intent = self._pending_operation()
+        if intent is None:
+            return
+        path = self.root / self._relative("intent.json")
+        kind = intent.get("kind", "append")
+        message = intent["message"]
+        queue, seq = message["queue"], message["seq"]
         message_id = self._validate_retained_message(message)
         author = message["author"]
         removed = intent.get("removed")
