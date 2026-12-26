@@ -62,14 +62,22 @@ def child_reply(result: dict) -> dict:
     return reply
 
 
-def record_children(parent: Context, request: str, results: list[dict]):
+def deliver_children(parent: Context, request: str, results: list[dict]) -> list[dict]:
     """Cite all returned children, including failures, without copying their text."""
+    from .errors import MizuError
     from .runtime import write_json
 
     links = [{k: r[k] for k in ("run", "role", "profile", "status", "bound") if k in r}
              for r in results]
-    write_json(parent.run_dir / "children" / f"{uuid.uuid4().hex}.json",
-               {"snapshot": results[0]["snapshot"], "request": request, "answers": links})
+    try:
+        write_json(parent.run_dir / "children" / f"{uuid.uuid4().hex}.json",
+                   {"snapshot": results[0]["snapshot"], "request": request, "answers": links})
+    except (MizuError, OSError, TypeError, ValueError) as exc:
+        # Delivery failed, not execution. Preserve each child's terminal
+        # record and usage, but do not return any unlinked answers.
+        return [child_reply({**r, "status": "interrupted", "error": str(exc), "bound": None})
+                for r in results]
+    return results
 
 
 def observe_child(parent: Context, result: dict, *, job_id=None):
@@ -134,7 +142,7 @@ class EngineCollaborationMixin:
 
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, roles))
-        record_children(parent, args["request"], results)
+        results = deliver_children(parent, args["request"], results)
         for result in results:
             observe_child(parent, result)
         return {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
@@ -172,19 +180,13 @@ class EngineCollaborationMixin:
     def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
                         *, identity=None, context_sink=None) -> tuple[dict, str]:
         """Return the delivery record and the independent child execution outcome."""
-        from .errors import MizuError
-
         result = self._run_child(parent, role, task, snap, run_dir, live=True,
                                  context_sink=context_sink, identity=identity)
         outcome = "failed" if "error" in result else "succeeded"
-        try:
-            record_children(parent, task, [result])
-        except (MizuError, OSError, TypeError, ValueError) as exc:
-            # Delivery failed, not execution. Keep the one child terminal
-            # record (including usage) and do not report a delivered answer.
-            return child_reply({**result, "status": "interrupted", "error": str(exc),
-                                "bound": None}), outcome
-        return (result if outcome == "failed" else {"task": task, **result}), outcome
+        delivered, = deliver_children(parent, task, [result])
+        if "answer" in delivered:
+            delivered["task"] = task
+        return delivered, outcome
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live,
                    identity=None, context_sink=None):

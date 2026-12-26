@@ -697,8 +697,9 @@ class DelegateTests(Fixture):
 
     def test_child_result_storage_failure_remains_interrupted(self):
         config = _configured(self)
-        for filename in ("child.json", "parent-reference"):
-            with self.subTest(filename=filename):
+        for operation, filename in (("delegate", "child.json"), ("delegate", "parent-reference"),
+                                    ("consult", "parent-reference")):
+            with self.subTest(operation=operation, filename=filename):
                 seen = {}
                 def failing_write(path, value):
                     if (path.name == filename or
@@ -706,12 +707,15 @@ class DelegateTests(Fixture):
                         raise OSError("child result storage failed")
                     write_json(path, value)
                 def callback(ctx, *_):
-                    if ctx.role.name == "helper":
+                    if ctx.role.name != "worker":
                         ctx.bound_hit = "tools"
                         ctx.handle("finish", {"summary": "child bounded"})
                         return
                     with patch("mizu.runtime.write_json", side_effect=failing_write):
-                        seen.update(ctx.handle("delegate", {"role": "helper", "task": "probe"}))
+                        if operation == "consult":
+                            seen.update(ctx.handle(operation, {"role": "consult", "request": "probe"})["answers"][0])
+                        else:
+                            seen.update(ctx.handle(operation, {"role": "helper", "task": "probe"}))
                     ctx.handle("finish", {"outcome": "continue", "summary": "caller sealed", "next_step": 'Report the child result', "state": "Caller sealed\nNext: Report the child result"})
                 result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
                 self.assertEqual(result["status"], "completed")
