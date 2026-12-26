@@ -196,6 +196,8 @@ def observe(project, rows):
     if len(by_id) != len(rows):
         raise Denied("Duplicate VCS proposal id")
     store = project.work_items
+    if not store.check_source():
+        return
     with lock(store.root / "locks" / "records.lock"):
         shared = shared_store(store)
         indexed = store.receipt_wait_items(wait_kinds=(KIND,))

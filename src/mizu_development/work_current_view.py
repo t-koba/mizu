@@ -150,9 +150,18 @@ def positions(work, after=None, limit=None):
     return latest, view["position"]
 
 
+def _empty_view():
+    return {"schema": SCHEMA, "position": 0, "head_id": None,
+            "terminal_digest": closed_index.EMPTY, "terminal_seq": 0, "items": {}}
+
+
 def _current(work):
     """The view made exact at the history head, or rebuilt from the replay."""
     position = work.change_head()
+    # change_head checked for a retained or pending undeclared source. A
+    # deployment without that source neither consumes nor builds its caches.
+    if HISTORY_QUEUE not in work.queues:
+        return _empty_view()
     view = _load(work)
     if view is not None and view["position"] <= position:
         stored = view["position"]
@@ -261,8 +270,7 @@ def _rebuild(work, position):
     rows = {entry[0]: (entry, seq)
             for _, entry, seq in work.ledger_entries(with_sequences=True)}
     entries = _entries(work, rows)
-    view = {"schema": SCHEMA, "position": position, "head_id": None,
-            "terminal_digest": closed_index.EMPTY, "terminal_seq": 0, "items": {}}
+    view = _empty_view()
     closed = {}
     for item_id, entry in entries.items():
         if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:

@@ -108,7 +108,9 @@ enums.wait.kind = ["ci"]
                     ctx.dispatch(op, {})
 
     def test_work_order_read_without_history(self):
-        from mizu_development import work_order
+        from mizu.runtime import Engine
+        from mizu.unit_prompts import prompt_for
+        from mizu_development import proposal_waits, work_current_view, work_order
         history_decl = self.config.queues['work_history']
         text = self.file.read_text()
         # Keep the queue-backed work_order declaration: it no longer depends
@@ -122,7 +124,6 @@ enums.wait.kind = ["ci"]
         self.project = Project(self.config, self.project.name)
         self.assertEqual(self.config.work_tools, ())
         self.assertNotIn('work_history', self.config.queues)
-        from mizu.runtime import Engine
         role = self.config.roles['reviewer']
         records = self.project.root / "locks" / "records.lock"
         records.unlink(missing_ok=True)
@@ -130,8 +131,15 @@ enums.wait.kind = ["ci"]
         state = Engine(self.config)._dispatch_state(self.project, role.name, role, event_trigger=False)
         self.assertEqual(state['wait_events'], [])
         self.assertEqual(state['wait_manifests'], {})
-        records.rmdir()
         ctx = self.context()
+        view = self.project.root / work_current_view.NAME
+        view.unlink(missing_ok=True)
+        self.assertEqual(self.project.status()['blocked_work']['total'], 0)
+        proposal_waits.observe(self.project, [])
+        prompt_for(ctx)
+        self.assertIsNotNone(ctx.ready_work_signature)
+        self.assertFalse(view.exists())
+        records.rmdir()
         expected = work_order.projection_for(ctx)
         self.assertEqual(expected['status'], 'absent')
         self.assertEqual(expected['rev'], 0)

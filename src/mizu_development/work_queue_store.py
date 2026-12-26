@@ -137,6 +137,8 @@ class QueueWorkStore(WorkItems):
         kinds = tuple(wait_kinds)
         if any(kind not in work_current_view.RECEIPT_WAIT_KINDS for kind in kinds):
             raise Denied("Invalid receipt-wait kind selection")
+        if not self.check_source():
+            return iter(())
         page = work_current_view.receipt_wait_page(self, limit=work_bounds.MAX_PAGE_ROWS)
         if not page["ready"]:
             return None

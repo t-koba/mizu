@@ -49,11 +49,11 @@ class _ReverseKey:
 
 
 class ReadySelection:
-    def __init__(self, store, *, role_name=None, writer_roles=None, ci_unreachable=None):
+    def __init__(self, store, *, role_name=None, writer_roles=None):
         self.store = store
         self.role = role_name
         self.writer_roles = writer_roles
-        self.ci_unreachable = ci_unreachable
+        self.ci_unreachable = None
         self.snapshot = waits.current_snapshot_once(store)
         self.unknown_blocked = self.held_pending_waits = self.ready_sum = 0
 
@@ -146,22 +146,22 @@ def opening_pages(store, *, limit, role_name, review, include_open, writer_roles
         identifier(role_name)
     opened = _Page(limit) if review or include_open else None
     order_sum = 0
-    # Adapter calls precede the lock; liveness rechecks hints against current waits.
-    hints = store._ci_unreachable_hints(role_name=role_name)
-    with lock(store.root / "locks" / "records.lock"):
-        if writer_roles is None and store.writer_roles_lookup is not None:
-            writer_roles = store.writer_roles_lookup()
-        selection = ReadySelection(store, role_name=role_name, writer_roles=writer_roles,
-                                   ci_unreachable=hints)
-        ready = _Page(limit, selection=selection)
-        for entry in store._active_rows():
-            item, _, view = store._project(entry)
-            if opened is not None:
-                opened.add(item, view)
-            if review:
-                leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
-                order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
-            ready.add(item, view)
+    selection = ReadySelection(store, role_name=role_name, writer_roles=writer_roles)
+    ready = _Page(limit, selection=selection)
+    if store.check_source():
+        # Adapter calls precede the lock; liveness rechecks hints against current waits.
+        selection.ci_unreachable = store._ci_unreachable_hints(role_name=role_name)
+        with lock(store.root / "locks" / "records.lock"):
+            if writer_roles is None and store.writer_roles_lookup is not None:
+                selection.writer_roles = store.writer_roles_lookup()
+            for entry in store._active_rows():
+                item, _, view = store._project(entry)
+                if opened is not None:
+                    opened.add(item, view)
+                if review:
+                    leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
+                    order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
+                ready.add(item, view)
     inventory = (digest(canonical(["work-order-inventory-v1", opened.total, f"{order_sum:064x}"]))
                  if review else None)
     return opened.result() if opened is not None else None, inventory, ready.result()

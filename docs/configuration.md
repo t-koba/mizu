@@ -51,7 +51,10 @@ the stored record nor the reconstructed event gains any extra byte allowance.
 Opening a project for execution without this declaration is refused if the
 history directory or its first pending append remains. Restore the declaration
 before resuming; removing configuration does not retire work or cancel waits.
-Read-only inspection does not run notice recovery.
+Read-only inspection does not run notice recovery. With no declaration or
+retained history, status and ready inventories report empty sets without
+creating work indexes or taking the work records lock. Explicit work-item
+reads still require the declaration.
 
 Adding fields does not rewrite old records. Keep declarations for every field
 already stored in a body; removing one makes that history unreadable. Changing

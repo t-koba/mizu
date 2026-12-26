@@ -91,10 +91,10 @@ def _queue_read_stable(root: Path, *, blocking=True):
         yield
 
 
-def _check_source(root, queues):
+def _check_source(root, queues) -> bool:
     if HISTORY_QUEUE in queues:
         _history_decl(queues)
-        return
+        return True
     # The first durable append intent may precede its queue directory.
     if path_present(root / "queues/intent.json"):
         with _queue_read_stable(root):
@@ -103,6 +103,7 @@ def _check_source(root, queues):
             raise Denied("Undeclared pending work history operation")
     if path_present(root / "queues" / HISTORY_QUEUE):
         _history_decl(queues)
+    return False
 
 
 def _predecessors(item_id, ordinal):
@@ -187,8 +188,7 @@ def history_inventory(root, queues, *, name_limit=None) -> dict:
 
     Each item maps its validated ordinals to the message sequence holding them.
     """
-    _check_source(root, queues)
-    if HISTORY_QUEUE not in queues:
+    if not _check_source(root, queues):
         return {}
     return _queue_inventory(QueueStore(root, queues), name_limit=name_limit)
 
@@ -280,8 +280,9 @@ class WorkItems:
                                     else completion.CompletionEvidence())
         self.effective_verification_projection = effective_verification_projection
 
-    def check_source(self):
-        _check_source(self.root, self.queues)
+    def check_source(self) -> bool:
+        """False only for a clean absence, never for an undeclared retained log."""
+        return _check_source(self.root, self.queues)
 
     def history_fields(self):
         decl = self.queues.get(HISTORY_QUEUE, _HISTORY_DECL)
@@ -559,8 +560,7 @@ class WorkItems:
 
     def change_head(self) -> int:
         """Highest history sequence, for cheap unchanged polls."""
-        _check_source(self.root, self.queues)
-        if HISTORY_QUEUE not in self.queues:
+        if not self.check_source():
             return 0
         with _queue_read_stable(self.root):
             head, prefix = QueueStore(self.root, self.queues)._history(HISTORY_QUEUE) or (0, 0)
