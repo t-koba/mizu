@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import partial
 
+from .config import CHILD_REQUESTS
 from .errors import Denied
 
 
@@ -30,5 +31,5 @@ def _join(context, args):
         context._activity_change(lambda: setattr(context, "_activity_join", None))
 
 
-TOOLS = {"consult": partial(_request, "consult"), "delegate": partial(_request, "delegate"),
-         "delegate_join": _join}
+TOOLS = {name: partial(_request, name) for name in CHILD_REQUESTS}
+TOOLS["delegate_join"] = _join

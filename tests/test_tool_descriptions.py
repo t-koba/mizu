@@ -136,7 +136,7 @@ class GrantAwareDescriptionTests(unittest.TestCase):
         self.assertNotIn("async_mode", tool["description"])
         self.assertNotIn("mizu_delegate_join", tool["description"])
         self.assertNotIn("async_mode", tool["inputSchema"]["properties"])
-        self.assertEqual(tool["inputSchema"]["required"], ["task"])
+        self.assertEqual(tool["inputSchema"]["required"], ["request"])
 
     def test_delegate_with_join_keeps_the_full_manual(self):
         tool = self.tool(("delegate", "delegate_join"), "delegate")

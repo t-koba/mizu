@@ -90,7 +90,7 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                result = ctx.handle("delegate", {"role": "helper", "task": "Check delegated grants"})
+                result = ctx.handle("delegate", {"role": "helper", "request": "Check delegated grants"})
                 self.assertNotIn("check_jobs", result)
                 ctx.handle("finish", {"outcome": "continue", "summary": "Root sealed",
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
@@ -123,7 +123,7 @@ class DelegateTests(Fixture):
                 (self.project.root / "PROJECT.md").write_text("New live operator charter")
                 for operation, args in (
                     ("consult", {"roles": ["consult"], "request": "Check the charter"}),
-                    ("delegate", {"role": "helper", "task": "Check the charter"}),
+                    ("delegate", {"role": "helper", "request": "Check the charter"}),
                 ):
                     ctx.handle(operation, args)
                 ctx.handle("finish", {"outcome": "wait", "summary": "Children checked", "state": "Checked", "next_step": "Continue the work"})
@@ -159,7 +159,7 @@ class DelegateTests(Fixture):
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
                 child_spend["parent"] = ctx
-                response = ctx.handle("delegate", {"role": "helper", "task": "List the workspace"})
+                response = ctx.handle("delegate", {"role": "helper", "request": "List the workspace"})
                 child_spend["requests"] = ctx.request_count
                 child_spend["tools"] = ctx.tool_count
                 ctx.handle("finish", {"outcome": "continue",
@@ -220,7 +220,7 @@ class DelegateTests(Fixture):
                     ctx.handle("finish", {"outcome": "continue", "summary": "parent seals",
                                           "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
                     return
-                seen["response"] = ctx.handle("delegate", {"role": "helper", "task": "spend"})
+                seen["response"] = ctx.handle("delegate", {"role": "helper", "request": "spend"})
                 seen["bound"] = ctx.bound_hit
                 seen["child_requests"] = ctx.delegated_wrap_up_requests
                 # Child used its full share; the root retains one request.
@@ -262,7 +262,7 @@ class DelegateTests(Fixture):
                     ctx.handle("finish", {"outcome": "continue", "summary": "root sealed",
                                           "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
                     return
-                responses = [ctx.handle("delegate", {"role": "helper", "task": str(i)})
+                responses = [ctx.handle("delegate", {"role": "helper", "request": str(i)})
                              for i in range(3)]
                 for response in responses:
                     self.assertEqual(response["status"], "bounded")
@@ -315,7 +315,7 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                seen["response"] = ctx.handle("delegate", {"role": "helper", "task": "spend tools"})
+                seen["response"] = ctx.handle("delegate", {"role": "helper", "request": "spend tools"})
                 self.assertIsNone(ctx.tool_admission_exception)
                 self.assertIsNone(ctx.admission_exception)
                 self.assertIsNone(ctx.admission_error)
@@ -364,7 +364,7 @@ class DelegateTests(Fixture):
                 ctx.handle("finish", {"summary": "child sealed"})
                 return
             if ctx.execution_attempt == 1:
-                ctx.handle("delegate", {"role": "helper", "task": "use child allowance"})
+                ctx.handle("delegate", {"role": "helper", "request": "use child allowance"})
                 self.assertEqual(ctx.delegated_wrap_up_requests, 2)
                 self.assertEqual(ctx.delegated_wrap_up_tools, 1)
                 raise LimitExceeded("exercise ordinary root fallback")
@@ -404,19 +404,19 @@ class DelegateTests(Fixture):
         ctx.role = config.roles["worker"]
         engine = Engine(config, driver=ScriptDriver(callback))
         with self.assertRaises(Denied):
-            engine.request_child(ctx, "delegate", {"role": "worker", "task": "t"})
+            engine.request_child(ctx, "delegate", {"role": "worker", "request": "t"})
         with self.assertRaises(ConfigError):
-            engine.request_child(ctx, "delegate", {"role": "ghost", "task": "t"})
+            engine.request_child(ctx, "delegate", {"role": "ghost", "request": "t"})
         with self.assertRaises(Denied):
-            engine.request_child(ctx, "delegate", {"task": "t"})
+            engine.request_child(ctx, "delegate", {"request": "t"})
         with self.assertRaises(Denied):
-            engine.request_child(ctx, "delegate", {"role": "helper", "task": "  "})
+            engine.request_child(ctx, "delegate", {"role": "helper", "request": "  "})
 
     def test_configured_default_delegation_uses_admitted_caller(self):
         config = _configured(self)
         config.roles["reporter"] = dataclasses.replace(config.roles["reporter"], delegate_role="helper")
         driver = ScriptDriver()
-        record = self.admitted_call(Engine(config, driver=driver), "delegate", {"task": "t"})
+        record = self.admitted_call(Engine(config, driver=driver), "delegate", {"request": "t"})
         self.assertEqual(record["role"], "helper")
         self.assertIn("answer", record)
         self.assertEqual(len(driver.calls), 1)
@@ -426,12 +426,12 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                response = ctx.handle("delegate", {"role": "helper", "task": "t"})
+                response = ctx.handle("delegate", {"role": "helper", "request": "t"})
                 ctx.handle("finish", {"outcome": "continue", "summary": "child said: " + response["answer"],
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
             else:
                 with self.assertRaises(Denied):
-                    ctx.handle("delegate", {"role": "helper", "task": "nested"})
+                    ctx.handle("delegate", {"role": "helper", "request": "nested"})
                 ctx.handle("finish", {"summary": "nested refused"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
@@ -445,7 +445,7 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                response = ctx.handle("delegate", {"role": "helper", "task": "List the workspace"})
+                response = ctx.handle("delegate", {"role": "helper", "request": "List the workspace"})
                 seen["answer"] = response["answer"]
                 ctx.handle("finish", {"outcome": "continue", "summary": "child ran",
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
@@ -467,7 +467,7 @@ class DelegateTests(Fixture):
         engine = Engine(config, driver=ScriptDriver())
         with lock(role_exclusion(self.project.root, "helper"), blocking=False):
             with self.assertRaises(Denied):
-                self.admitted_call(engine, "delegate", {"role": "helper", "task": "t"})
+                self.admitted_call(engine, "delegate", {"role": "helper", "request": "t"})
 
     def test_a_delegated_child_stops_when_the_project_drains(self):
         config = _configured(self)
@@ -478,7 +478,7 @@ class DelegateTests(Fixture):
                 if not seen["delegated"]:
                     seen["delegated"] = True
                     self.project.set_control(draining=True, reason="Operator requested project drain")
-                    response = ctx.handle("delegate", {"role": "helper", "task": "List the workspace"})
+                    response = ctx.handle("delegate", {"role": "helper", "request": "List the workspace"})
                     seen["response"] = response
                 try:
                     ctx.handle("finish", {"outcome": "continue", "summary": "child stopped",
@@ -509,7 +509,7 @@ class DelegateTests(Fixture):
                 if not seen["delegated"]:
                     seen["delegated"] = True
                     self.project.set_control(draining=True, reason="Operator requested project drain")
-                    response = ctx.handle("delegate", {"role": "helper", "task": "List the workspace"})
+                    response = ctx.handle("delegate", {"role": "helper", "request": "List the workspace"})
                     seen["response"] = response
                 try:
                     ctx.handle("finish", {"outcome": "continue", "summary": "child stopped",
@@ -538,7 +538,7 @@ class DelegateTests(Fixture):
             if ctx.role.name == "worker":
                 if not seen["delegated"]:
                     seen["delegated"] = True
-                    response = ctx.handle("delegate", {"role": "helper", "task": "List the workspace"})
+                    response = ctx.handle("delegate", {"role": "helper", "request": "List the workspace"})
                     seen["response"] = response
                 try:
                     ctx.handle("finish", {"outcome": "continue", "summary": "child stopped",
@@ -572,7 +572,7 @@ class DelegateTests(Fixture):
             if ctx.role.name == "worker":
                 if not seen["delegated"]:
                     seen["delegated"] = True
-                    response = ctx.handle("delegate", {"role": "helper", "task": "Do the work"})
+                    response = ctx.handle("delegate", {"role": "helper", "request": "Do the work"})
                     seen["response"] = response
                 try:
                     ctx.handle("finish", {"outcome": "continue", "summary": "child stopped",
@@ -598,7 +598,7 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                response = ctx.handle("delegate", {"role": "helper", "task": "t"})
+                response = ctx.handle("delegate", {"role": "helper", "request": "t"})
                 self.assertTrue(response["error_truncated"])
                 self.assertLessEqual(len(response["error"].encode()), 2048)
                 self.assertNotIn("activity", response)
@@ -630,7 +630,7 @@ class DelegateTests(Fixture):
                 def callback(ctx, *_):
                     if ctx.role.name == "helper":
                         raise error
-                    seen.update(ctx.handle("delegate", {"role": "helper", "task": "probe"}))
+                    seen.update(ctx.handle("delegate", {"role": "helper", "request": "probe"}))
                     ctx.handle("finish", {"outcome": "continue", "summary": "caller sealed", "next_step": 'Report the child result', "state": "Caller sealed\nNext: Report the child result"})
                 result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
                 self.assertEqual(result["status"], "completed")
@@ -650,7 +650,7 @@ class DelegateTests(Fixture):
                     if ctx.role.name == "helper":
                         with patch("mizu.runtime.Budget.take", side_effect=refusal):
                             ctx.handle("_budget", {"sequence": 2})
-                    seen.update(ctx.handle("delegate", {"role": "helper", "task": "probe"}))
+                    seen.update(ctx.handle("delegate", {"role": "helper", "request": "probe"}))
                     self.assertFalse(ctx.admission_wait)
                     self.assertIsNone(ctx.admission_error)
                     self.assertIsNone(ctx.admission_exception)
@@ -669,7 +669,7 @@ class DelegateTests(Fixture):
             if ctx.role.name == "helper":
                 ctx.handle("finish", {"summary": "child sealed"})
                 return
-            ctx.handle("delegate", {"role": "helper", "task": "probe"})
+            ctx.handle("delegate", {"role": "helper", "request": "probe"})
             with patch("mizu.runtime.Budget.take", side_effect=refusal):
                 with self.assertRaises(InfraExceeded):
                     ctx.handle("_budget", {"sequence": 2})
@@ -689,7 +689,7 @@ class DelegateTests(Fixture):
                 ctx.handle("finish", {"summary": "child sealed"})
                 engine.stop.set()
                 return
-            seen.update(ctx.handle("delegate", {"role": "helper", "task": "probe"}))
+            seen.update(ctx.handle("delegate", {"role": "helper", "request": "probe"}))
         engine.driver = ScriptDriver(callback)
         with self.assertRaises(Cancelled):
             engine.run(self.project, "worker")
@@ -716,7 +716,7 @@ class DelegateTests(Fixture):
                         if operation == "consult":
                             seen.update(ctx.handle(operation, {"role": "consult", "request": "probe"})["answers"][0])
                         else:
-                            seen.update(ctx.handle(operation, {"role": "helper", "task": "probe"}))
+                            seen.update(ctx.handle(operation, {"role": "helper", "request": "probe"}))
                     ctx.handle("finish", {"outcome": "continue", "summary": "caller sealed", "next_step": 'Report the child result', "state": "Caller sealed\nNext: Report the child result"})
                 result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
                 self.assertEqual(result["status"], "completed")
@@ -742,7 +742,7 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                response = ctx.handle("delegate", {"role": "helper", "task": "t"})
+                response = ctx.handle("delegate", {"role": "helper", "request": "t"})
                 ctx.handle("finish", {"outcome": "continue", "summary": "via " + response["profile"],
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
             else:
@@ -781,7 +781,7 @@ class DelegateTests(Fixture):
                 current = self.project.snapshots.get()
                 self.assertEqual(current["id"], current_before["id"])
                 with patch("mizu.classification.prepare", wraps=real_prepare) as preview:
-                    response = ctx.handle("delegate", {"role": "helper", "task": "t"})
+                    response = ctx.handle("delegate", {"role": "helper", "request": "t"})
                     # Synchronous routing uses the published current snapshot.
                     self.assertEqual(preview.call_args.args[3], current)
                     self.assertTrue(preview.call_args.kwargs["preview"])

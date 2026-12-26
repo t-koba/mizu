@@ -2462,7 +2462,7 @@ class CiRequestTests(PublicationFixture):
         def work(ctx, *_):
             if ctx.role.name == "helper":
                 raise RuntimeError("the child failed")
-            ctx.handle("delegate", {"role": "helper", "task": "spend a CI run"})
+            ctx.handle("delegate", {"role": "helper", "request": "spend a CI run"})
         result = Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
         run_dirs = self.project.root / "runs"
         children = [path for path in run_dirs.iterdir()

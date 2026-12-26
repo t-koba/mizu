@@ -109,9 +109,9 @@ class EngineCollaborationMixin:
             else:
                 delegation_gates.check_access(parent._reservation_view, parent.role.name,
                                               parent.snapshot, operation, args)
-            task = args["task" if mode.live else "request"]
-            if mode.live and not task.strip():
-                raise Denied("Delegation needs a self-contained task")
+            task = args["request"]
+            if not task.strip():
+                raise Denied("Child execution needs a nonblank request")
             if "roles" in args:
                 if "role" in args:
                     raise Denied("Consultation takes roles or role, not both")
@@ -150,7 +150,7 @@ class EngineCollaborationMixin:
         results = deliver_children(parent, task, results)
         for result in results:
             observe_child(parent, result)
-        return {"snapshot": snap["id"], "question": task, "roles": [r.name for r in roles],
+        return {"snapshot": snap["id"], "roles": [r.name for r in roles],
                 "answers": results}
 
     def _lend_workspace(self, parent, role, task, asynchronous):
@@ -171,8 +171,6 @@ class EngineCollaborationMixin:
                                  context_sink=context_sink, identity=identity)
         outcome = "failed" if "error" in result else "succeeded"
         delivered, = deliver_children(parent, task, [result])
-        if "answer" in delivered:
-            delivered["task"] = task
         return delivered, outcome
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live,

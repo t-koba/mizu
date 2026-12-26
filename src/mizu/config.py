@@ -2101,14 +2101,16 @@ class ChildMode:
 
 ISOLATED_CHILD = ChildMode("consult", live=False)
 LIVE_CHILD = ChildMode("delegate", live=True)
-ASYNC_CHILD = ChildMode("delegate", live=True, asynchronous=True)
+ASYNC_CHILD = ChildMode(LIVE_CHILD.grant, live=True, asynchronous=True)
+CHILD_REQUESTS = {mode.grant: mode for mode in (ISOLATED_CHILD, LIVE_CHILD)}
 
 
 def child_mode(operation: str, asynchronous: bool) -> ChildMode:
-    if operation == LIVE_CHILD.grant:
-        return ASYNC_CHILD if asynchronous else LIVE_CHILD
-    if operation == ISOLATED_CHILD.grant and not asynchronous:
-        return ISOLATED_CHILD
+    mode = CHILD_REQUESTS.get(operation) if isinstance(operation, str) else None
+    if mode is not None and not asynchronous:
+        return mode
+    if mode is LIVE_CHILD:
+        return ASYNC_CHILD
     raise Denied("Unknown child operation")
 
 
@@ -2146,7 +2148,7 @@ def load(file: Path) -> Config:
     if not roles:
         raise ConfigError("At least one role is required")
     for caller in roles.values():
-        for mode in (ISOLATED_CHILD, LIVE_CHILD):
+        for mode in CHILD_REQUESTS.values():
             if target := mode.default(caller):
                 if mode.grant not in caller.capabilities or (mode.live and target == caller.name):
                     raise ConfigError(f"Invalid {mode.grant} default for {caller.name}: {target}")

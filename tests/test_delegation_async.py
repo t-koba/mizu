@@ -74,7 +74,7 @@ class AsyncDelegationTests(Fixture):
         def work(ctx, *_):
             if ctx.role.name == 'worker':
                 seen['before'] = path.exists()
-                seen['result'] = ctx.handle('delegate', {'role': 'helper', 'task': self.task})
+                seen['result'] = ctx.handle('delegate', {'role': 'helper', 'request': self.task})
                 seen['after'] = path.exists()
             else:
                 seen['finish'] = ctx.finished is None
@@ -108,7 +108,7 @@ class AsyncDelegationTests(Fixture):
                 ctx.handle('finish', {"summary": 'answer'})
                 return
             results.extend(ctx.handle('consult', {'role': 'consult', 'request': 'private'})['answers'])
-            args = {'role': 'helper', 'task': self.task}
+            args = {'role': 'helper', 'request': self.task}
             results.append(ctx.handle('delegate', args))
             job = ctx.handle('delegate', dict(args, async_mode=True))
             results.append(_join_until_terminal(ctx, job['id']))
@@ -146,7 +146,7 @@ class AsyncDelegationTests(Fixture):
             seen['capabilities'] = ctx.role.capabilities
             seen['before'] = ledger.exists()
             with self.assertRaisesRegex(Denied, 'requires the delegate_join capability'):
-                ctx.handle('delegate', {'role': 'helper', 'task': self.task,
+                ctx.handle('delegate', {'role': 'helper', 'request': self.task,
                                         'async_mode': True})
             seen['after'] = ledger.exists()
             seen['view'] = ctx._reservation_view
@@ -189,7 +189,7 @@ class AsyncDelegationTests(Fixture):
                 return
             began = time.monotonic()
             seen['snapshot'] = ctx.snapshot['id']
-            accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
+            accepted = ctx.handle('delegate', {'role': 'helper', 'request': self.task,
                                                'async_mode': True})
             seen['elapsed'] = time.monotonic() - began
             seen['accepted'] = accepted
@@ -222,7 +222,7 @@ class AsyncDelegationTests(Fixture):
         if os.name == 'posix':
             self.assertEqual(script.stat().st_mode & 0o7777, 0o755)
         self.assertEqual(seen['result']['answer'], answer)
-        self.assertEqual(seen['result']['task'], self.task)
+        self.assertNotIn(self.task, seen['result'].values())
         self.assertEqual(seen['result']['role'], 'helper')
         self.assertEqual(seen['result']['snapshot'], seen['snapshot'])
         store = DelegationJobs(self.project.root)
@@ -236,7 +236,7 @@ class AsyncDelegationTests(Fixture):
                 if len(jobs) == 1:
                     raise Denied("child interrupted")
                 return
-            args = {'role': 'helper', 'task': self.task, 'async_mode': True}
+            args = {'role': 'helper', 'request': self.task, 'async_mode': True}
             job = ctx.handle('delegate', args)
             self.assertNotIn(job['id'], jobs)
             result = _join_until_terminal(ctx, job['id'])
@@ -254,7 +254,7 @@ class AsyncDelegationTests(Fixture):
         self.assertEqual(len(jobs), 3)
 
     def test_selector_retry_cannot_replay_an_evicted_start(self):
-        args = {'role': 'helper', 'task': self.task, 'async_mode': True}
+        args = {'role': 'helper', 'request': self.task, 'async_mode': True}
         jobs = []
 
         def work(ctx, *_):
@@ -295,7 +295,7 @@ class AsyncDelegationTests(Fixture):
                 seen['child_injection'] = ctx.request_child
                 ctx.handle('finish', {"summary": 'Child'})
                 return
-            accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
+            accepted = ctx.handle('delegate', {'role': 'helper', 'request': self.task,
                                                'async_mode': True})
             seen['spend_parent'] = ctx._spend
             seen['result'] = _join_until_terminal(ctx, accepted['id'])
@@ -321,7 +321,7 @@ class AsyncDelegationTests(Fixture):
                 ctx.handle('finish', {"summary": 'Child'})
                 return
             snap = ctx.snapshot
-            accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
+            accepted = ctx.handle('delegate', {'role': 'helper', 'request': self.task,
                                                'async_mode': True})
             self.assertTrue(child_started.wait(5))
             # Model a restarted owner: a fresh context with only the durable
@@ -396,7 +396,7 @@ class Driver:
             (marker_dir / 'child').write_text(ctx.run_dir.name)
             time.sleep(30)
             return
-        accepted = ctx.handle('delegate', {'role': 'helper', 'task': task,
+        accepted = ctx.handle('delegate', {'role': 'helper', 'request': task,
                                            'async_mode': True})
         (marker_dir / 'accepted').write_text(json.dumps({'accepted': accepted, 'parent': ctx.run_dir.name}))
         time.sleep(30)
@@ -488,10 +488,10 @@ Engine(config, driver=Driver()).run(project, 'worker')
             runs = ctx.run_dir.parent
             before = set(runs.iterdir())
             with self.assertRaisesRegex(Denied, 'file-only'):
-                ctx.handle('delegate', {'role': 'unsafe', 'task': self.task, 'async_mode': True})
+                ctx.handle('delegate', {'role': 'unsafe', 'request': self.task, 'async_mode': True})
             self.assertEqual(set(runs.iterdir()), before)
             self.assertIsNone(ctx._reservation_view)
-            job = ctx.handle('delegate', {'role': 'helper', 'task': self.task, 'async_mode': True})
+            job = ctx.handle('delegate', {'role': 'helper', 'request': self.task, 'async_mode': True})
             self.assertEqual(_join_until_terminal(ctx, job['id'])['status'], 'completed')
 
         self.assertEqual(self.run_parent(work)['status'], 'completed')
@@ -515,7 +515,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
             before = set(runs.iterdir())
             with patch.object(threading.Thread, 'start', lose_ack), self.assertRaisesRegex(
                     Denied, 'thread did not start'):
-                ctx.handle('delegate', {'role': 'helper', 'task': self.task, 'async_mode': True})
+                ctx.handle('delegate', {'role': 'helper', 'request': self.task, 'async_mode': True})
             self.assertEqual(set(runs.iterdir()), before)
             self.assertIsNone(DelegationJobs(self.project.root).reservation())
             ctx.handle('files', {})
@@ -539,7 +539,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
                 release.wait(5)
                 ctx.handle('finish', {"summary": 'Child'})
                 return
-            accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
+            accepted = ctx.handle('delegate', {'role': 'helper', 'request': self.task,
                                                'async_mode': True})
             with patch.object(delegation_async._Child, 'proof',
                               return_value={'thread_done': True, 'drivers_quiescent': False,

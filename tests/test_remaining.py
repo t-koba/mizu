@@ -601,6 +601,7 @@ else:
             roles[n]=dataclasses.replace(base,name=n)
         config=dataclasses.replace(self.config,roles=roles)
         result=self.admitted_call(Engine(config,driver=ScriptDriver(work)), 'consult',{'request':'\x01'*8000,'roles':list(names)})
+        self.assertNotIn("\x01" * 8000, result.values())
         self.assertTrue(all(len(a['answer'])==12000 for a in result['answers']))
         self.assertLess(len(canonical({'content':[{'text':canonical(result).decode()}]})),MAX_FRAME)
         child=self.project.root/'runs'/result['answers'][0]['run']/'child.json'

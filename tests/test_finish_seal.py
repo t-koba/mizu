@@ -544,7 +544,7 @@ class FinishSealTests(Fixture):
         records = []
         def caller(ctx, *_):
             records.append(engine.request_child(ctx, "consult", {"role": "consult", "request": "review"})["answers"][0])
-            records.append(engine.request_child(ctx, "delegate", {"role": "searcher", "task": "inspect"}))
+            records.append(engine.request_child(ctx, "delegate", {"role": "searcher", "request": "inspect"}))
             self.assertIsNone(ctx.admission_error)
         Engine(config, driver=ScriptDriver(caller)).run(self.project, "reporter")
         for record in records:

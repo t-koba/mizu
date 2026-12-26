@@ -344,7 +344,7 @@ class PersistentLifecycleTests(Fixture):
         def callback(ctx, *_):
             if ctx.role.name == 'worker':
                 for op, args in [('consult', {'roles': ['consult'], 'request': 'check'}),
-                                 ('delegate', {'role': 'helper', 'task': 'check'})]:
+                                 ('delegate', {'role': 'helper', 'request': 'check'})]:
                     result = ctx.handle(op, args)
                     self.assertIsInstance(result, dict)
             else:

@@ -28,7 +28,7 @@ class ChildSlotTests(Fixture):
 
     def args(self, operation):
         return ({"role": "consult", "request": "Review this tree"} if operation == "consult"
-                else {"role": "helper", "task": "Inspect this tree"})
+                else {"role": "helper", "request": "Inspect this tree"})
 
     def test_admission_alone_cannot_lend_a_slot_without_grants_or_after_finish(self):
         config = self.configured()
@@ -130,7 +130,7 @@ class ChildSlotTests(Fixture):
                             engine.request_child(ctx, "consult", self.args("consult"))
                         target = "helper" if operation == "consult" else "consult"
                         with self.assertRaisesRegex(Busy, "admitted caller"):
-                            engine.request_child(ctx, "delegate", {"role": target, "task": "nested"})
+                            engine.request_child(ctx, "delegate", {"role": target, "request": "nested"})
                         if operation == "delegate":
                             self.assertEqual(ctx.workspace, self.project.workspace)
                             (ctx.workspace / "child.txt").write_text("one writer")

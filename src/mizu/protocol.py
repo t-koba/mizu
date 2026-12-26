@@ -7,7 +7,7 @@ from mizu_development import reviews, vcs_protocol, work_protocol
 from mizu_development.progress import carries_handoff
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
-                     child_mode, outcome_effects)
+                     CHILD_REQUESTS, outcome_effects)
 from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .tool_schema import array, obj, text
@@ -280,6 +280,11 @@ VERIFY_QUEUED_TEXT = (
 
 RESERVATION_READS = vcs_protocol.RESERVATION_READS
 
+
+def _child_schema(**options):
+    return obj({"role": text(64), "request": text(8000), **options}, ("request",))
+
+
 DEFINITIONS = {
     "diff": ("Compare your input snapshot's code with a baseline without editing workspace files. "
              "The bounded result names base_snapshot: your recorded observation if retained and "
@@ -395,7 +400,7 @@ DEFINITIONS = {
     "delegate": ("Give a configured delegate a self-contained implementation task in your live "
                  "workspace. Its edits land in that workspace and its spend counts against this unit. "
                  "The delegate cannot mutate VCS or delegate again." + DELEGATE_ASYNC_TEXT,
-                 obj({"role": text(64), "task": text(8000), "async_mode": {"type": "boolean"}}, ("task",))),
+                 _child_schema(async_mode={"type": "boolean"})),
     "delegate_join": ("Join one opted-in async delegation by its exact durable job id. Returns "
                       "the durable reservation status without a result while the child runs; once it is terminal and quiescent, returns "
                       "the exact sealed result. Joins replay it until the next project handback evicts it; then they are refused.",
@@ -406,8 +411,8 @@ DEFINITIONS = {
                 "Supply the exact source_snapshot only when a trusted delegation reservation pins "
                 "it; a missing or mismatched pin fails closed. Each role uses its own "
                 "profile or selector.",
-                obj({"request": text(8000), "roles": array(text(64), 8), "role": text(64),
-                     "source_snapshot": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, ("request",))),
+                _child_schema(roles=array(text(64), 8),
+                              source_snapshot={"type": "string", "pattern": "^[0-9a-f]{64}$"})),
     "report": ("Stage a Markdown report as your unit's artifact; staging does not publish it. "
                "Follow the role's structure and length policy. The host attaches recorded evidence "
                "separately.",
@@ -614,8 +619,8 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
         description, schema = work_protocol.definition(name, config, role)
     else:
         description, schema = DEFINITIONS[name]
-    if role is not None and name in ("consult", "delegate"):
-        target = child_mode(name, False).default(role)
+    if role is not None and name in CHILD_REQUESTS:
+        target = CHILD_REQUESTS[name].default(role)
         description += f" Default role: {target}." if target else " Name the target explicitly."
     gate = GRANTED_MANUALS.get(name)
     if gate is None or gate[0] in capabilities:
