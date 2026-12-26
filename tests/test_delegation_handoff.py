@@ -29,7 +29,7 @@ class DelegationHandoffTests(Fixture):
         super().setUp()
         worker = dataclasses.replace(self.config.roles['worker'],
                                      capabilities=(*self.config.roles['worker'].capabilities, 'delegate', 'delegate_join'))
-        helper = dataclasses.replace(self.config.roles['searcher'], name='helper',
+        helper = dataclasses.replace(self.config.roles['searcher'], name='helper', child_modes=('delegate',),
                                      capabilities=('files', 'read', 'check_job'))
         self.config = dataclasses.replace(
             self.config, roles={**self.config.roles, 'worker': worker, 'helper': helper})
@@ -196,6 +196,8 @@ class DelegationHandoffTests(Fixture):
                 dataclasses.replace(base, roles={**base.roles, 'worker': dataclasses.replace(
                     base.roles['worker'], tools_per_run=base.limits.tools_per_run + 1)}),
                 dataclasses.replace(base, roles={k: v for k, v in base.roles.items() if k != 'helper'}),
+                dataclasses.replace(base, roles={**base.roles, 'helper': dataclasses.replace(
+                    helper, child_modes=())}),
                 dataclasses.replace(base, roles={**base.roles, 'helper': dataclasses.replace(
                     helper, capabilities=(*helper.capabilities, 'search'))}),
                 dataclasses.replace(base, roles={**base.roles, 'helper': dataclasses.replace(

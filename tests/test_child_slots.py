@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
-from mizu.errors import Busy, Denied, ProtocolError
+from mizu.errors import Busy, ConfigError, Denied, ProtocolError
 from mizu.protocol import tool_definitions
 from mizu.fs import lock, read_json
 from mizu.runtime import Engine, slot
@@ -22,7 +22,8 @@ class ChildSlotTests(Fixture):
             roles["worker"], capabilities=tuple(dict.fromkeys(
                 [*roles["worker"].capabilities, "consult", "delegate"])))
         roles["helper"] = dataclasses.replace(
-            roles["consult"], name="helper", capabilities=("read", "finish"))
+            roles["consult"], name="helper", child_modes=("delegate",), capabilities=("read", "finish"))
+        roles["other"] = dataclasses.replace(roles["helper"], name="other")
         return dataclasses.replace(self.config, roles=roles, limits=dataclasses.replace(
             self.config.limits, parallel_runs=parallel_runs, parallel_consults=parallel_consults))
 
@@ -50,6 +51,9 @@ class ChildSlotTests(Fixture):
                     engine.request_child(ctx, "consult", self.args("consult"))
                 with patch.object(ctx, "role", dataclasses.replace(worker, capabilities=())), self.assertRaises(Denied):
                     engine.request_child(ctx, "delegate", self.args("delegate"))
+                # This role's tools fit either mode, but it only accepts isolated calls.
+                with self.assertRaisesRegex(ConfigError, "not a delegate target"):
+                    engine.request_child(ctx, "delegate", self.args("consult"))
                 capture.assert_not_called()
             ctx.handle("finish", FINISH)
             try:
@@ -128,9 +132,8 @@ class ChildSlotTests(Fixture):
                         # Even direct child APIs cannot bypass non-lender status.
                         with self.assertRaisesRegex(Busy, "admitted caller"):
                             engine.request_child(ctx, "consult", self.args("consult"))
-                        target = "helper" if operation == "consult" else "consult"
                         with self.assertRaisesRegex(Busy, "admitted caller"):
-                            engine.request_child(ctx, "delegate", {"role": target, "request": "nested"})
+                            engine.request_child(ctx, "delegate", {"role": "other", "request": "nested"})
                         if operation == "delegate":
                             self.assertEqual(ctx.workspace, self.project.workspace)
                             (ctx.workspace / "child.txt").write_text("one writer")

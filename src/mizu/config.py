@@ -845,6 +845,7 @@ class Role:
     daemon: bool = False
     selector: str = ""
     attributes: dict = dataclasses.field(default_factory=dict)
+    child_modes: tuple[str, ...] = ()
     consult_role: str = ""
     delegate_role: str = ""
     #: Independent exact retained-evidence read sources; grants remain explicit.
@@ -1868,7 +1869,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     from .selection import attributes
     if not ID.fullmatch(name):
         raise ConfigError("Invalid role name")
-    keys(role, {"consult_role", "delegate_role", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
+    keys(role, {"child_modes", "consult_role", "delegate_role", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
                 "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue", "child_queue"}, f"roles.{name}")
@@ -2000,6 +2001,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     return Role(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
+                       child_modes=strings(role.get("child_modes", []), f"roles.{name}.child_modes"),
                        consult_role=string(role.get("consult_role", ""), f"roles.{name}.consult_role"),
                        delegate_role=string(role.get("delegate_role", ""), f"roles.{name}.delegate_role"),
                        check_result_wake=check_result_wake,
@@ -2072,6 +2074,8 @@ class ChildMode:
         if name not in roles:
             raise ConfigError(f"{self.grant} target is not a configured role: {name}")
         role = roles[name]
+        if role.name != name or self.grant not in role.child_modes:
+            raise ConfigError(f"Role {name} is not a {self.grant} target")
         if self.live:
             check_delegate_role(name, role)
         else:
@@ -2148,7 +2152,11 @@ def load(file: Path) -> Config:
     if not roles:
         raise ConfigError("At least one role is required")
     for caller in roles.values():
+        if len(set(caller.child_modes)) != len(caller.child_modes) or set(caller.child_modes) - CHILD_REQUESTS.keys():
+            raise ConfigError(f"Invalid or duplicate child mode in role {caller.name}")
         for mode in CHILD_REQUESTS.values():
+            if mode.grant in caller.child_modes:
+                mode.checked(roles, caller.name)
             if target := mode.default(caller):
                 if mode.grant not in caller.capabilities or (mode.live and target == caller.name):
                     raise ConfigError(f"Invalid {mode.grant} default for {caller.name}: {target}")

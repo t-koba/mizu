@@ -28,7 +28,7 @@ def _configured(fixture):
     worker = dataclasses.replace(roles['worker'], tools_per_run=2000,
                                  capabilities=(*roles['worker'].capabilities,
                                                'delegate', 'delegate_join'))
-    helper = dataclasses.replace(roles['searcher'], name='helper',
+    helper = dataclasses.replace(roles['searcher'], name='helper', child_modes=('delegate',),
                                  capabilities=('files', 'read', 'edit', 'finish'))
     return dataclasses.replace(fixture.config,
                                roles={**roles, 'worker': worker, 'helper': helper})
@@ -367,6 +367,7 @@ class AsyncDelegationTests(Fixture):
         config_file = self.root / 'config' / 'process-loss.toml'
         config_file.write_text('\n'.join(source) + '''
 [roles.helper]
+child_modes = ["delegate"]
 profile = "alternate"
 policy = ["policies/shared.md", "policies/searcher.md"]
 workspace = "read"

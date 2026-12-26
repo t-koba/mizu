@@ -23,7 +23,7 @@ def _configured(fixture):
         worker, capabilities=tuple([*worker.capabilities, "delegate"]))
     searcher = roles["searcher"]
     roles["helper"] = dataclasses.replace(
-        searcher, name="helper", capabilities=("files", "read", "finish"))
+        searcher, name="helper", child_modes=("delegate",), capabilities=("files", "read", "finish"))
     return dataclasses.replace(fixture.config, roles=roles)
 
 
@@ -816,12 +816,12 @@ class DelegateTests(Fixture):
                                               '"queues", "delegate", "consult", "work_items_read"', 1)
         def configured(name):
             return text.replace('[roles.worker]\n', f'[roles.worker]\ndelegate_role = "{name}"\n')
-        for name in ("ghost", "searcher", "worker"):
+        for name in ("ghost", "searcher", "worker", "consult"):
             self.file.write_text(configured(name))
             with self.assertRaisesRegex(ConfigError, name):
                 load(self.file)
         valid = (configured("implementer") +
-                 '\n[roles.implementer]\nprofile = "alternate"\n'
+                 '\n[roles.implementer]\nchild_modes = ["delegate"]\nprofile = "alternate"\n'
                  'policy = "policies/consult.md"\nworkspace = "write"\n'
                  'capabilities = ["files", "read", "diff", "exec", "experiment", '
                  '"verify", "vcs_read", "materialize", "finish"]\n')

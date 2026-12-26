@@ -409,6 +409,7 @@ continues and history is never reset.
 | `data_dir` | Private local filesystem state; restart before moving it |
 | `engines` | Named Pi/Codex/Claude environments: trusted `command` argv and private `directory` |
 | `timezone` | IANA zone for Linux calendar timers and the request-budget day; default UTC. macOS uses explicit local; Windows supports local and UTC (see completion-contracts.md) |
+| `roles.<name>.child_modes` | Distinct incoming child modes (`consult`, `delegate`); defaults to `[]` (no incoming calls). |
 | `roles.<name>.consult_role` | Caller’s default read-only answering role. Requires `consult`; omission requires explicit targets. |
 | `roles.<name>.delegate_role` | Caller’s default implementation role; requires `delegate` and a distinct target eligible for synchronous delegation. Unset requires an explicit role. Asynchronous starts require additional file-only restrictions. |
 | `exclude` | Snapshot/import exclusion patterns; not a secret detection system. The product's reserved private evidence tree (`private-validation/`) is always left out of a capture, whatever this list holds. The product's own host state (the per-engine adapter start-up record `adapter-startup.json` and its lock) is left out for the same reason: it holds one host's measurements, not the product's source |
@@ -2206,6 +2207,14 @@ Each caller supplies its own child defaults. Loading validates both the caller g
 and the target’s authority. A default selects a target, not an allowlist: explicitly
 named roles still undergo the same mode checks. Live smoke probes do not use
 child defaults; supply `--role` unless only one role is configured.
+
+Child admission requires both an outgoing capability on a project-enabled caller
+and an incoming mode on the target. For example, `child_modes = ["consult"]`
+allows isolated calls only. `"delegate"` permits live workspace loans, including
+asynchronous execution when the additional restrictions below hold. Declare
+both only on roles suitable for both. These settings apply to explicit names
+and defaults alike. A child need not be enabled as a top-level project role;
+listing it in `project.roles` neither grants nor restricts incoming calls.
 
 Both `consult` and `delegate` take a nonblank `request` of at most 8,000 characters and an optional `role`. Replies do not echo the request; the parent run retains it with the ordered child references.
 

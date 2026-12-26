@@ -2457,7 +2457,7 @@ class CiRequestTests(PublicationFixture):
             roles["worker"],
             capabilities=tuple([*roles["worker"].capabilities, "delegate", "vcs_request"]))
         roles["helper"] = dataclasses.replace(
-            roles["searcher"], name="helper", capabilities=("files", "read", "finish"))
+            roles["searcher"], name="helper", child_modes=("delegate",), capabilities=("files", "read", "finish"))
         config = dataclasses.replace(config, roles=roles)
         def work(ctx, *_):
             if ctx.role.name == "helper":

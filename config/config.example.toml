@@ -758,6 +758,8 @@ capabilities = ["files", "read", "diff", "queues", "report", "work_items_read", 
 calendar = ["07:00", "19:00"]
 
 [roles.consult]
+# Accept isolated calls only. Omission disables child execution.
+child_modes = ["consult"]
 profile = "alternate"
 policy = ["policies/shared.md", "policies/consult.md"]
 workspace = "read"

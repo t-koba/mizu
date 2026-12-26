@@ -693,7 +693,7 @@ class DeadlineTests(Fixture):
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(roles["worker"], run_seconds=parent_seconds,
             capabilities=tuple([*roles["worker"].capabilities, "delegate", "consult"]))
-        roles["helper"] = dataclasses.replace(roles["searcher"], name="helper", run_seconds=child_seconds,
+        roles["helper"] = dataclasses.replace(roles["searcher"], name="helper", child_modes=("delegate",), run_seconds=child_seconds,
             capabilities=("read", "finish"))
         roles["consult"] = dataclasses.replace(roles["consult"], run_seconds=child_seconds)
         return dataclasses.replace(self.config, roles=roles)

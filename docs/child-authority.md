@@ -47,6 +47,11 @@ from either. Missing or changed inputs refuse without modifying the store or
 starting a driver/runner.
 Selector state or config drift that changes resolution also refuses.
 
+The target must explicitly accept `delegate` in `child_modes` at admission
+and recovery. Removing the mode prevents fresh execution even if the role's
+tools are unchanged. Reading an already sealed result is an owner operation,
+not another invocation of the target.
+
 The goal comes from that manifest, workspace from the project, and accounting
 role from the owner's current trusted configuration. The owner must retain the
 `delegate` and `delegate_join` grants; a missing or revoked grant refuses before any store mutation,
