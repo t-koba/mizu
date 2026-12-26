@@ -147,9 +147,12 @@ class Project(ProjectSettings):
         if prepare is not None:
             return prepare(self, role_name, config or self.config, role=role)
 
+    def wake_subscription(self, role_name):
+        return self._consumer_wakes.get(role_name)
+
     def consumer_wake(self, role_name, role, record, effective, *, allowed=None) -> str:
         """Check the event mask before observing a subscribed source."""
-        consumer = self._consumer_wakes.get(role_name)
+        consumer = self.wake_subscription(role_name)
         if consumer is None or (allowed is not None and not allowed(consumer.wake_label)):
             return ""
         return consumer.wake_label if consumer.changed(self, effective, role_name, role, record) else ""

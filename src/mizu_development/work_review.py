@@ -128,14 +128,17 @@ def capture_opening(context, *, poll=None) -> dict:
         return cached
     if getattr(context, "_work_order_generation", False) is None:
         raise Denied("Work-order review is unavailable")
-    from mizu_development.work_history import HISTORY_QUEUE
     goal = validate_generation(getattr(context, "goal_digest", None))
     caps = set(getattr(context.role, "capabilities", ()))
     review = "work_order" in caps
     event_signature = None
     store = QueueWorkStore(context.project)
-    if context.role.workspace != "write" and "work_items_transition" in caps:
-        event_signature = open_pages.ready_work_event_signature(store, HISTORY_QUEUE)
+    if "work_items_transition" in caps:
+        name = context.role.name
+        consumer = context.project.wake_subscription(name)
+        # Admission compares configured roles, before profile selection.
+        if consumer and consumer.authorized(context.project, context.config, name, context.config.roles.get(name)):
+            event_signature = open_pages.ready_work_event_signature(store, consumer.history.name)
     inputs = _pages(store, context.config, context.role, review=review)
     context.ready_work_signature = inputs["ready_signature"]
     context.ready_work_event_signature = event_signature

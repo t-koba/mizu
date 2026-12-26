@@ -748,8 +748,12 @@ class ReadySetChangeTests(Fixture):
         original = self.config.roles[name]
         role = dataclasses.replace(original, capabilities=(*original.capabilities, 'work_items_transition'))
         self.config.roles[name] = role
-        Engine(self.config, driver=ScriptDriver()).run(self.project, name)
+        omitted = dataclasses.replace(self.config, queue_consumers={})
+        unsubscribed = Project(omitted, 'sample')
         self.item('undelivered')
+        # An opening without the subscription cannot settle its first wake.
+        result = Engine(omitted, driver=ScriptDriver()).run(unsubscribed, name)
+        self.assertEqual(result['status'], 'completed')
         snapshot = self.project.snapshots.get()
 
         def refused(project, effective):
@@ -758,8 +762,7 @@ class ReadySetChangeTests(Fixture):
             self.assertEqual(state['skip']['skipped'], 'no-event')
 
         self.assertTrue(should_run(self.project, snapshot, role_name=name))
-        omitted = dataclasses.replace(self.config, queue_consumers={})
-        refused(Project(omitted, 'sample'), omitted)
+        refused(unsubscribed, omitted)
         different = dataclasses.replace(role, capabilities=('work_items_transition', 'finish'))
         for change in ({'queue_consumers': {}}, {'queues': {}},
                        {'roles': {**self.config.roles, name: different}}):

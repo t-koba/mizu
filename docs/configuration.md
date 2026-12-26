@@ -4195,8 +4195,10 @@ roles = ["searcher", "reviewer"]
 Use a consumer identifier distinct from queue names. Only the three keys
 shown are accepted, with this immutable host source, this installed evaluator
 and a nonempty list of configured role names. Each role may subscribe once.
-No declaration means no ready wake. The host compares the indexed ready set
-with the observer's delivered signature; this neither requires `queues` nor
+Without a matching subscription an opening records no event baseline, so it
+cannot suppress the first wake when the subscription is enabled. The host
+compares the history head and published snapshot ID with the opening signature;
+this neither requires `queues` nor
 exposes history bodies. Only assigned non-writers with `work_items_transition`
 qualify (the templates do not grant it to these roles). Read-only projects
 can observe too. A failed settings refresh or disagreement on the role,

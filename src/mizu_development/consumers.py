@@ -16,8 +16,8 @@ class ReadySet:
 
     wake_label = "ready_work"
 
-    def changed(self, project, effective, name, role, record) -> bool:
-        if (name not in project.roles or role.name != name or role.workspace == 'write'
+    def authorized(self, project, effective, name, role) -> bool:
+        if (name not in project.roles or name not in self.roles or role is None or role.name != name or role.workspace == 'write'
                 or "work_items_transition" not in role.capabilities
                 or project.work_items.queues.get(self.history.name) != self.history):
             return False
@@ -25,7 +25,10 @@ class ReadySet:
             if (config.roles.get(name) != role or config.queue_consumers.get(self.name) != self
                     or config.queues.get(self.history.name) != self.history):
                 return False
-        return open_pages.ready_work_event_changed(
+        return True
+
+    def changed(self, project, effective, name, role, record) -> bool:
+        return self.authorized(project, effective, name, role) and open_pages.ready_work_event_changed(
             project.work_items, record, name, self.history.name)
 
 
