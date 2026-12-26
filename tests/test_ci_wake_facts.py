@@ -148,21 +148,23 @@ class CiWakeFactTests(Fixture):
         branches = ci_observation.effective_ci_wake_branches(self.config)
         digest = ci_wake._ci_wake_fact_digest(present, branches)
         event = {"driver": "ci_wake", "kind": "failure", "digest": digest}
-        self.assertEqual(ci_wake.event_facts(self.project, self.config, event), [self.fact()])
-        self.assertEqual(ci_wake.event_facts(self.project, self.config,
-                                             {**event, "digest": "0" * 64}), [])
-        self.assertEqual(ci_wake.event_facts(self.project, self.config,
-                                             {**event, "kind": "success"}), [])
+
+        def offered(*events):
+            messages = [{"author": "host", "body": body} for body in events]
+            return ci_wake.event_facts(self.project, self.config, messages)
+
+        self.assertEqual(offered(event), [self.fact()])
+        self.assertEqual(offered({**event, "digest": "0" * 64}), [])
+        self.assertEqual(offered({**event, "kind": "success"}), [])
 
         # A rerun identity changes the event digest even when its aggregate
         # prompt fact is unchanged; an old delivered event cannot claim it.
         rows[0]["run"] = "rerun"
         self.poll(state, rows, now=1020)
-        self.assertEqual(ci_wake.event_facts(self.project, self.config, event), [])
+        self.assertEqual(offered(event), [])
         new_digest = ci_wake._ci_wake_fact_digest(
             wake_ci_failures(self.project, self.config), branches)
-        self.assertEqual(ci_wake.event_facts(
-            self.project, self.config, {**event, "digest": new_digest}), [self.fact()])
+        self.assertEqual(offered(event, {**event, "digest": new_digest}), [self.fact()])
 
     def test_summary_replaced_on_refresh_and_unreadable_checks_are_not_exact(self):
         # A recorded line places both SHAs: B is the newer head, so its read

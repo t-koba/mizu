@@ -28,9 +28,6 @@ from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules
 from mizu_development import reviews
 from mizu_development import ci_opening
-from mizu_development.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
-from mizu_development.ci_wake import event_facts as _ci_wake_event_facts
-from mizu_development.ci_conclusions import MAX_PENDING, valid_entry
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, tool_definitions
@@ -464,51 +461,6 @@ def _previous_state(context: Context) -> dict | None:
     return prose or None
 
 
-def _external_check_wake(context: Context) -> dict:
-    """Project validated facts only from a delivered, digest-bound CI event.
-
-    The queue message owns admission and delivery. Prompt facts are read from
-    the validated cache only when the host-authored event digest still matches;
-    a cache race fails closed until the replacement event is delivered.
-    Conclusions of the role's requested runs are carried once and then
-    consumed; the details route is offered only with ``vcs_read``.
-    """
-    facts = []
-    queue_name = context.config.vcs.get("ci_wake_queue", "")
-    queues = getattr(context, "queues", [])
-    if isinstance(queue_name, str) and queue_name and isinstance(queues, list):
-        for row in queues:
-            if not isinstance(row, dict) or row.get("queue") != queue_name:
-                continue
-            messages = row.get("messages")
-            if not isinstance(messages, list):
-                continue
-            for message in messages:
-                if not isinstance(message, dict) or message.get("author") != "host":
-                    continue
-                body = message.get("body")
-                if (isinstance(body, dict) and body.get("driver") == "ci_wake"
-                        and body.get("kind") == "failure"):
-                    offered = _ci_wake_event_facts(context.project, context.config, body)
-                    if offered:
-                        facts = offered[:MAX_CI_WAKE_ROWS]
-                        break
-            if facts:
-                break
-    facts = [dict(fact) for fact in facts if _valid_ci_summary_fact(fact)]
-    stored_conclusions = getattr(context, "external_check_conclusions", [])
-    conclusions = ([dict(entry) for entry in stored_conclusions[:MAX_PENDING]
-                    if valid_entry(entry)]
-                   if isinstance(stored_conclusions, list) else [])
-    details = ({"tool": "mizu_vcs_read", "operations": ["status", "log"]}
-               if "vcs_read" in context.role.capabilities else None)
-    wake = {"facts": facts}
-    if conclusions:
-        wake["conclusions"] = conclusions
-    wake["details"] = details
-    return wake
-
-
 def _event_sections(context, opening):
     """Decorate prompt copies only, never the frozen rows used for settlement."""
     for name, rows in (("failure_events", getattr(context, "failure_events", ())),
@@ -517,30 +469,6 @@ def _event_sections(context, opening):
         if rows or name == "wait_events":
             yield name, [{**row, "ack_handle": ack_handle(context, row["ack_token"])}
                          if "ack_token" in row else row for row in rows]
-
-
-def _validate_opening(payload: dict) -> dict:
-    """Fail closed if nested per-check external observations reach an opening.
-
-    Only external row signatures and passed_on annotations are forbidden;
-    local check-job records, CI-wait terminal rows, check-name selectors and
-    aggregates remain valid.
-    """
-    def walk(value):
-        if isinstance(value, dict):
-            if "passed_on" in value or {"branch", "sha", "check"} <= value.keys():
-                raise Denied("Per-check external observation in unit opening")
-            for nested in value.values():
-                walk(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                walk(nested)
-
-    try:
-        walk(payload)
-    except RecursionError as exc:
-        raise Denied("Invalid nested unit opening") from exc
-    return payload
 
 
 def prompt_for(context: Context) -> str:
@@ -575,16 +503,12 @@ def prompt_for(context: Context) -> str:
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context))
     acceptance = list(context.project.verify) if "verify" in caps else []
-    ci_branch = context.config.vcs.get("ci_branch") or None
-    if "vcs_read" not in set(context.role.capabilities):
-        ci_branch = None
-    return json.dumps(_validate_opening(prompt_sections.shape(context, {
+    return json.dumps(prompt_sections.shape(context, {
                        "unit": context.role.unit_opening,
                        "unit_tool_surface": _prompt_tool_surface(context),
                        "goal_digest": context.goal_digest,
                        "admission": context.admission,
                        "continuation_step": _continuation_step(context),
-                       "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
                        "previous_state": _previous_state(context),
                        "recent_snapshots": [{k: s[k] for k in ("id", "created_at", "outcome", "code_digest")}
@@ -603,13 +527,12 @@ def prompt_for(context: Context) -> str:
                        "acceptance_commands": acceptance,
                        "research_state": _prompt_research_state(context),
                        "capture_limit": _prompt_capture_limit(context),
-                       "ci_branch": ci_branch,
                        **ci,
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
                        "work_order": _work_order_projection(context),
                        "run": _prompt_run_identity(context),
-                       **_prompt_clock(context)})),
+                       **_prompt_clock(context)}),
                       ensure_ascii=False)
 
 
@@ -680,19 +603,15 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     ci = ci_opening.opening(context)
     opening = work_review.capture_opening(context)
     acceptance = list(context.project.verify) if "verify" in caps else []
-    ci_branch = context.config.vcs.get("ci_branch") or None
-    if "vcs_read" not in set(context.role.capabilities):
-        ci_branch = None
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context), prior_rows)
-    return json.dumps(_validate_opening(prompt_sections.shape(context, {
+    return json.dumps(prompt_sections.shape(context, {
                        "unit": context.role.unit_opening,
                        "unit_tool_surface": _prompt_tool_surface(context),
                        "goal_digest": context.goal_digest,
                        **(grant_transition or {}),
                        "admission": context.admission,
                        "continuation_step": _continuation_step(context),
-                       "external_check_wake": _external_check_wake(context),
                        "published_snapshot": _published_snapshot(context),
                        "previous_state": _previous_state(context),
                        "snapshot_delta": {"id": context.snapshot["id"],
@@ -710,13 +629,12 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "ready_work": opening["ready_work"],
                        **checks,
                        "acceptance_commands": acceptance,
-                       "ci_branch": ci_branch,
                        **ci,
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
                        "work_order": _work_order_projection(context),
                        "run": _prompt_run_identity(context),
-                       **_prompt_clock(context)})),
+                       **_prompt_clock(context)}),
                       ensure_ascii=False)
 
 

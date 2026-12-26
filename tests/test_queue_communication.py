@@ -825,6 +825,9 @@ class QueueFactsTests(QueueFixture):
 
     def test_unit_opening_carries_queue_facts_without_instructions(self):
         self.write("Observed upstream release")
+        # A declared queue's vocabulary is independent of cached CI facts.
+        answer = {"branch": "integration", "sha": "a" * 40, "check": "build", "passed_on": "main"}
+        self.project.kernel_queues.append("answers", answer, "operator")
         prompts = []
 
         def driver(ctx, prompt, profile=None):
@@ -837,11 +840,12 @@ class QueueFactsTests(QueueFixture):
         config = dataclasses.replace(self.config, roles=roles)
         self.project = Project(config, self.project.name)
         Engine(config, driver=ScriptDriver(driver)).run(self.project, "worker")
-        queues = prompts[0]["queues"]
-        self.assertEqual(queues[0]["queue"], "notes")
-        self.assertEqual(queues[0]["count"], 1)
-        self.assertEqual(queues[0]["messages"][0]["body"]["title"], "Observed upstream release")
-        self.assertEqual(set(queues[0]), {"queue", "count", "more", "messages", "through"})
+        queues = {row["queue"]: row for row in prompts[0]["queues"]}
+        self.assertEqual(queues["answers"]["messages"][0]["body"], answer)
+        self.assertEqual(prompts[0]["external_check_wake"]["facts"], [])
+        self.assertEqual(queues["notes"]["count"], 1)
+        self.assertEqual(queues["notes"]["messages"][0]["body"]["title"], "Observed upstream release")
+        self.assertEqual(set(queues["notes"]), {"queue", "count", "more", "messages", "through"})
 
     def test_waking_message_keeps_no_finish_intent_when_interrupted(self):
         """An interrupted finish leaves no intent; opening delivery still consumes the wake."""

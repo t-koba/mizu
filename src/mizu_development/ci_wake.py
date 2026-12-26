@@ -112,7 +112,7 @@ def _ci_wake_fact_digest(present, branches) -> str | None:
         return None
 
 
-def event_facts(project, project_config, body) -> list:
+def event_facts(project, project_config, messages) -> list:
     """Return current summary facts only when a declared event binds the cache.
 
     Queue messages are the admission and delivery fact. This projection is
@@ -121,19 +121,24 @@ def event_facts(project, project_config, body) -> list:
     A race with a newer cache observation therefore fails closed until its
     replacement queue event is delivered.
     """
+    if not isinstance(messages, list):
+        return []
+    digests = set()
+    for message in messages:
+        if not isinstance(message, dict) or message.get("author") != "host":
+            continue
+        body = message.get("body")
+        if (isinstance(body, dict) and body.get("driver") == "ci_wake"
+                and body.get("kind") == "failure" and isinstance(body.get("digest"), str)):
+            digests.add(body["digest"])
+    if not digests:
+        return []
     try:
-        if (not isinstance(body, dict) or body.get("driver") != "ci_wake"
-                or body.get("kind") != "failure"):
-            return []
-        digest = body.get("digest")
-        if (not isinstance(digest, str) or len(digest) != 64
-                or any(character not in "0123456789abcdef" for character in digest)):
-            return []
         branches = effective_ci_wake_branches(project_config)
         if not branches:
             return []
         present, facts = wake_ci_observation(project, project_config)
-        if not present or _ci_wake_fact_digest(present, branches) != digest:
+        if not present or _ci_wake_fact_digest(present, branches) not in digests:
             return []
         return [dict(fact) for fact in facts if _valid_ci_summary_fact(fact)]
     except Exception:
