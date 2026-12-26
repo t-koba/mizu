@@ -982,7 +982,7 @@ The stage-2 deletion removed decisions, but thousands of deployed work items
 were originally seeded from them. Live seeds are ordinal-1 records in
 `queues/work_history`, never hand-written `work-items/` files: a `direct` seed
 is created through `work_items_create` (`title`, `idempotency_key`, optional
-opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`/`source_refs`),
+`take` for a self-held `doing` seed, opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`/`source_refs`),
 and an `imported` seed (`kind: "imported"`) is host-written queue history
 installed with the translated queue. Product
 readers then validate and replay the seed exactly like any other; the origin

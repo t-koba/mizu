@@ -46,11 +46,12 @@ def validate_scope(value) -> None:
     validate_text(value, "A work-item scope")
 
 
-def validate_seed(seed, *, imported=False) -> dict:
+def validate_seed(seed, *, imported=False, actor=None) -> dict:
     """Validate an immutable seed; an imported seed may start blocked on a wait."""
     if not isinstance(seed, dict):
         raise Denied("Invalid work-item seed fields")
     blocked = imported and "wait" in seed
+    held = not imported and actor is not None and seed.get("status") == "doing"
     fields = seed.keys() - {"description", "scope", "smoke_refs", "source_refs"}
     if blocked:
         fields.remove("wait")
@@ -74,18 +75,19 @@ def validate_seed(seed, *, imported=False) -> dict:
     if (not isinstance(seed["id"], str) or ITEM_ID.fullmatch(seed["id"]) is None
             or not isinstance(seed["title"], str) or not 1 <= len(seed["title"]) <= 200
             or type(seed["rev"]) is not int or seed["rev"] != 1
-            or seed["status"] != ("blocked" if blocked else "open") or seed["holder"] is not None
+            or seed["status"] != ("doing" if held else "blocked" if blocked else "open")
+            or seed["holder"] != (actor if held else None)
             or stamp.tzinfo is None or seed["updated_at"] != seed["created_at"]):
         raise Denied("Invalid work-item seed")
     return seed
 
 
-def make_seed(item_id: str, title: str, origin, stamp: str, *,
+def make_seed(item_id: str, title: str, origin, stamp: str, *, holder=None,
               description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, smoke_refs=None, source_refs=None) -> dict:
     # Absence is part of the immutable v1 shape, not a null description or a
     # null scope: a seed states a scope only when one was given.
     seed = {"id": item_id, "title": title, "origin": origin,
-            "status": "open", "rev": 1, "holder": None,
+            "status": "doing" if holder else "open", "rev": 1, "holder": holder,
             "created_at": stamp, "updated_at": stamp}
     if smoke_refs is not None:
         seed["smoke_refs"] = smoke_refs
@@ -95,7 +97,7 @@ def make_seed(item_id: str, title: str, origin, stamp: str, *,
         seed["description"] = description
     if scope is not SCOPE_UNSET:
         seed["scope"] = scope
-    return validate_seed(seed)
+    return validate_seed(seed, actor=holder)
 
 
 def create_id(actor: str, key: str) -> str:
@@ -115,18 +117,18 @@ def validate_record(item_id: str, record: dict) -> dict:
         return record
     if set(record) != {"kind", "actor", "idempotency_key", "work_item"} or record["kind"] != "direct":
         raise Denied("Invalid direct work-item creation record")
-    seed = validate_seed(record["work_item"])
+    seed = validate_seed(record["work_item"], actor=record["actor"])
     if create_id(record["actor"], record["idempotency_key"]) != item_id or seed["id"] != item_id:
         raise Denied("Invalid direct work-item binding")
     return record
 
 
-def direct(item_id, existing, *, actor, idempotency_key, title, origin, description, scope, smoke_refs, source_refs):
+def direct(item_id, existing, *, actor, idempotency_key, title, origin, description, scope, smoke_refs, source_refs, holder=None):
     """Build a direct record or match its original seed, never a later revision."""
     if existing is not None and existing["kind"] != "direct":
         raise Denied("Conflicting work-item creation retry")
     stamp = now() if existing is None else existing["work_item"]["created_at"]
-    seed = make_seed(item_id, title, origin, stamp, description=description, scope=scope,
+    seed = make_seed(item_id, title, origin, stamp, holder=holder, description=description, scope=scope,
                      smoke_refs=smoke_refs, source_refs=source_refs)
     record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
               "work_item": seed}

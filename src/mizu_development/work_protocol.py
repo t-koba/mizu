@@ -54,7 +54,9 @@ STATE_READ_CAPABILITIES = {
     "work_order_read": frozenset({"work_order"}),
 }
 
+TAKE_TEXT = " Set take=true to start doing as holder at revision 1 instead of creating open work."
 GRANTED_MANUALS = {
+    "work_items_create": ("work_items_transition", TAKE_TEXT, "", ("take",)),
     "work_items_transition": ("work_items_reopen", TRANSITION_REOPEN_TEXT, "", ()),
 }
 
@@ -101,8 +103,8 @@ ITEM_TOOLS = {
                              "origin": text(MAX_CURSOR_CHARS),
                              "closed_after": text(64),
                              "closed_before": text(64)})),
-    "work_items_create": ("Create self-directed or split-off work without assigning or scheduling "
-                          "it. Supply a stable idempotency_key scoped to your role; after "
+    "work_items_create": ("Create self-directed or split-off work." + TAKE_TEXT +
+                          " Supply a stable idempotency_key scoped to your role; after "
                           "cancellation or uncertainty, retry the exact request. "
                           "Optional description and scope are part of retry identity, including "
                           "their presence and exact text. Scope is optional descriptive text; "
@@ -118,6 +120,7 @@ ITEM_TOOLS = {
                           "Conflicting retries are refused. The host supplies the actor.",
                           obj({"idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                               "take": {"type": "boolean"},
                                "description": NOTE_SCHEMA,
                                "scope": NOTE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,
                                "source_refs": SOURCE_REFS_SCHEMA,
@@ -319,6 +322,8 @@ def definition(name, config=None, role=None):
                 manual, encoded = help_text, spec
                 break
     schema = json.loads(encoded)
+    if name == "work_items_create" and "take" not in schema["properties"]:
+        manual = manual.replace(TAKE_TEXT, "")
     if name == "work_items_transition" and role is not None:
         allowed = getattr(role, "allowed_wait_kinds", None)
         if allowed is not None:

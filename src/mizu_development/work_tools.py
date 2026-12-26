@@ -7,7 +7,7 @@ from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu_development.work_history import HISTORY_QUEUE, _history_decl
 
-from . import closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
+from . import creation, closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 from .work_queue_store import QueueWorkStore
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
@@ -70,8 +70,14 @@ def read(context, args: dict) -> dict:
 def create(context, args: dict) -> dict:
     _check_item(context, "work_items_create", args)
     store = context.project.work_items
+    take = args.get("take", False)
+    if take:
+        # Apply the same role and configured contract as a separate claim.
+        _check_item(context, "work_items_transition", {
+            "id": creation.create_id(context.role.name, args["idempotency_key"]),
+            "expected_rev": 1, "status": "doing"})
     fields = {
-        "title": args["title"], "origin": args.get("origin"),
+        "take": take, "title": args["title"], "origin": args.get("origin"),
         "smoke_refs": args.get("smoke_refs"), "source_refs": args.get("source_refs"),
         **({"description": args["description"]} if "description" in args else {}),
         **({"scope": args["scope"]} if "scope" in args else {})}

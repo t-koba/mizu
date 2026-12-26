@@ -223,7 +223,11 @@ declarations, bounds and trust behavior.
 role grant. The example grants it only to `worker`; it is explicitly forbidden
 for consultation and delegation children, even when their configured role has
 it. `work_items_read` does not imply create. The runtime binds actor to the role;
-there is no model-supplied actor or implicit assignment.
+there is no model-supplied actor or implicit assignment. Optional `take=true`
+requires `work_items_transition` and a permitted plain `doing` claim. It writes
+one immutable revision 1 already held by that actor, never a transient open
+item. Omitted or false means open and unheld. Retry with the same choice:
+replaying a held seed never claims the item again.
 
 Supply a stable `idempotency_key` (1–128 characters) and `title` (1–200), optionally
 `description` (1–4000 characters with at least one non-whitespace character),
@@ -4212,7 +4216,7 @@ An automatic blocked-to-open revision clears the active wait but retains its
 original holder, scope, delivery, and item smoke references. Only that holder
 can act on the held-open item or see it as role-eligible ready work; ordinary
 model-authored `open` transitions still release the holder (including an
-explicit held-open-to-open release without a scope change), and seeds stay
+explicit held-open-to-open release without a scope change), and `open` seeds stay
 unheld. The immutable `wait_resolution` member records `wait_rev`, SHA-256
 `wait_digest` of the canonical prior wait (including any wait smoke references),
 `kind` (`due` or `superseded`), `resolved_at` (the event's UTC seconds timestamp),

@@ -687,10 +687,10 @@ Writer finish(done) verification, seals, acknowledgements, admission and parking
 are unchanged.
 
 The separately granted `work_items_create` operation calls
-`Project.work_items.create(*, idempotency_key, title, actor, origin=None)` for
+`Project.work_items.create(*, idempotency_key, title, actor, origin=None, take=False, …)` for
 self-directed work and splits. The runtime binds `actor` to the role, never a
 model argument. The example grants it only to `worker`; consultation and
-delegation children explicitly forbid it. Creation itself does not assign work or publish; the independent writer readiness gate may
+delegation children explicitly forbid it. An explicit `take` records the creator as holder in the direct seed with transition authority. Creation never publishes; the independent writer readiness gate may
 admit a run for role-eligible ready work, as described in
 [scheduling](scheduling.md); a read-only role needs the separate
 `work_items_transition` capability and still cannot edit source through its

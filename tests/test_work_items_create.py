@@ -25,6 +25,27 @@ class DirectWorkItemTests(Fixture):
     def create(self, key="stable-key", title="Self-directed work", origin=None):
         return self.store.create(idempotency_key=key, title=title, origin=origin, actor="worker")
 
+    def test_create_held_is_one_actor_bound_revision(self):
+        ctx = self.context("worker")
+        args = dict(title="Start here", idempotency_key="start", take=True)
+        role = ctx.role
+        ctx.role = dataclasses.replace(role, capabilities=("work_items_create",))
+        with self.assertRaises(Denied):
+            ctx.handle("work_items_create", args)
+        ctx.role = role
+        result = ctx.handle("work_items_create", args)
+        self.assertTrue(result["created"])
+        seed = result["record"]["work_item"]
+        self.assertEqual((seed["status"], seed["holder"]), ("doing", "worker"))
+        view = self.store.explain(seed["id"])
+        self.assertEqual(view["history"], [seed])
+        self.assertEqual(view["doing_since"], seed["created_at"])
+        self.store.transition(seed["id"], expected_rev=1, status="open", actor="worker")
+        self.assertEqual(ctx.handle("work_items_create", args), {**result, "created": False})
+        with self.assertRaisesRegex(Denied, "Conflicting"):
+            ctx.handle("work_items_create", {**args, "take": False})
+        self.assertEqual(self.store.explain(seed["id"])["history_total"], 2)
+
     def test_concurrent_retry_and_actor_scoped_key(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(lambda _: self.create(), range(4)))
