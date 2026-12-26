@@ -755,12 +755,8 @@ class EngineRunMixin:
         if "bound" not in finished and not state.context.bound_hit:
             self._release_finish_checks(state.project, state.role_name, state.context, finished, snapshot)
         if not finished.get("wait_for_check"):
-            source = state.context.snapshot if review_snapshot is not None else snapshot
-            observed = {"schema": OBSERVED_CURSOR_SCHEMA, "snapshot": source["id"],
-                        "code_digest": source["code_digest"], "finished_at": now()}
-            if review_snapshot is not None:
-                observed["review_receipt"] = review_snapshot["id"]
-                observed["review"] = finished["review"]
+            observed = {"schema": OBSERVED_CURSOR_SCHEMA, "finished_at": now(),
+                        **reviews.observation(snapshot, review_snapshot)}
             if state.role.workspace != "write":
                 state_digest = digest(finished.get("state", "").encode())
                 progress = finish_progress(state.context, state.role_cursor, finished, state_digest=state_digest)

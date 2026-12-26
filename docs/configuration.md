@@ -3142,7 +3142,9 @@ unversioned or unsupported cursor is treated as absent and cannot supply a diff
 base, scheduling observation or review. No runtime conversion is performed.
 The observed cursor stores the reviewed input in `snapshot` and the immutable
 receipt ID in `review_receipt`, keeping scheduler and diff ancestry on the input
-while retaining the typed verdict separately.
+while retaining the typed verdict separately. Snapshot and run cleanup refuse
+an incomplete review pair or a mismatch with the cursor holder or input;
+these local references protect evidence but do not authorize publication.
 A diff base that claims a review must bind the role, input and host-sealed run
 receipt. `on_change` suppression always requires both a snapshot ID and a matching
 code digest. For reviewers it also validates the receipt and its run record;

@@ -1,9 +1,11 @@
 """Development publication configuration and typed review contract."""
 import dataclasses
 import re
+from typing import NamedTuple
 
 from mizu.errors import ConfigError, Denied
 from mizu.fs import ID, is_digest
+from mizu.wake_evidence import is_current_observed_cursor
 
 RUN = re.compile(r"[0-9a-f]{32}\Z")
 VERDICTS = ("approve", "changes_requested")
@@ -22,6 +24,33 @@ def check(review) -> dict:
         raise Denied("Invalid typed review receipt")
     check_verdict(review["verdict"], review["role"], review["reviewed_snapshot"])
     return review
+
+
+class CursorEvidence(NamedTuple):
+    review: dict
+    receipt: str
+
+    @property
+    def snapshots(self):
+        return self.review["reviewed_snapshot"], self.receipt
+
+    @property
+    def run(self):
+        return self.review["run"]
+
+
+def cursor_evidence(cursor: dict, holder: str) -> CursorEvidence | None:
+    """Local retention roots only; authorization also needs the sealed records."""
+    if "review" not in cursor and "review_receipt" not in cursor:
+        return None
+    review = check(cursor.get("review"))
+    receipt = cursor.get("review_receipt")
+    if (not is_current_observed_cursor(cursor) or not is_digest(receipt)
+            or not is_digest(cursor.get("code_digest")) or review["role"] != holder
+            or cursor.get("snapshot") != review["reviewed_snapshot"]
+            or receipt == review["reviewed_snapshot"]):
+        raise Denied("Invalid review cursor references")
+    return CursorEvidence(review, receipt)
 
 
 def eligible(workspace, capabilities) -> bool:

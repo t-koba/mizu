@@ -75,6 +75,14 @@ def record(context, finished):
     return receipt
 
 
+def observation(snapshot, receipt) -> dict:
+    """A review observes the input, never its own unpublished receipt."""
+    if receipt is None:
+        return {"snapshot": snapshot["id"], "code_digest": snapshot["code_digest"]}
+    return {"snapshot": receipt["parent"], "code_digest": receipt["code_digest"],
+            "review_receipt": receipt["id"], "review": receipt["review"]}
+
+
 def cursor_review(project, expected_role: str, cursor, source):
     """Return the typed review validated for the source's code digest.
 
@@ -100,16 +108,14 @@ def cursor_review(project, expected_role: str, cursor, source):
     if (not isinstance(source_id, str) or not DIGEST.fullmatch(source_id)
             or not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest)):
         raise Denied("Invalid review source")
-    receipt_id = cursor.get("review_receipt")
-    if not isinstance(receipt_id, str) or not DIGEST.fullmatch(receipt_id):
-        raise Denied("Invalid review receipt reference")
+    evidence = review_policy.cursor_evidence(cursor, expected_role)
+    if not evidence:
+        raise Denied("Missing review evidence")
+    review, receipt_id = evidence
     receipt = project.snapshots.get(receipt_id)
-    review = review_policy.check(receipt.get("review"))
-    reviewed = review["reviewed_snapshot"]
-    if (receipt.get("id") != receipt_id or cursor.get("review") != review
-            or cursor.get("snapshot") != reviewed or receipt.get("parent") != reviewed
-            or cursor.get("code_digest") != code_digest
-            or review["role"] != expected_role or receipt.get("run") != review["run"]
+    if (receipt.get("id") != receipt_id or receipt.get("review") != review
+            or receipt.get("parent") != review["reviewed_snapshot"]
+            or cursor["code_digest"] != code_digest or receipt.get("run") != review["run"]
             or receipt.get("code_digest") != code_digest):
         raise Denied("Review does not bind this code digest")
     saved = loads_finite(safe_read(

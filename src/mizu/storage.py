@@ -1183,18 +1183,16 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
                 skipped_references.add(history_path)
             elif history_path not in skipped_references:
                 live_ids |= set(active_history)
-    # A typed-review cursor owns its receipt snapshot and exact input.
+    from mizu_development.review_policy import cursor_evidence
     for path in reference_children(root / "observed"):
         cursor, skipped = _audit_ref_dict(root, path)
         if skipped:
             skipped_references.add(path)
-        if cursor is not None and "review" in cursor:
+        if cursor is not None:
             try:
-                from mizu_development.review_policy import check as check_review
-                live_ids.add(check_review(cursor["review"])["reviewed_snapshot"])
-                reference_field(path, cursor, "snapshot", live_ids, required=True)
-                if "review_receipt" in cursor:
-                    reference_field(path, cursor, "review_receipt", live_ids, required=True)
+                evidence = cursor_evidence(cursor, path.stem)
+                if evidence:
+                    live_ids.update(evidence.snapshots)
             except Denied:
                 skipped_references.add(path)
     history_ids |= live_ids

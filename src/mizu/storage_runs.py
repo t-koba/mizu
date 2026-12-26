@@ -693,11 +693,12 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         # A current typed review owns its immutable run receipt. Replacing the
         # observer cursor releases it; historical snapshot.run is still audit
         # metadata rather than a general run-retention root.
-        from mizu_development.review_policy import check as check_review
+        from mizu_development.review_policy import cursor_evidence
         for path in scan.each(root / "observed"):
             cursor = scan.record(path, aggregate=False)
-            if "review" in cursor:
-                pin(check_review(cursor["review"])["run"])
+            evidence = cursor_evidence(cursor, path.stem)
+            if evidence:
+                pin(evidence.run)
 
         for run in settlement_pins:
             pin(run)
