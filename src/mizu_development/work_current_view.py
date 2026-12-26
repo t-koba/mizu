@@ -341,7 +341,7 @@ def _fold(work, store, view, row, state):
     hid = history_id(item_id, ordinal)
     if _pointer(store, hid) != row["seq"]:
         raise Unfoldable("work history pointer does not match its sequence")
-    record = _decode_history(_link(store, row, hid, row["seq"]))
+    record = _decode_history(_link(store, row, hid, row["seq"], body))
     entry = view["items"].get(item_id)
     if entry is None:
         entry = state.get(item_id)
@@ -437,7 +437,7 @@ def _history_event(work, store, row):
     hid = history_id(item_id, ordinal)
     if _pointer(store, hid) != row["seq"]:
         raise Denied("Broken work-item history pointer")
-    body = _link(store, row, hid, row["seq"])
+    body = _link(store, row, hid, row["seq"], body)
     record = _decode_history(body)
     if ordinal == 1:
         created = creation.validate_record(item_id, record)
