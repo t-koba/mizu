@@ -1,7 +1,7 @@
 """Publication, proposal disposition and branch retirement under host grants."""
 from __future__ import annotations
 
-from mizu_development import held_fact_events
+from mizu_development import author_notices
 from mizu.errors import Denied, MizuError
 from mizu.fs import lock
 from mizu.publication import Publication, repository_contains, source_commit
@@ -115,10 +115,7 @@ def publish(context, args: dict) -> dict:
     published_id = receipt.get("publication_id")
     if (snapshot_id is not None and published_id == publication.id
             and receipt.get("snapshot_id") == snapshot_id):
-        held_fact_events.emit_snapshot_fact(
-            context.project, authored, "published",
-            held_fact_events.fact_detail("published", authored["id"], published_id),
-            published_id)
+        author_notices.emit_snapshot_fact(context.project, authored, "published", published_id)
     record = {**receipt, "published": True, "review": list(review_approvals),
               "receipt": publication.path("receipt").relative_to(context.project.root).as_posix(),
               "trust": "external-untrusted", "result": data}

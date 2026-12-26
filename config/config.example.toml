@@ -631,6 +631,7 @@ thinkingLevel = "off"
 # max_budget_usd = 1.0
 
 [vcs]
+# Optional snapshot author notifications: see examples/development/author_queue.toml.
 command = []                 # Trusted argv executable for upstream sync; JSON stdin/stdout, never a shell string. Empty disables.
 timeout_seconds = 20         # Per-invocation deadline for the adapter.
 max_bytes = 524288           # Maximum adapter request/response payload (512 KiB).
@@ -791,11 +792,6 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "queues", "work_i
 # so only a changed code digest arms a new review.
 on_change = true
 interval_seconds = 900
-# A recorded verdict, durable publication receipt or CI conclusion
-# wakes the authored snapshot's role by default; this wake fact grants no
-# review or publication authority.
-# To opt out, omit held_fact from event_wakes, for example:
-# event_wakes = ["queue", "wait", "operator", "ready_work", "code"]
 
 [roles.reporter]
 # Optional event batching (60-2678400 seconds; unset keeps current triggers).

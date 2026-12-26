@@ -143,8 +143,6 @@ class EventWakesGateTests(Fixture):
             "queue": ("worker", [p("mizu.engine_dispatch.queue_facts.due", True)]),
             "unit_failure": ("worker", [patch("mizu.engine_dispatch.failure_events.delivery",
                                                  return_value={"events": [{"x": 1}]})]),
-            "held_fact": ("worker", [patch("mizu.engine_dispatch.held_fact_events.delivery",
-                                           return_value={"events": [{"x": 1}]})]),
             "ready_work": ("reviewer", [patch("mizu_development.consumers.ReadySet.changed",
                                                return_value=True)]),
         }

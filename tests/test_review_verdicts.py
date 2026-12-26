@@ -9,7 +9,6 @@ from support import ScriptDriver
 from test_vcs_publish import (PublishFixture, PUSH_OK, adapter_settings, approve,
                               current_digest, make_context, with_caps)
 from mizu import storage, storage_runs
-from mizu_development import held_fact_events
 from mizu_development import reviews
 from mizu.config import load
 from mizu.errors import Denied, LimitExceeded
@@ -21,12 +20,14 @@ from mizu.unit_prompts import prompt_for, prompt_delta_for
 
 
 class ReviewVerdictTests(PublishFixture):
+    author_roles = ("worker",)
+
     def setUp(self):
         super().setUp()
         config, self.publisher = with_caps(self, "worker", ["vcs_publish"])
         self.config = dataclasses.replace(
             config, publication=dataclasses.replace(config.publication, reviewers=("reviewer",), required_approvals=1),
-            vcs=adapter_settings(PUSH_OK))
+            vcs={**config.vcs, **adapter_settings(PUSH_OK)})
         roles = dict(self.config.roles)
         roles["reviewer"] = dataclasses.replace(roles["reviewer"], on_change=False)
         self.config = dataclasses.replace(self.config, roles=roles)
@@ -88,13 +89,10 @@ class ReviewVerdictTests(PublishFixture):
         result = self.review()
         receipt = self.project.snapshots.get(result["snapshot"])
         self.assertEqual(receipt["review"]["reviewed_snapshot"], authored["id"])
-        facts = held_fact_events.pending(self.project, "worker",
-                                         roles=tuple(self.config.roles))["events"]
-        self.assertEqual(len(facts), 1)
-        self.assertEqual(facts[0]["reviewed_snapshot"], authored["id"])
-        self.assertEqual(facts[0]["reviewer"], "reviewer")
-        self.assertEqual(facts[0]["verdict"], "approve")
-        self.assertEqual(facts[0]["role"], "worker")
+        self.assertEqual(self.author_notices(), [{
+            "kind": "review", "reviewed_snapshot": authored["id"], "reviewer": "reviewer",
+            "verdict": "approve", "receipt": receipt["id"],
+        }])
 
     def test_publication_state_matched_receipt_is_conclusive_even_if_scan_stops(self):
         self.review("changes_requested")

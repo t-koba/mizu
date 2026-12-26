@@ -14,7 +14,7 @@ import re
 import time
 from copy import deepcopy
 
-from mizu_development import held_fact_events
+from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.config import recorded_finish_effects, role_no_progress_backoff_seconds, role_progress_signals
 from mizu.errors import Denied
 from mizu.fs import DIGEST, ID, canonical
@@ -114,8 +114,8 @@ def validate_progress(value: dict, *, writer: bool | None = None) -> dict:
             raise Denied("Inconsistent snapshot ready-work observation")
         count = value["parked_with_undelivered_facts"]
         if (count is not None
-                and (type(count) is not int or not 0 <= count <= held_fact_events.MAX_FACTS)):
-            raise Denied("Invalid snapshot parked held-fact count")
+                and (type(count) is not int or not 0 <= count <= INTEGER_LIMIT)):
+            raise Denied("Invalid snapshot parked author notice count")
     signals = value["signals"]
     if (not isinstance(signals, dict) or not 1 <= len(signals) <= MAX_PROGRESS_SIGNALS
             or any(not isinstance(name, str) or not ID.fullmatch(name)

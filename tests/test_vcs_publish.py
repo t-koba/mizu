@@ -455,7 +455,7 @@ class PublicationReceiptTests(PublishFixture):
 
         retry = make_context(self, ctx.config, ctx.role)
         with patch.object(vcs, "run") as adapter, \
-                patch("mizu_development.vcs_mutations.held_fact_events.emit_snapshot_fact") as emit:
+                patch("mizu_development.vcs_mutations.author_notices.emit_snapshot_fact") as emit:
             replay = retry.handle("vcs_publish", args)
         adapter.assert_not_called()
         emit.assert_not_called()

@@ -137,7 +137,7 @@ class FailureEventTests(Fixture):
         self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
 
 
-EXISTING_KINDS = ("queue", "wait", "operator", "ready_work", "code", "held_fact")
+EXISTING_KINDS = ("queue", "wait", "operator", "ready_work", "code")
 
 
 class FailureEventRoutingTests(Fixture):

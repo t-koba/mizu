@@ -216,7 +216,7 @@ class CiRequestTests(PublicationFixture):
         engine = Engine(ctx.config, driver=ScriptDriver())
         engine._credit_opening_handoff(
             ctx, self.project, "worker", "settlement-run", message_tokens=set(),
-            queues=[], failures=[], held_facts=[], results=[])
+            queues=[], failures=[], results=[])
         self.assertEqual(read_pending(self.project, "worker"), [])
 
         replay_ctx = self.context_for_request_role(ctx, "reviewer")

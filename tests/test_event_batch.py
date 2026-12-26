@@ -75,14 +75,12 @@ class EventBatchRendererTests(unittest.TestCase):
                     timer = outputs[event + '.timer']
                     self.assertIn('"--event"', service)
                     self.assertIn('PathChanged=/project/wake\n', path)
-                    self.assertIn('PathChanged=/project/held-facts/events\n', path)
                     self.assertIn('OnBootSec=120s\n', timer)
                     self.assertIn('OnUnitInactiveSec=120s\n', timer)
                 elif system == 'macos':
                     job = plistlib.loads(outputs[event + '.plist'].encode())
                     self.assertEqual(job['ProgramArguments'][-2:], ['--event', '--service'])
-                    self.assertEqual(job['WatchPaths'], ['/project/wake',
-                                                         '/project/held-facts/events'])
+                    self.assertEqual(job['WatchPaths'], ['/project/wake'])
                     self.assertEqual(job['StartInterval'], 120)
                 else:
                     job = ET.fromstring(outputs[event + '.xml'])

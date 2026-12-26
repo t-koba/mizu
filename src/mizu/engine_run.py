@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
-from mizu_development import held_fact_events, ci_waits, proposal_waits, reviews
+from mizu_development import ci_waits, proposal_waits, reviews
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from mizu_development.ci_conclusions import consume_pending
@@ -479,7 +479,7 @@ class EngineRunMixin:
             check_jobs.apply_result_lifecycle(project, role_name, snapshot)
 
     def _credit_opening_handoff(self, context, project: Project, role_name: str, run_id: str, *,
-                                message_tokens, queues, failures, held_facts, results) -> None:
+                                message_tokens, queues, failures, results) -> None:
         """Credit the opening prompt's deliveries once the handoff boundary is reached."""
         context.message_acks.delivered.update(message_tokens)
         body_progress = False
@@ -499,10 +499,6 @@ class EngineRunMixin:
             pass
         try:
             failure_events.record_delivery(project, role_name, _durable_event_rows(failures))
-        except (Denied, OSError, ValueError, TypeError):
-            pass
-        try:
-            held_fact_events.record_delivery(project, role_name, _durable_event_rows(held_facts))
         except (Denied, OSError, ValueError, TypeError):
             pass
         try:
@@ -581,14 +577,9 @@ class EngineRunMixin:
         selected_tokens = set(finished.get("ack_events", []))
         selected_failures = [e for e in context.failure_events
                              if e["ack_token"] in selected_tokens]
-        selected_held = [e for e in context.held_fact_events
-                         if e["ack_token"] in selected_tokens]
         if selected_failures:
             with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
                 failure_events.acknowledge(project, role_name, selected_failures)
-        if selected_held:
-            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
-                held_fact_events.acknowledge(project, role_name, selected_held)
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
             ci_waits.complete(context, finished)
             delivery_settlement.succeeded(context, "ci")
@@ -1001,9 +992,6 @@ class EngineRunMixin:
                 failure_events.record_attempt(project, role_name, facts, at=now())
             except Exception:
                 pass
-            held = (dispatch_state.get("held_fact_events", []) if context is None
-                    else getattr(context, "held_fact_events", None) or [])
-            held_fact_events.record_attempt(project, role_name, held)
 
         if handled:
             counts_as_failure = handled.get("counts_as_failure", False)
@@ -1202,7 +1190,6 @@ class EngineRunMixin:
             context.spend_role = recovery_authority
         context.queues = queues
         context.failure_events = dispatch_state["failure_events"]
-        context.held_fact_events = dispatch_state.get("held_fact_events", [])
         context.wait_events = wait_events
         context.ci_wait_manifest = dispatch_state["ci_manifest"]
         context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
@@ -1216,8 +1203,7 @@ class EngineRunMixin:
         context.progress_input = (
             _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
                            observer=role.workspace != "write")
-            or bool(queues or context.failure_events
-                    or context.held_fact_events or wait_events))
+            or bool(queues or context.failure_events or wait_events))
         # Capture the completion index with the opening prompt: its
         # terminal IDs are seeded as seen and filtered as `already`,
         # while changes omitted by the bounded prompt stay eligible.
@@ -1244,7 +1230,6 @@ class EngineRunMixin:
             context, driver, decoded, prompt)
         state.prompt = prompt
         opening_failures = decoded.get("failure_events", [])
-        opening_held_facts = decoded.get("held_fact_events", [])
         # Only terminal results actually present in this bounded prompt
         # are eligible for delivery credit at the real handoff boundary.
         opening_results = [
@@ -1255,7 +1240,7 @@ class EngineRunMixin:
         context._opening_handoff = lambda: self._credit_opening_handoff(
             context, project, role_name, run_id,
             message_tokens=opening_message_tokens, queues=opening_queues,
-            failures=opening_failures, held_facts=opening_held_facts,
+            failures=opening_failures,
             results=opening_results)
         dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
                                              session_key, rotation, session_dir)

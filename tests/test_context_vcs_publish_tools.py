@@ -149,6 +149,8 @@ class ContextVcsPublishHandlerTests(unittest.TestCase):
 class ContextVcsPublishWakeTests(Fixture):
     """A durable role publication wakes its author; replay stays silent."""
 
+    author_roles = ("worker", "reviewer")
+
     PUB_ID = "e" * 64
 
     def setUp(self):
@@ -186,31 +188,26 @@ class ContextVcsPublishWakeTests(Fixture):
         self.assertEqual(result, {"published": True})
         return publish_via
 
-    def facts(self, observer="worker"):
-        from mizu_development import held_fact_events
-        return held_fact_events.delivery(observer, held_fact_events.pending(
-            self.project, observer, roles=tuple(self.config.roles)))["events"]
-
     def test_durable_receipt_wakes_only_the_authored_snapshot_author(self):
         publish_via = self.publish()
         publish_via.assert_called_once()
-        facts = self.facts()
+        facts = self.author_notices()
         self.assertEqual(len(facts), 1)
         self.assertEqual(facts[0]["kind"], "published")
         self.assertEqual(facts[0]["detail"],
                          f"published:{self.authored['id']}:{self.PUB_ID}")
-        self.assertEqual(self.facts("reviewer"), [])
+        self.assertEqual(self.author_notices("reviewer"), [])
 
     def test_durable_replay_does_not_duplicate_the_fact(self):
         self.publish()
-        first = self.facts()[0]["event"]
+        first, = self.author_notices()
         self.publish(durable=True)
-        self.assertEqual([row["event"] for row in self.facts()], [first])
+        self.assertEqual(self.author_notices(), [first])
 
     def test_a_snapshot_without_an_author_stays_silent(self):
         self.ctx.snapshot = self.project.snapshots.get()
         self.publish()
-        self.assertEqual(self.facts(), [])
+        self.assertEqual(self.author_notices(), [])
 
 
 if __name__ == "__main__":

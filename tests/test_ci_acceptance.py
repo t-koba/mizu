@@ -9,7 +9,6 @@ from mizu_development import open_pages
 from support import Fixture, bind_delivery, forget_work_view
 from mizu_development import vcs_reads
 from mizu import acceptance, check_jobs, vcs
-from mizu_development import held_fact_events
 from mizu_development import ci_acceptance
 from mizu.cli import execute, parser
 from mizu.distribution import public_source_identity
@@ -22,6 +21,8 @@ from mizu_development.completion import validate_completion
 
 
 class CIAcceptanceTests(Fixture):
+    author_roles = ("worker", "reviewer")
+
     def setUp(self):
         super().setUp()
         self.config = dataclasses.replace(self.config,
@@ -466,10 +467,6 @@ class CIAcceptanceTests(Fixture):
         self.assertEqual(acceptance.get(self.project.root, receipt_id), receipt)
         self.assertEqual(acceptance.audit(self.project.root), 1)
 
-    def facts(self, observer='worker'):
-        return held_fact_events.delivery(observer, held_fact_events.pending(
-            self.project, observer, roles=tuple(self.config.roles)))['events']
-
     def authored_setup(self):
         """An authored snapshot with an operator-recorded publication receipt."""
         captured = {key: self.snapshot[key] for key in ('files', 'code_digest', 'skipped', 'bytes')}
@@ -487,18 +484,18 @@ class CIAcceptanceTests(Fixture):
     def test_passing_acceptance_wakes_the_exact_authored_snapshot(self):
         authored, selectors = self.authored_setup()
         # The operator's external publication has no role author and is silent.
-        self.assertEqual(self.facts(), [])
+        self.assertEqual(self.author_notices(), [])
         write_json(self.reply, self.response)
         receipt_id = ci_acceptance.retain(self.project, **selectors)['receipt_id']
-        facts = self.facts()
+        facts = self.author_notices()
         self.assertEqual(len(facts), 1)
         self.assertEqual(facts[0]['kind'], 'ci_passed')
         self.assertEqual(facts[0]['detail'], f"ci_passed:{authored['id']}:{receipt_id}")
-        self.assertEqual(self.facts('reviewer'), [])
+        self.assertEqual(self.author_notices('reviewer'), [])
         # A replayed selector neither queries the adapter nor duplicates the fact.
         with patch.object(vcs, 'invoke', side_effect=AssertionError('must not requery')):
             ci_acceptance.retain(self.project, **selectors)
-        self.assertEqual([row['event'] for row in self.facts()], [facts[0]['event']])
+        self.assertEqual(self.author_notices(), facts)
 
     def test_failure_and_authorless_acceptance_leave_no_fact(self):
         authored, selectors = self.authored_setup()
@@ -508,9 +505,9 @@ class CIAcceptanceTests(Fixture):
         write_json(self.reply, failed)
         with self.assertRaises(Denied):
             ci_acceptance.retain(self.project, **{**selectors, 'run': '124'})
-        self.assertEqual(self.facts(), [])
+        self.assertEqual(self.author_notices(), [])
         # The fixture's initial snapshot is system-authored: even a passing
         # receipt retained for it has no subscriber.
         write_json(self.reply, self.response)
         ci_acceptance.retain(self.project, **self.selectors)
-        self.assertEqual(self.facts(), [])
+        self.assertEqual(self.author_notices(), [])

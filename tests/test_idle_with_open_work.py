@@ -245,7 +245,7 @@ class IdleWithOpenWorkTests(Fixture):
                     {**base["ready_inventory"], "coverage_complete": "yes"}):
             with self.subTest(inventory=bad), self.assertRaises(Denied):
                 validate_progress({**base, "ready_inventory": bad})
-        for bad in (-1, True, 9, "1"):
+        for bad in (-1, True, 1 << 63, "1"):
             with self.subTest(count=bad), self.assertRaises(Denied):
                 validate_progress({**base, "parked_with_undelivered_facts": bad})
         with self.assertRaises(Denied):

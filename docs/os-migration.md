@@ -91,7 +91,7 @@ Wait grammar, registration, validation and readiness (transferred):
   The `ci`, `publication_ci` and `proposal_merged` wait implementations
   (`mizu_development.ci_waits`, `mizu_development.proposal_waits`) moved
   with the rest of the wait grammar; the kernel keeps adapter observation
-  and the host mechanism they query (ancestry, held-fact events, delivery
+  and the host mechanism they query (ancestry, author notices, delivery
   settlement, lineage) plus the work-item store.
   Object waits on work items are owned by the same shipped policy
   (`mizu_development.object_waits`): it normalizes the exact subject, checks
@@ -229,12 +229,12 @@ Wait grammar, registration, validation and readiness (transferred):
   retains record persistence and revision checks. Under the record lock,
   `work_review.plan_eligible` checks holder visibility and local wait evidence.
 
-- `mizu_development.finish` records the pending held-fact count and bounded
+- `mizu_development.finish` records the pending author notice count and bounded
   writer inventory through `mizu_development.progress`. Only a writer without
   a seal observation falls back to a one-row probe; an unknown inventory is
   not retried. Observers keep the opening ready-set signature, while a
   complete empty writer page resets it. The host validates the handoff between
-  the held-fact and inventory reads and computes generic progress signals;
+  the author queue and inventory reads and computes generic progress signals;
   the codec validates stored records (schemas 1–9). `Project.status()` uses
   the policy’s snapshot-only idle diagnostic.
 

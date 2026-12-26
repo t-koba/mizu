@@ -859,9 +859,9 @@ class ServiceSettings:
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
 #: role; ``roles.<name>.event_wakes`` selects a subset.
 EVENT_WAKE_KINDS = ("queue", "wait", "operator", "ready_work",
-                    "code", "unit_failure", "held_fact")
+                    "code", "unit_failure")
 #: The failure-fact wake is opt-in: a deployment must name it to receive routed
-#: failure events. Held verdict facts are on by default.
+#: failure events.
 DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failure")
 
 
@@ -2177,12 +2177,14 @@ def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
     vcs = data.get("vcs", {})
     keys(vcs, {"artifact_full_read_chars", "artifact_page_bytes", "command", "timeout_seconds",
                "max_bytes", "diagnostic_bytes", "ci_branch", "default_branch", "ci_wake_extra_branches", "ci_rewake_seconds",
-               "poll_enabled", "poll_proposals_enabled", "wait_driver", "observation_queue", "ci_wake_queue", "approval_queue", "change_stream_enabled", "ci_wait_descendants",
+               "poll_enabled", "poll_proposals_enabled", "wait_driver", "observation_queue", "ci_wake_queue", "approval_queue", "author_queues", "change_stream_enabled", "ci_wait_descendants",
                "poll_interval_seconds", "poll_max_branches", "poll_max_ci_wait_targets",
                "ci_cache_max_branches", "ci_cache_max_checks_per_branch",
                "poll_fetch_timeout_seconds", "poll_status_timeout_seconds",
                "retire_grant", "owned_prefixes", "protected_refs",
                "close_grant", "merge_grant"}, "vcs")
+    from mizu_development import author_notices
+    author_notices.validate(vcs.get("author_queues", {}), queues, roles, drivers)
     raw_vcs = vcs
     vcs = {"command": [], "timeout_seconds": 20,
            "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,

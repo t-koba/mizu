@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 
 from mizu import config
-from mizu_development import held_fact_events
+from mizu_development import author_notices
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.wake_evidence import is_current_observed_cursor
 from mizu.fs import DIGEST, loads_finite, safe_read, write_json
@@ -71,7 +71,7 @@ def record(context, finished):
                {"snapshot": receipt["id"], "review": review}, exclusive=True)
     # Additive wake fact: a verdict wakes the author of the reviewed snapshot.
     # A corrupt or unwritable fact store never changes the verdict or receipt.
-    held_fact_events.emit(context.project, source, receipt)
+    author_notices.emit(context.project, source, receipt)
     return receipt
 
 

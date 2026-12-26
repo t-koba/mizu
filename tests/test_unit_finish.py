@@ -2,7 +2,6 @@
 import dataclasses
 from unittest.mock import ANY, patch
 
-from mizu_development import held_fact_events
 from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract
@@ -18,6 +17,8 @@ READY_FACT = "Ready work and progress are observed facts recorded at finish"
 
 
 class UnitFinishTests(Fixture):
+    author_roles = ("worker",)
+
     def ready(self, key="ready-at-finish"):
         return self.project.work_items.create(idempotency_key=key, title="Ready work",
                                               actor="worker")["record"]["work_item"]
@@ -261,18 +262,15 @@ class UnitFinishTests(Fixture):
         self.assertEqual(progress["ready_inventory"], {"status": "unknown"})
         self.assertEqual(progress_projection(progress)["ready_inventory"], {"status": "unknown"})
 
-    def test_parked_with_undelivered_facts_is_recorded_and_visible(self):
-        evidence = "b" * 64
-        authored = {"author": "worker", "id": "a" * 64}
+    def test_wait_records_finish_observations_in_status(self):
+        def park(ctx, *_):
+            from mizu_development import author_notices
+            author_notices.emit_snapshot_fact(self.project, {"author": "worker", "id": "a" * 64},
+                                              "published", "b" * 64)
+            ctx.handle("finish", {"outcome": "wait", "wait_seconds": 60,
+                                  "state": "Parked", "summary": "Waiting for the next wake"})
 
-        def arrive(ctx, *_):
-            detail = held_fact_events.fact_detail("published", authored["id"], evidence)
-            self.assertIsNotNone(held_fact_events.emit_snapshot_fact(
-                self.project, authored, "published", detail, evidence))
-            ctx.handle("finish", {"outcome": "wait", "wait_seconds": 60, "summary": "A fact arrived while parked",
-                                  "state": "Now: awaiting the next wake"})
-
-        result = Engine(self.config, driver=ScriptDriver(arrive)).run(self.project, "worker")
+        result = Engine(self.config, driver=ScriptDriver(park)).run(self.project, "worker")
         snapshot = self.project.snapshots.get()
         self.assertEqual(result["finish"]["outcome"], "wait")
         self.assertEqual(snapshot["progress"]["parked_with_undelivered_facts"], 1)

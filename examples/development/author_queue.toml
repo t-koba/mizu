@@ -1,0 +1,19 @@
+# Optional private snapshot notifications. Give each subscribed role a
+# separate queue and entry in the same vcs.author_queues table.
+[vcs.author_queues]
+worker = "author_worker"
+
+[queues.author_worker]
+write = ["host"]
+read = ["role:worker"]
+wake = ["role:worker"]
+retain_days = 7
+expire_unread = true
+replace = []
+[queues.author_worker.schema]
+kind = {type = "string", max = 16, required = true}
+detail = {type = "string", max = 208}
+reviewed_snapshot = {type = "digest"}
+reviewer = {type = "string", max = 63}
+verdict = {type = "string", max = 32}
+receipt = {type = "digest"}

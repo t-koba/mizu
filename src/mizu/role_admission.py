@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development import held_fact_events, work_wait_results
+from mizu_development import work_wait_results
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -43,27 +43,9 @@ def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
     # is an evidence gap and must never admit a run.
     return progress_disposition(record, config, role_name, current_time).startswith("self_admit_")
 
-def _held_fact_due(project: Project, role_name, config) -> bool:
-    """Whether a configured role has an unacknowledged verdict fact held for it."""
-    effective = project.config if config is None else config
-    names = [role_name] if role_name in project.roles else [
-        name for name in project.roles
-        if name in effective.roles and effective.roles[name].workspace == "write"]
-    for name in names:
-        role = effective.roles.get(name)
-        if role is None or "held_fact" not in role.event_wakes:
-            continue
-        try:
-            if held_fact_events.pending(
-                    project, name, roles=tuple(effective.roles))["events"]:
-                return True
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-            pass
-    return False
-
 
 def _role_event_kinds_due(project: Project, role_name=None, *,
-                          completed_wait_probes=None, include_held=True,
+                          completed_wait_probes=None,
                           first_only=False) -> frozenset[str]:
     """Return the role-eligible durable event kinds currently due."""
     names = [role_name] if role_name in project.roles else [
@@ -98,10 +80,6 @@ def _role_event_kinds_due(project: Project, role_name=None, *,
                 kinds.add("unit_failure")
                 if first_only:
                     return frozenset(kinds)
-            if include_held and _held_fact_due(project, name, project.config):
-                kinds.add("held_fact")
-                if first_only:
-                    return frozenset(kinds)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             # Existing readiness fails closed on errors; do not turn an
             # uncomputable event projection into a positive wake here.
@@ -110,11 +88,10 @@ def _role_event_kinds_due(project: Project, role_name=None, *,
 
 
 def _role_events_due(project: Project, role_name=None, *,
-                     completed_wait_probes=None, include_held=True) -> bool:
-    """Compatibility predicate over the exact event-kind projection."""
+                     completed_wait_probes=None) -> bool:
+    """Short-circuit predicate over the exact event-kind projection."""
     return bool(_role_event_kinds_due(project, role_name,
                                       completed_wait_probes=completed_wait_probes,
-                                      include_held=include_held,
                                       first_only=True))
 
 def _wake_rule_due(project: Project, name: str, current_time: float, *,
@@ -170,7 +147,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
         return None
     event_kinds = {rule.event for rule in role.wake_rules if rule.event is not None}
     events = set()
-    if event_kinds.intersection({"wait", "unit_failure", "held_fact"}):
+    if event_kinds.intersection({"wait", "unit_failure"}):
         events.update(_role_event_kinds_due(project, name))
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
@@ -325,21 +302,16 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 gate = "continuation" if role is not None and not observer else "progress"
                 facts = dataclasses.replace(facts, progress_eligible=effects[gate])
         elif needed == "routed_events_due":
-            # The daemon and the event gate read the same held-fact truth.
-            held_due = _held_fact_due(project, role_name, effective)
-            facts = dataclasses.replace(facts, has_held_fact=held_due)
             rule_names = ([role_name] if role_name in project.roles else
                           [name for name in project.roles if name in project.config.roles])
             has_rules = any(project.config.roles[name].wake_rules for name in rule_names)
             if has_rules:
                 routed_event_kinds = _role_event_kinds_due(
-                    project, role_name, completed_wait_probes=completed_wait_probes,
-                    include_held=False)
-                value = bool(routed_event_kinds or held_due)
+                    project, role_name, completed_wait_probes=completed_wait_probes)
+                value = bool(routed_event_kinds)
             else:
-                value = (_role_events_due(project, role_name,
-                                          completed_wait_probes=completed_wait_probes,
-                                          include_held=False) or held_due)
+                value = _role_events_due(
+                    project, role_name, completed_wait_probes=completed_wait_probes)
         elif needed == "wait_expired":
             value = (not observer and effects["waiting"]
                      and snapshot.get("wake_at") is not None

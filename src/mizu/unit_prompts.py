@@ -464,7 +464,6 @@ def _previous_state(context: Context) -> dict | None:
 def _event_sections(context, opening):
     """Decorate prompt copies only, never the frozen rows used for settlement."""
     for name, rows in (("failure_events", getattr(context, "failure_events", ())),
-                       ("held_fact_events", getattr(context, "held_fact_events", ())),
                        ("wait_events", opening["wait_events"])):
         if rows or name == "wait_events":
             yield name, [{**row, "ack_handle": ack_handle(context, row["ack_token"])}

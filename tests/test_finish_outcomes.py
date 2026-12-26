@@ -493,6 +493,8 @@ class BareWaitHeldItemsTests(Fixture):
 class BareWaitExternalInflightTests(Fixture):
     """Bare waits need a wake route or retained terminal evidence for published CI."""
 
+    author_roles = ("worker",)
+
     def _configure(self, policy="refuse", grant=True):
         import dataclasses
         roles = {}
@@ -716,11 +718,16 @@ class BareWaitExternalInflightTests(Fixture):
             self._bare(self.context("worker"))
 
     def test_one_request_terminal_result_does_not_settle_another_batch(self):
-        from mizu_development import held_fact_events
+        from mizu_development import author_notices
         from mizu_development.ci_requests import CiRequests
 
         self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
+        snapshots = self.project.snapshots
+        snapshot = snapshots.create(
+            snapshots.capture_files(self.project.workspace), goal=self.project.goal,
+            state="Awaiting CI", run=None, outcome="wait", summary="Authored", author="worker")
+        snapshots.publish(snapshot)
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
@@ -741,11 +748,11 @@ class BareWaitExternalInflightTests(Fixture):
         batches = CiRequests(self.project.root, self.config.ci_requests).exact_batches(pub, sha)
         self.assertEqual({batch["request_id"]: batch["runs"][0].get("conclusion") for batch in batches},
                          {request_a: "success", request_b: None})
-        snapshot = self.project.snapshots.get()
-        detail = held_fact_events.fact_detail(
+        detail = author_notices.fact_detail(
             "ci_succeeded", snapshot["id"], "f" * 64, publication_id=pub)
-        held_fact_events.emit_snapshot_fact(
-            self.project, snapshot, "ci_succeeded", detail, "f" * 64, publication_id=pub)
+        author_notices.emit_snapshot_fact(
+            self.project, snapshot, "ci_succeeded", "f" * 64, publication_id=pub)
+        self.assertIn({"kind": "ci_succeeded", "detail": detail}, self.author_notices())
         with self.assertRaisesRegex(Denied, "published.*CI.*terminal evidence"):
             self._bare(self.context("worker"))
 

@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
-from mizu_development import held_fact_events, reviews, work_wait_results
+from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
 from mizu_development.ci_conclusions import deliverable
 from .config import failure_reaction, recorded_finish_effects
-from .errors import Denied, LimitExceeded
+from .errors import Denied
 from .fs import digest
 from .role_admission import _progress_self_admits, _wake_rule_due
 from .unit_finish import _writer_next_task
@@ -63,22 +63,6 @@ class EngineDispatchMixin:
                 subscribed=subscribed_failures, current_time=time.time(),
                 retry_seconds=retry))
         failure_events_rows = failure_page["events"]
-        # Unsubscribed roles read no author fact files.
-        subscribed_held = "held_fact" in role.event_wakes
-        held_fact_unavailable = False
-        try:
-            held_page = held_fact_events.delivery(
-                role_name, held_fact_events.pending(
-                    project, role_name, roles=tuple(self.config.roles),
-                    subscribed=subscribed_held))
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
-            # A damaged held-fact route is unknown, not an empty proof; keep it
-            # closed without suppressing independent queue/wait admissions.
-            held_fact_unavailable = True
-            held_page = {"role": role_name,
-                         "subscribed": (held_fact_events.SOURCE,) if subscribed_held else (),
-                         "events": []}
-        held_fact_rows = held_page["events"]
         wait_events, ci_manifest, proposal_manifest = work_wait_results.freeze_shared(
             work_items, role_name, limit=project.config.limits.wait_events_limit)
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
@@ -111,14 +95,11 @@ class EngineDispatchMixin:
             consumer_wake = project.consumer_wake(role_name, role, cursor, self.config, allowed=wakes)
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
-        held_fact_wake = bool(held_fact_rows) and wakes("held_fact")
         rule_events = set()
         if message_wake:
             rule_events.add("queue")
         if unit_failure_wake:
             rule_events.add("unit_failure")
-        if held_fact_wake:
-            rule_events.add("held_fact")
         if has_wait:
             rule_events.add("wait")
         if operator_woke:
@@ -141,7 +122,6 @@ class EngineDispatchMixin:
                 has_message=message_wake,
                 consumer_wake=consumer_wake,
                 has_unit_failure=unit_failure_wake,
-                has_held_fact=held_fact_wake,
                 has_wait=has_wait,
                 wake_rule_due=wake_rule_due,
                 wake_rule_only=event_rule_only,
@@ -177,7 +157,6 @@ class EngineDispatchMixin:
             has_message=message_wake,
             consumer_wake=consumer_wake,
             has_unit_failure=unit_failure_wake,
-            has_held_fact=held_fact_wake,
             has_wait=has_wait,
             wake_rule_due=wake_rule_due,
             wake_rule_only=event_rule_only,
@@ -191,8 +170,6 @@ class EngineDispatchMixin:
         return {'next_task': next_task, 'ci_manifest': ci_manifest,
                 'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
-                'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
-                'held_fact_unavailable': held_fact_unavailable,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,
                 'ci_conclusions': ci_conclusions,
                 '_dispatch': _dispatch}

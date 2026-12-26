@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
                      with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement, vcs
-from mizu_development import held_fact_events
+from mizu_development import author_notices
 from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu.config import PublicationEvidence
 from mizu.kernel import Driver
@@ -1419,6 +1419,8 @@ class CiWaitTests(CiWaitFixture):
 
 
 class PublicationCiWaitTests(CiWaitFixture):
+    author_roles = ("worker", "reviewer")
+
     def setUp(self):
         super().setUp()
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "ci_branch": "published"})
@@ -1443,9 +1445,6 @@ class PublicationCiWaitTests(CiWaitFixture):
         snapshots.publish(self.snapshot)
         self.wait["snapshot_id"] = self.snapshot["id"]
         return self.snapshot
-
-    def author_facts(self, role="worker"):
-        return held_fact_events.pending(self.project, role, roles=tuple(self.config.roles))["events"]
 
     def author_fact_detail(self, kind, snapshot, evidence):
         stable_checks = [
@@ -1480,24 +1479,26 @@ class PublicationCiWaitTests(CiWaitFixture):
         envelope, _ = ci_waits.terminal_evidence(self.store, item)
         evidence = envelope["payload"]
         self.assertEqual(evidence["conclusion"], conclusion)
-        self.assertEqual(self.author_facts("reviewer"), [])
+        self.assertEqual(self.author_notices("reviewer"), [])
         self.assertEqual(acceptance.audit(self.project.root), 0)
 
         def handle(ctx, *_):
-            fact, = ctx.held_fact_events
+            self.assertEqual(self.author_notices(), [])
+            message, = self.project.kernel_queues.read(
+                "author_worker", "role:worker", cursor=0)["messages"]
+            fact = message["body"]
             self.assertEqual(fact["kind"], kind)
             self.assertEqual(fact["detail"], self.author_fact_detail(kind, snapshot, evidence))
             self.assertEqual(ctx.wait_events, [])
             ctx.handle("finish", {"outcome": "wait", "wait_seconds": 86400,
-                "summary": "Handle the CI fact and park again", "state": "Awaiting the next fact",
-                "ack_events": [fact["ack_token"]]})
+                "summary": "Handle the CI fact and park again", "state": "Awaiting the next fact"})
 
         engine = Engine(self.config, driver=ScriptDriver(handle))
         self.assertEqual(engine._dispatch_state(
             self.project, "worker", self.config.roles["worker"],
-            event_trigger=True)["_dispatch"].admission, "held_fact")
+            event_trigger=True)["_dispatch"].admission, "queue")
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
 
     def test_uncovered_request_wakes_author_once_without_checks(self):
@@ -1526,15 +1527,15 @@ class PublicationCiWaitTests(CiWaitFixture):
             else:
                 ledger.record_outcome(identity, outcome)
             row = {"run_id": workflow, "sha": sha, "status": "completed", "conclusion": conclusion}
-            before = self.author_facts()
+            before = self.author_notices()
             self.poll(reader=Mock(return_value={"checks": [], "runs": [row, {"run_id": workflow}]}))
-            self.assertEqual(self.author_facts(), before)
+            self.assertEqual(self.author_notices(), before)
             with patch("mizu.host_drivers.invoke", return_value={"checks": [], "runs": [{"run_id": "other"}, row]}):
                 self.clock += 30
                 result = ci_waits.poll(self.config, self.project, self.state, now=self.clock, interval=15)
             self.assertTrue(result["ok"], (workflow, conclusion, result))
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-            self.assertEqual([fact["kind"] for fact in self.author_facts() if fact not in before], [kind])
+            self.assertEqual([fact["kind"] for fact in self.author_notices() if fact not in before], [kind])
             self.poll()[1].assert_not_called()
         batch = next(row for row in ledger.exact_batches(pub, sha)
                      if row["request_id"] == successful)
@@ -1576,7 +1577,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             evidence.append(result)
         self.assertNotEqual(evidence[0]["observed_at"], evidence[1]["observed_at"])
         self.assertNotEqual(evidence[0]["evidence_digest"], evidence[1]["evidence_digest"])
-        fact, = self.author_facts()
+        fact, = self.author_notices()
         self.assertEqual(fact["kind"], "ci_succeeded")
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
         self.assertEqual(acceptance.audit(self.project.root), 0)
@@ -1589,7 +1590,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertTrue(rerun["ok"], rerun)
         self.assertEqual(rerun["observed"], 1)
         rerun_reader.assert_called_once()
-        facts = self.author_facts()
+        facts = self.author_notices()
         self.assertEqual(len(facts), 2)
         self.assertEqual([fact["kind"] for fact in facts], ["ci_succeeded", "ci_succeeded"])
         self.assertNotEqual(facts[0]["detail"], facts[1]["detail"])
@@ -1609,7 +1610,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         first_result = first_envelope["payload"]
         self.assertEqual(first_result["checks"], self.rows())
         self.assertEqual(first_result["observed_at"], observed_at)
-        fact, = self.author_facts()
+        fact, = self.author_notices()
 
         second_waiter = self.block("after-timing", actor="reporter", wait={
             "kind": "ci", "publication_id": receipt["publication_id"],
@@ -1627,8 +1628,8 @@ class PublicationCiWaitTests(CiWaitFixture):
         second_result = second_envelope["payload"]
         self.assertEqual(second_result["observed_at"], first_result["observed_at"])
         self.assertNotEqual(second_result["evidence_digest"], first_result["evidence_digest"])
-        self.assertEqual(len(self.author_facts()), 1)
-        self.assertEqual(self.author_facts()[0]["detail"], fact["detail"])
+        self.assertEqual(len(self.author_notices()), 1)
+        self.assertEqual(self.author_notices()[0]["detail"], fact["detail"])
         self.assertEqual(fact["detail"], self.author_fact_detail(
             "ci_succeeded", snapshot, second_envelope["payload"]))
         for check in second_envelope["payload"]["checks"]:
@@ -1645,8 +1646,8 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.external_snapshot_receipt(observed)
         polled, _ = self.poll()
         self.assertEqual(polled["observed"], 1)
-        self.assertEqual(self.author_facts(), [])
-        fact, = self.author_facts("reviewer")
+        self.assertEqual(self.author_notices(), [])
+        fact, = self.author_notices("reviewer")
         envelope, _ = ci_waits.terminal_evidence(self.store, item)
         evidence = envelope["payload"]
         self.assertEqual(fact["detail"], self.author_fact_detail("ci_succeeded", observed, evidence))
@@ -1659,7 +1660,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(polled["observed"], 1)
         self.assertEqual(ci_waits.terminal_evidence(self.store, item)[0]["payload"]["publication_id"],
                          unbound["publication_id"])
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
         bound = self.external_snapshot_receipt(snapshot, sha="e" * 40)
         # A direct receipt wait can still settle, but the competing receipt
         # makes the author projection ambiguous for this digest and branch.
@@ -1668,7 +1669,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         polled, _ = self.poll(self.rows(sha="e" * 40))
         self.assertEqual(polled["observed"], 1)
         self.assertIsNotNone(ci_waits.terminal_evidence(self.store, direct))
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
 
     def test_poll_retries_transient_author_binding_failure(self):
         snapshot, _ = self.park_with_receipt()
@@ -1682,7 +1683,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(polled["errors"], ["io"])
         self.assertFalse(ci_waits._path(self.store, item).exists())
         self.assertFalse(pending.exists())
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
 
         polled, reader = self.poll()
@@ -1690,7 +1691,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertTrue(polled["ok"], polled)
         self.assertEqual(polled["observed"], 1)
         envelope, _ = ci_waits.terminal_evidence(self.store, item)
-        fact, = self.author_facts()
+        fact, = self.author_notices()
         self.assertEqual(fact["kind"], "ci_succeeded")
         self.assertEqual(fact["detail"], self.author_fact_detail("ci_succeeded", snapshot, envelope["payload"]))
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
@@ -1708,7 +1709,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         evidence = envelope["payload"]
         self.assertEqual(evidence["conclusion"], "failure")
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
         self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="reviewer",
                               reason="Plan follow-up after observing failure")
 
@@ -1716,23 +1717,23 @@ class PublicationCiWaitTests(CiWaitFixture):
         polled, reader = self.poll()
         reader.assert_not_called()
         self.assertTrue(polled["ok"], polled)
-        row, = self.author_facts()
+        row, = self.author_notices()
         self.assertEqual(row["detail"], self.author_fact_detail("ci_failed", snapshot, evidence))
         _, reader = self.poll()
         reader.assert_not_called()
-        self.assertEqual(self.author_facts(), [row])
+        self.assertEqual(self.author_notices(), [row])
 
-    def test_poll_keeps_marker_when_held_fact_write_fails(self):
+    def test_poll_keeps_marker_when_author_queue_append_fails(self):
         snapshot, _ = self.park_with_receipt()
         item = self.block(actor="reviewer")
-        with patch.object(held_fact_events, "write_json", side_effect=OSError("injected held-fact write failure")):
+        with patch.object(author_notices, "_append", side_effect=OSError("injected queue failure")):
             polled, _ = self.poll(self.rows("failure"))
         self.assertEqual(polled["observed"], 1)
         self.assertEqual(polled["errors"], ["io"])
         envelope, _ = ci_waits.terminal_evidence(self.store, item)
         evidence = envelope["payload"]
         self.assertEqual(evidence["conclusion"], "failure")
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
         marker = read_json(self.project.root / ci_waits._AUTHOR_PENDING)
         self.assertEqual(marker["result_digest"], evidence["evidence_digest"])
         self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="reviewer",
@@ -1743,12 +1744,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         reader.assert_not_called()
         self.assertTrue(polled["ok"], polled)
         self.assertEqual(polled["observed"], 0)
-        row, = self.author_facts()
+        row, = self.author_notices()
         self.assertEqual(row["detail"], self.author_fact_detail("ci_failed", snapshot, evidence))
         self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
         _, reader = self.poll()
         reader.assert_not_called()
-        self.assertEqual(self.author_facts(), [row])
+        self.assertEqual(self.author_notices(), [row])
 
     def test_poll_replay_refuses_a_receipt_that_became_ambiguous(self):
         snapshot, _ = self.park_with_receipt()
@@ -1759,27 +1760,24 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.receipt_for(sha="e" * 40)
         _, reader = self.poll()
         reader.assert_not_called()
-        self.assertEqual(self.author_facts(), [])
+        self.assertEqual(self.author_notices(), [])
         self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
 
-    def test_poll_replay_after_emit_does_not_revive_an_evicted_fact(self):
-        snapshot, _ = self.park_with_receipt()
+    def test_poll_replay_after_delivery_does_not_duplicate_author_notice(self):
+        self.park_with_receipt()
         self.block(actor="reviewer")
         with patch.object(ci_waits, "_clear_author_pending", side_effect=OSError("interrupted")):
             polled, _ = self.poll()
         self.assertEqual(polled["errors"], ["io"])
-        row, = self.author_facts()
+        row, = self.author_notices()
         self.assertEqual(row["kind"], "ci_succeeded")
-        for n in range(held_fact_events.MAX_FACTS):
-            identity = f"{n:064x}"
-            detail = held_fact_events.fact_detail("published", snapshot["id"], identity)
-            held_fact_events.emit_snapshot_fact(self.project, snapshot, "published", detail, identity)
-        retained = self.author_facts()
-        self.assertNotIn(row, retained)
+        message, = self.project.kernel_queues.read("author_worker", "role:worker", unit="author-read")["messages"]
+        self.assertEqual(message["body"], row)
+        self.assertEqual(self.author_notices(), [])
         polled, reader = self.poll()
         reader.assert_not_called()
         self.assertTrue(polled["ok"], polled)
-        self.assertEqual(self.author_facts(), retained)
+        self.assertEqual(self.author_notices(), [])
         self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
 
     def test_partial_workflow_dispatch_retry_preserves_all_publication_ci_checks(self):

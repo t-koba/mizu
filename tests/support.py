@@ -434,6 +434,12 @@ class Fixture(unittest.TestCase):
         publication.mark_dispatch()
         return publication.complete(intent, "b" * 40)
 
+    author_roles = ()
+
+    def author_notices(self, role="worker"):
+        page = self.project.kernel_queues.pending(f"author_{role}", f"role:{role}")
+        return [row["body"] for row in page["messages"]]
+
     def extend_config(self, text):
         """Add test-specific policy before the project is initialized."""
         return text
@@ -449,6 +455,14 @@ class Fixture(unittest.TestCase):
         text = text.replace('provider = ""', 'provider = "test-provider"').replace('model = ""', 'model = "test-model"')
         text = text.replace('\ndaily_requests = 0', '\ndaily_requests = 100').replace('free_disk_mb = 1024', 'free_disk_mb = 0')
         text = text.replace('image = ""', 'image = "sha256:' + 'a' * 64 + '"')
+        if self.author_roles:
+            fragment = Path(__file__).resolve().parents[1] / "examples/development/author_queue.toml"
+            routes, queue = fragment.read_text().split("[queues.author_worker]")
+            text += "\n" + routes
+            for name in self.author_roles[1:]:
+                text += f'{name} = "author_{name}"\n'
+            for name in self.author_roles:
+                text += ("[queues.author_worker]" + queue).replace("worker", name)
         self.file.write_text(self.extend_config(text))
         self.config = load(self.file)
         source = self.root / "source"

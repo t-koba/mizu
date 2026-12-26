@@ -2,7 +2,7 @@
 
 Owns every work-specific finish observation with the progress codec:
 the ready-work existence fact, the ready-set and event-cursor signatures, the bounded
-finish inventory and the parked held-fact count. Only the current schemas
+finish inventory and the parked author notice count. Only the current schemas
 are written and read: schema 12 observer cursors and schema 8 writer seals,
 with distinct opening and finish observations.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from mizu_development import held_fact_events
+from mizu_development import author_notices
 from mizu.config import recorded_finish_effects
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
@@ -94,14 +94,12 @@ def finish_facts(context) -> dict:
                 parked_with_undelivered_facts=getattr(context, "parked_with_undelivered_facts", None))
 
 
-def record_held_facts(context, role, roles):
-    """Start with unknown inventory and count facts pending for this author."""
+def record_author_notices(context):
+    """Start with unknown inventory and count pending author notices."""
     context.finish_ready_work = None
     context.finish_ready_inventory = {"status": "unknown"}
     context._finish_ready_recorded = True
-    subscribed_held = "held_fact" in getattr(role, "event_wakes", ())
-    context.parked_with_undelivered_facts = held_fact_events.pending_count(
-        context.project, context.role.name, roles=tuple(roles), subscribed=subscribed_held)
+    context.parked_with_undelivered_facts = author_notices.pending_count(context.project, context.role.name)
 
 
 def record_ready_inventory(context):

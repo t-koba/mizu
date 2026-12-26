@@ -465,7 +465,7 @@ def _cmd_publication_record(config, project, args):
     ancestry from a branch head. Failure: ``Denied`` for invalid input or
     a conflicting receipt.
     """
-    from mizu_development import held_fact_events
+    from mizu_development import author_notices
     from .errors import LimitExceeded
     from .fs import loads_finite
     from .publication import LINEAGE_JSON_BYTES, Publication
@@ -504,9 +504,7 @@ def _cmd_publication_record(config, project, args):
         return receipt
     if snapshot["id"] == snapshot_id and snapshot["code_digest"] == receipt["code_digest"]:
         publication_id = receipt["publication_id"]
-        held_fact_events.emit_snapshot_fact(
-            project, snapshot, "published",
-            held_fact_events.fact_detail("published", snapshot_id, publication_id), publication_id)
+        author_notices.emit_snapshot_fact(project, snapshot, "published", publication_id)
     return receipt
 
 

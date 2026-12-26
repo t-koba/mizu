@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 
 from support import Fixture, set_project_target, with_vcs_wait_driver
 from mizu import publication
-from mizu_development import held_fact_events
 from mizu.cli import execute, parser
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied, MissingPublicationReceipt
@@ -41,6 +40,8 @@ def make_context(fixture, config, role):
     return Context(config, fixture.project, role, run, snap, fixture.project.workspace)
 
 class ExternalPublicationTests(Fixture):
+    author_roles = ("worker",)
+
     def setUp(self):
         super().setUp()
         self.root = self.project.root
@@ -554,18 +555,18 @@ class ExternalPublicationTests(Fixture):
         receipt = self.cli_record(*args)
         self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]), receipt)
         self.assertTrue(should_run(self.project, bound, role_name="worker"))
-        events = held_fact_events.pending(self.project, "worker")["events"]
+        events = self.author_notices()
         self.assertEqual([(row["kind"], row["detail"]) for row in events],
                          [("published", f"published:{bound['id']}:{receipt['publication_id']}")])
 
         self.assertEqual(self.cli_record(*args), receipt)
-        self.assertEqual(held_fact_events.pending(self.project, "worker")["events"], events)
+        self.assertEqual(self.author_notices(), events)
 
     def test_cli_unbound_receipt_does_not_wake_matching_current_author(self):
         parked = self.park_writer()
         receipt = self.cli_record(parked["code_digest"])
         self.assertNotIn("snapshot_id", receipt)
-        self.assertEqual(held_fact_events.pending(self.project, "worker")["events"], [])
+        self.assertEqual(self.author_notices(), [])
         self.assertFalse(should_run(self.project, parked, role_name="worker"))
 
     def test_cli_returns_durable_receipt_if_snapshot_disappears_after_commit(self):
@@ -580,7 +581,7 @@ class ExternalPublicationTests(Fixture):
         with patch.object(Publication, "_commit_external", side_effect=commit_then_remove_manifest):
             receipt = self.cli_record(parked["code_digest"], "--snapshot-id", parked["id"])
         self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]), receipt)
-        self.assertEqual(held_fact_events.pending(self.project, "worker")["events"], [])
+        self.assertEqual(self.author_notices(), [])
 
     def test_cli_snapshot_binding_checks_manifest_and_changes_identity(self):
         snap = self.project.snapshots.get()

@@ -41,8 +41,6 @@ class DaemonFacts:
     messages_due: bool | None = False
     # A configured wake rule (``mizu.wake_rules``) fires over recorded facts.
     wake_rule_due: bool | None = False
-    # A recorded review verdict held for the author of the reviewed snapshot.
-    has_held_fact: bool = False
     terminal: bool | None = None
     progress_eligible: bool = False
     routed_events_due: bool | None = None
@@ -78,7 +76,6 @@ class DispatchFacts:
     # empty/None means none. Writers mask it.
     consumer_wake: str | None = None
     has_unit_failure: bool = False
-    has_held_fact: bool = False
     has_wait: bool = False
     wake_rule_due: bool = False
     # Internal service trigger that may admit only the configured rule fact,
@@ -103,8 +100,7 @@ class DispatchDecision:
 
 def _has_event(facts: DispatchFacts) -> bool:
     return bool(facts.has_message or facts.consumer_wake
-                or facts.has_unit_failure
-                or facts.has_held_fact or facts.has_wait
+                or facts.has_unit_failure or facts.has_wait
                 or facts.wake_rule_due
                 or (facts.event_trigger and facts.operator_woke))
 
@@ -116,8 +112,6 @@ def _event_label(facts: DispatchFacts) -> str:
         return facts.consumer_wake
     if facts.has_unit_failure:
         return "unit_failure"
-    if facts.has_held_fact:
-        return "held_fact"
     if facts.has_wait:
         return "wait"
     if facts.wake_rule_due:
@@ -160,7 +154,7 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=False, reason="done")
     if facts.routed_events_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="routed_events_due")
-    if facts.routed_events_due or facts.has_held_fact:
+    if facts.routed_events_due:
         return DaemonDecision(ready=True, reason="events")
     if facts.wait_expired is None:
         return DaemonDecision(ready=None, reason="collecting", needed="wait_expired")

@@ -15,12 +15,12 @@ import uuid
 from time import time
 
 from mizu import delivery_settlement, lineage, vcs
-from mizu_development import held_fact_events
+from mizu_development import author_notices
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_BYTES, CiRequests
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
-                 mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
+                 mkdir, safe_read, sync_dir, touch_directory, write_json)
 from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
                              _token, complete_selected, validate_selected,
@@ -1679,8 +1679,12 @@ _AUTHOR_PENDING = "ci-wait-author-pending.json"
 _CI_FACT = {"success": "ci_succeeded", "failure": "ci_failed"}
 
 
-def _result_author_snapshot(store, record, *, unique=False):
-    """Only an explicit, unique receipt binding can name a snapshot's author."""
+def _result_author_snapshot(project, record, *, unique=False):
+    """Only an explicit, unique receipt binding can name a subscribed author."""
+    routes = project.config.vcs.get("author_queues")
+    if not routes:
+        return None
+    store = project.work_items
     try:
         receipt = Publication.read_receipt(store.root, record["publication_id"])
         snapshot_id = receipt.get("snapshot_id")
@@ -1696,14 +1700,14 @@ def _result_author_snapshot(store, record, *, unique=False):
                 policy=store.publication_evidence) != receipt["publication_id"]:
             return None
         snapshot = store.snapshots.get(snapshot_id)
-        if snapshot["code_digest"] == receipt["code_digest"] and snapshot.get("author"):
+        if snapshot["code_digest"] == receipt["code_digest"] and snapshot.get("author") in routes:
             return snapshot
     except (Denied, LimitExceeded, ValueError, RecursionError):
         pass
     return None
 
 
-def _emit_author_fact(project, records_lock, snapshot, record):
+def _emit_author_fact(project, snapshot, record):
     # Timing telemetry remains in durable evidence, but does not change the
     # author's identity for the same terminal checks and run IDs.
     checks = _covered_checks(record["checks"])
@@ -1716,19 +1720,7 @@ def _emit_author_fact(project, records_lock, snapshot, record):
     evidence_id = digest(canonical(evidence))
     kind = _CI_FACT[record["conclusion"]]
     publication_id = record["publication_id"]
-    detail = held_fact_events.fact_detail(
-        kind, snapshot["id"], evidence_id, publication_id=publication_id)
-    with reuse_owned_locks((records_lock,)):
-        row = held_fact_events.emit_snapshot_fact(
-            project, snapshot, kind, detail, evidence_id, publication_id=publication_id)
-        if row is not None:
-            return row
-        # Deduplicated terminal facts return None; only clear the replay marker
-        # when the fact is durably confirmed. A transient write/sync/read
-        # failure or corrupt state keeps the marker for a later already-due poll.
-        if held_fact_events.terminal_fact_confirmed(project, snapshot.get("author"), detail):
-            return None
-        raise OSError("CI author fact not durably stored")
+    author_notices.emit_snapshot_fact(project, snapshot, kind, evidence_id, publication_id=publication_id)
 
 
 def _clear_author_pending(pending):
@@ -1757,10 +1749,10 @@ def _replay_author_fact(project, pending, records_lock):
                     and digest(canonical(record)) == intent["result_digest"]):
                 conclusion = record["conclusion"]
                 if conclusion in _CI_FACT:
-                    snapshot = _result_author_snapshot(store, record)
+                    snapshot = _result_author_snapshot(project, record)
                     if snapshot is not None and snapshot["id"] == intent["snapshot_id"]:
                         sync_dir(_path(store, intent).parent)
-                        _emit_author_fact(project, records_lock, snapshot, record)
+                        _emit_author_fact(project, snapshot, record)
         except FileNotFoundError:
             # Another poll may have consumed the marker before lock acquisition.
             if not os.path.lexists(pending):
@@ -1812,10 +1804,10 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
                   "request_id": owner, "request_runs": summaries, "checks": [],
                   "conclusion": _result_conclusion([], summaries, [])}
         with lock(records_lock):
-            snapshot = _result_author_snapshot(project.work_items, record)
+            snapshot = _result_author_snapshot(project, record)
             if snapshot is not None:
                 sync_dir(ledger.root)
-                _emit_author_fact(project, records_lock, snapshot, record)
+                _emit_author_fact(project, snapshot, record)
             ledger.retire(batch)
 
 
@@ -2086,7 +2078,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     # A request has one author fact for the batch, independent
                     # of how many holders receive their own check results.
                     snapshot = None if request_runs else _result_author_snapshot(
-                        store, record, unique=wait["kind"] == "publication_ci")
+                        project, record, unique=wait["kind"] == "publication_ci")
                     if snapshot is not None:
                         result_digest = digest(record_bytes)
                         write_json(pending, {"id": item["id"], "rev": item["rev"],
@@ -2106,7 +2098,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         mkdir(directory)
                         touch_directory(directory)
                     if snapshot is not None:
-                        _emit_author_fact(project, records_lock, snapshot, record)
+                        _emit_author_fact(project, snapshot, record)
                         _clear_author_pending(pending)
             except (Denied, LimitExceeded, OSError, ValueError) as exc:
                 if not retry_ready and len(scan_errors) < limit:

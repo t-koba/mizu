@@ -588,7 +588,7 @@ wait = {readmit = false}
   allowance and fresh-session recovery describe that fact, never a refusal.
 - Every writer finish records bounded ready facts: all role-scoped ready rows,
   their total and signature when the complete page is readable, or an unknown
-  fact on an evidence gap. It also records the count of pending held wake facts
+  fact on an evidence gap. It also records the count of pending queue notices
   for its author, or unknown if that state cannot be read. Both facts are
   inspectable in snapshot progress and project status.
 - The kernel attaches no other meaning to an outcome name.
@@ -627,17 +627,17 @@ those of the run records, not queue delivery times. This is a best-effort
 observation, not a transaction log: an interrupted run, storage failure or
 retention may leave only part of a pair. Missing rows prove nothing.
 
-## Held snapshot facts
+## Snapshot author notices
 
 When a typed review verdict, a durable publication receipt, a passing CI
 acceptance, or an exact terminal CI observation is recorded for a snapshot that
-names an `author`, the trusted producer writes a bounded wake fact for that
-role. Review rows name the reviewer and verdict. Other facts use
+names an `author` mapped in `vcs.author_queues`, the host appends a private
+queue message. `review` rows name the reviewer, verdict, reviewed snapshot and
+receipt; self-reviews are silent. Other facts use
 `<kind>:<snapshot-id>:<evidence-id>`: `published` identifies a publication
 receipt and `ci_passed` identifies a retained passing acceptance. Terminal
 `ci_succeeded` / `ci_failed` observations from the CI-wait poll instead require
-`<kind>:<snapshot-id>:<publication-id>:<evidence-id>` in both event rows and
-the `last_ci` replay key. These observations do not grant acceptance. An authorless snapshot has
+`<kind>:<snapshot-id>:<publication-id>:<evidence-id>` in `detail`. These observations do not grant acceptance. An authorless snapshot has
 no subscriber. The local `mizu publication record` command emits `published`
 only when the durable receipt names an exact retained snapshot and its
 whole-capture code digest matches. It uses that snapshot's author without
@@ -645,15 +645,13 @@ falling back to the current snapshot or matching by digest alone. Unbound
 receipts are silent, and failure to record the fact does not invalidate the
 receipt. Publication facts are separate from later CI poll results.
 
-By default a held fact can wake its author in a standalone event dispatch.
-The role may refuse the route by omitting
-`held_fact` from `event_wakes`. Each fact has an exact identity and an
-observer-bound token: opening delivery records it once, and a completed unit
-acknowledges it explicitly. The per-author file retains a bounded recent window;
-ordinary publication and acceptance replay is suppressed while its fact is
-retained. For CI poll recovery, the file also retains the last terminal replay
-key so an interrupted append cannot be repeated even after event eviction.
-These facts grant no ownership, review authority or publication right.
+The configured queue supplies admission and delivery. Opening handoff or a
+queue read records delivery; these notices take no event acknowledgement.
+The message ID is the first 32 hex digits of the SHA-256 of canonical
+`[queue, author, body]`. Replaying the same evidence reuses the operation
+while the body or operation receipt is retained. Once both expire, the queue
+no longer deduplicates that notice. Notices grant no ownership, review
+authority or publication right. They do not replace work wait results.
 
 ## Tools
 

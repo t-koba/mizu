@@ -58,7 +58,7 @@ SECTIONS: dict[str, Section] = {
 FIXED_KEYS = frozenset({
     "unit", "unit_tool_surface", "goal_digest", "admission", "continuation_step", "grant_transition",
     "published_snapshot", "recent_snapshots", "snapshot_delta", "workspace", "workspace_mode",
-    "failure_events", "held_fact_events", "wait_events", "wait_delivery",
+    "failure_events", "wait_events", "wait_delivery",
     "capture_limit", "review_authority", "publication_state", "ci_branch", "external_check_wake",
     "ci_head_state", "publish_gap",
     "run", "now", "timezone"})

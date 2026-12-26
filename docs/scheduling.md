@@ -76,11 +76,10 @@ fallback; healthy native waits remain tick-free, and delivery/acknowledgement
 rules are unchanged.
 
 `roles.<name>.event_wakes` narrows which wake kinds (`queue`, `wait`,
-`operator`, `ready_work`, `code`, `unit_failure`, `held_fact`) may admit a
+`operator`, `ready_work`, `code`, `unit_failure`) may admit a
 standalone `--event` dispatch of a role; cached CI events use `queue`, and
 receipt-backed CI waits use `wait`. The default is all kinds except the opt-in
-`unit_failure` failure fact. Omitting `held_fact` from an explicit list also
-disables author fact delivery on scheduled runs. The runtime
+`unit_failure` failure fact. Author notifications use `queue`. The runtime
 masks unlisted kinds in the facts passed to `evaluate_dispatch`, so a masked
 wake exits as `no-event` and consumes nothing, and a role with an empty list
 gets no event units. Continuations, schedules and daemon loops are unaffected.
@@ -190,7 +189,7 @@ policy and fresh-session recovery; writer handoffs are explicit next-step wake
 conditions, not progress verdicts. Neither fact refuses a finish. Every writer
 finish records the complete bounded role-scoped ready rows, total, signature
 and coverage when readable; an incomplete or unreadable page is recorded as
-unknown. It also records the count of pending held facts for its author, or
+unknown. It also records the count of pending queue notices for its author, or
 unknown when that bounded state cannot be read. These facts are exposed in
 snapshot progress and project status. When dynamic candidates exceed the
 configured probe bound, a new history record or published snapshot identity
@@ -204,7 +203,7 @@ CI wait results use the generic `wait` admission route. Next, an eligible
 owned check-result wake or unacknowledged receipt-pinned CI wait evidence
 admits the role as a generic due wait, including after `done`.
 The CI wait routes only to its current blocked holder. Without an internal
-continuation or a subscribed check, wait, held-fact or queue signal, `done`
+continuation or a subscribed check, wait or queue signal, `done`
 still ignores inbox,
 ordinary routed events, cached CI without a queue event, `wake_at`, derived
 ready-work changes and progress. Pending role-readable queue
@@ -1150,10 +1149,10 @@ race omits them until the replacement queue event arrives. Receipt-pinned wait s
 
 
 Independently of holder notification, the existing `ci_waits.poll` producer
-routes `ci_succeeded` or `ci_failed` to the author of the exact published
+routes `ci_succeeded` or `ci_failed` to the subscribed author of the exact published
 snapshot observed (the observed descendant, not the wait pin, for descendant
 results). The receipt must be unique for its branch and code digest, match the
-observed SHA, and explicitly name an intact snapshot with that digest. A legacy
+observed SHA, and explicitly name an intact snapshot with that digest. A
 receipt without a snapshot binding may still serve its holder but cannot wake
 an author. The fact's evidence ID hashes the exact snapshot ID, publication ID,
 branch, SHA, normalized terminal check names, states and run IDs (when present),
@@ -1169,7 +1168,7 @@ For unbound waits the poll writer records one bounded pending marker before
 creating the terminal result and removes it after routing the fact. Its next due tick can replay that
 one marker, checking the exact retained result digest and receipt/snapshot
 binding, even if the holder has moved on. A marker without matching durable
-evidence emits nothing. Replay does not query the adapter or append a duplicate;
+evidence emits nothing. Replay uses the original queue operation ID without querying the adapter;
 readiness and read tools do not produce these facts. No poll is scheduled solely
 to observe a snapshot on behalf of its author.
 

@@ -328,7 +328,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.operator_messages: list = []
         self._operator_messages_ready: bool = False
         self.failure_events: list = []
-        self.held_fact_events: list = []
         self._work_order_generation = False
         self._work_order_inputs = None
         self.wait_events: list = []

@@ -106,7 +106,7 @@ identity against the request. Every dispatched run still needs its own exact-SHA
 terminal observation.
 
 A passing retained acceptance may emit `ci_passed`. The separate
-[`ci_succeeded` / `ci_failed` held facts](kernel.md#held-snapshot-facts) are
+[`ci_succeeded` / `ci_failed` notices](kernel.md#snapshot-author-notices) are
 terminal observations of dispatched runs or a work item's checks, not acceptance evidence.
 
 ## Project policy

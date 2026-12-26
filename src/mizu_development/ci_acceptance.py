@@ -169,7 +169,7 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
     as for local producers. A retry first resolves the exact immutable index.
     """
     from mizu import acceptance, vcs
-    from mizu_development import held_fact_events
+    from mizu_development import author_notices
     from mizu.check_jobs import cache_guard
     from mizu.publication import Publication
     if not _text(run) or type(attempt) is not int or not 1 <= attempt <= 2147483647:
@@ -210,7 +210,5 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
         # Only a newly retained passing receipt wakes the snapshot's author;
         # rejected proofs, failures and replayed selectors never reach here.
         retained = project.snapshots.get(snapshot_id)
-        held_fact_events.emit_snapshot_fact(
-            project, retained, 'ci_passed',
-            held_fact_events.fact_detail('ci_passed', snapshot_id, receipt_id), receipt_id)
+        author_notices.emit_snapshot_fact(project, retained, 'ci_passed', receipt_id)
         return {'receipt_id': receipt_id}

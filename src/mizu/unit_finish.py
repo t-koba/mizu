@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
-from mizu_development import held_fact_events
 from mizu_development import ci_waits, proposal_waits, reviews
 from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
 from .errors import Busy, Denied, LimitExceeded
@@ -136,13 +135,10 @@ class ContextFinishMixin:
             return False
 
     def _record_writer_finish_facts(self, finished):
-        """Keep read order: held facts, continuation parent, then ready page."""
+        """Keep read order: author notices, continuation parent, then ready page."""
         from mizu_development import finish
 
-        roles = getattr(self.config, "roles", {})
-        role = roles.get(self.role.name) if isinstance(roles, dict) else None
-        role = role or self.role
-        finish.record_held_facts(self, role, roles)
+        finish.record_author_notices(self)
         self._validate_writer_handoff(finished)
         finish.record_ready_inventory(self)
 
@@ -180,11 +176,9 @@ class ContextFinishMixin:
         raw_handles = args.get("ack_events", [])
         routed_failures = {event["ack_token"]: event
                            for event in getattr(self, "failure_events", ())}
-        held_facts = {event["ack_token"]: event
-                      for event in getattr(self, "held_fact_events", ())}
         ci_tokens = {entry.ack_token for entry in self.ci_wait_manifest}
         proposal_tokens = {entry.ack_token for entry in self.proposal_wait_manifest}
-        delivered = (routed_failures.keys() | held_facts.keys()
+        delivered = (routed_failures.keys()
                      | ci_tokens | proposal_tokens | self.message_acks.delivered)
         tokens = _resolve_ack_handles(self, raw_handles, delivered)
         if "ack_events" in args:
@@ -199,9 +193,6 @@ class ContextFinishMixin:
             if token in routed_failures:
                 failure_events.acknowledgement_payload(
                     self.role.name, routed_failures[token])
-            elif token in held_facts:
-                held_fact_events.acknowledgement_payload(
-                    self.role.name, held_facts[token])
         if args.get('wait_for_check'):
             if 'check_job' not in self.role.capabilities or args['outcome'] not in effects.waiting:
                 raise Denied('Check wait requires check_job and a configured waiting outcome')
