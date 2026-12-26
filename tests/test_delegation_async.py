@@ -162,7 +162,7 @@ class AsyncDelegationTests(Fixture):
         seen = {}
         script = self.project.workspace / 'script'
         script.write_bytes(b'aaa old')
-        script.chmod(0o700)
+        script.chmod(0o755)
 
         def work(ctx, *_):
             if ctx.role.name == 'helper':
@@ -214,7 +214,7 @@ class AsyncDelegationTests(Fixture):
         self.assertEqual(script.read_bytes(), b'aaa new')
         self.assertEqual(seen['edit']['content_id'], digest(script.read_bytes()))
         if os.name == 'posix':
-            self.assertTrue(script.stat().st_mode & 0o100)
+            self.assertEqual(script.stat().st_mode & 0o7777, 0o755)
         self.assertEqual(seen['result']['answer'], 'Async child done')
         self.assertEqual(seen['result']['task'], self.task)
         self.assertEqual(seen['result']['role'], 'helper')

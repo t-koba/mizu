@@ -59,7 +59,7 @@ from .errors import (AuthorityGrantMismatch, Busy, Cancelled, CaptureLimitExceed
                       DeadlineWrapUp, DrainYieldExceeded, MissingFinish, MizuError, ModelFailure,
                       ProtocolError)
 from .fs import (canonical, digest, loads_finite, lock, mkdir, now, read_json, relative_parts,
-                   safe_read, safe_read_info, safe_write, sync_dir, write_json, PREVIEW_BYTES, READ_PAGE_CHARS,
+                   safe_read, safe_write, sync_dir, write_json, PREVIEW_BYTES, READ_PAGE_CHARS,
                    text_preview, ID)
 from .project import Project
 from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
@@ -575,7 +575,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             raise Denied("Edit requires a nonempty match and a change")
         self.close_exec()
         maximum = self.config.limits.file_bytes
-        data, info = safe_read_info(self.workspace, path, maximum)
+        data = safe_read(self.workspace, path, maximum)
         if digest(data) != args["content_id"]:
             raise Denied("Edit file changed; read again")
         try:
@@ -588,7 +588,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             raise Denied("Edit requires UTF-8 text") from None
         if len(result) > maximum:
             raise LimitExceeded("Edited file exceeds file_bytes")
-        safe_write(self.workspace, path, result, executable=bool(info.st_mode & 0o111))
+        safe_write(self.workspace, path, result, replace_only=True)
         return {"path": path, "content_id": digest(result), "bytes": len(result)}
 
     def _op_report(self, args: dict) -> dict:

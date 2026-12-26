@@ -632,8 +632,13 @@ class FileTests(unittest.TestCase):
                     patch.object(fs._platform, "HAS_OPENAT", openat), \
                     patch.object(fs._platform, "HAS_DIR_FD", openat):
                 target = self.root / ("pinned" if openat else "portable")
+                with self.assertRaises(Denied):
+                    safe_write(self.root, target.name, b"missing", replace_only=True)
                 target.write_bytes(b"original")
-                safe_write(self.root, target.name, b"updated")
+                target.chmod(0o644)
+                safe_write(self.root, target.name, b"updated", replace_only=True)
+                if os.name == "posix":
+                    self.assertEqual(target.stat().st_mode & 0o7777, 0o644)
                 self.assertEqual(target.read_bytes(), b"updated")
                 alias = self.root / (target.name + "-alias")
                 os.link(target, alias)

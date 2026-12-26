@@ -2220,8 +2220,9 @@ replacement deletes it. No creation, links, excluded paths or virtual refs.
 Both versions must be UTF-8 and fit `file_bytes`.
 
 Under the single-writer lease the host closes persistent execution, checks
-the source and atomically replaces the file, retaining executable status
-(owner-only permissions on POSIX). Success returns `path`, new `content_id`
+the source and atomically replaces the file, retaining ordinary POSIX
+permission bits (not set-id, sticky bits, ownership or ACLs). Snapshots track
+only executable status. Success returns `path`, new `content_id`
 and `bytes`. A stale identity fails before writing. Cancellation or a lost
 reply need not undo a rename: reread from offset zero before retrying.
 

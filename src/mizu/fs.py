@@ -1011,10 +1011,11 @@ def safe_read_managed(root: Path, name: str, maximum: int) -> bytes:
         raise Denied(f"Unsafe or unavailable path: {name}") from exc
 
 
-def safe_write(root: Path, name: str, data: bytes, *, executable: bool = False) -> None:
+def safe_write(root: Path, name: str, data: bytes, *, replace_only: bool = False) -> None:
     """Atomically create-or-replace one regular file without creating parents.
 
-    On POSIX executable=True sets owner-only executable mode (0700).
+    With replace_only, require a destination and keep its POSIX rwx bits,
+    never set-id or sticky bits. Otherwise stage with private permissions.
     The destination must be an exact relative path under ``root`` (see
     :func:`relative_parts`): absolute paths, traversal, backslashes and
     ``.``/``..`` components are refused. Parent directories must already
@@ -1034,12 +1035,12 @@ def safe_write(root: Path, name: str, data: bytes, *, executable: bool = False) 
         raise Denied("Only bytes are writable")
     parts = relative_parts(name)
     if _platform.HAS_OPENAT and _platform.HAS_DIR_FD:
-        return _safe_write_openat(root, name, parts, bytes(data), executable)
-    return _safe_write_portable(root, name, parts, bytes(data), executable)
+        return _safe_write_openat(root, name, parts, bytes(data), replace_only)
+    return _safe_write_portable(root, name, parts, bytes(data), replace_only)
 
 
 def _safe_write_openat(root: Path, name: str, parts: tuple[str, ...], data: bytes,
-                         executable: bool) -> None:
+                         replace_only: bool) -> None:
     import uuid as _uuid
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
     try:
@@ -1054,6 +1055,8 @@ def _safe_write_openat(root: Path, name: str, parts: tuple[str, ...], data: byte
         try:
             existing = os.lstat(parts[-1], dir_fd=fd)
         except FileNotFoundError:
+            if replace_only:
+                raise Denied("Edit destination disappeared") from None
             existing = None
         except OSError as exc:
             raise Denied(f"Unsafe or unavailable path: {name}") from exc
@@ -1085,8 +1088,8 @@ def _safe_write_openat(root: Path, name: str, parts: tuple[str, ...], data: byte
                     if written == 0:
                         raise Denied("Unable to write complete file")
                     view = view[written:]
-                if executable:
-                    os.fchmod(temp_fd, 0o700)
+                if replace_only:
+                    os.fchmod(temp_fd, existing.st_mode & 0o777)
                 os.fsync(temp_fd)
                 info = os.fstat(temp_fd)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -1119,7 +1122,7 @@ def _safe_write_openat(root: Path, name: str, parts: tuple[str, ...], data: byte
 
 
 def _safe_write_portable(root: Path, name: str, parts: tuple[str, ...], data: bytes,
-                         executable: bool) -> None:
+                         replace_only: bool) -> None:
     target = root.joinpath(*parts)
     parent = target.parent
     try:
@@ -1146,6 +1149,8 @@ def _safe_write_portable(root: Path, name: str, parts: tuple[str, ...], data: by
         try:
             existing = target.lstat()
         except FileNotFoundError:
+            if replace_only:
+                raise Denied("Edit destination disappeared") from None
             existing = None
         if existing is not None:
             if stat.S_ISLNK(existing.st_mode):
@@ -1161,8 +1166,8 @@ def _safe_write_portable(root: Path, name: str, parts: tuple[str, ...], data: by
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
                 stream.flush()
-                if executable and not _platform.IS_WINDOWS:
-                    os.fchmod(fd, 0o700)
+                if replace_only and not _platform.IS_WINDOWS:
+                    os.fchmod(fd, existing.st_mode & 0o777)
                 os.fsync(stream.fileno())
             check_components()
             os.replace(temporary, target)
