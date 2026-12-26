@@ -3,19 +3,18 @@
 Two scopes:
 
 * Tracked-only (default): uses only files in the repository. It verifies no
-  private paths, the schema, the harness digest against the tracked script,
+  private paths, the schema, the harness digest against the historical pin,
   each embedded receipt's content digest and source identity against the
   detached source_binding (an intra-record consistency check), that each
   receipt's deployment and validity summary matches the recorded measurement
   and observes a proc-per-pid steady-state window, the recorded witness's
   consistency with the receipts,
-  and the absence of worker-private IDs. The harness digest is SHA-256 over
-  the script's bytes after normalizing CRLF line endings to LF, so a CRLF
-  checkout passes while any other byte change fails. It does NOT claim to
+  and the absence of worker-private IDs. It does NOT claim to
   prove the source-tree link from fields that live in the record: that would
   be circular.
 
-* With git (--repo <checkout>): additionally recomputes each source-tree
+* With git (--repo <checkout>): also verifies the harness at the after
+  revision and recomputes each source-tree
   digest from the named git commit with the harness's own recipe and compares
   it to both the detached binding and the embedded receipt's source digest.
   The commit tree is external to the record, so this check is non-circular
@@ -61,16 +60,16 @@ def canonical_sha(obj: object) -> str:
                           .encode()).hexdigest()
 
 
-def harness_digest(path: pathlib.Path) -> str:
-    """SHA-256 of the harness with CRLF line endings normalized to LF."""
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+# All three archived comparisons used this script, not the evolving HEAD.
+HARNESS = "scripts/daemon-cpu.py"
+HARNESS_SHA256 = "b5a0023448ee7f3915a43d0d084775f066d4a3e94db24e219492f24a01c9c1b4"
 
 
 def source_digest(src: pathlib.Path) -> str:
-    """Same recipe as scripts/daemon-cpu.py::_source_digest."""
+    """Historical harness recipe: only src/mizu on a Unix filesystem."""
     digest = hashlib.sha256()
     for path in sorted((src / "mizu").rglob("*.py")):
-        digest.update(str(path.relative_to(src)).encode())
+        digest.update(path.relative_to(src).as_posix().encode())
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
@@ -163,9 +162,9 @@ def build_summary(record, text, repo, scope):
     checks["schema"] = record["schema"] in SUPPORTED_SCHEMAS
     checks["no_worker_private_ids"] = not any(k in text for k in PRIVATE_ID_KEYS)
 
-    harness = ROOT / record["measurement"]["harness"]
-    checks["harness_digest"] = (harness_digest(harness)
-                                == record["measurement"]["harness_script_sha256"])
+    measurement = record["measurement"]
+    checks["harness_digest"] = (measurement["harness"] == HARNESS
+                                and measurement["harness_script_sha256"] == HARNESS_SHA256)
 
     witness_rows = {row["side"]: row for row in record["witness"]["git_recompute"]}
     for side in ("before", "after"):
@@ -176,6 +175,7 @@ def build_summary(record, text, repo, scope):
             canonical_sha(record[side]["embedded_receipt"])
             == record[side]["embedded_receipt_sha256"])
         receipt_source = record[side]["embedded_receipt"]["source"]
+        checks[f"{side}_harness_bound"] = receipt_source.get("harness_script_sha256") == HARNESS_SHA256
         checks[f"{side}_receipt_source_bound"] = (
             receipt_source["daemon_src_sha256"] == claimed
             and receipt_source["source_revision"] == binding["source_revision"])
@@ -241,19 +241,27 @@ def build_summary(record, text, repo, scope):
 
     skipped: list[str] = []
     if repo is None:
-        skipped = ["before_tree_digest_from_git", "after_tree_digest_from_git",
+        skipped = ["harness_from_git", "before_tree_digest_from_git", "after_tree_digest_from_git",
                    "before_receipt_source_matches_git", "after_receipt_source_matches_git"]
     else:
         for side in ("before", "after"):
             revision = record[side]["source_binding"]["source_revision"]
             try:
-                recomputed = tree_digest_from_git(repo, revision)
+                recomputed = tree_digest_from_git(repo, revision) if checks[f"{side}_tree_commit"] else None
             except (subprocess.CalledProcessError, OSError):
                 recomputed = None  # unresolvable commit is a failed check, not a crash
             checks[f"{side}_tree_digest_from_git"] = (
                 recomputed == record[side]["source_binding"]["daemon_src_sha256"])
             checks[f"{side}_receipt_source_matches_git"] = (
                 recomputed == record[side]["embedded_receipt"]["source"]["daemon_src_sha256"])
+
+        checks["harness_from_git"] = False
+        if checks["after_tree_commit"]:
+            revision = record["after"]["source_binding"]["source_revision"]
+            script = subprocess.run(["git", "-C", str(repo), "show", f"{revision}:{HARNESS}"],
+                                    capture_output=True)
+            checks["harness_from_git"] = (script.returncode == 0
+                                          and hashlib.sha256(script.stdout).hexdigest() == HARNESS_SHA256)
 
     return {"schema": record["schema"], "scope": scope,
             "checks": checks, "skipped": skipped,

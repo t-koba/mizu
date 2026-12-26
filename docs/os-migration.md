@@ -395,7 +395,7 @@ before and after the stages that touch the daemon (4 onward). The repeatable loc
 runs real daemon subprocesses (Unix-only), waits for an observed steady-state CPU
 window, and records measurement validity in the receipt. It also records the
 deployment shape and the exact source the daemons loaded (git revision, a content
-digest of the daemon source, and a digest of the harness script that computed the
+digest of all Python files under `src` (including development policy), and a digest of the harness script that computed the
 window), so a before/after pair is bound to the code it exercised and to one
 measurement method, and only the relative comparison on one machine is
 meaningful; a non-zero exit means that window was not steady state. The revision
@@ -408,9 +408,15 @@ label. The stage-4 before/after receipts are retained path-free in
 measured; a reader with a full clone recomputes that source-tree digest with the
 harness recipe (`scripts/verify-stage4-cpu-evidence.py --repo <checkout>`), which is
 non-circular because the commit tree is outside the record. Tracked-only mode
-verifies record integrity, harness digest, shape and validity and explicitly skips
+checks both receipts against the pinned measurement script digest, verifies
+record integrity, shape and validity and explicitly skips
 the tree checks rather than asserting them from fields in the same file; the record's
 witness block carries the captured outputs and reader recipes, without worker-private IDs.
+
+The three archived comparisons used the script at each pair's after revision,
+verified from Git with `--repo`. Their source digests cover only `src/mizu`,
+not the separate development package. New measurements hash sorted POSIX paths
+relative to `src`, each followed by NUL, file bytes and NUL (SHA-256).
 
 The resident daemon no longer stats its fixed watched set on a one-second cadence: it blocks on
 the platform change notification (inotify, kqueue or FindFirstChangeNotification) for the same

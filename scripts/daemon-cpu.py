@@ -54,8 +54,8 @@ from mizu.project import Project, initialize
 def _source_digest(src: Path) -> str:
     """Content digest of the daemon source actually placed on PYTHONPATH."""
     digest = hashlib.sha256()
-    for path in sorted((src / 'mizu').rglob('*.py')):
-        digest.update(str(path.relative_to(src)).encode())
+    for path in sorted(src.rglob('*.py'), key=Path.as_posix):
+        digest.update(path.relative_to(src).as_posix().encode())
         digest.update(b'\0')
         digest.update(path.read_bytes())
         digest.update(b'\0')

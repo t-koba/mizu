@@ -100,8 +100,12 @@ class SteadyStateTests(unittest.TestCase):
             self.assertNotIn('harness_src_sha256', provenance)
             self.assertEqual(provenance['daemon_command'], cmd)
             self.assertEqual(provenance['launched_at_utc'], stamp.isoformat())
-            # A source edit changes the digest, so a receipt cannot claim a
-            # revision it did not measure.
+            # Development policy runs in the daemon too.
+            policy = src / 'mizu_development' / 'vcs_poll.py'
+            policy.parent.mkdir()
+            policy.write_text('POLL = True\n')
+            self.assertNotEqual(h._source_digest(src), digest)
+            digest = h._source_digest(src)
             (src / 'mizu' / 'daemon_runtime.py').write_text('DEFINE = 2\n')
             self.assertNotEqual(h._source_digest(src), digest)
 

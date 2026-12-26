@@ -334,7 +334,7 @@
     },
     "deployment_matches_after": true,
     "harness": "scripts/daemon-cpu.py",
-    "harness_recompute": "sha256(git show HEAD:scripts/daemon-cpu.py) == harness_script_sha256",
+    "harness_recompute": "sha256(git show ea5b0b26a65a2117c660f4882d353ee4eed1d9eb:scripts/daemon-cpu.py) == harness_script_sha256",
     "harness_script_sha256": "b5a0023448ee7f3915a43d0d084775f066d4a3e94db24e219492f24a01c9c1b4",
     "kind": "local-daemon-cpu",
     "note": "Synthetic local deployment; real mizu daemon subprocesses. The window starts only after a quiet per-PID /proc CPU trend, so interpreter startup is excluded only when validity.steady_state_observed is true; the reaped-children getrusage fallback includes startup and cannot evidence a steady window. Relative before/after only.",

@@ -94,38 +94,19 @@ class NativeWakeCpuEvidenceTests(unittest.TestCase):
             self.assertEqual(binding["source_revision"],
                              record["witness"]["git_recompute"][0 if side == "before" else 1]["source_revision"])
 
-    def test_harness_digest_accepts_crlf_but_rejects_content_changes(self):
-        """A CRLF checkout is the same script; an appended comment is not."""
-        copied = ("scripts/verify-stage4-cpu-evidence.py",
-                  "docs/evidence/native-wake-cpu-evidence.json",
-                  "scripts/daemon-cpu.py")
+    def test_rehashed_receipt_cannot_change_the_measurement_method(self):
+        record = json.loads(RECORD.read_text(encoding="utf-8"))
+        side = record["before"]
+        side["embedded_receipt"]["source"]["harness_script_sha256"] = "0" * 64
+        side["embedded_receipt_sha256"] = canonical(side["embedded_receipt"])
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for relative in copied:
-                target = root / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes((ROOT / relative).read_bytes())
-
-            verifier = root / copied[0]
-            record = root / copied[1]
-            harness = root / copied[2]
-            # A Windows checkout may already hold CRLF bytes. Canonicalize
-            # before converting so the fixture is a CRLF copy of the
-            # script, not a double-converted one.
-            harness.write_bytes(harness.read_bytes()
-                                .replace(b"\r\n", b"\n")
-                                .replace(b"\n", b"\r\n"))
-            cmd = [sys.executable, str(verifier), "--record", str(record)]
-
-            first = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
-            self.assertEqual(first.returncode, 0, first.stderr)
-            self.assertTrue(json.loads(first.stdout)["checks"]["harness_digest"])
-
-            with harness.open("ab") as out:
-                out.write(b"\r\n# altered comment\r\n")
-            second = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
-            self.assertNotEqual(second.returncode, 0)
-            self.assertFalse(json.loads(second.stdout)["checks"]["harness_digest"])
+            path = Path(tmp) / "record.json"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            run = run_verifier(path)
+        self.assertNotEqual(run.returncode, 0)
+        checks = json.loads(run.stdout)["checks"]
+        self.assertTrue(checks["before_embedded_receipt_integrity"])
+        self.assertFalse(checks["before_harness_bound"])
 
 
 if __name__ == "__main__":

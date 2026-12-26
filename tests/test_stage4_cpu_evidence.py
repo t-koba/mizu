@@ -37,7 +37,7 @@ def anchor_commits_available(record):
 
 
 def run_verifier_on_record(record, repo=None):
-    """Run the verifier with --repo over a temporary record/harness tree."""
+    """Run the verifier with --repo over a temporary record tree."""
     with tempfile.TemporaryDirectory() as tmp:
         fake_root = Path(tmp)
         (fake_root / "docs" / "evidence").mkdir(parents=True)
@@ -46,9 +46,6 @@ def run_verifier_on_record(record, repo=None):
             json.dumps(record), encoding="utf-8")
         (fake_root / "scripts" / "verify-stage4-cpu-evidence.py").write_bytes(
             VERIFIER.read_bytes())
-        harness = fake_root / "scripts" / "daemon-cpu.py"
-        harness.parent.mkdir(parents=True, exist_ok=True)
-        harness.write_bytes((ROOT / "scripts" / "daemon-cpu.py").read_bytes())
         return subprocess.run(
             [sys.executable, str(fake_root / "scripts" / "verify-stage4-cpu-evidence.py"),
              "--repo", str(repo if repo is not None else ROOT)], cwd=fake_root,
@@ -59,7 +56,7 @@ def _source_digest(src):
     """Same recipe as the verifier's tree_digest_from_git after extraction."""
     digest = hashlib.sha256()
     for path in sorted((src / "mizu").rglob("*.py")):
-        digest.update(str(path.relative_to(src)).encode())
+        digest.update(path.relative_to(src).as_posix().encode())
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
