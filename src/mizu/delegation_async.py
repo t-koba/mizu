@@ -69,14 +69,6 @@ def _group_absent(pid) -> bool:
     return False
 
 
-def _live_run(store: DelegationJobs, job_id: str):
-    """Exact child run identity from the live ledger reservation, if present."""
-    reservation = store.reservation()
-    if reservation is not None and reservation.get('id') == job_id:
-        return reservation['run_id']
-    return None
-
-
 def _clear_gate(parent, job_id: str) -> None:
     with parent.mutex:
         if (parent._reservation_view is not None
@@ -112,24 +104,17 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
     # the only retry authority, even if the original process is still alive.
     with parent.mutex:
         owner = ASYNC_CHILD.owner(engine.config, parent.project, parent.role.name, parent.role).name
-        store = DelegationJobs(parent.project.root)
         key = digest(canonical([role_name, task, snap['id']]))[:32]
-        view = store.lookup_start(owner, [parent_run, key])
-        if view is not None:
-            job_id = view['id']
-            if view['status'] == 'terminal':
-                return join(parent, job_id)
-            run = _live_run(store, job_id)
-            if run is None:
-                raise Denied('Delegation run identity is unavailable')
-            parent._reservation_view = DelegationJobs.reservation_projection(parent.project.root)
-            return view | {'run': run}
+        delivery = DelegationJobs.child_delivery(parent.project.root, owner, start_key=[parent_run, key])
+        if delivery is not None:
+            return _deliver(parent, delivery)
         if parent_run != parent.run_dir.name:
             raise Denied('Delegation start is outside the admitted parent run')
         view = engine._reserve_delegation(parent, key, {
             'role': role_name, 'task': task, 'profile': None, 'source_snapshot': snap['id']})
 
     job_id = view['id']
+    store = DelegationJobs(parent.project.root)
     reservation = store.reservation()
     if (reservation is None or reservation['id'] != job_id or reservation['owner'] != owner
             or reservation['status'] != 'queued'):
@@ -215,20 +200,21 @@ def _run(engine, parent, child: _Child, role, snap: dict, identity: dict) -> Non
 
 def join(context, job_id: str) -> dict:
     """Return the exact terminal child record, or a typed pending status."""
-    from .runtime import Busy
+    with context.mutex:
+        owner = ASYNC_CHILD.owner(context.config, context.project, context.role.name, context.role)
+        return _deliver(context, DelegationJobs.child_delivery(context.project.root, owner.name, job_id=job_id))
 
-    ASYNC_CHILD.owner(context.config, context.project, context.role.name, context.role)
-    store = DelegationJobs(context.project.root)
-    view = store.status(context.role.name, job_id)
-    if view['status'] != 'terminal':
-        if context._reservation_view is not None and context._reservation_view.get('id') != job_id:
-            raise Busy('Another delegation reservation is active')
-        response = {'id': job_id, 'status': view['status'], 'reserved': True,
-                    'result_available': False}
-        run = _live_run(store, job_id)
-        if run is not None:
-            response['run'] = run
-        return response
-    result = loads_finite(store.result(context.role.name, job_id)['result'].encode('utf-8'))
-    _clear_gate(context, job_id)
-    return result
+
+def _deliver(context, delivery):
+    from .errors import Busy
+
+    job_id = delivery['id']
+    if 'result' in delivery:
+        result = loads_finite(delivery['result'].encode('utf-8'))
+        _clear_gate(context, job_id)
+        return result
+    if context._reservation_view is not None and context._reservation_view.get('id') != job_id:
+        raise Busy('Another delegation reservation is active')
+    context._reservation_view = delivery['gate']
+    return {'id': job_id, 'status': delivery['gate']['status'], 'reserved': True,
+            'result_available': False, 'run': delivery['run']}

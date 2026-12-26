@@ -467,8 +467,12 @@ class DelegationJobs:
         reservation = cls.existing_reservation(project_root)
         if reservation is None:
             return None
-        return {key: reservation[key] for key in ('id', 'owner', 'status')} | {
-            'request': {'source_snapshot': reservation['request']['source_snapshot']}}
+        return cls._gate(reservation['id'], reservation)
+
+    @staticmethod
+    def _gate(job_id, reservation):
+        return {'id': job_id, 'owner': reservation['owner'], 'status': reservation['status'],
+                'request': {'source_snapshot': reservation['request']['source_snapshot']}}
 
     @classmethod
     def existing_reservation(cls, project_root: Path):
@@ -480,6 +484,11 @@ class DelegationJobs:
         a stable no-reservation decision across live-tree access. No liveness or
         quiescence is inferred from acquiring either process lock.
         """
+        state = cls._existing_state(project_root)
+        return None if state is None else cls._active(state)
+
+    @classmethod
+    def _existing_state(cls, project_root):
         store = cls.__new__(cls)
         store.root = Path(project_root) / 'delegation-jobs'
         try:
@@ -491,7 +500,8 @@ class DelegationJobs:
             # A completed initialization has both files. Do not create a
             # missing lock while inspecting an interrupted initialization.
             (store.root / 'store.lock').lstat()
-            return store.reservation()
+            with store._locked():
+                return store._load()
         except (OSError, LimitExceeded):
             raise Denied('Unreadable delegation state') from None
 
@@ -650,14 +660,22 @@ class DelegationJobs:
             self._save(state)
             return self._view(job_id, job)
 
-    def lookup_start(self, owner, key):
-        """Only proven absence permits a new reservation attempt."""
-        job_id = _identity(owner, key)
-        with self._locked():
-            state = self._load()
-            if job_id not in state['jobs']:
+    @classmethod
+    def child_delivery(cls, project_root, owner, *, job_id=None, start_key=None):
+        """Read one owned generation. Only proven start-key absence permits launch."""
+        state = cls._existing_state(project_root)
+        if start_key is not None:
+            job_id = _identity(owner, start_key)
+            if state is None or job_id not in state['jobs']:
                 return None
-            return self._view(job_id, self._owned(state, owner, job_id))
+        if state is None:
+            raise Denied('Delegation job unavailable to owner')
+        job = cls._owned(state, owner, job_id)
+        if job['status'] == 'terminal':
+            if job['result'] is None:
+                raise Denied('Delegation result evicted')
+            return {'id': job_id, 'result': job['result']}
+        return {'id': job_id, 'run': job['run_id'], 'gate': cls._gate(job_id, job)}
 
     def status(self, owner, job_id):
         with self._locked():
@@ -684,9 +702,12 @@ class DelegationJobs:
     def reservation(self):
         """Internal recovery inspection; no requeue/replay or liveness inference."""
         with self._locked():
-            state = self._load()
-            job_id = state['active']
-            return None if job_id is None else {'id': job_id, **state['jobs'][job_id]}
+            return self._active(self._load())
+
+    @staticmethod
+    def _active(state):
+        job_id = state['active']
+        return None if job_id is None else {'id': job_id, **state['jobs'][job_id]}
 
     @staticmethod
     def _runner(state, job_id, token):

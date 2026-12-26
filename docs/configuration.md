@@ -2296,8 +2296,10 @@ process, and returns a durable job id with the child's `run` identity promptly.
 The child shares the caller's workspace lease and spend ledger, can observe and
 edit files only through its explicit grants (`edit` for changes), and holds neither `delegate` nor `delegate_join`. Its narrow
 companion tool `mizu_delegate_join` accepts only that exact id; it reports a
-pending status with the child's `run` when the live reservation is available
-and returns the sealed child record (already carrying `run`) unchanged only
+pending status with the child's `run` from the same locked ledger read as
+its reservation status. An exact start retry sees the same pending fields,
+never the execution outcome before handback. A join does not initialize a
+missing ledger. It returns the sealed child record (already carrying `run`) unchanged only
 after terminal execution and proven in-process handback. Only the latest project
 result is retained. An older job remains terminal and cannot be relaunched;
 joining it fails rather than reporting a pending reservation. The ledger alone

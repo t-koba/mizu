@@ -461,6 +461,9 @@ Engine(config, driver=Driver()).run(project, 'worker')
                    'authority_digest': 'b' * 64}
         with self.assertRaisesRegex(Denied, 'Missing admitted workspace lease'):
             engine._reserve_delegation(ctx, 'first', request)
+        with self.assertRaises(Denied):
+            delegation_async.join(ctx, '0' * 64)
+        self.assertFalse((self.project.root / 'delegation-jobs').exists())
         store = DelegationJobs(self.project.root)
         job = store.start('worker', 'first', request)
         with self.assertRaisesRegex(Denied, 'unavailable to owner'):
@@ -542,17 +545,18 @@ Engine(config, driver=Driver()).run(project, 'worker')
                 return
             accepted = ctx.handle('delegate', {'role': 'helper', 'request': self.task,
                                                'async_mode': True})
-            with patch.object(delegation_async._Child, 'proof',
-                              return_value={'thread_done': True, 'drivers_quiescent': False,
-                                            'process_groups_absent': True,
-                                            'no_external_resources': True}):
+            attempted = threading.Event()
+            def no_proof():
+                attempted.set()
+                return {'drivers_quiescent': False}
+            with patch.object(delegation_async._Child, 'proof', side_effect=no_proof):
                 release.set()
-                for _ in range(150):
-                    status = ctx.handle('delegate_join', {'job_id': accepted['id']})
-                    if 'result_available' not in status:
-                        break
-                    time.sleep(.01)
-            seen['status'] = status
+                self.assertTrue(attempted.wait(5))
+                seen['status'] = ctx.handle('delegate_join', {'job_id': accepted['id']})
+                retry = delegation_async.start(Engine(self.config), ctx, ctx.run_dir.name,
+                                               'helper', self.task, ctx.snapshot)
+                self.assertEqual(retry, seen['status'])
+                self.assertNotIn('execution', retry)
             # The parent cannot finish while the failed handback holds the tree.
             with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
                 ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'cannot seal', 'state': 'x'})
