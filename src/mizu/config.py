@@ -20,7 +20,7 @@ from .strings import CONTROL
 from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
-from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
+from mizu_development.vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify", "check_job", "fetch", "probe",
                           "driver_tools",
                           "search", "feed_updates", "consult", "delegate", "delegate_join",

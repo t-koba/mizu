@@ -37,7 +37,7 @@ from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
 from .publication import ObsoletePublicationKeyIndex, Publication
 from .vcs import REF_STORE_NAME, check_ci_name, read_ref
-from .vcs_poll_policy import vcs_poll_enabled, vcs_poll_interval
+from mizu_development.vcs_poll_policy import vcs_poll_enabled, vcs_poll_interval
 
 #: Matches the example driver's projection and response bounds.
 MAX_BRANCHES = MAX_CI_WAKE_BRANCHES

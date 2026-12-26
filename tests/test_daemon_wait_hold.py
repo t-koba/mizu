@@ -88,11 +88,11 @@ class WaitingHoldTests(Fixture):
             enter(patch("mizu.daemon_runtime.Project", return_value=project))
             enter(patch("mizu.runtime.editor.ingest"))
             enter(patch("mizu.daemon_runtime.should_run", return_value=True))
-            enter(patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=vcs_poll))
+            enter(patch("mizu_development.vcs_poll.vcs_poll_enabled", return_value=vcs_poll))
             enter(patch("mizu.daemon_runtime.recorded_finish_effects",
                         return_value={"waiting": False}))
-            enter(patch("mizu.daemon_runtime.vcs_poll_interval", return_value=300.0))
-            enter(patch("mizu.daemon_runtime.vcs_poll_proposals_enabled", return_value=False))
+            enter(patch("mizu_development.vcs_poll.vcs_poll_interval", return_value=300.0))
+            enter(patch("mizu_development.vcs_poll.vcs_poll_proposals_enabled", return_value=False))
             enter(patch("mizu.probes.service_due", return_value=None))
             enter(patch("mizu.probes.next_deadline", return_value=None))
             enter(patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery))
@@ -177,7 +177,7 @@ class AdmissionQueueWakeTests(Fixture):
             patch("mizu.daemon_runtime.Project", return_value=project),
             patch("mizu.runtime.editor.ingest"),
             patch("mizu.daemon_runtime.should_run", return_value=True),
-            patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=False),
+            patch("mizu_development.vcs_poll.vcs_poll_enabled", return_value=False),
             patch("mizu.probes.service_due", return_value=None),
             patch("mizu.probes.next_deadline", return_value=None),
             patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None),

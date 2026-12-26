@@ -277,9 +277,9 @@ class CiWakeQueueTests(Fixture):
             self.queue, "role:worker")["count"], 0)
 
     def test_poll_persists_cache_before_publishing_queue_event(self):
-        from mizu.daemon_runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
         stamp = time.time()
-        with patch("mizu.daemon_runtime.poll_ci", return_value=None):
+        with patch("mizu_development.vcs_poll.poll_ci", return_value=None):
             poll_project_vcs(self.config, self.project, {}, now=stamp, interval=15.0)
         pending = self.project.kernel_queues.pending(
             self.queue, "role:worker",

@@ -1,5 +1,4 @@
-"""Daemon runtime ownership: re-export seams and delegation behavior."""
-import ast
+"""Shared poll behavior and resident daemon scheduling."""
 import dataclasses
 import json
 import threading
@@ -9,7 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import Fixture
-from mizu import daemon_runtime, runtime
+from mizu import daemon_runtime
+from mizu_development import vcs_poll
 from mizu.errors import Busy
 from mizu.config import load as load_config, outcome_effects
 from mizu.project import Project
@@ -42,39 +42,21 @@ class DaemonRuntimeOwnershipTests(Fixture):
         project.snapshots.publish(settled)
         return config
 
-    def test_reexports_same_objects(self):
-        self.assertIs(runtime.POLL_LOCK_NAME, daemon_runtime.POLL_LOCK_NAME)
-        self.assertIs(runtime.now_iso, daemon_runtime.now_iso)
-        self.assertIs(runtime.poll_project_vcs, daemon_runtime.poll_project_vcs)
-        self.assertIs(runtime.daemon, daemon_runtime.daemon)
-
-    def test_no_runtime_import_at_module_scope(self):
-        source = (Path(__file__).resolve().parents[1] / "src" / "mizu" / "daemon_runtime.py").read_text()
-        tree = ast.parse(source)
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom):
-                self.assertNotIn((node.module or "").strip("."), ("runtime", "mizu.runtime"))
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.assertNotIn(alias.name, ("runtime", "mizu.runtime"))
-        # The Engine seam is a local import inside daemon, not a module import.
-        self.assertIn("from .runtime import Engine", source)
-
     def test_poll_inherits_lock_state_event(self):
         # Busy lock yields no events without touching helpers.
-        with patch.object(daemon_runtime, "lock", side_effect=Busy("busy")):
+        with patch.object(vcs_poll, "lock", side_effect=Busy("busy")):
             self.assertEqual(
-                daemon_runtime.poll_project_vcs(self.config, self.project, {}, now=1000.0, interval=15.0), [])
+                vcs_poll.poll_project_vcs(self.config, self.project, {}, now=1000.0, interval=15.0), [])
         # Representative event path via the new owner.
         marker = {"event": "upstream_fetch", "ok": True}
-        with (patch.object(daemon_runtime, "poll_upstream", return_value=marker),
-              patch.object(daemon_runtime, "poll_ci", return_value=None),
-              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+        with (patch.object(vcs_poll, "poll_upstream", return_value=marker),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "mirror_page",
                            return_value={"rows": [], "ready": True, "done": True,
                                          "next_cursor": None}) as mirror):
-            events = daemon_runtime.poll_project_vcs(self.config, self.project, {}, now=1000.0, interval=15.0)
+            events = vcs_poll.poll_project_vcs(self.config, self.project, {}, now=1000.0, interval=15.0)
         self.assertEqual(events, [marker])
         mirror.assert_called_once()
         self.assertEqual(mirror.call_args.args, (self.project,))
@@ -84,36 +66,36 @@ class DaemonRuntimeOwnershipTests(Fixture):
 
     def test_wait_result_production_skips_unchanged_inputs(self):
         state = {}
-        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-              patch.object(daemon_runtime, "poll_upstream", return_value=None),
-              patch.object(daemon_runtime, "poll_ci", return_value=None),
-              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+        with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
+              patch.object(vcs_poll, "poll_upstream", return_value=None),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "mirror_page",
                            return_value={"rows": [], "ready": True, "done": True,
                                          "next_cursor": None}) as mirror):
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1015.0, interval=15.0)
         mirror.assert_called_once()
 
     def test_wait_result_evidence_change_reenables_production(self):
         state = {}
-        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-              patch.object(daemon_runtime, "poll_upstream", return_value=None),
-              patch.object(daemon_runtime, "poll_ci", return_value=None),
-              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+        with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
+              patch.object(vcs_poll, "poll_upstream", return_value=None),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "mirror_page",
                            return_value={"rows": [], "ready": True, "done": True,
                                          "next_cursor": None}) as mirror):
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
             source = self.project.work_items.root / "evidence" / "ci-waits"
             source.mkdir(parents=True)
             (source / "new-result.json").write_text("{}")
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1015.0, interval=15.0)
         self.assertEqual(mirror.call_count, 2)
 
@@ -122,17 +104,17 @@ class DaemonRuntimeOwnershipTests(Fixture):
         def fail(project, *, cursor, limit, on_error):
             on_error()
             return {"rows": [], "ready": True, "done": False, "next_cursor": cursor}
-        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-              patch.object(daemon_runtime, "poll_upstream", return_value=None),
-              patch.object(daemon_runtime, "poll_ci", return_value=None),
-              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_page",
+        with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
+              patch.object(vcs_poll, "poll_upstream", return_value=None),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "mirror_page",
                            side_effect=[fail, {"rows": [], "ready": True, "done": True,
                                               "next_cursor": None}]) as mirror):
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1015.0, interval=15.0)
         self.assertEqual(mirror.call_count, 2)
         self.assertFalse(state["wait_result_retry"])
@@ -141,21 +123,21 @@ class DaemonRuntimeOwnershipTests(Fixture):
         state = {}
         pages = [{"rows": [], "ready": True, "done": False, "next_cursor": "cursor-1"},
                  {"rows": [], "ready": True, "done": True, "next_cursor": None}]
-        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-              patch.object(daemon_runtime, "poll_upstream", return_value=None),
-              patch.object(daemon_runtime, "poll_ci", return_value=None),
-              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_page", side_effect=pages) as mirror):
-            daemon_runtime.poll_project_vcs(self.config, self.project, state,
+        with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
+              patch.object(vcs_poll, "poll_upstream", return_value=None),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "mirror_page", side_effect=pages) as mirror):
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
                                             now=1000.0, interval=15.0)
             persisted = json.loads((self.project.root / "vcs-poll.json").read_text())
             resumed = {}
-            daemon_runtime.refresh_poll_state(resumed, persisted, refresh_ci=False)
+            vcs_poll.refresh_poll_state(resumed, persisted, refresh_ci=False)
             self.assertEqual(resumed["wait_result_scan_cursor"], "cursor-1")
-            daemon_runtime.poll_project_vcs(self.config, self.project, resumed,
+            vcs_poll.poll_project_vcs(self.config, self.project, resumed,
                                             now=1015.0, interval=15.0)
-            daemon_runtime.poll_project_vcs(self.config, self.project, resumed,
+            vcs_poll.poll_project_vcs(self.config, self.project, resumed,
                                             now=1030.0, interval=15.0)
         self.assertEqual(mirror.call_count, 2)
         self.assertEqual([call.kwargs["cursor"] for call in mirror.call_args_list], [None, "cursor-1"])
@@ -166,13 +148,13 @@ class DaemonRuntimeOwnershipTests(Fixture):
             on_error()
             return {"rows": [], "ready": True, "done": False, "next_cursor": cursor}
 
-        with (patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-              patch.object(daemon_runtime, "poll_upstream", return_value=None),
-              patch.object(daemon_runtime, "poll_ci", return_value=None),
-              patch.object(daemon_runtime.ci_waits, "poll", return_value=None),
-              patch.object(daemon_runtime, "poll_proposals", return_value=None),
-              patch.object(daemon_runtime.work_wait_results, "mirror_page", side_effect=fail_mirror)):
-            events = daemon_runtime.poll_project_vcs(
+        with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
+              patch.object(vcs_poll, "poll_upstream", return_value=None),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "mirror_page", side_effect=fail_mirror)):
+            events = vcs_poll.poll_project_vcs(
                 self.config, self.project, {}, now=1000.0, interval=15.0)
         self.assertEqual(events, [{"event": "wait_result_mirror", "ok": False,
                                    "mirrored": 0, "failed": 1}])
@@ -193,7 +175,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=self.config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=True),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
@@ -233,7 +215,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=config),
               patch.object(daemon_runtime, "Project", return_value=project),
               patch.object(daemon_runtime, "should_run", return_value=True),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
@@ -276,7 +258,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=False),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
@@ -324,7 +306,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=self.config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=True),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.daemon_wake, "wait"),
@@ -506,7 +488,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(self.project.snapshots, "get",
                            return_value={"state": "run"})):
             self.assertEqual(daemon_runtime._wake_deadline(
@@ -539,7 +521,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(self.project.snapshots, "get",
                            return_value={"state": "run"})):
             # The pause crossed between admission and deadline calculation: the
@@ -594,7 +576,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(self.project.snapshots, "get",
                            return_value={"state": "run"})):
             first = daemon_runtime._wake_deadline(
@@ -622,7 +604,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(daemon_runtime.scoped_pause, "next_time_end",
                            return_value=None) as read):
             self.assertIsNone(daemon_runtime._wake_deadline(
@@ -656,8 +638,8 @@ class DaemonRuntimeOwnershipTests(Fixture):
                   patch("mizu.probes.next_deadline", return_value=None),
                   patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
                   patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
-                  patch.object(daemon_runtime, "vcs_poll_enabled", return_value=True),
-                  patch.object(daemon_runtime, "vcs_poll_interval", return_value=300.0)):
+                  patch.object(vcs_poll, "vcs_poll_enabled", return_value=True),
+                  patch.object(vcs_poll, "vcs_poll_interval", return_value=300.0)):
                 # Never polled: due now (one-second floor).
                 self.assertEqual(daemon_runtime._wake_deadline(
                     self.config, Stub(), "sample", "worker", 0.0), 1001.0)
@@ -673,14 +655,22 @@ class DaemonRuntimeOwnershipTests(Fixture):
                 (root / POLL_STATE_FILE).write_text(json.dumps(
                     {"last_fetch": wall - 100, "last_poll": wall - 100,
                      "last_ci_wait_poll": wall - 100, "last_proposal_poll": wall - 1000}))
-                with patch.object(daemon_runtime, "vcs_poll_proposals_enabled",
+                with patch.object(vcs_poll, "vcs_poll_proposals_enabled",
                                   return_value=False):
                     self.assertEqual(daemon_runtime._wake_deadline(
                         self.config, Stub(), "sample", "worker", 0.0), 1200.0)
-                with patch.object(daemon_runtime, "vcs_poll_proposals_enabled",
+                with patch.object(vcs_poll, "vcs_poll_proposals_enabled",
                                   return_value=True):
                     self.assertEqual(daemon_runtime._wake_deadline(
                         self.config, Stub(), "sample", "worker", 0.0), 1001.0)
+                # A rollback makes the fetch due now, not after the old clock catches up.
+                (root / POLL_STATE_FILE).write_text(json.dumps({"last_fetch": wall + 3600}))
+                self.assertEqual(daemon_runtime._wake_deadline(
+                    self.config, Stub(), "sample", "worker", 0.0), 1001.0)
+                # A damaged cache still allows recovery at the configured cadence.
+                (root / POLL_STATE_FILE).write_text("{")
+                self.assertEqual(daemon_runtime._wake_deadline(
+                    self.config, Stub(), "sample", "worker", 0.0), 1300.0)
                 # Paused: no poll runs, so no poll deadline.
                 Stub.control_value = {"armed": True, "paused": True}
                 self.assertIsNone(daemon_runtime._wake_deadline(
@@ -709,7 +699,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch("mizu.probes.next_deadline", return_value=wall - 10),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False)):
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False)):
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))
             self.assertEqual(project.control_reads, 1)
@@ -812,7 +802,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=self.config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=False) as admission,
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False),
+              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),

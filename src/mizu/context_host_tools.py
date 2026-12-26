@@ -10,7 +10,7 @@ from __future__ import annotations
 from . import vcs as _vcs
 from .errors import Denied
 from .fs import write_json
-from .vcs_poll_policy import vcs_default_branch
+from mizu_development.vcs_poll_policy import vcs_default_branch
 
 
 class ContextHostToolsMixin:

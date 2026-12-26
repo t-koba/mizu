@@ -2,8 +2,8 @@
 
 This leaf owns periodic CI status polling into the dedicated CI
 notification cache plus its bounded cache merge/prune helpers. Poll coordination
-(``poll_project_vcs``), shared poll-state persistence and daemon orchestration
-live in ``daemon_runtime``; CI cache projection stays in ``ci_observation`` and
+(``poll_project_vcs``), shared poll-state persistence and deadlines
+live in ``vcs_poll``; CI cache projection stays in ``ci_observation`` and
 queue-event publication/re-wake policy stays in ``ci_wake``. This module never
 imports runtime.
 """
@@ -19,7 +19,7 @@ from mizu.config import MAX_CI_CACHE_ROWS
 from mizu.errors import Denied, MizuError
 from mizu.fs import now as now_iso
 from mizu.publication import Publication
-from mizu.vcs_poll_policy import (_vcs_poll_number, capped_vcs_settings,
+from mizu_development.vcs_poll_policy import (_vcs_poll_number, capped_vcs_settings,
                               upstream_fetch_due, vcs_default_branch,
                               vcs_poll_status_timeout)
 from mizu_development import vcs_responses

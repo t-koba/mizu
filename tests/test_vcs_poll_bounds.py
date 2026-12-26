@@ -11,7 +11,7 @@ from mizu_development.ci_polling import (MAX_CI_BRANCHES, ci_poll_max_branches,
                                          poll_ci)
 from mizu_development.ci_waits import (MAX_CI_WAIT_TARGETS,
                                        ci_wait_max_targets)
-from mizu.vcs_poll_policy import (capped_vcs_settings, vcs_poll_enabled,
+from mizu_development.vcs_poll_policy import (capped_vcs_settings, vcs_poll_enabled,
                                   vcs_poll_interval, vcs_poll_proposals_enabled)
 
 

@@ -1,9 +1,9 @@
 """Bounded upstream ref refresh and periodic fetch polling."""
 from __future__ import annotations
 
-from .errors import Denied
-from . import vcs as _vcs
-from .fs import now as now_iso
+from mizu.errors import Denied
+from mizu import vcs as _vcs
+from mizu.fs import now as now_iso
 from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                               vcs_poll_fetch_timeout)
 

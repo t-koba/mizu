@@ -6,8 +6,8 @@ import unittest
 from support import Fixture
 from mizu import vcs
 from mizu.errors import Denied
-from mizu.vcs_poll_policy import upstream_fetch_due
-from mizu.vcs_upstream_poll import poll_upstream
+from mizu_development.vcs_poll_policy import upstream_fetch_due
+from mizu_development.vcs_upstream_poll import poll_upstream
 
 SHA_A = "a" * 40
 
@@ -101,7 +101,7 @@ class DaemonPeriodicFetchTests(Fixture):
 
     def test_poll_default_refresh_caps_fetch_injects_and_stamps_event(self):
         from unittest.mock import patch
-        from mizu import vcs_upstream_poll
+        from mizu_development import vcs_upstream_poll
 
         config = dataclasses.replace(
             self.config,
@@ -133,7 +133,7 @@ class DaemonPeriodicFetchTests(Fixture):
         self.assertTrue(upstream_fetch_due(200.0, 10.0, 15.0))
 
     def test_shared_state_refresh_suppresses_second_daemon(self):
-        from mizu.runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
         config = dataclasses.replace(
             self.config, vcs=adapter_settings("import sys; sys.exit(3)"))
         first_state: dict = {"last_fetch": None}

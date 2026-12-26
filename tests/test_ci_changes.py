@@ -14,7 +14,8 @@ from mizu.fs import read_json
 from mizu.project import Project
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
-from mizu.runtime import poll_project_vcs, refresh_poll_state
+from mizu_development.vcs_poll import poll_project_vcs
+from mizu_development.vcs_poll_state import refresh_poll_state
 
 
 class CiChangesTests(CiWaitFixture):
@@ -209,10 +210,10 @@ class CiChangesTests(CiWaitFixture):
 
     def test_runtime_round_trip_preserves_stream_state(self):
         self.block()
-        with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
-                patch("mizu.daemon_runtime.poll_ci", return_value=None), \
-                patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
-                patch("mizu.daemon_runtime._live_ci_branches", return_value=set()), \
+        with patch("mizu_development.vcs_poll.poll_upstream", return_value=None), \
+                patch("mizu_development.vcs_poll.poll_ci", return_value=None), \
+                patch("mizu_development.vcs_poll.poll_proposals", return_value=None), \
+                patch("mizu_development.vcs_poll._live_ci_branches", return_value=set()), \
                 patch.object(vcs, "invoke", side_effect=self.adapter), \
                 patch("mizu.host_drivers.invoke", side_effect=lambda config, name, request, **kwargs:
                       self.adapter(config.vcs, request, **kwargs)):

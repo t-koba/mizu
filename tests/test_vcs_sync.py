@@ -7,7 +7,8 @@ import unittest
 from support import Fixture, ScriptDriver
 from mizu import vcs
 from mizu.errors import ConfigError, Denied
-from mizu.runtime import Engine, check_consult_role, refresh_upstream
+from mizu.runtime import Engine, check_consult_role
+from mizu_development.vcs_upstream_poll import refresh_upstream
 
 SHA_A = "a" * 40
 SHA_B = "b" * 64

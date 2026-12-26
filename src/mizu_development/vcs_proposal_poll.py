@@ -5,7 +5,7 @@ from mizu.errors import Denied
 from mizu import vcs as _vcs
 from mizu.fs import now as now_iso, lock, read_json, write_json
 from mizu_development.ci_observation import POLL_STATE_FILE
-from mizu.vcs_poll_policy import (upstream_fetch_due,
+from mizu_development.vcs_poll_policy import (upstream_fetch_due,
                               vcs_poll_proposals_enabled)
 from mizu_development import vcs_responses
 

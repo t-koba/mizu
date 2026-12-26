@@ -9,7 +9,9 @@ from support import Fixture, with_vcs_wait_driver
 from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import read_json
-from mizu.runtime import poll_proposals, poll_project_vcs, refresh_poll_state
+from mizu_development.vcs_proposal_poll import poll_proposals
+from mizu_development.vcs_poll import poll_project_vcs
+from mizu_development.vcs_poll_state import refresh_poll_state
 from mizu_development import vcs_responses
 from unittest import mock
 
@@ -418,9 +420,9 @@ class ProposalPollingTests(Fixture):
             {"proposals": [], "complete": True},  # Terminal page, not enumeration.
             {"proposals": [], "complete": True},
         ]
-        with (mock.patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-              mock.patch("mizu.daemon_runtime.poll_ci", return_value=None),
-              mock.patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
+        with (mock.patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+              mock.patch("mizu_development.vcs_poll.poll_ci", return_value=None),
+              mock.patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
               mock.patch("mizu_development.vcs_responses.read_via", side_effect=responses)):
             for tick, inventory in enumerate((expected, expected, expected, {})):
                 # Each tick starts with a new daemon's empty memory.
@@ -532,10 +534,10 @@ class ProposalPollingTests(Fixture):
                     "observed": 0, "recorded": 0, "changed": 0,
                     "complete": False, "has_cursor": True}
 
-        with (mock.patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-              mock.patch("mizu.daemon_runtime.poll_ci", return_value=None),
-              mock.patch("mizu.daemon_runtime.poll_proposals", side_effect=proposal_tick),
-              mock.patch("mizu.daemon_runtime.write_json", side_effect=OSError("disk full"))):
+        with (mock.patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+              mock.patch("mizu_development.vcs_poll.poll_ci", return_value=None),
+              mock.patch("mizu_development.vcs_poll.poll_proposals", side_effect=proposal_tick),
+              mock.patch("mizu_development.vcs_poll.write_json", side_effect=OSError("disk full"))):
             events = poll_project_vcs(self._config(), self.project, {},
                                       now=3.0, interval=15.0)
         event = next(item for item in events if item["event"] == "proposal_poll")

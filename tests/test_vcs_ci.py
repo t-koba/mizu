@@ -272,16 +272,16 @@ class CiStatusTests(Fixture):
     def test_project_poll_persists_exact_head_coverage(self):
         from unittest.mock import patch
         from mizu.fs import read_json
-        from mizu.runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
 
         vcs.inject_refs(self.project.root, {"main": SHA_A})
         config = dataclasses.replace(self.config, vcs={**adapter_settings(
             status_code({"branch": "main", "sha": SHA_A, "complete": True,
                          "checks": []})), "ci_branch": "main", "poll_enabled": True,
             "poll_interval_seconds": 15, "poll_max_branches": 1})
-        with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-              patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-              patch("mizu.daemon_runtime.poll_proposals", return_value=None)):
+        with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+              patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+              patch("mizu_development.vcs_poll.poll_proposals", return_value=None)):
             events = poll_project_vcs(config, self.project, {}, now=100.0, interval=15.0)
         self.assertTrue(any(event.get("event") == "ci_poll" and event["ok"]
                             for event in events))
@@ -653,7 +653,7 @@ class CiStickyRedTests(Fixture):
 
     def test_malformed_cache_reads_as_no_failures(self):
         from mizu.fs import write_json
-        from mizu.runtime import current_ci_failures
+        from mizu_development.ci_observation import current_ci_failures
         write_json(self.project.root / "vcs-poll.json",
                    {"failures": {"main": [{"sha": "zz", "check": "unit"}]}})
         self.assertEqual(current_ci_failures(self.project), [])
@@ -853,7 +853,7 @@ class CiRunIdentityTests(Fixture):
                              "sha": SHA_A, "run": "ok", "bogus": 1}]})
 
     def test_clean_drops_invalid_run_but_keeps_row(self):
-        from mizu.runtime import _clean_ci_failures
+        from mizu_development.ci_observation import _clean_ci_failures
         cleaned = _clean_ci_failures(
             {"main": [{"sha": SHA_A, "check": "unit", "run": ""},
                       {"sha": SHA_A, "check": "lint", "run": "ok-1"}]})
@@ -866,7 +866,8 @@ class CiRunIdentityTests(Fixture):
         import dataclasses
         import json
         from mizu.fs import write_json
-        from mizu.runtime import current_ci_failures, prompt_for
+        from mizu_development.ci_observation import current_ci_failures
+        from mizu.runtime import prompt_for
         from mizu.runtime import Context
         from mizu.fs import mkdir
         write_json(self.project.root / "vcs-poll.json",
@@ -928,8 +929,7 @@ class CiFailureProjectionTests(Fixture):
                        self.project.snapshots.get(), self.project.workspace)
 
     def test_below_caps_legacy_rows_and_wake_are_unchanged(self):
-        from mizu.runtime import (ci_failures_projection, current_ci_failures,
-                                  wake_ci_failures)
+        from mizu_development.ci_observation import ci_failures_projection, current_ci_failures, wake_ci_failures
         self._cache({"main": [{"sha": SHA_A, "check": "unit"}]})
         rows, may_be_truncated = ci_failures_projection(self.project)
         expected = [{"branch": "main", "sha": SHA_A, "check": "unit"}]
@@ -945,8 +945,7 @@ class CiFailureProjectionTests(Fixture):
 
     def test_wake_filters_configured_branch_before_global_row_cap(self):
         import dataclasses
-        from mizu.runtime import (ci_failures_projection, current_ci_failures,
-                                  wake_ci_failures)
+        from mizu_development.ci_observation import ci_failures_projection, current_ci_failures, wake_ci_failures
         self._cache({"a-one": self._rows(16),
                      "b-two": self._rows(16),
                      "z-main": [{"sha": SHA_A, "check": "configured"}]})
@@ -963,14 +962,14 @@ class CiFailureProjectionTests(Fixture):
                            "check": "configured"}])
 
     def test_per_branch_cap_is_conservatively_marked(self):
-        from mizu.runtime import ci_failures_projection
+        from mizu_development.ci_observation import ci_failures_projection
         self._cache({"main": self._rows(17)})
         rows, may_be_truncated = ci_failures_projection(self.project)
         self.assertEqual(len(rows), 16)
         self.assertTrue(may_be_truncated)
 
     def test_stored_branch_cap_is_conservatively_marked(self):
-        from mizu.runtime import ci_failures_projection
+        from mizu_development.ci_observation import ci_failures_projection
         failures = {
             f"branch-{i:03d}": self._rows(1) if i < 31 else []
             for i in range(128)
@@ -982,8 +981,8 @@ class CiFailureProjectionTests(Fixture):
 
     def test_flattened_prompt_cap_is_marked_in_full_and_delta(self):
         import json
-        from mizu.runtime import (ci_failures_projection, prompt_delta_for,
-                                  prompt_for)
+        from mizu_development.ci_observation import ci_failures_projection
+        from mizu.runtime import prompt_delta_for, prompt_for
         self._cache({"branch-a": self._rows(11),
                      "branch-b": self._rows(11),
                      "branch-c": self._rows(11)})
@@ -1038,7 +1037,7 @@ class CiFailureProjectionTests(Fixture):
 
     def test_poll_event_marks_dropped_check_rows_and_pruned_branches(self):
         import dataclasses
-        from mizu.runtime import MAX_CI_FAILURE_BRANCHES
+        from mizu_development.ci_observation import MAX_CI_FAILURE_BRANCHES
         rows = [{"check": f"check-{i:02d}", "state": "failure", "sha": SHA_A}
                 for i in range(17)]
         config = dataclasses.replace(self.config, vcs=adapter_settings(
@@ -1140,7 +1139,7 @@ class CiCacheRetentionTests(Fixture):
     def test_redistribution_survives_refresh_poll_persist_and_projection(self):
         from mizu_development.ci_observation import ci_failures_projection
         from mizu.fs import read_json, write_json
-        from mizu.runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
         # A 256 x 8 map would be silently cut by any forgotten default helper.
         value = {f"branch-{i:03d}": self._rows(8) for i in range(256)}
         config = self._config(256, 8)
@@ -1194,7 +1193,7 @@ class CiCacheRetentionTests(Fixture):
 
     def test_deleted_wake_ref_is_pruned_before_reduced_capacity_selection(self):
         from mizu.fs import read_json, write_json
-        from mizu.runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
         config = self._config(2, 1, command=["synthetic"], ci_branch="stale",
                               poll_max_branches=1)
         value = {branch: self._rows(1) for branch in ("live-a", "live-b", "stale")}
@@ -1219,9 +1218,9 @@ class CiCacheRetentionTests(Fixture):
                         # so cache normalization must wait until after fetch.
                         vcs.inject_refs(self.project.root, refs)
                         return None
-                    with (patch("mizu.daemon_runtime.poll_upstream", side_effect=fetch),
-                          patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-                          patch("mizu.daemon_runtime.poll_proposals", return_value=None),
+                    with (patch("mizu_development.vcs_poll.poll_upstream", side_effect=fetch),
+                          patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+                          patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
                           patch("mizu_development.vcs_responses.read_via", return_value={"checks": []})):
                         events = poll_project_vcs(config, self.project, {"ci": ci},
                                                   now=15.0, interval=15.0)
@@ -1238,7 +1237,7 @@ class CiCacheRetentionTests(Fixture):
 
     def test_unknown_live_inventory_does_not_imply_deleted_wake_ref(self):
         from mizu.fs import read_json, write_json
-        from mizu.runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
         config = self._config(2, 1, command=["synthetic"], ci_branch="stale",
                               poll_max_branches=1)
         value = {branch: self._rows(1) for branch in ("live-a", "live-b", "stale")}
@@ -1248,9 +1247,9 @@ class CiCacheRetentionTests(Fixture):
                 write_json(self.project.root / "vcs-poll.json", {
                     "failures": value, "successes": value})
                 state = {}
-                with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-                      patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-                      patch("mizu.daemon_runtime.poll_proposals", return_value=None),
+                with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+                      patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+                      patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
                       patch("mizu.vcs.list_refs", side_effect=error),
                       patch("mizu_development.vcs_responses.read_via") as reader):
                     event, = poll_project_vcs(config, self.project, state,
@@ -1275,7 +1274,7 @@ class CiCacheRetentionTests(Fixture):
 
     def test_not_due_reduced_retention_defers_capacity_until_live_inventory(self):
         from mizu.fs import read_json, write_json
-        from mizu.runtime import poll_project_vcs
+        from mizu_development.vcs_poll import poll_project_vcs
         config = self._config(2, 1024, command=["synthetic"], ci_branch="stale",
                               poll_max_branches=1)
         value = {branch: self._rows(1) for branch in ("live-a", "live-b", "stale")}
@@ -1290,9 +1289,9 @@ class CiCacheRetentionTests(Fixture):
         vcs.inject_refs(self.project.root,
                         {branch: SHA_A for branch in ("live-a", "live-b", "stale")})
         state = {}
-        with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-              patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-              patch("mizu.daemon_runtime.poll_proposals", return_value=None),
+        with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+              patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+              patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
               patch("mizu.vcs.list_refs",
                     side_effect=AssertionError("not-due poll must not read refs")),
               patch("mizu_development.vcs_responses.read_via",
@@ -1310,9 +1309,9 @@ class CiCacheRetentionTests(Fixture):
         vcs.inject_refs(self.project.root,
                         {branch: SHA_A for branch in ("live-a", "live-b", "live-c")})
         state["ci"]["ci_offset"] = 2
-        with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-              patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-              patch("mizu.daemon_runtime.poll_proposals", return_value=None),
+        with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+              patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+              patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
               patch("mizu_development.vcs_responses.read_via", return_value={"checks": []})):
             events = poll_project_vcs(config, self.project, state,
                                       now=25.0, interval=15.0)
@@ -1351,7 +1350,7 @@ class CiWakeExtraBranchTests(Fixture):
         write_json(self.project.root / "vcs-poll.json", {"failures": failures})
 
     def test_empty_primary_still_fails_closed_unless_extra_is_listed(self):
-        from mizu.runtime import wake_ci_failures
+        from mizu_development.ci_observation import wake_ci_failures
         self._cache({"extra": [{"sha": SHA_A, "check": "unit"}]})
         self.assertEqual(wake_ci_failures(self.project, self.config), [])
         configured = dataclasses.replace(
@@ -1361,7 +1360,7 @@ class CiWakeExtraBranchTests(Fixture):
                          [{"branch": "extra", "sha": SHA_A, "check": "unit"}])
 
     def test_runtime_malformed_or_oversized_wake_sets_fail_closed(self):
-        from mizu.runtime import effective_ci_wake_branches, wake_ci_failures
+        from mizu_development.ci_observation import effective_ci_wake_branches, wake_ci_failures
         self._cache({"primary": [{"sha": SHA_A, "check": "unit"}]})
         for extras in (("bad branch",), tuple(f"branch-{i:02d}" for i in range(65)), "not-an-array"):
             config = dataclasses.replace(
@@ -1371,7 +1370,7 @@ class CiWakeExtraBranchTests(Fixture):
             self.assertEqual(wake_ci_failures(self.project, config), [])
 
     def test_wake_filters_raw_cache_before_branch_cap_and_prompt_stays_unfiltered(self):
-        from mizu.runtime import current_ci_failures, wake_ci_failures
+        from mizu_development.ci_observation import current_ci_failures, wake_ci_failures
         failures = {"other-%03d" % i: [{"sha": SHA_A, "check": "unit"}]
                     for i in range(128)}
         failures["selected"] = [{"sha": SHA_B, "check": "lint"}]
@@ -1393,8 +1392,8 @@ class CiNondeterminismTests(Fixture):
 
     def _poll_project(self, config, state, current, interval=15.0):
         from unittest.mock import patch
-        from mizu.runtime import poll_project_vcs
-        with patch("mizu.daemon_runtime.poll_upstream", return_value=None):
+        from mizu_development.vcs_poll import poll_project_vcs
+        with patch("mizu_development.vcs_poll.poll_upstream", return_value=None):
             return poll_project_vcs(config, self.project, state,
                                     now=current, interval=interval)
 
@@ -1454,7 +1453,7 @@ class CiNondeterminismTests(Fixture):
     def test_cross_poll_success_survives_refresh_and_project_persistence(self):
         from mizu import vcs
         from mizu.fs import read_json
-        from mizu.runtime import current_ci_failures
+        from mizu_development.ci_observation import current_ci_failures
         vcs.inject_refs(self.project.root, {"passed": SHA_A, "failed": SHA_B})
         first_config = self._adapter_config({
             "passed": [{"check": "unit", "state": "success", "sha": SHA_A}],
@@ -1481,7 +1480,8 @@ class CiNondeterminismTests(Fixture):
 
     def test_shared_failure_refresh_drops_stale_reds_without_a_due_poll(self):
         from mizu.fs import read_json, write_json
-        from mizu.runtime import current_ci_failures, poll_project_vcs
+        from mizu_development.ci_observation import current_ci_failures
+        from mizu_development.vcs_poll import poll_project_vcs
 
         config = self._adapter_config({})
         cases = (
@@ -1502,9 +1502,9 @@ class CiNondeterminismTests(Fixture):
                         "removed": [{"sha": SHA_A, "check": "old"}],
                     },
                 }}
-                with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
-                      patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-                      patch("mizu.daemon_runtime.poll_proposals", return_value=None),
+                with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+                      patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+                      patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
                       patch("mizu.vcs.list_refs",
                             side_effect=AssertionError("stale daemon must not poll CI")),
                       patch("mizu_development.vcs_responses.read_via",
@@ -1521,7 +1521,7 @@ class CiNondeterminismTests(Fixture):
                 ])
 
     def test_invalid_shared_failure_maps_preserve_local_unpersisted_facts(self):
-        from mizu.runtime import refresh_poll_state
+        from mizu_development.vcs_poll_state import refresh_poll_state
         local = {"local": [{"sha": SHA_A, "check": "unit"}]}
         for shared in ({}, {"failures": None}, {"failures": []}, []):
             state = {"ci": {"failures": local}}
@@ -1529,7 +1529,7 @@ class CiNondeterminismTests(Fixture):
             self.assertEqual(state["ci"]["failures"], local)
 
     def test_overflowing_poll_timestamp_does_not_abort_refresh(self):
-        from mizu.runtime import refresh_poll_state
+        from mizu_development.vcs_poll_state import refresh_poll_state
         for oversized in (10 ** 400, -(10 ** 400)):
             with self.subTest(oversized=oversized > 0):
                 state = {"ci": {"last_poll": 7.0}}

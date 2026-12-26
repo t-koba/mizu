@@ -25,13 +25,6 @@ from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
 from . import dispatch_evidence, safe_point
-from mizu_development.ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
-                             MAX_CI_FAILURE_BRANCHES, MAX_CI_WAKE_BRANCHES,
-                             MAX_CI_WAKE_ROWS, POLL_STATE_FILE,
-                             _clean_ci_failures, _clean_ci_successes, _valid_ci_run,
-                             ci_failures_projection, current_ci_failures,
-                             effective_ci_wake_branches,
-                             wake_ci_failures)  # preserved runtime re-export seam
 from mizu_development import ci_waits
 from .budget import Budget
 from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
@@ -95,17 +88,6 @@ from .web_worker import sandbox_decoder
 # the established re-export seam for existing callers and tests.
 from .context_protocol import INFRA_WAIT, is_deferred, is_infra_wait
 from .role_state_ops import _reject_constant  # preserve the established runtime seam
-from .vcs_poll_policy import (POLL_CALL_TIMEOUT_CAP,
-                              POLL_FETCH_TIMEOUT_CAP, _vcs_poll_number,
-                              vcs_poll_enabled, vcs_poll_fetch_timeout,
-                              vcs_poll_interval, vcs_poll_proposals_enabled,
-                              vcs_poll_status_timeout)
-from mizu_development.ci_polling import (_merge_ci_success_maps, _merge_ci_success_rows,
-                                                  _prune_ci_branch_map, _live_ci_branches)
-from mizu_development.vcs_proposal_poll import _valid_proposal_cursor, poll_proposals
-from mizu_development.vcs_poll_state import _refresh_ci_cache, refresh_poll_state
-from .vcs_upstream_poll import refresh_upstream
-# Keep the existing runtime imports available to callers.
 from .context_lifecycle import (ContextLifecycleMixin, WRAP_UP_OPS)
 from .unit_finish import ContextFinishMixin, _writer_next_task
 from .unit_prompts import (_prompt_capture_limit,
@@ -650,7 +632,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
 
 #: Poll coordination and daemon orchestration live in daemon_runtime;
 #: re-exported here to preserve the established runtime seams.
-from .daemon_runtime import POLL_LOCK_NAME, daemon, now_iso, poll_project_vcs, run_log_line
+from .daemon_runtime import daemon, run_log_line
 
 
 class Engine(EngineAdmissionMixin, EngineDelegationMixin, EngineCollaborationMixin,

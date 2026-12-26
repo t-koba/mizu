@@ -14,7 +14,7 @@ from mizu.config import load
 from mizu.errors import ConfigError
 from mizu.fs import mkdir
 from mizu.runtime import Context
-from mizu.vcs_poll_policy import vcs_default_branch
+from mizu_development.vcs_poll_policy import vcs_default_branch
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40

@@ -1,8 +1,7 @@
 """Pure policy helpers for bounded VCS polling.
 
 This leaf owns poll settings defaults, bounds, cadence and due calculations;
-it does not orchestrate polls or call adapters. Runtime re-exports these names
-for compatibility with existing callers.
+it does not orchestrate polls or call adapters.
 """
 from __future__ import annotations
 

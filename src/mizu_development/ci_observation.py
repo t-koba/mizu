@@ -204,7 +204,7 @@ def _clean_ci_head_coverage(value, config=None, *, live_branches=None,
     from mizu.vcs import _SHA, check_branch
     interval = None
     if now is not None:
-        from mizu.vcs_poll_policy import vcs_poll_interval
+        from mizu_development.vcs_poll_policy import vcs_poll_interval
         if type(now) not in (int, float):
             return {}
         try:

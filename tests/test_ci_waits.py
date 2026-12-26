@@ -22,8 +22,9 @@ from mizu.project import Project
 from mizu.publication import Publication
 from mizu_development import open_pages, waits, work_rows
 from mizu.distribution import public_source_identity
-from mizu.runtime import (Context, Engine, _role_events_due,
-                          poll_project_vcs, refresh_poll_state, should_run)
+from mizu.runtime import Context, Engine, _role_events_due, should_run
+from mizu_development.vcs_poll import poll_project_vcs
+from mizu_development.vcs_poll_state import refresh_poll_state
 from mizu_development.open_pages import _writer_wait_liveness
 from mizu_development import vcs_responses
 
@@ -1248,9 +1249,9 @@ class CiWaitTests(CiWaitFixture):
 
     def test_poll_project_persists_ci_wait_state(self):
         self.block()
-        with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
-                patch("mizu.daemon_runtime.poll_ci", return_value=None), \
-                patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
+        with patch("mizu_development.vcs_poll.poll_upstream", return_value=None), \
+                patch("mizu_development.vcs_poll.poll_ci", return_value=None), \
+                patch("mizu_development.vcs_poll.poll_proposals", return_value=None), \
                 patch("mizu_development.vcs_responses.read_via_driver", return_value={"checks": self.rows()}) as reader:
             events = poll_project_vcs(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(events[0]["observed"], 1)
@@ -1903,9 +1904,9 @@ class PublicationCiWaitTests(CiWaitFixture):
         # The exact publication notice wakes the holder; it is not a CI result,
         # a branch-head fallback or automatic dispatch.
         self.assertTrue(should_run(self.project, snap, role_name="worker"))
-        with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
-                patch("mizu.daemon_runtime.poll_ci", return_value=None), \
-                patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
+        with patch("mizu_development.vcs_poll.poll_upstream", return_value=None), \
+                patch("mizu_development.vcs_poll.poll_ci", return_value=None), \
+                patch("mizu_development.vcs_poll.poll_proposals", return_value=None), \
                 patch("mizu.host_drivers.invoke", return_value={"checks": self.rows("failure")}) as adapter:
             events = poll_project_vcs(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(events[0]["observed"], 1)

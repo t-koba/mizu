@@ -28,7 +28,7 @@ from mizu.publication import Publication, SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from mizu.vcs import _reject_terminal_controls
 from mizu_development.vcs_responses import MAX_CHECKS, parse_status_checks, parse_status_runs
-from mizu.vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS,
+from mizu_development.vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS,
                                   _vcs_poll_number)
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
@@ -1606,7 +1606,7 @@ def _change_page(config, state, limit, changes_reader):
     """One bounded page or its durable drain; no opaque cursor arithmetic."""
     from mizu.vcs import (check_artifacts_cursor, check_branch, parse_ci_status_subject,
                       read_changes_or_none)
-    from mizu.vcs_poll_policy import capped_vcs_settings, vcs_poll_status_timeout
+    from mizu_development.vcs_poll_policy import capped_vcs_settings, vcs_poll_status_timeout
     cursor = state.get("ci_changes_cursor")
     if cursor is not None:
         check_artifacts_cursor(cursor)
@@ -1816,7 +1816,7 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
 
 
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
-    from mizu.vcs_poll_policy import upstream_fetch_due
+    from mizu_development.vcs_poll_policy import upstream_fetch_due
     from mizu_development.vcs_responses import read_via_driver
     if not config.vcs.get("poll_enabled") or not config.vcs.get("command") \
             or not config.vcs.get("wait_driver"):

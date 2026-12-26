@@ -352,7 +352,7 @@ recreation. Non-worker source records and their receipts stay on their existing
 delivery lifecycle. The worker's `engine_dispatch` route omits SharedRecords
 CI/proposal delivery.
 
-`daemon_runtime.poll_project_vcs` derives a non-authorizing input generation
+`mizu_development.vcs_poll.poll_project_vcs` derives a non-authorizing input generation
 from the current work-history head and metadata for the durable evidence paths.
 On change, it scans at most `wait_events_limit` indexed waiters per tick and
 persists a cursor bound to that exact history head; catch-up, full result batches
