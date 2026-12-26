@@ -176,7 +176,7 @@ class ProposalWaitTests(Fixture):
         delivery_settlement.register(ctx)
         families = set(delivery_settlement._read(
             self.project.root, ctx.run_dir.name)["manifests"])
-        self.assertEqual(families, {"ci", "proposal"})
+        self.assertEqual(families, {"proposal"})
         original = ctx.wait_events
         self.poll()
         self.assertEqual(proposal_waits.pending(self.store, "reviewer"), original)
