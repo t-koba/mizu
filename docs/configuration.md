@@ -4326,7 +4326,8 @@ automatically. The manual policy does not rewrite earlier resolutions.
 
 `queue_reply` is **manual only**. On a blocked transition supply
 `{kind:"queue_reply", queue, message_id, responder}`. The actor must be the
-holder with `queues` capability, prompt section and a `queue` event wake.
+holder with `work_items_transition`, `queues`, the queues prompt section and
+a `queue` event wake. Workspace access is not required.
 Use a declared queue readable by `role:*` (work readers can see readiness)
 where the holder can receive replies. Name another concrete reader and writer
 (`operator`, `host`, or `role:name`, never a wildcard). The 32-lowercase-hex

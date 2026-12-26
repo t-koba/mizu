@@ -45,7 +45,8 @@ class QueueReplyTests(Fixture):
     def test_holder_grants_and_public_queue(self):
         role = self.store.roles["worker"]
         for change in (dict(capabilities=set(role.capabilities) - {"queues"}),
-                       dict(event_wakes=()), dict(context_exclude=("queues",)), dict(workspace="read")):
+                       dict(capabilities=set(role.capabilities) - {"work_items_transition"}),
+                       dict(event_wakes=()), dict(context_exclude=("queues",))):
             with self.subTest(change=change), patch.dict(self.store.roles, worker=replace(role, **change)):
                 with self.assertRaisesRegex(Denied, "prompt"):
                     self.block()
@@ -73,14 +74,17 @@ class QueueReplyTests(Fixture):
             self.block()
 
     def test_direct_same_queue_due_reply_only(self):
-        self.block()
-        other = self.reply("role:searcher")
-        self.reply(refs=[other["id"]])
-        self.q.append("notices", {"body": "outside"}, "operator", refs=[self.target["id"]])
-        self.reply(deliver_at=self.later)
-        self.assertEqual(self.state(), "pending")
-        with patch("mizu_development.queue_reply_waits.now", return_value=self.later):
-            self.assertEqual(self.state(), "due")
+        holder = replace(self.store.roles["worker"], workspace="read",
+                         capabilities=("queues", "work_items_transition"))
+        with patch.dict(self.store.roles, worker=holder):
+            self.block()
+            other = self.reply("role:searcher")
+            self.reply(refs=[other["id"]])
+            self.q.append("notices", {"body": "outside"}, "operator", refs=[self.target["id"]])
+            self.reply(deliver_at=self.later)
+            self.assertEqual(self.state(), "pending")
+            with patch("mizu_development.queue_reply_waits.now", return_value=self.later):
+                self.assertEqual(self.state(), "due")
 
     def test_wake_restart_readonly_and_manual_transition(self):
         ctx = self.context()

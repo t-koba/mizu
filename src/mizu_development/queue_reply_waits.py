@@ -41,9 +41,9 @@ def receives_queues(role):
 
 
 def require_receiver(role):
-    if (role is None or role.workspace != "write" or "work_items_transition" not in role.capabilities
+    if (role is None or "work_items_transition" not in role.capabilities
             or not receives_queues(role)):
-        raise Denied("Queue-reply holder needs queues capability, prompt and wake")
+        raise Denied("Queue-reply holder needs work_items_transition, queues, queue prompt and wake")
 
 
 def _authorized(store, wait, holder):
