@@ -1206,7 +1206,9 @@ workspace ownership.
 Only the live `Engine.run` caller owns that lease; unadmitted calls fail with
 `Busy` before child inference, and children cannot lend onward. Consultation
 fan-out stays bounded by `parallel_consults` and shares the daily budget;
-answers fail independently and cannot edit code. Delegation retains the caller's
+answers fail independently and cannot edit code. Synchronous children execute
+inline unless there are multiple parallel answers. Isolated calls use a fresh
+context with the configured runtime policy, never caller-local lock reuse. Delegation retains the caller's
 workspace lock throughout the join, preserving one writer.
 Delegation results and retained child records report `status = "bounded"` for a
 bounded child seal or typed local exhaustion, with the host-known `bound`

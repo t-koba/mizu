@@ -26,7 +26,7 @@ from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_admission import fresh_directory
 from .engine_collaboration import (child_identity, child_reply, child_start,
-                                   delegate_guard, observe_child)
+                                   delegate_guard, deliver_children, observe_child)
 from .errors import Denied
 from .fs import canonical, digest, loads_finite
 
@@ -176,9 +176,12 @@ def _run(engine, parent, child: _Child, role, snap: dict, identity: dict) -> Non
         def capture(ctx):
             child.context = ctx
         with child.guard:
-            record, outcome = engine._delegate_child(
-                parent, role, child.task, snap, child.run_dir,
+            reply = engine._run_child(
+                parent, role, child.task, snap, child.run_dir, ASYNC_CHILD,
                 context_sink=capture, identity=identity)
+            # A link failure affects delivery, not the execution outcome.
+            outcome = 'failed' if 'error' in reply else 'succeeded'
+            record, = deliver_children(parent, child.task, [reply])
     except BaseException as exc:
         outcome = 'failed'
         record = child_reply({**identity, 'status': 'interrupted', 'error': str(exc)})

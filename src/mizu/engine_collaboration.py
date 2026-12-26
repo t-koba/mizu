@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -126,55 +127,43 @@ class EngineCollaborationMixin:
             if parent.config is not self.config:
                 raise Denied("Child invocation requires the admitting configuration")
             mode.owner(self.config, parent.project, parent.role.name, parent.role)
-            if mode.live:
-                return self._lend_workspace(parent, roles[0], task, mode.asynchronous)
-            return self._isolated_children(parent, roles, task, args.get("source_snapshot"))
+            if mode.asynchronous:
+                from .delegation_async import start
+                return start(self, parent, parent.run_dir.name, roles[0].name, task, parent.snapshot)
+            return self._sync_children(parent, mode, roles, task, args.get("source_snapshot"))
 
-    def _isolated_children(self, parent, roles, task, source):
-        reserved = parent._reservation_view is not None
-        if reserved:
-            # get validates the retained manifest and its content-addressed ID.
-            # Never touch the parent's live execution or workspace on this path.
+    def _sync_children(self, parent, mode, roles, task, source):
+        if parent._reservation_view is not None:
+            # Only a pinned isolated request passed the reservation gate.
             snap = parent.project.snapshots.get(source)
         else:
-            snap = _capture_input(parent, "Consultation")
+            snap = _capture_input(parent, "Delegation" if mode.live else "Consultation")
 
         @self.config.runtime_policy()
-        def ask(role) -> dict:
-            run_dir = fresh_directory(parent.project)
-            return self._run_child(parent, role, task,
-                                   snap, run_dir, live=False)
+        def execute(role):
+            return self._run_child(parent, role, task, snap, fresh_directory(parent.project), mode)
 
-        with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
-            results = list(pool.map(ask, roles))
-        results = deliver_children(parent, task, results)
+        def isolated(role):
+            # Don't inherit caller-local lock reuse, even when running inline.
+            return contextvars.Context().run(execute, role)
+
+        with delegate_guard(parent, roles[0]) if mode.live else contextlib.nullcontext():
+            workers = min(len(roles), self.config.limits.parallel_consults)
+            if mode.live:
+                replies = [execute(roles[0])]
+            elif workers == 1:
+                replies = list(map(isolated, roles))
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    replies = list(pool.map(isolated, roles))
+            results = deliver_children(parent, task, replies)
         for result in results:
             observe_child(parent, result)
-        return {"snapshot": snap["id"], "roles": [r.name for r in roles],
-                "answers": results}
+        if mode.live:
+            return results[0]
+        return {"snapshot": snap["id"], "roles": [r.name for r in roles], "answers": results}
 
-    def _lend_workspace(self, parent, role, task, asynchronous):
-        if asynchronous:
-            from .delegation_async import start
-
-            return start(self, parent, parent.run_dir.name, role.name, task, parent.snapshot)
-        snap = _capture_input(parent, "Delegation")
-        with delegate_guard(parent, role):
-            result, _ = self._delegate_child(parent, role, task, snap, fresh_directory(parent.project))
-        observe_child(parent, result)
-        return result
-
-    def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
-                        *, identity=None, context_sink=None) -> tuple[dict, str]:
-        """Return the delivery record and the independent child execution outcome."""
-        result = self._run_child(parent, role, task, snap, run_dir, live=True,
-                                 context_sink=context_sink, identity=identity)
-        outcome = "failed" if "error" in result else "succeeded"
-        delivered, = deliver_children(parent, task, [result])
-        return delivered, outcome
-
-    def _run_child(self, parent, role, task, snap, run_dir, *, live,
-                   identity=None, context_sink=None):
+    def _run_child(self, parent, role, task, snap, run_dir, mode, *, identity=None, context_sink=None):
         """Execute one admitted child. Only the live-tree caller lends write authority."""
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
                               DrainYieldExceeded, RequestYieldExceeded,
@@ -182,6 +171,7 @@ class EngineCollaborationMixin:
                               cleanup, container_runtime, now,
                               prompt_for, write_json)
 
+        live = mode.live
         workspace = parent.workspace if live else run_dir / "input"
         kind = "Delegation" if live else "Consultation"
         ctx = None
@@ -208,7 +198,7 @@ class EngineCollaborationMixin:
                           stop=parent.stop, goal=parent.goal, spend_from=parent if live else None)
             ctx.ephemeral = True
             ctx.parent_run = parent.run_dir.name
-            ctx.dispatch_class = "delegate" if live else "consult"
+            ctx.dispatch_class = mode.grant
             if context_sink is not None:
                 context_sink(ctx)
             request = ("Task:\n" if live else "Request:\n") + task
