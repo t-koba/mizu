@@ -868,6 +868,10 @@ name. Active runs, count mismatches, missing or incomplete inventories, and
 check rows bound to a run outside the inventory stay pending. A request-bound
 wait uses its exact CI-request run ledger; its missing result carries the same
 bounded reported-check context and is scoped to the dispatched runs it records.
+The worker result queue delivers the validated request conclusion even when
+its selected checks passed but a dispatched run failed, or no complete set
+could be attributed to those runs. In the latter case `checks` is empty and
+the result is failure, not evidence of passing checks.
 A filtered or merely empty checks listing cannot attest run coverage. These
 extra fields are host-only and not returned by ordinary `vcs_read`.
 

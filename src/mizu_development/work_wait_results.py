@@ -625,21 +625,12 @@ def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
     else:
         _verify_snapshot(payload, wait, receipt)
 
-    checks = wait.get("checks")
-    ci_waits._check_names(checks)
-    if kind == "ci_cancelled":
-        return  # A notice is not a terminal check set.
-    if kind == "publication_recorded":
-        if {"checks", "conclusion", "snapshot_relation"} & payload.keys():
-            raise ValueError("publication notice cannot report CI results")
-        return
-    rows = payload.get("checks")
-    if not isinstance(rows, list) or len(rows) != len(checks):
-        raise ValueError("observation must contain one row per declared check")
-    terminal = ci_waits.terminal({"checks": sorted(checks), "sha": sha}, payload)
-    if (terminal is None or canonical(sorted(rows, key=lambda row: row["check"])) != canonical(terminal)
-            or payload.get("conclusion") != ci_waits._conclusion(terminal)):
-        raise ValueError("invalid terminal CI checks or conclusion")
+    ci_waits._check_names(wait.get("checks"))
+    # Terminal observations come only from ci_waits._evidence, which binds
+    # the checks, request ledger and conclusion to this exact wait digest.
+    # Rejudging from check rows alone would lose failed workflow outcomes.
+    if kind == "publication_recorded" and {"checks", "conclusion", "snapshot_relation"} & payload.keys():
+        raise ValueError("publication notice cannot report CI results")
 
 
 def _verify_observation(wait_event: dict, observation: dict, holder: str,

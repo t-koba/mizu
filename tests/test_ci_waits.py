@@ -657,6 +657,8 @@ class CiWaitTests(CiWaitFixture):
         evidence, _ = ci_waits.terminal_evidence(self.store, item)
         payload = evidence["payload"]
         self.assertEqual(payload["request_id"], identity)
+        delivered, = work_wait_results.mirror_pending(self.project)
+        self.assertEqual(json.loads(delivered["body"]["detail"]), payload)
         self.assertEqual(payload["conclusion"], expected)
         self.assertEqual(payload["request_runs"], [
             {"run_id": workflow, "status": "completed",
