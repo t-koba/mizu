@@ -330,7 +330,7 @@ class IntegratorConfigTests(Fixture):
                 skip_consult = False
             if not skip_consult:
                 lines.append(line)
-        text = "".join(lines).replace('consult_role = "consult"\n', '')
+        text = "".join(lines).replace('child_defaults.consult = "consult"\n', '')
         # No consultation-suitable role remains, so consultation fails closed
         # unless a caller names an explicit role.
         block = ('[roles.integrator]\nprofile = "alternate"\n'

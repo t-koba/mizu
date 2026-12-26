@@ -95,7 +95,7 @@ class ConsultGateTests(Fixture):
             self.admitted_call(Engine(self.config, driver=ScriptDriver()), "consult", {"request": "q?"})
         roles = self.config.roles
         roles["advisor"] = dataclasses.replace(roles["consult"], name="advisor")
-        roles["reporter"] = dataclasses.replace(roles["reporter"], consult_role="advisor")
+        roles["reporter"] = dataclasses.replace(roles["reporter"], child_defaults={"consult": "advisor"})
         result = self.admitted_call(Engine(self.config, driver=ScriptDriver()), "consult", {"request": "q?"})
         self.assertEqual(result["roles"], ["advisor"])
         # Unknown configured default fails at load, not at call time.
@@ -103,7 +103,7 @@ class ConsultGateTests(Fixture):
         path = self.root / "config/unknown-consult-role.toml"
         from mizu.config import load
         for name in ("ghost", "worker"):
-            path.write_text(text.replace('consult_role = "consult"', f'consult_role = "{name}"'))
+            path.write_text(text.replace('child_defaults.consult = "consult"', f'child_defaults.consult = "{name}"'))
             with self.assertRaisesRegex(ConfigError, name):
                 load(path)
 

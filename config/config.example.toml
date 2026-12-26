@@ -654,8 +654,8 @@ diagnostic_bytes = 2048      # Failed adapter stderr tail sent to the model; 0 d
 
 [roles.worker]
 # Defaults apply only to this caller. Omit to require explicit child names.
-consult_role = "consult"
-# delegate_role = "implementer"  # Requires delegate and a configured target.
+child_defaults.consult = "consult"
+# child_defaults.delegate = "implementer"  # Requires delegate and a configured target.
 # unit_queue = "timeline"
 # child_queue = "timeline"  # Only if readers may see child answers.
 # compaction_summary_instructions = ""  # Pi engines: override profile; empty delegates to the SDK.
@@ -767,7 +767,7 @@ capabilities = ["files", "read", "work_items_read", "finish"]
 
 # Enable these two on a separate candidate project, not on the deployed release.
 [roles.maintainer]
-consult_role = "consult"
+child_defaults.consult = "consult"
 profile = "primary"
 policy = ["policies/shared.md", "policies/maintainer.md"]
 workspace = "write"

@@ -846,8 +846,7 @@ class Role:
     selector: str = ""
     attributes: dict = dataclasses.field(default_factory=dict)
     child_modes: tuple[str, ...] = ()
-    consult_role: str = ""
-    delegate_role: str = ""
+    child_defaults: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Independent exact retained-evidence read sources; grants remain explicit.
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
@@ -1869,7 +1868,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     from .selection import attributes
     if not ID.fullmatch(name):
         raise ConfigError("Invalid role name")
-    keys(role, {"child_modes", "consult_role", "delegate_role", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
+    keys(role, {"child_modes", "child_defaults", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
                 "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue", "child_queue"}, f"roles.{name}")
@@ -2002,8 +2001,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
                        child_modes=strings(role.get("child_modes", []), f"roles.{name}.child_modes"),
-                       consult_role=string(role.get("consult_role", ""), f"roles.{name}.consult_role"),
-                       delegate_role=string(role.get("delegate_role", ""), f"roles.{name}.delegate_role"),
+                       child_defaults=role.get("child_defaults", {}),
                        check_result_wake=check_result_wake,
                        finish_outcomes=finish_outcomes,
                        persistent_exec=persistent_exec,
@@ -2086,12 +2084,13 @@ class ChildMode:
             raise Denied("Async delegation child requires a file-only role without native tools")
         return role
 
-    def default(self, caller: Role) -> str:
-        return caller.delegate_role if self.live else caller.consult_role
+    def default(self, config: Config | None, caller: Role) -> str | None:
+        configured = config.roles.get(caller.name) if config is not None else caller
+        return configured.child_defaults.get(self.grant) if configured else None
 
     def target(self, config: Config, caller: Role, name: str | None) -> Role:
         if name is None:
-            name = self.default(caller)
+            name = self.default(config, caller)
         if not name:
             raise Denied(f"{self.grant} needs an explicit role or a configured default")
         if self.live and name == caller.name:
@@ -2154,13 +2153,15 @@ def load(file: Path) -> Config:
     for caller in roles.values():
         if len(set(caller.child_modes)) != len(caller.child_modes) or set(caller.child_modes) - CHILD_REQUESTS.keys():
             raise ConfigError(f"Invalid or duplicate child mode in role {caller.name}")
-        for mode in CHILD_REQUESTS.values():
-            if mode.grant in caller.child_modes:
-                mode.checked(roles, caller.name)
-            if target := mode.default(caller):
-                if mode.grant not in caller.capabilities or (mode.live and target == caller.name):
-                    raise ConfigError(f"Invalid {mode.grant} default for {caller.name}: {target}")
-                mode.checked(roles, target)
+        for grant in caller.child_modes:
+            CHILD_REQUESTS[grant].checked(roles, caller.name)
+        keys(caller.child_defaults, set(CHILD_REQUESTS), f"roles.{caller.name}.child_defaults")
+        for grant, target in caller.child_defaults.items():
+            mode = CHILD_REQUESTS[grant]
+            if (not isinstance(target, str) or grant not in caller.capabilities
+                    or (mode.live and target == caller.name)):
+                raise ConfigError(f"Invalid {grant} default for {caller.name}")
+            mode.checked(roles, target)
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
     from mizu_development import consumers, work_protocol

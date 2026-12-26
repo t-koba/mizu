@@ -54,6 +54,10 @@ class ChildSlotTests(Fixture):
                 # This role's tools fit either mode, but it only accepts isolated calls.
                 with self.assertRaisesRegex(ConfigError, "not a delegate target"):
                     engine.request_child(ctx, "delegate", self.args("consult"))
+                # A turn cannot introduce a route omitted by the configured caller.
+                redirected = dataclasses.replace(ctx.role, child_defaults={"delegate": "helper"})
+                with patch.object(ctx, "role", redirected), self.assertRaisesRegex(Denied, "explicit role"):
+                    engine.request_child(ctx, "delegate", {"request": "Inspect"})
                 capture.assert_not_called()
             ctx.handle("finish", FINISH)
             try:

@@ -620,7 +620,7 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
     else:
         description, schema = DEFINITIONS[name]
     if role is not None and name in CHILD_REQUESTS:
-        target = CHILD_REQUESTS[name].default(role)
+        target = CHILD_REQUESTS[name].default(config, role)
         description += f" Default role: {target}." if target else " Name the target explicitly."
     gate = GRANTED_MANUALS.get(name)
     if gate is None or gate[0] in capabilities:

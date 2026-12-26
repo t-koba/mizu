@@ -414,7 +414,7 @@ class DelegateTests(Fixture):
 
     def test_configured_default_delegation_uses_admitted_caller(self):
         config = _configured(self)
-        config.roles["reporter"] = dataclasses.replace(config.roles["reporter"], delegate_role="helper")
+        config.roles["reporter"] = dataclasses.replace(config.roles["reporter"], child_defaults={"delegate": "helper"})
         driver = ScriptDriver()
         record = self.admitted_call(Engine(config, driver=driver), "delegate", {"request": "t"})
         self.assertEqual(record["role"], "helper")
@@ -815,7 +815,7 @@ class DelegateTests(Fixture):
         text = self.file.read_text().replace('"queues", "consult", "work_items_read"',
                                               '"queues", "delegate", "consult", "work_items_read"', 1)
         def configured(name):
-            return text.replace('[roles.worker]\n', f'[roles.worker]\ndelegate_role = "{name}"\n')
+            return text.replace('[roles.worker]\n', f'[roles.worker]\nchild_defaults.delegate = "{name}"\n')
         for name in ("ghost", "searcher", "worker", "consult"):
             self.file.write_text(configured(name))
             with self.assertRaisesRegex(ConfigError, name):
@@ -827,7 +827,7 @@ class DelegateTests(Fixture):
                  '"verify", "vcs_read", "materialize", "finish"]\n')
         self.file.write_text(valid)
         loaded = load(self.file)
-        self.assertEqual(loaded.roles["worker"].delegate_role, "implementer")
+        self.assertEqual(loaded.roles["worker"].child_defaults, {"delegate": "implementer", "consult": "consult"})
         # Without finish the same role still fails load: every configured
         # role carries finish for its own top-level runs.
         self.file.write_text(valid.replace(
