@@ -50,6 +50,14 @@ class VcsRefInjectionTests(Fixture):
         after = self.project.snapshots.capture_files(self.project.workspace)
         self.assertEqual(before["code_digest"], after["code_digest"])
 
+    def test_conflicting_ref_tree_leaves_prior_view_intact(self):
+        root = self.project.root
+        vcs.inject_refs(root, {"main": SHA_A})
+        with self.assertRaises(Denied):
+            vcs.inject_refs(root, {"topic/sub/head": SHA_B, "topic": SHA_A})
+        self.assertEqual(vcs.list_refs(root), ["main"])
+        self.assertEqual(vcs.read_ref(root, "main"), SHA_A)
+
     def test_stale_refs_pruned_on_refresh(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A, "old": SHA_B})
         vcs.inject_refs(self.project.root, {"main": SHA_A})

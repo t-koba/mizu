@@ -2711,10 +2711,8 @@ operations. `src/mizu_development/ci_requests.py` owns the durable CI
 workflow-attempt ledger and its bounded local reads. `mizu_development.ci_polling`,
 `vcs_proposal_poll` and `vcs_poll_state` own periodic CI/proposal polling and
 persisted poll state.
-`src/mizu/context_host_tools.py` (`ContextHostToolsMixin._op_sync`)
-implements the grant-gated `sync` refresh; `src/mizu/daemon_runtime.py`
-(`poll_project_vcs` coordinating `refresh_upstream`, `upstream_fetch_due`/`poll_upstream`) implements the
-best-effort daemon periodic fetch.
+`mizu_development.vcs_upstream_poll` owns both grant-gated writer `sync`
+and the best-effort periodic fetch coordinated by `mizu_development.vcs_poll`.
 
 | Key | Default | Description |
 |---|---|---|
@@ -2903,7 +2901,9 @@ projects at most 32 failures. The 1024-check VCS status-parser cap,
 64-extra-branch wake-set cap, and per-tick polling settings are unchanged. No
 additional store or adapter behavior is introduced.
 
-Host-side `inject_refs` writes validated refs as read-only (`0o444`) files
+A refresh rejects a ref tree containing both a file and a descendant (such
+as `topic` and `topic/head`) before pruning the previous view. Both daemon
+polls and writer `sync` use the same host refresh. `inject_refs` writes validated refs as read-only (`0o444`) files
 under the project-local harness store `upstream-refs/*` (a sibling of
 `workspace/`, at most 4096 refs; stale entries pruned on refresh; symlink
 escapes refused), so harness state never appears in the product working

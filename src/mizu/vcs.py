@@ -137,6 +137,10 @@ def validate_refs(refs) -> dict:
         raise Denied("VCS adapter must return a refs object with at most 4096 entries")
     for name, sha in refs.items():
         _check_ref_name(name)
+        # A ref file cannot also be a directory. Reject the entire mapping
+        # before injection prunes anything from the previous view.
+        if any(name[:i] in refs for i, char in enumerate(name) if char == "/"):
+            raise Denied("Conflicting VCS ref paths")
         if not isinstance(sha, str) or not _SHA.fullmatch(sha):
             raise Denied("Invalid VCS ref digest")
     return dict(refs)
@@ -231,8 +235,8 @@ def inject_refs(project_root: Path, refs: dict) -> dict:
     files and unneeded empty directories are removed bottom-up so a
     fetch can refresh refs across file/directory namespace changes.
     The store root is preserved.
-    Bounds: at most 4096 refs. Trust: host side only (the daemon/operator fetch path), never
-    model-invoked; content stays external-untrusted. Retry/cancellation:
+    Bounds: at most 4096 refs. Trust: host side only (daemon or granted
+    writer sync); content stays external-untrusted. Retry/cancellation:
     single pass, no retry. Evidence: returned receipt names the prefix
     and count. Failure: ``Denied`` on invalid refs, symlink escape, or
     blocked paths.

@@ -11,6 +11,10 @@ COVERED = array(obj({"id": ITEM_ID,
                      "checks": array(text(256), 64)}, ("id", "rev", "checks")), MAX_COVERED_ITEMS)
 
 TOOLS = {
+    "sync": ("Refresh the upstream refs you can read at refs/remotes/upstream/ without editing your "
+             "worktree. Requires a writable workspace and the trusted VCS adapter. Apply any merge "
+             "as workspace edits and verify them.",
+             obj()),
     "vcs_read": ("Inspect CI status, logs, artifacts, PR comments, proposals and publication "
                  "evidence without publishing or dispatching CI. Remote reads go through the "
                  "trusted VCS adapter; publications and ci_requests use only durable project "

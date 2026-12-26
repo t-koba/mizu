@@ -3,6 +3,7 @@ import dataclasses
 import json
 import sys
 import unittest
+from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
 from mizu import vcs
@@ -85,6 +86,17 @@ class VcsSyncTests(Fixture):
         with self.assertRaises(Denied):
             ctx.handle("sync", {})
 
+    def test_sync_reports_host_errors_without_a_success_receipt(self):
+        ctx = self._synced_context()
+        with patch.object(vcs, "fetch_refs", side_effect=OSError("fetch failed")) as fetch:
+            with self.assertRaisesRegex(Denied, "Upstream sync is unavailable: fetch failed"):
+                ctx.handle("sync", {})
+            self.assertEqual(fetch.call_args.kwargs["cancel"], ctx.tools_cancelled)
+        with patch.object(vcs, "inject_refs", side_effect=OSError("inject failed")):
+            with self.assertRaisesRegex(Denied, "Upstream refs are unavailable: inject failed"):
+                ctx.handle("sync", {})
+        self.assertFalse((ctx.run_dir / "sync.json").exists())
+
     def test_sync_refreshes_refs_and_writes_receipt(self):
         ctx = self._synced_context()
         out = ctx.handle("sync", {})
@@ -96,7 +108,8 @@ class VcsSyncTests(Fixture):
         self.assertEqual(out["refs"], ["main"])
         self.assertEqual(vcs.read_ref(self.project.root, "main"), SHA_A)
         receipt = json.loads((ctx.run_dir / "sync.json").read_text())
-        self.assertEqual(receipt["refs"], {"main": SHA_A})
+        self.assertEqual(receipt, {"refs": {"main": SHA_A}, "injected": 1,
+                                   "prefix": out["prefix"], "trust": out["trust"]})
         # Harness state stays outside the product working tree.
         self.assertFalse((self.project.workspace / "refs").exists())
         self.assertFalse((self.project.workspace / "upstream-refs").exists())

@@ -39,7 +39,6 @@ from .drivers import DriverCheckpoint, driver_for
 from . import driver_tools as _driver_tools
 from .context_driver import ContextDriverMixin
 from . import context_protocol
-from .context_host_tools import ContextHostToolsMixin
 from .context_kernel_tools import ContextKernelToolsMixin
 from .context_evidence import ContextEvidenceMixin
 from .context_web_tools import ContextWebToolsMixin
@@ -49,7 +48,7 @@ from .context_role_tools import ContextRoleToolsMixin
 from .context_join_tools import ContextJoinToolsMixin
 from mizu_development import work_tools as installed_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
-from mizu_development import vcs_read_tool, vcs_request_tool, vcs_mutations
+from mizu_development import vcs_read_tool, vcs_request_tool, vcs_mutations, vcs_upstream_poll
 from .engine_admission import EngineAdmissionMixin
 from .engine_dispatch import EngineDispatchMixin
 from .engine_delegation import (EngineDelegationMixin, CONSULT_FORBIDDEN,
@@ -184,8 +183,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 ContextEvidenceMixin, ContextWebToolsMixin,
                 ContextCheckToolsMixin, ContextReadToolsMixin,
                 ContextRoleToolsMixin, ContextJoinToolsMixin,
-                ContextGrantReadToolsMixin,
-                ContextHostToolsMixin):
+                ContextGrantReadToolsMixin):
     request_count = _spend_counter("request_count")
     tool_count = _spend_counter("tool_count")
     wrap_up_requests = _spend_counter("wrap_up_requests")
@@ -579,6 +577,11 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         return workspace_reads.op_read(
             self, args, max_identities=MAX_READ_IDENTITIES)
 
+    def _op_report(self, args: dict) -> dict:
+        self.commentary = args
+        write_json(self.run_dir / "commentary.json", args)
+        return {"staged": True}
+
 
     _DISPATCH = {
         "diff": ContextReadToolsMixin._op_diff, "files": ContextReadToolsMixin._op_files, "read": _op_read, "result_read": ContextReadToolsMixin._op_result_read,
@@ -598,7 +601,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "message_read": ContextKernelToolsMixin._op_message_read,
         "message_refs": ContextKernelToolsMixin._op_message_refs,
         "queue_remove": ContextKernelToolsMixin._op_queue_remove,
-        "sync": ContextHostToolsMixin._op_sync,
+        "sync": vcs_upstream_poll.sync,
         "vcs_request": vcs_request_tool.request,
         "vcs_read": vcs_read_tool.read,
         "vcs_publish": vcs_mutations.publish,
@@ -607,7 +610,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "materialize": ContextRoleToolsMixin._op_materialize,
         "driver_call": _driver_tools.op_driver_call,
         "consult": ContextJoinToolsMixin._op_consult, "delegate": ContextJoinToolsMixin._op_delegate,
-        "delegate_join": ContextJoinToolsMixin._op_delegate_join, "report": ContextHostToolsMixin._op_report,
+        "delegate_join": ContextJoinToolsMixin._op_delegate_join, "report": _op_report,
         "research_read": ContextRoleToolsMixin._op_research_read, "research": ContextRoleToolsMixin._op_research,
         "finish": ContextFinishMixin._op_finish,
     }

@@ -415,10 +415,6 @@ DEFINITIONS = {
                "Follow the role's structure and length policy. The host attaches recorded evidence "
                "separately.",
                obj({"title": text(200), "body": text(48000)}, ("title", "body"))),
-    "sync": ("Refresh the upstream refs you can read at refs/remotes/upstream/ without editing your "
-             "worktree. Requires a writable workspace and the trusted VCS adapter. Apply any merge "
-             "as workspace edits and verify them.",
-             obj()),
     **vcs_protocol.TOOLS,
     "research_read": ("Read your role's research state and generation without changing either.",
                obj()),

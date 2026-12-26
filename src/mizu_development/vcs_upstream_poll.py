@@ -3,24 +3,36 @@ from __future__ import annotations
 
 from mizu.errors import Denied
 from mizu import vcs as _vcs
-from mizu.fs import now as now_iso
+from mizu.fs import now as now_iso, write_json
 from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
-                              vcs_poll_fetch_timeout)
+                              vcs_default_branch, vcs_poll_fetch_timeout)
+
+
+def _refresh(settings, project, *, cancel=lambda: False) -> dict:
+    """One trusted fetch and injection; neither path edits the worktree."""
+    try:
+        refs = _vcs.fetch_refs(settings, cancel=cancel)["refs"]
+    except OSError as exc:
+        raise Denied(f"Upstream sync is unavailable: {exc}") from exc
+    try:
+        receipt = _vcs.inject_refs(project.root, refs)
+    except OSError as exc:
+        raise Denied(f"Upstream refs are unavailable: {exc}") from exc
+    return {**receipt, "refs": refs}
+
+
+def sync(context, args: dict) -> dict:
+    if context.role.workspace != "write":
+        raise Denied("Sync requires a writable workspace")
+    receipt = _refresh(context.config.vcs, context.project, cancel=context.tools_cancelled)
+    write_json(context.run_dir / "sync.json", receipt)
+    refs = receipt["refs"]
+    return {**receipt, "synced": True, "evidence": "sync.json", "refs": sorted(refs),
+            "upstream": refs.get(vcs_default_branch(context.config))}
 
 
 def refresh_upstream(config, project) -> dict:
-    """Host-side upstream refresh: fetch refs and inject them read-only.
-
-    Schema: returns ``{"injected": n, "prefix": ..., "trust": ...}``.
-    Bounds: adapter bounds from ``config.vcs``; at most 4096 refs.
-    Trust: operator-owned adapter; refs stay external-untrusted.
-    Failure: ``Denied`` on adapter/shape errors; ``OSError`` on host I/O.
-    No capability check here; the ``sync`` tool adds the grant gate.
-    """
-    fetched = _vcs.fetch_refs(capped_vcs_settings(config.vcs, vcs_poll_fetch_timeout(config)))
-    receipt = _vcs.inject_refs(project.root, fetched["refs"])
-    return {"injected": receipt["injected"], "prefix": receipt["prefix"],
-            "trust": "external-untrusted", "refs": dict(fetched["refs"])}
+    return _refresh(capped_vcs_settings(config.vcs, vcs_poll_fetch_timeout(config)), project)
 
 
 def poll_upstream(config, project, state: dict, *, now: float, interval: float,
