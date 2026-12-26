@@ -500,9 +500,8 @@ class ArtifactTests(Fixture):
         listing = {"op": "artifacts", "branch": "mizu", "sha": SHA_A,
                    "limit": 2, "cursor": "opaque"}
         # Test runtime -> read_via -> controlled adapter, not a host integration.
-        with patch.object(ctx.project, "vcs_settings", return_value=adapter_settings(
-                serving_code(page, listing))):
-            out = ctx.handle("vcs_read", listing)["result"]
+        ctx.config = dataclasses.replace(config, vcs=adapter_settings(serving_code(page, listing)))
+        out = ctx.handle("vcs_read", listing)["result"]
         self.assertEqual(out, {"op": "artifacts", **page, "trust": "external-untrusted"})
         with patch.object(vcs, "invoke") as invoke:
             for change in ({"offset": 0}, {"limit": 257}, {"cursor": ""}):
