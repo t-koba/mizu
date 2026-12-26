@@ -5,10 +5,10 @@ from mizu.errors import Busy, Denied, MizuError
 from mizu.fs import lock, read_json, write_json
 from . import ci_waits, work_wait_results
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
-from .ci_polling import _live_ci_branches, poll_ci
+from .ci_polling import poll_ci
 from .vcs_poll_policy import (upstream_fetch_due, vcs_poll_enabled,
                               vcs_poll_interval, vcs_poll_proposals_enabled)
-from .vcs_poll_state import _refresh_ci_cache, refresh_poll_state
+from .vcs_poll_state import refresh_poll_state
 from .vcs_proposal_poll import poll_proposals
 from .vcs_upstream_poll import poll_upstream
 
@@ -67,22 +67,7 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
             fetched = poll_upstream(config, project, state, now=now, interval=interval)
             if fetched is not None:
                 events.append(fetched)
-            # Fetch can delete refs. Discover their lifetime before cache capacity
-            # selection, but keep skipped/disabled polls free of ref reads.
-            # When the CI tick is not due there is no complete inventory, so
-            # defer configured capacity selection (fixed envelope still
-            # applies) to avoid evicting live rows via a stale wake ref.
-            ci_poll_due = bool(config.vcs.get("command")
-                          and upstream_fetch_due(ci_state.get("last_poll"), now, interval))
-            live = None
-            if ci_poll_due:
-                try:
-                    live = _live_ci_branches(config, project)
-                except (Denied, OSError):
-                    pass  # Unknown inventory must not imply branch deletion.
-            _refresh_ci_cache(ci_state, shared, config, live_branches=live,
-                              defer_branch_cap=not ci_poll_due, now=now)
-            polled = poll_ci(config, project, ci_state, now=now, interval=interval)
+            polled = poll_ci(config, project, ci_state, now=now, interval=interval, shared=shared)
             if polled is not None:
                 ci_state["last_poll_ok"] = polled.get("ok") is True
                 events.append(polled)
@@ -170,10 +155,10 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                             "ci_wait_invalidation": state.get("ci_wait_invalidation"),
                             "failures": _clean_ci_failures(
                                 ci_state.get("failures"), config,
-                                defer_branch_cap=not ci_poll_due),
+                                defer_branch_cap=polled is None),
                             "successes": _clean_ci_successes(
                                 ci_state.get("successes"), config,
-                                defer_branch_cap=not ci_poll_due),
+                                defer_branch_cap=polled is None),
                             "head_coverage": ci_state.get("head_coverage", {})})
                 cache_persisted = True
             except (OSError, ValueError, TypeError) as exc:

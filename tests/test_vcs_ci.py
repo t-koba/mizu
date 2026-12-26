@@ -1251,7 +1251,7 @@ class CiCacheRetentionTests(Fixture):
                 with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
                       patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
                       patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
-                      patch("mizu_development.vcs.list_refs", side_effect=error),
+                      patch("mizu_development.vcs.list_refs", side_effect=[error, ["live-a"]]),
                       patch("mizu_development.vcs_responses.read_via") as reader):
                     event, = poll_project_vcs(config, self.project, state,
                                               now=15.0, interval=15.0)

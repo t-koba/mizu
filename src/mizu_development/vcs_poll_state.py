@@ -7,9 +7,7 @@ here.
 """
 from __future__ import annotations
 
-from mizu_development.ci_observation import (
-    _clean_ci_failures, _clean_ci_head_coverage)
-from mizu_development.ci_polling import _merge_ci_success_maps
+from mizu_development.ci_polling import _refresh_ci_cache
 from mizu_development.vcs_proposal_poll import _valid_proposal_cursor
 from mizu_development import work_bounds
 
@@ -54,8 +52,6 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
         ci_state["last_poll_ok"] = shared["last_poll_ok"]
     else:
         ci_state.pop("last_poll_ok", None)
-    ci_state["head_coverage"] = _clean_ci_head_coverage(
-        shared.get("head_coverage"), config, defer_branch_cap=True)
     # The CI-wait controller owns the cursor schema. Preserve a present value
     # unchanged so it can refuse invalid state rather than silently resetting it.
     if "ci_wait_cursor" in shared:
@@ -95,20 +91,3 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
     if refresh_ci:
         _refresh_ci_cache(ci_state, shared, config)
     return ci_state
-
-
-def _refresh_ci_cache(ci_state, shared, config=None, *, live_branches=None,
-                      defer_branch_cap=False, now=None):
-    """Refresh bounded CI facts only after any known-deleted refs are excluded."""
-    if not isinstance(shared, dict):
-        return
-    if isinstance(shared.get("failures"), dict):
-        ci_state["failures"] = _clean_ci_failures(
-            shared["failures"], config, live_branches=live_branches,
-            defer_branch_cap=defer_branch_cap)
-    ci_state["successes"] = _merge_ci_success_maps(
-        ci_state.get("successes"), shared.get("successes"), config,
-        live_branches=live_branches, defer_branch_cap=defer_branch_cap)
-    ci_state["head_coverage"] = _clean_ci_head_coverage(
-        shared.get("head_coverage"), config, live_branches=live_branches,
-        defer_branch_cap=defer_branch_cap, now=now)

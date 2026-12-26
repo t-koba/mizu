@@ -122,11 +122,26 @@ def _prune_ci_branch_map(mapping: dict, protected_branches, config=None, *,
     return pruned
 
 
+def _refresh_ci_cache(ci_state, shared, config=None, *, live_branches=None,
+                      defer_branch_cap=False, now=None):
+    """Refresh bounded CI facts only after any known-deleted refs are excluded."""
+    if not isinstance(shared, dict):
+        return
+    if isinstance(shared.get("failures"), dict):
+        ci_state["failures"] = _clean_ci_failures(
+            shared["failures"], config, live_branches=live_branches,
+            defer_branch_cap=defer_branch_cap)
+    ci_state["successes"] = _merge_ci_success_maps(
+        ci_state.get("successes"), shared.get("successes"), config,
+        live_branches=live_branches, defer_branch_cap=defer_branch_cap)
+    ci_state["head_coverage"] = _clean_ci_head_coverage(
+        shared.get("head_coverage"), config, live_branches=live_branches,
+        defer_branch_cap=defer_branch_cap, now=now)
 
 
-def _live_ci_branches(config, project):
-    """Complete local ref inventory plus the configured default branch; read errors propagate."""
-    live = set(_vcs.list_refs(project.root))
+def _live_ci_branches(config, names):
+    """Complete local ref inventory plus the configured default branch."""
+    live = set(names)
     # Preserve the fresh-workspace fallback used by CI target selection only
     # when an operator has configured a default branch; otherwise add nothing.
     default_branch = vcs_default_branch(config)
@@ -253,7 +268,7 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
 
 
 def poll_ci(config, project, state: dict, *, now: float, interval: float,
-            branches=None, reader=None) -> dict | None:
+            branches=None, reader=None, shared=None) -> dict | None:
     """Best-effort periodic CI polling into the dedicated CI notification cache.
 
     Schema: ``branches=None`` derives from injected upstream refs
@@ -275,9 +290,10 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
     error; this helper never publishes a snapshot. Failure: ``Denied``,
     ``OSError`` and ``ValueError`` become ``ok=False`` events, never raised.
     """
-    if not config.vcs.get("command"):
-        return None
-    if not upstream_fetch_due(state.get("last_poll"), now, interval):
+    if not config.vcs.get("command") or not upstream_fetch_due(state.get("last_poll"), now, interval):
+        # No inventory on skipped ticks: defer capacity selection rather than
+        # evicting live rows in favour of an obsolete wake branch.
+        _refresh_ci_cache(state, shared, config, defer_branch_cap=True, now=now)
         return None
     state["last_poll"] = now
     max_branches = ci_poll_max_branches(config)
@@ -290,13 +306,15 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
     do_read = reader if reader is not None else _default_reader
     targets = []
     try:
-        if branches is not None and len(list(branches)) > max_branches:
-            raise Denied("Too many CI branches per poll")
         if branches is None:
+            # One post-fetch view determines both capacity and targets. Even
+            # on failure import shared facts, but infer no branch deletion.
+            live = None
             try:
                 names = _vcs.list_refs(project.root)
-            except OSError as exc:
-                raise Denied(f"CI polling is unavailable: {exc}") from exc
+                live = _live_ci_branches(config, names)
+            finally:
+                _refresh_ci_cache(state, shared, config, live_branches=live, now=now)
             branches_total = len(names)
             if len(names) <= max_branches:
                 # Fall back to the configured default so a fresh workspace
@@ -311,6 +329,8 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 targets = [names[(start + i) % len(names)] for i in range(max_branches)]
                 state["ci_offset"] = (start + max_branches) % len(names)
         else:
+            if len(branches) > max_branches:
+                raise Denied("Too many CI branches per poll")
             targets = [_vcs.check_branch(b) for b in branches]
             branches_total = len(targets)
         failures = 0
@@ -452,7 +472,8 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         live = None
         if branches is None:
             try:
-                live = _live_ci_branches(config, project)
+                # A writer sync may have changed refs during adapter I/O.
+                live = _live_ci_branches(config, _vcs.list_refs(project.root))
             except OSError:
                 pass
         previous_failures = state.get("failures")

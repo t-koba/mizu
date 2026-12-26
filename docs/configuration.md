@@ -2897,7 +2897,11 @@ tick. Adapter calls are individually capped at
 Receipt-wait status/proposal driver calls are capped by the driver's configured
 `timeout_seconds`, which load validation requires to be no greater than
 `poll_status_timeout_seconds`. CI polls
-at most `poll_max_branches` actual branches per tick. Work-item CI waits have a
+at most `poll_max_branches` actual branches per tick. Cache selection and
+poll targets share one post-fetch ref inventory. An unavailable inventory
+fails that tick without status reads or inferring deletions. After status
+reads, CI checks ref lifetimes again because a writer may have synced during
+the calls. Work-item CI waits have a
 separate `poll_max_ci_wait_targets` budget (default 16, range 1–64) for unique
 receipt-resolved `(branch, SHA)` pairs, not items or candidate snapshots. A
 bounded rotating window (or, with `change_stream_enabled`, the change-driven

@@ -8,7 +8,6 @@ import unittest
 import uuid
 
 from support import Fixture
-from mizu_development import vcs
 from mizu_development.ci_polling import _live_ci_branches, poll_ci
 from mizu.config import load
 from mizu.errors import ConfigError
@@ -78,14 +77,11 @@ class DefaultBranchPollTests(Fixture):
 
     def test_live_inventory_uses_configured_default_only(self):
         config = self._config(BRANCH)
-        self.assertEqual(_live_ci_branches(config, self.project), {BRANCH})
-        vcs.inject_refs(self.project.root, {"develop": SHA_B})
-        self.assertEqual(_live_ci_branches(config, self.project),
-                         {"develop", BRANCH})
         empty = self._config("")
-        self.assertEqual(_live_ci_branches(empty, self.project), {"develop"})
-        vcs.inject_refs(self.project.root, {})
-        self.assertEqual(_live_ci_branches(empty, self.project), set())
+        self.assertEqual(_live_ci_branches(config, []), {BRANCH})
+        self.assertEqual(_live_ci_branches(config, ["develop"]), {"develop", BRANCH})
+        self.assertEqual(_live_ci_branches(empty, ["develop"]), {"develop"})
+        self.assertEqual(_live_ci_branches(empty, []), set())
 
     def test_empty_workspace_poll_targets_configured_default(self):
         seen = []

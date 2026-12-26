@@ -215,7 +215,6 @@ class CiChangesTests(CiWaitFixture):
         with patch("mizu_development.vcs_poll.poll_upstream", return_value=None), \
                 patch("mizu_development.vcs_poll.poll_ci", return_value=None), \
                 patch("mizu_development.vcs_poll.poll_proposals", return_value=None), \
-                patch("mizu_development.vcs_poll._live_ci_branches", return_value=set()), \
                 patch.object(vcs, "invoke", side_effect=self.adapter), \
                 patch("mizu.host_drivers.invoke", side_effect=lambda config, name, request, **kwargs:
                       self.adapter(config.vcs, request, **kwargs)):
