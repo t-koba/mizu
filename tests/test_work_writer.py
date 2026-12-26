@@ -530,28 +530,23 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.messages(), SCHEMA) if view["item"] == second["id"])
         self.assertEqual(view["wait"]["checks"], ["lint", "unit"])
 
-        for bad in ({**publication, "checks": ["unit", "unit"]},
-                    {**publication, "checks": ["unit", "bad\x85"]},
-                    {**publication, "branch": "bad\x85branch"},
-                    {**publication, "branch": "bad\u202ebranch"}):
-            with self.subTest(bad=bad), self.assertRaisesRegex(
-                    work_records.ConversionError,
-                    "CI wait|CI check|invalid CI wait branch"):
-                work_writer.append_blocked(
-                    self.project.kernel_queues, SCHEMA, previous=doing_view,
-                    previous_event_id=doing["message"]["id"], expected_rev=2,
-                    actor="worker", reason="Bad wait", wait=bad)
-        for bad in ({**receipt_wait, "publication_id": "a" * 40},
-                    {**receipt_wait, "sha": "bad"},
-                    {**receipt_wait, "checks": ["unit", "bad\x85"]}):
-            with self.subTest(bad=bad), self.assertRaisesRegex(
-                    work_records.ConversionError,
-                    "ci wait requires|CI wait check"):
-                work_writer.append_blocked(
-                    self.project.kernel_queues, SCHEMA,
-                    previous=second_doing_view,
-                    previous_event_id=second_doing["message"]["id"],
-                    expected_rev=2, actor="worker", reason="Bad wait", wait=bad)
+        # Both wait routes share check-name validation. Require the actual
+        # rejection reason, not an unrelated stale revision or retry conflict.
+        for wait, previous, event, cases in (
+                (publication, doing_view, doing, (
+                    ({"checks": ["unit", "unit"]}, "Duplicate CI wait check"),
+                    ({"branch": "bad\x85branch"}, "invalid CI wait branch"),
+                    ({"branch": "bad\u202ebranch"}, "invalid CI wait branch"))),
+                (receipt_wait, second_doing_view, second_doing, (
+                    ({"publication_id": "a" * 40}, "ci wait requires"),
+                    ({"sha": "bad"}, "ci wait requires")))):
+            for change, reason in (*cases, ({"checks": ["unit", "bad\x85"]}, "Invalid CI check name")):
+                with self.subTest(kind=wait["kind"], change=change), self.assertRaisesRegex(
+                        work_records.ConversionError, reason):
+                    work_writer.append_blocked(
+                        self.project.kernel_queues, SCHEMA, previous=previous,
+                        previous_event_id=event["message"]["id"], expected_rev=2,
+                        actor="worker", reason="Bad wait", wait={**wait, **change})
 
     @patch.object(work_records, "MAX_REVISIONS", 4)
     def test_retirement_is_one_terminal_completion_at_the_ceiling(self):
