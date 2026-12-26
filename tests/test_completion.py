@@ -161,11 +161,10 @@ class CompletionTests(Fixture):
 
     def test_consultation_records_count_once(self):
         from mizu.usage import summarize
-        def work(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "observed"})
-        result = self.admitted_call(Engine(self.config, driver=ScriptDriver(work)),
+        result = self.admitted_call(Engine(self.config, driver=ScriptDriver()),
                                     "consult", {"request": "review"})
-        self.assertEqual(len(result["answers"]), 1)
+        answer, = result["answers"]
+        self.assertTrue(answer["answer"])
         facts = summarize(self.project)
         self.assertEqual(facts["totals"]["runs"], 2)  # Caller plus child, not parent references.
         self.assertEqual(facts["totals"]["requests"], 2)
