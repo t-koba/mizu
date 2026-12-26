@@ -18,13 +18,15 @@ if TYPE_CHECKING:
     from .runtime import Context
 
 
-# Unclassified grants stay with the caller. Only synchronous children with
-# role exclusion can use action grants. Job ownership and joins never transfer.
+# Unclassified grants stay with the caller. Only implementation children can
+# edit, and only synchronous children can start external execution.
+# Job ownership and joins never transfer.
 CHILD_READS = driver_config.CHILD_READS | {
     "files", "read", "diff", "fetch", "probe", "search", "finish", "research_read",
     "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
 CONSULT_GRANTS = CHILD_READS | {"feed_updates"}
-DELEGATE_GRANTS = CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
+ASYNC_GRANTS = CHILD_READS | {"edit"}
+DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
     "exec", "experiment", "verify", "driver_tools", "research", "report", "materialize",
     "check_job", "consult"}
 CONSULT_FORBIDDEN = CAPABILITIES - CONSULT_GRANTS
@@ -123,7 +125,7 @@ class EngineDelegationMixin:
         settings = effective(self.config, role, role.profile)
         # Admission checks before consuming the one-start lease; launch checks
         # again against the pinned request. Neither may leave untracked runners.
-        if (not CHILD_READS.issuperset(role.capabilities) or role.engine_tools
+        if (not ASYNC_GRANTS.issuperset(role.capabilities) or role.engine_tools
                 or role.persistent_exec):
             raise Denied("Async delegation child requires a file-only role without native tools")
         if settings["mcp_servers"]:

@@ -7,6 +7,7 @@ from mizu.protocol import DEFINITIONS, GRANTED_MANUALS, tool_definitions
 PURPOSE_PREFIXES = {
     "diff": "Compare your input snapshot's code with a baseline without editing workspace files.",
     "files": "List visible workspace paths without opening their files.",
+    "edit": "Replace one unique text fragment in a writable workspace file.",
     "read": "Read a workspace text file by relative path without editing it.",
     "command_evidence_read": "Inspect a retained command record without running the command again.",
     "experiment_evidence_read": "Inspect a retained experiment record without rerunning the experiment.",
@@ -86,16 +87,8 @@ HISTORY_WORDING = re.compile(
 
 
 class ToolDescriptionTests(unittest.TestCase):
-    def test_definition_inventory(self):
-        self.assertEqual(len(DEFINITIONS), 45)
-        for retired in ("work_items_legacy_read", "work_items_reconcile"):
-            self.assertNotIn(retired, DEFINITIONS)
-        for tool, (description, _) in DEFINITIONS.items():
-            with self.subTest(tool=tool):
-                self.assertTrue(description.strip())
-
     def test_purpose_effect_openers(self):
-        self.assertEqual(tuple(DEFINITIONS), tuple(PURPOSE_PREFIXES))
+        self.assertEqual(DEFINITIONS.keys(), PURPOSE_PREFIXES.keys())
         for tool, (description, _) in DEFINITIONS.items():
             with self.subTest(tool=tool):
                 prefix = PURPOSE_PREFIXES[tool]

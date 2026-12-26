@@ -305,6 +305,12 @@ DEFINITIONS = {
              obj({"path": text(4096), "content_id": text(64),
                   "offset": PAGE_FIELDS["offset"],
                   "limit": {"type": "integer", "minimum": 1, "maximum": READ_PAGE_CHARS}}, ("path",))),
+    "edit": ("Replace one unique text fragment in a writable workspace file. "
+             "Supply its relative path, current read content_id, nonempty match and replacement "
+             "(empty deletes the fragment). UTF-8 only. Closes persistent exec. Returns the new "
+             "content_id; reread after uncertain delivery.",
+             obj({"path": text(4096), "content_id": text(64), "match": text(), "replacement": text()},
+                 ("path", "content_id", "match", "replacement"))),
     "command_evidence_read": ("Inspect a retained command record without running the command again. "
                               "Supply the full run and evidence UUIDs; there is no listing. "
                               "command_evidence_sources controls access (own by default; any "

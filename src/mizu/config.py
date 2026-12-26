@@ -22,7 +22,7 @@ from .fs import ID, READ_PAGE_CHARS, canonical, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 
-CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify", "check_job", "fetch", "probe",
+CAPABILITIES = frozenset({"diff", "files", "read", "edit", "exec", "experiment", "verify", "check_job", "fetch", "probe",
                           "driver_tools",
                           "search", "feed_updates", "consult", "delegate", "delegate_join",
                           "report", "finish", "research_read", "research", "input_history",

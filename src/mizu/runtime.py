@@ -59,7 +59,7 @@ from .errors import (AuthorityGrantMismatch, Busy, Cancelled, CaptureLimitExceed
                       DeadlineWrapUp, DrainYieldExceeded, MissingFinish, MizuError, ModelFailure,
                       ProtocolError)
 from .fs import (canonical, digest, loads_finite, lock, mkdir, now, read_json, relative_parts,
-                   safe_read, safe_write, sync_dir, write_json, PREVIEW_BYTES, READ_PAGE_CHARS,
+                   safe_read, safe_read_info, safe_write, sync_dir, write_json, PREVIEW_BYTES, READ_PAGE_CHARS,
                    text_preview, ID)
 from .project import Project
 from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
@@ -567,6 +567,30 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         return workspace_reads.op_read(
             self, args, max_identities=MAX_READ_IDENTITIES)
 
+    def _op_edit(self, args: dict) -> dict:
+        path, old, new = args["path"], args["match"], args["replacement"]
+        if self.role.workspace != "write" or self.project.snapshots.excluded(path):
+            raise Denied("Path is not writable")
+        if not old or old == new:
+            raise Denied("Edit requires a nonempty match and a change")
+        self.close_exec()
+        maximum = self.config.limits.file_bytes
+        data, info = safe_read_info(self.workspace, path, maximum)
+        if digest(data) != args["content_id"]:
+            raise Denied("Edit file changed; read again")
+        try:
+            source = data.decode("utf-8")
+            start = source.find(old)
+            if start < 0 or source.find(old, start + 1) >= 0:
+                raise Denied("Match must occur exactly once")
+            result = source.replace(old, new, 1).encode("utf-8")
+        except UnicodeError:
+            raise Denied("Edit requires UTF-8 text") from None
+        if len(result) > maximum:
+            raise LimitExceeded("Edited file exceeds file_bytes")
+        safe_write(self.workspace, path, result, executable=bool(info.st_mode & 0o111))
+        return {"path": path, "content_id": digest(result), "bytes": len(result)}
+
     def _op_report(self, args: dict) -> dict:
         self.commentary = args
         write_json(self.run_dir / "commentary.json", args)
@@ -574,6 +598,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
 
 
     _DISPATCH = {
+        "edit": _op_edit,
         "diff": ContextReadToolsMixin._op_diff, "files": ContextReadToolsMixin._op_files, "read": _op_read, "result_read": ContextReadToolsMixin._op_result_read,
         "input_history_list": ContextReadToolsMixin._op_input_history_list,
         "input_history_read": ContextReadToolsMixin._op_input_history_read,

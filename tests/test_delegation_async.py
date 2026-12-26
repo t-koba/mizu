@@ -28,7 +28,7 @@ def _configured(fixture):
                                  capabilities=(*roles['worker'].capabilities,
                                                'delegate', 'delegate_join'))
     helper = dataclasses.replace(roles['searcher'], name='helper',
-                                 capabilities=('files', 'read', 'finish'))
+                                 capabilities=('files', 'read', 'edit', 'finish'))
     return dataclasses.replace(fixture.config,
                                roles={**roles, 'worker': worker, 'helper': helper})
 
@@ -160,11 +160,24 @@ class AsyncDelegationTests(Fixture):
     def test_async_start_is_prompt_join_is_pending_then_exact_and_idempotent(self):
         started, release = threading.Event(), threading.Event()
         seen = {}
+        script = self.project.workspace / 'script'
+        script.write_bytes(b'aaa old')
+        script.chmod(0o700)
 
         def work(ctx, *_):
             if ctx.role.name == 'helper':
                 started.set()
                 seen['child_run'] = ctx.run_dir.name
+                names = {tool['name'] for tool in tool_definitions(ctx.role.capabilities)}
+                self.assertIn('mizu_edit', names)
+                self.assertNotIn('mizu_exec', names)
+                before = ctx.handle('read', {'path': 'script'})
+                edit = dict(path='script', content_id=before['content_id'], match='old', replacement='new')
+                with self.assertRaisesRegex(Denied, 'exactly once'):
+                    ctx.handle('edit', dict(edit, match='aa'))
+                seen['edit'] = ctx.handle('edit', edit)
+                with self.assertRaisesRegex(Denied, 'changed'):
+                    ctx.handle('edit', edit)
                 if not release.wait(5):
                     raise AssertionError('child release timed out')
                 ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Async child done',
@@ -198,6 +211,10 @@ class AsyncDelegationTests(Fixture):
         self.assertEqual(seen['pending']['run'], seen['child_run'])
         self.assertNotIn('answer', seen['pending'])
         self.assertEqual(seen['result'], seen['again'])
+        self.assertEqual(script.read_bytes(), b'aaa new')
+        self.assertEqual(seen['edit']['content_id'], digest(script.read_bytes()))
+        if os.name == 'posix':
+            self.assertTrue(script.stat().st_mode & 0o100)
         self.assertEqual(seen['result']['answer'], 'Async child done')
         self.assertEqual(seen['result']['task'], self.task)
         self.assertEqual(seen['result']['role'], 'helper')

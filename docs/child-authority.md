@@ -21,7 +21,7 @@ is no external runner, fan-out or second concurrent child.
 Under the parent's dispatch mutex and original admission-held workspace lease,
 `Engine._reserve_delegation` resolves the child's own role, inherits the caller's
 workspace mode, ensures `finish` and removes `check_job`. Only explicitly classified child grants are eligible. The in-process runner
-requires the observation subset without feed updates, native tools, persistent
+allows the observation subset and explicit `edit`, without feed updates, native tools, persistent
 execution or MCP servers. Admission checks this before spending the one-start
 lease. Launch rechecks it and uses the exact role returned by the resolver;
 only the request is stored. Selectors use

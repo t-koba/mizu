@@ -2208,14 +2208,31 @@ serializes them. The supplied Maintainer belongs to its own candidate project.
 Editor is intentionally not an autonomous role table: it is a separate,
 human-triggered stock harness connected through a readonly capsule.
 
+### Editing without command execution
+
+Grant `read` and `edit` to let an implementation child change text without
+`exec`. `edit` alone grants no command or general read access. It requires a
+writable workspace (inherited on delegation), never consultation. `mizu_edit`
+takes a relative `path`, the current `content_id` from `read`, and literal
+`match` and `replacement` strings (up to 32,768 characters each). The nonempty
+match must occur exactly once, including overlapping occurrences. An empty
+replacement deletes it. No creation, links, excluded paths or virtual refs.
+Both versions must be UTF-8 and fit `file_bytes`.
+
+Under the single-writer lease the host closes persistent execution, checks
+the source and atomically replaces the file, retaining executable status
+(owner-only permissions on POSIX). Success returns `path`, new `content_id`
+and `bytes`. A stale identity fails before writing. Cancellation or a lost
+reply need not undo a rename: reread from offset zero before retrying.
+
 ### Asynchronous delegation (opt-in, in-process)
 
 `mizu_delegate` is synchronous by default. A parent role holding both `delegate`
 and `delegate_join` can pass `async_mode=true`: Mizu reserves the caller's
 admitted snapshot, starts one ephemeral child execution thread in the same
 process, and returns a durable job id with the child's `run` identity promptly.
-The child shares the caller's workspace lease and spend ledger, is restricted to
-file edits, and holds neither `delegate` nor `delegate_join`. Its narrow
+The child shares the caller's workspace lease and spend ledger, can observe and
+edit files only through its explicit grants (`edit` for changes), and holds neither `delegate` nor `delegate_join`. Its narrow
 companion tool `mizu_delegate_join` accepts only that exact id; it reports a
 pending status with the child's `run` when the live reservation is available
 and returns the sealed child record (already carrying `run`) unchanged only
