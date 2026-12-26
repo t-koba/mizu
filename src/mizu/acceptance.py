@@ -461,16 +461,6 @@ def _slot_digest(bound):
     return digest(canonical(bound))
 
 
-def _slot(code, base, empty):
-    """Index name for one execution-start classification.
-
-    Cache content is provenance, not lookup identity (_slot_digest drops it),
-    so a slot is the non-cache scope plus the classification flag and can be
-    named without reading the cache.
-    """
-    return f'{_BASE}/index/{code}/{digest(canonical({**base, "cache_input_empty": empty}))}.json'
-
-
 def _index(code, bound):
     if not is_digest(code):
         raise Denied('Invalid acceptance source digest')
@@ -489,6 +479,11 @@ def _index_id(root, name):
 def lookup(root, code, bound):
     """Read the exact slot for a validated request; only absence returns None."""
     _cache_pair(bound)  # Never discard malformed provenance when naming the slot.
+    return _lookup_slot(root, code, bound)
+
+
+def _lookup_slot(root, code, bound):
+    """Cache content is provenance; only its execution-start class names a slot."""
     name = _index(code, bound)
     return _selected(root, name, code) if _present(root, name) else None
 
@@ -544,6 +539,11 @@ def _write_index(root, name, receipt_id):
     atomic_write(root / name, canonical({'schema': 1, 'receipt_id': receipt_id}), exclusive=True)
 
 
+def _proof(code, receipt_id):
+    return {'passed': True, 'code_digest': code, 'source': 'retained_acceptance',
+            'receipt_id': receipt_id}
+
+
 def retained_projection(project, snapshot):
     """Summarize one indexed receipt for this code, without assessing applicability.
 
@@ -568,8 +568,7 @@ def retained_projection(project, snapshot):
         if not path.name.endswith('.json') or not is_digest(path.stem):
             raise Denied('Invalid acceptance index name')
         receipt_id, _ = _selected(project.root, f'{name}/{path.name}', code)
-        return {'passed': True, 'code_digest': code, 'source': 'retained_acceptance',
-                'receipt_id': receipt_id, 'applicability': 'unassessed'}
+        return {**_proof(code, receipt_id), 'applicability': 'unassessed'}
     return None
 
 
@@ -586,6 +585,24 @@ def undecided(diagnostic) -> str | None:
     if isinstance(diagnostic, dict):
         return UNDECIDED.get(diagnostic.get("reason"))
     return None
+
+
+def _local_projection(project, code, scope, *, busy=False):
+    """Prefer empty-cache proof. While busy only probe usable classes."""
+    allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
+    candidates = (scope,)
+    if busy or 'cache_input' in scope:
+        classes = (True,) if busy and not allow else (True, False)
+        candidates = ({**scope, 'cache_input_empty': empty} for empty in classes)
+    for candidate in candidates:
+        match = _lookup_slot(project.root, code, candidate)
+        if match is not None:
+            receipt_id, _ = match
+            if candidate.get('cache_input_empty') is False and not allow:
+                return None, {'status': 'inapplicable', 'reason': 'nonempty_cache_input',
+                              'allow_nonempty_cache': False, 'receipt_id': receipt_id}
+            return _proof(code, receipt_id), None
+    return None, None
 
 
 def effective_projection(project, snapshot):
@@ -606,46 +623,23 @@ def effective_projection(project, snapshot):
             bound = _current_scope(project, diagnostic=diagnostic)
             if bound is None:
                 return None, diagnostic or None
-            diagnostic = None
-            candidates = [bound]
-            if 'cache_input' in bound:
-                candidates = [{**bound, 'cache_input_empty': empty} for empty in (True, False)]
-            allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
-            for candidate in candidates:
-                match = lookup(project.root, snapshot['code_digest'], candidate)
-                if match is None:
-                    continue
-                receipt_id, _ = match
-                if candidate.get('cache_input_empty') is False and not allow:
-                    diagnostic = {'status': 'inapplicable', 'reason': 'nonempty_cache_input',
-                                  'allow_nonempty_cache': False, 'receipt_id': receipt_id}
-                    continue
-                return ({'passed': True, 'code_digest': snapshot['code_digest'],
-                         'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
-            # CI binds the stable scope plus exact policy/adapter/snapshot identity.
-            from mizu_development.ci_acceptance import bound as ci_bound
-            bound = ci_bound(project, snapshot, bound)
-            if bound is not None:
-                match = lookup(project.root, snapshot['code_digest'], bound)
+            proof, diagnostic = _local_projection(project, code, bound)
+            if proof is not None:
+                return proof, None
+            from mizu_development.ci_acceptance import bound as imported_scope
+            scope = imported_scope(project, snapshot, bound)
+            if scope is not None:
+                match = lookup(project.root, code, scope)
                 if match is not None:
-                    receipt_id, _ = match
-                    return ({'passed': True, 'code_digest': snapshot['code_digest'],
-                             'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
+                    return _proof(code, match[0]), None
             return None, diagnostic
     except CacheOwned:
-        # Selection never reads cache content, so a receipt that matches the
-        # non-cache scope can be judged even while its owner holds the lock.
-        # A torn environment read can only miss, never match: _selected
-        # revalidates the receipt's own scope against the slot name.
+        # Only local class slots can decide without validating the live cache.
         base = _base_scope(project) if is_digest(code) else None
         if base is not None:
-            allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
-            for empty in ((True, False) if allow else (True,)):
-                name = _slot(code, base, empty)
-                if _present(project.root, name):
-                    return ({'passed': True, 'code_digest': code,
-                             'source': 'retained_acceptance',
-                             'receipt_id': _selected(project.root, name, code)[0]}, None)
+            proof, _ = _local_projection(project, code, base, busy=True)
+            if proof is not None:
+                return proof, None
         return None, {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}
 
 
