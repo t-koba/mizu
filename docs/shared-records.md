@@ -212,7 +212,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 Actual scheduled executions receiving direct SharedRecords-backed deliveries register a
 host-only `delivery-settlements/RUN_ID.json` before model dispatch. Native worker wait-result
 messages use the separate queue settlement described below. The record
-binds the actual 32-hex run ID, role, and CI-wait manifests. Each binding retains the role,
+binds the actual 32-hex run ID, role, and per-source wait manifests. Each binding retains the role,
 record ID, whole-record digest and acknowledgement token. Empty deliveries,
 readiness checks, previews and non-dispatched selector waits create no pins.
 The generic `freeze()` operation itself remains an in-memory operation, not a
@@ -227,8 +227,8 @@ tokens per family. The family keys of `effects` and any non-null `selected`
 must exactly match `manifests`; even an extra completed effect family prevents
 cleanup. Each delivered token initially has an `unresolved` effect.
 Live finalization explicitly records `not-selected` for unselected tokens, and
-`check-join` or `bounded` for selected CI tokens whose existing completion
-semantics require no receipt. These are skipped effects, not acknowledgements.
+`check-join` or `bounded` for selected CI and proposal tokens when the
+unit joins a check or reaches a bound. These are skipped effects, not acknowledgements.
 A required effect becomes `succeeded` only after its existing source-specific
 receipt operation returns normally. A partial batch or suppressed exception
 leaves unresolved effects; recovery never bypasses current-source validation or

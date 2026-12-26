@@ -39,8 +39,7 @@ class WorkerWaitRouteTests(Fixture):
                                            event_trigger=False, prepare=False)
         ci.assert_not_called()
         proposals.assert_not_called()
-        self.assertEqual(state["ci_manifest"], ())
-        self.assertEqual(state["proposal_manifest"], ())
+        self.assertEqual(state["wait_manifests"], {})
         self.assertEqual(state["wait_events"], [])
 
 

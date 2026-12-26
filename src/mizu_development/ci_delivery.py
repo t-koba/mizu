@@ -10,6 +10,7 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import atomic_write, digest, sync_dir
 from mizu.shared_records import Delivery, RECORD_BYTES, SharedRecords
 
+FAMILY = "ci"
 REFERENCES = "shared-record-receipts/ci-wait-references"
 _INDEXED = b"1\n"
 
@@ -39,7 +40,7 @@ def _ensure_index(shared):
         raise Denied("Invalid CI delivery reference index")
     for row in _registrations(shared.root, Scan(shared.root)):
         if not isinstance(row, str):
-            for entry in row['manifests']['ci']:
+            for entry in row['manifests'][FAMILY]:
                 _pin(shared, row['run'], entry['record_id'])
     shared._parents(name, create=True)
     atomic_write(shared.root / name, _INDEXED, exclusive=True)
@@ -151,11 +152,11 @@ def rollback(root, run, attempted):
 
 
 def release(root, row):
-    if not row['manifests']['ci']:
+    if not row['manifests'][FAMILY]:
         return
     from .ci_waits import _shared_store
 
     shared = _shared_store(root)
-    for raw in row['manifests']['ci']:
+    for raw in row['manifests'][FAMILY]:
         entry = Delivery(**raw)
         _discard_pin(shared, row['run'], entry)

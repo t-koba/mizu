@@ -19,7 +19,7 @@ from mizu.fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read
 from mizu.kernel.queues import QueueStore
 from mizu_development.publication import Publication
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
-                             _token, complete_selected, validate_selected,
+                             _token,
                              wait_page_bytes as _page_bytes)
 from mizu.smoke_refs import validate_refs
 from mizu_development.work_history import MAX_REVISIONS
@@ -358,14 +358,3 @@ def readiness_feed(state, store, item):
 def readiness_events(state):
     """Finalize without writes: no read-only probe may create evidence."""
     return _events(state["shared"], state["role"], state["selected"], persist=False)[0]
-
-
-def validate_selection(context, tokens):
-    validate_selected(context, shared_store(context.project.work_items),
-                      context.proposal_wait_manifest, tokens, "Proposal")
-
-
-def complete(context, finished):
-    """Apply explicitly selected frozen proposal-wait receipts after success."""
-    complete_selected(context, finished, shared_store(context.project.work_items),
-                      context.proposal_wait_manifest, "Proposal")

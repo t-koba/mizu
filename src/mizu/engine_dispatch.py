@@ -62,7 +62,7 @@ class EngineDispatchMixin:
                 subscribed=subscribed_failures, current_time=time.time(),
                 retry_seconds=retry))
         failure_events_rows = failure_page["events"]
-        wait_events, ci_manifest, proposal_manifest = work_wait_results.freeze_shared(
+        wait_events, wait_manifests = work_wait_results.freeze_shared(
             work_items, role_name, limit=project.config.limits.wait_events_limit)
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         # A check-result subscription is not a request to start unrelated
@@ -165,8 +165,8 @@ class EngineDispatchMixin:
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
-        return {'next_task': next_task, 'ci_manifest': ci_manifest,
-                'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot,
+        return {'next_task': next_task, 'wait_manifests': wait_manifests,
+                'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,
                 '_dispatch': _dispatch}

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture
 from mizu import delivery_settlement, host_records
-from mizu_development import ci_waits
+from mizu_development import ci_waits, work_wait_results
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import PREVIEW_BYTES, canonical, now
@@ -109,11 +109,11 @@ class HostRecordTests(CiWaitFixture):
         self.assertEqual(event['outcome'], self.refused)
         self.assertEqual(event['source_digest'], result['record_digest'])
         self.assertEqual(event['snapshot_id'], self.snapshot['id'])
-        ci_waits.complete(context, {'outcome': 'wait'})
+        work_wait_results.complete(context, "ci", {'outcome': 'wait'})
         self.assertEqual(self.delivery_context('reviewer').wait_events, context.wait_events)
         foreign = self.delivery_context('worker')
         with self.assertRaises(Denied):
-            ci_waits.validate_selection(foreign, [event['ack_token']])
+            work_wait_results.validate_selection(foreign, "ci", [event['ack_token']])
         self.acknowledge_delivery(context)
         self.assertEqual(ci_waits.pending(self.store, 'reviewer'), [])
         # Acknowledgement retires the event wake, not the blocked item.
@@ -272,7 +272,7 @@ class HostRecordTests(CiWaitFixture):
         self.store.transition(item['id'], expected_rev=item['rev'], actor='worker',
                               status='open', reason='Reconsider wait')
         self.acknowledge_delivery(context)
-        entry, = context.ci_wait_manifest
+        entry, = context.wait_manifests["ci"]
         self.assertTrue(ci_waits.shared_store(self.store).received(
             'worker', entry.record_id, entry.record_digest))
 
@@ -286,7 +286,7 @@ class HostRecordTests(CiWaitFixture):
         path.write_bytes(b'{}')
         self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
         self.acknowledge_delivery(context)
-        entry, = context.ci_wait_manifest
+        entry, = context.wait_manifests["ci"]
         self.assertTrue(ci_waits.shared_store(self.store).received(
             'worker', entry.record_id, entry.record_digest))
         path.write_bytes(original)

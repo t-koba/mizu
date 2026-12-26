@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
-from mizu_development import ci_conclusions, ci_waits, proposal_waits, reviews
+from mizu_development import ci_conclusions, reviews, work_wait_results
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .config import (failure_reaction, recorded_finish_effects,
@@ -569,12 +569,10 @@ class EngineRunMixin:
         if selected_failures:
             with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
                 failure_events.acknowledge(project, role_name, selected_failures)
-        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
-            ci_waits.complete(context, finished)
-            delivery_settlement.succeeded(context, "ci")
-        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
-            proposal_waits.complete(context, finished)
-            delivery_settlement.succeeded(context, "proposal")
+        for family in context.wait_manifests:
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
+                if work_wait_results.complete(context, family, finished):
+                    delivery_settlement.succeeded(context, family)
         if check_wait is not None:
             check_jobs.set_wait(project, role_name, check_wait["id"], check_wait["wait_until"], continuation={
                 "run": run_id, "snapshot": snapshot["id"], "code_digest": snapshot["code_digest"],
@@ -1171,8 +1169,7 @@ class EngineRunMixin:
         context.queues = queues
         context.failure_events = dispatch_state["failure_events"]
         context.wait_events = wait_events
-        context.ci_wait_manifest = dispatch_state["ci_manifest"]
-        context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
+        context.wait_manifests = dispatch_state["wait_manifests"]
         role_cursor = _role_cursor(project, role_name) if role.workspace != "write" else snapshot
         state.role_cursor = role_cursor
         # A writer's own wait deadline expiring is not new input: it learned

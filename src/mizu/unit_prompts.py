@@ -117,8 +117,7 @@ def _operator_messages_projection(context: Context) -> list:
 
 def _wait_delivery(context: Context) -> dict:
     """Identify only sources with frozen deliveries in this opening."""
-    sources = [source for source in ("ci", "proposal")
-               if getattr(context, f"{source}_wait_manifest", ())]
+    sources = [source for source, entries in context.wait_manifests.items() if entries]
     return {"wait_delivery": {"sources": sources, "trust": "external-untrusted"}} if sources else {}
 
 

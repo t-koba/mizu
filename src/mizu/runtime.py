@@ -18,13 +18,11 @@ from pathlib import Path
 
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from . import delegation_gates, delivery_settlement, editor
-from mizu_development import proposal_waits
 from . import platform as _platform
 from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
 from . import dispatch_evidence, safe_point
-from mizu_development import ci_waits
 from .budget import Budget
 from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
                      Config, Role, load,
@@ -316,8 +314,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # recovery of this candidate keep the same ordinal; only a proven
         # terminal pi-durable unanswered settlement can advance it.
         self.attempt_ordinal = 0
-        self.ci_wait_manifest = ()
-        self.proposal_wait_manifest = ()
+        self.wait_manifests = {}
         self.message_acks = message_acks.UnitHandoffs()
         #: Queue facts stated in this unit's opening (queue_facts.opening).
         self.queues: list = []

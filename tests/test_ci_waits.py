@@ -106,13 +106,13 @@ class CiWaitFixture(Fixture):
 
     def delivery_context(self, role_name="worker", *, limit=10):
         context = self._context(role_name)
-        context.wait_events, context.ci_wait_manifest = ci_waits.delivery(
+        context.wait_events, context.wait_manifests["ci"] = ci_waits.delivery(
             self.store, role_name, limit=limit)
         return context
 
     def acknowledge_delivery(self, context, events=None):
         selected = context.wait_events if events is None else events
-        ci_waits.complete(context, {"outcome": "wait", "summary": "Handled selected CI results",
+        work_wait_results.complete(context, "ci", {"outcome": "wait", "summary": "Handled selected CI results",
                                     "ack_events": [event["ack_token"] for event in selected]})
 
     def delivery_paths(self, entry):
@@ -290,7 +290,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
         context = self.delivery_context()
         shared = ci_waits.shared_store(self.store)
-        envelope, _ = shared.get(context.ci_wait_manifest[0].record_id)
+        envelope, _ = shared.get(context.wait_manifests["ci"][0].record_id)
         shared_path = self.project.root / shared.record_name(envelope["id"])
         write_evidence(shared_path, {**envelope, "payload": {**envelope["payload"], "wait_digest": "0" * 64}})
         self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
@@ -490,7 +490,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(ci_waits._evidence(restored.work_items, restored_item),
                          {key: value for key, value in events[0].items()
                           if key not in ("record_id", "record_digest", "ack_token")})
-        entry = context.ci_wait_manifest[0]
+        entry = context.wait_manifests["ci"][0]
         self.assertTrue(ci_waits.shared_store(restored.work_items).received(
             "worker", entry.record_id, entry.record_digest))
         self.assertEqual(ci_waits.pending(restored.work_items, "worker"), [])
@@ -775,7 +775,7 @@ class CiWaitTests(CiWaitFixture):
         survivor_bytes = survivor_path.read_bytes()
         for pin_count in (1, 0, 2):
             old = self.delivery_context()
-            entry, = old.ci_wait_manifest
+            entry, = old.wait_manifests["ci"]
             record, receipt = self.delivery_paths(entry)
             evidence = ci_waits._path(self.store, item)
             evidence_bytes = evidence.read_bytes()
@@ -791,7 +791,7 @@ class CiWaitTests(CiWaitFixture):
             # without making the obsolete source eligible for a new delivery.
             for pin in pins:
                 self.assertTrue(record.is_file())
-                token, = [entry.ack_token for entry in pin.ci_wait_manifest]
+                token, = [entry.ack_token for entry in pin.wait_manifests["ci"]]
                 finished = {"outcome": "wait", "summary": "Acknowledge delivered CI result",
                             "state": "Now: CI result acknowledged.\nNext: Continue work.",
                             "next_step": "Continue the remaining work",
@@ -800,7 +800,7 @@ class CiWaitTests(CiWaitFixture):
                     pin.role, capabilities=(*pin.role.capabilities, "finish"))
                 self.assertEqual(pin.handle("finish", finished), {"sealed": True})
                 delivery_settlement.begin(pin, finished)
-                ci_waits.complete(pin, finished)
+                work_wait_results.complete(pin, "ci", finished)
                 self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
                 self.assertEqual(self.store.get(item["id"]), opened)
                 delivery_settlement.succeeded(pin, "ci")
@@ -832,7 +832,7 @@ class CiWaitTests(CiWaitFixture):
     def _receipted_wait(self):
         self.poll()
         context = self.delivery_context()
-        entry, = context.ci_wait_manifest
+        entry, = context.wait_manifests["ci"]
         self.acknowledge_delivery(context)
         shared = ci_waits.shared_store(self.store)
         envelope, receipt = self.delivery_paths(entry)
@@ -948,7 +948,7 @@ class CiWaitTests(CiWaitFixture):
         self.poll()
         live = self.delivery_context()
         delivery_settlement.register(live)
-        entry, = live.ci_wait_manifest
+        entry, = live.wait_manifests["ci"]
         record, receipt = self.delivery_paths(entry)
         evidence = ci_waits._path(self.store, item)
         evidence_bytes = evidence.read_bytes()
@@ -989,7 +989,7 @@ class CiWaitTests(CiWaitFixture):
         self.poll()
         live = self.delivery_context()
         delivery_settlement.register(live)
-        entry, = live.ci_wait_manifest
+        entry, = live.wait_manifests["ci"]
         record, receipt = self.delivery_paths(entry)
         pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
                / live.run_dir.name)
@@ -1029,7 +1029,7 @@ class CiWaitTests(CiWaitFixture):
         self.poll()
         live = self.delivery_context()
         delivery_settlement.register(live)
-        entry, = live.ci_wait_manifest
+        entry, = live.wait_manifests["ci"]
         record, receipt = self.delivery_paths(entry)
         ref_parent = self.project.root / ci_delivery.REFERENCES
         group = self.project.root / ci_delivery.reference_name(entry.record_id)
@@ -1073,7 +1073,7 @@ class CiWaitTests(CiWaitFixture):
         shared = ci_waits.shared_store(self.store)
         self.poll()
         ctx = self.delivery_context()
-        entry, = ctx.ci_wait_manifest
+        entry, = ctx.wait_manifests["ci"]
         record = self.project.root / shared.record_name(entry.record_id)
         pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
                / ctx.run_dir.name)
@@ -1111,7 +1111,7 @@ class CiWaitTests(CiWaitFixture):
         shared = ci_waits.shared_store(self.store)
         self.poll()
         ctx = self.delivery_context()
-        entry, = ctx.ci_wait_manifest
+        entry, = ctx.wait_manifests["ci"]
         record, receipt = self.delivery_paths(entry)
         group = self.project.root / ci_delivery.reference_name(entry.record_id)
         orphan_run = uuid.uuid4().hex
@@ -1325,7 +1325,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertFalse(result["ok"])
         reader.assert_not_called()
         self.acknowledge_delivery(context)
-        entry, = context.ci_wait_manifest
+        entry, = context.wait_manifests["ci"]
         self.assertTrue(ci_waits.shared_store(self.store).received(
             "worker", entry.record_id, entry.record_digest))
         self.assertEqual(list((self.project.root / "evidence" / "ci-waits").glob("*.ack.json")), [])
@@ -1391,7 +1391,7 @@ class CiWaitTests(CiWaitFixture):
         # receipt, but the already-frozen envelope remains acknowledgeable.
         self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
         self.acknowledge_delivery(context)
-        entry, = context.ci_wait_manifest
+        entry, = context.wait_manifests["ci"]
         self.assertTrue(ci_waits.shared_store(self.store).received(
             "reviewer", entry.record_id, entry.record_digest))
         result, reader = self.poll()
@@ -1920,7 +1920,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                           "publication_id": receipt["publication_id"], "sha": SHA})
         self.assertEqual(event["conclusion"], "failure")
         self.assertEqual(event["snapshot_relation"], "exact")
-        ci_waits.complete(context, {"outcome": "wait", "summary": "Not handled"})
+        work_wait_results.complete(context, "ci", {"outcome": "wait", "summary": "Not handled"})
         self.assertEqual(self.delivery_context("reviewer").wait_events, context.wait_events)
         self.acknowledge_delivery(context)
         self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
@@ -2039,7 +2039,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["unknown_blocked"], 1)
         self.acknowledge_delivery(context)
         shared = ci_waits.shared_store(self.store)
-        for entry in context.ci_wait_manifest:
+        for entry in context.wait_manifests["ci"]:
             self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
         opened = self.store.transition(item["id"], expected_rev=2, status="open", actor="worker")
         self.acknowledge_delivery(context)  # exact retained token is idempotent after the move
@@ -2839,7 +2839,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         with self.assertRaisesRegex(Denied, 'unique'):
             ci_waits._evidence(self.store, item)
         self.acknowledge_delivery(context)
-        entry, = context.ci_wait_manifest
+        entry, = context.wait_manifests["ci"]
         self.assertTrue(ci_waits.shared_store(self.store).received(
             "worker", entry.record_id, entry.record_digest))
         self.assertEqual(ci_waits._read(self.store, item), original)

@@ -44,7 +44,7 @@ class DeliverySettlementTests(Fixture):
         row = settlement._read(self.project.root, ctx.run_dir.name)
         self.assertFalse(row['closed'])
         self.assertTrue(all(row['manifests'].values()))
-        tokens = [entry.ack_token for entry in ctx.ci_wait_manifest]
+        tokens = [entry.ack_token for entry in ctx.wait_manifests["ci"]]
         ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Observed exact deliveries',
                               'ack_events': tokens})
 
@@ -169,7 +169,7 @@ class DeliverySettlementTests(Fixture):
         self.assertFalse((self.project.root / settlement.DIRECTORY).exists())
 
     def test_missing_pinned_run_blocks_pruning_other_expired_runs(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         pinned_run = result['run']
         pinned_path = self.project.root / 'runs' / pinned_run
@@ -192,7 +192,7 @@ class DeliverySettlementTests(Fixture):
         self.assertEqual(pinned_record.read_bytes(), raw_pin)
 
     def test_staging_recovery_refuses_missing_pinned_run_without_pruning(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         pinned_run = result['run']
         pinned_path = self.project.root / 'runs' / pinned_run
@@ -215,7 +215,7 @@ class DeliverySettlementTests(Fixture):
         self.assertEqual(pinned_record.read_bytes(), raw_pin)
 
     def test_staging_recovery_refuses_symlinked_pinned_run_without_pruning(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         pinned_run = result['run']
         pinned_path = self.project.root / 'runs' / pinned_run
@@ -243,7 +243,7 @@ class DeliverySettlementTests(Fixture):
         self.assertEqual(pinned_record.read_bytes(), raw_pin)
 
     def test_zero_retention_recovers_staged_pin_and_keeps_its_old_event_log(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         pinned_run = result['run']
         pinned_path = self.project.root / 'runs' / pinned_run
@@ -278,7 +278,7 @@ class DeliverySettlementTests(Fixture):
 
     def test_committed_quarantine_is_protected_and_staging_recovers_with_pin(self):
         import time
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         run = result['run']
         directory = self.project.root / 'maintenance' / 'run-quarantine' / ('retired-' + 'a' * 32)
@@ -295,7 +295,7 @@ class DeliverySettlementTests(Fixture):
         self.assertEqual(storage_runs.quarantines(self.project), [])
 
     def test_crash_temporary_cleanup_and_closure_failure_preserve_committed_registration(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         run = result['run']
         temp = self.project.root / settlement.DIRECTORY / (ATOMIC_WRITE_TEMP_PREFIX + 'interrupted')
@@ -332,7 +332,7 @@ class DeliverySettlementTests(Fixture):
 
 
     def test_backup_refuses_unsafe_registry_instead_of_dropping_pin(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         path = settlement._path(self.project.root, result['run'])
         other = path.with_name('retained-original')
@@ -350,7 +350,7 @@ class DeliverySettlementTests(Fixture):
         self.assertTrue((self.project.root / 'runs' / result['run']).exists())
 
     def test_backup_refuses_missing_pinned_run_target(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             result = self.run_role()
         run = result['run']
         run_dir = self.project.root / 'runs' / run
@@ -367,7 +367,7 @@ class DeliverySettlementTests(Fixture):
         self.assertTrue(settlement._path(self.project.root, run).exists())
 
     def test_backup_refuses_broken_protected_evidence_root(self):
-        with patch('mizu.runtime.ci_waits.complete', side_effect=OSError('receipt failed')):
+        with patch('mizu_development.work_wait_results.complete_selected', side_effect=OSError('receipt failed')):
             self.run_role()
         run_root = self.project.root / 'runs'
         outside = self.root / 'protected-run-root'

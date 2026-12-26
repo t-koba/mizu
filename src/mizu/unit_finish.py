@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
-from mizu_development import ci_waits, proposal_waits, reviews
+from mizu_development import reviews, work_wait_results
 from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
 from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json
@@ -176,19 +176,16 @@ class ContextFinishMixin:
         raw_handles = args.get("ack_events", [])
         routed_failures = {event["ack_token"]: event
                            for event in getattr(self, "failure_events", ())}
-        ci_tokens = {entry.ack_token for entry in self.ci_wait_manifest}
-        proposal_tokens = {entry.ack_token for entry in self.proposal_wait_manifest}
-        delivered = (routed_failures.keys()
-                     | ci_tokens | proposal_tokens | self.message_acks.delivered)
+        families = {family: {entry.ack_token for entry in entries}
+                    for family, entries in self.wait_manifests.items()}
+        delivered = self.message_acks.delivered.union(routed_failures, *families.values())
         tokens = _resolve_ack_handles(self, raw_handles, delivered)
         if "ack_events" in args:
             args = {**args, "ack_events": tokens}
-        selected_ci = [token for token in tokens if token in ci_tokens]
-        if selected_ci:
-            ci_waits.validate_selection(self, selected_ci)
-        selected_proposal = [token for token in tokens if token in proposal_tokens]
-        if selected_proposal:
-            proposal_waits.validate_selection(self, selected_proposal)
+        for family, allowed in families.items():
+            selected = [token for token in tokens if token in allowed]
+            if selected:
+                work_wait_results.validate_selection(self, family, selected)
         for token in tokens:
             if token in routed_failures:
                 failure_events.acknowledgement_payload(

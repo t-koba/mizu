@@ -24,7 +24,7 @@ from mizu.fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identi
                  mkdir, safe_read, sync_dir, touch_directory, write_json)
 from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
-                             _token, complete_selected, validate_selected,
+                             _token,
                              wait_page_bytes as _page_bytes)
 from mizu_development.publication import Publication
 from .vcs import SHA
@@ -1189,17 +1189,6 @@ def delivery(store, role, *, limit=10, persist_notices=True):
     with lock(store.root / "locks" / "records.lock"):
         return _shared_page(store, role, limit=limit, persist=True,
                             persist_notices=persist_notices)
-
-
-def validate_selection(context, tokens):
-    validate_selected(context, shared_store(context.project.work_items),
-                      context.ci_wait_manifest, tokens, "CI")
-
-
-def complete(context, finished):
-    """Apply explicitly selected frozen CI/publication-wait receipts after success."""
-    complete_selected(context, finished, shared_store(context.project.work_items),
-                      context.ci_wait_manifest, "CI")
 
 
 def _candidates(store, item, descendants, *, newest_first=False, wait_distance=None,

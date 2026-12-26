@@ -540,18 +540,28 @@ def validate_selected(context, shared, manifest, tokens, family):
         shared._selected(context, manifest, tokens, family)
 
 
-def complete_selected(context, finished, shared, manifest, family):
+def receipt_skip(context, finished):
+    """The durable disposition and live receipt writer must agree on skips."""
+    if finished.get("wait_for_check"):
+        return "check-join"
+    if finished.get("bound") or getattr(context, "bound_hit", None):
+        return "bounded"
+    return None
+
+
+def complete_selected(context, finished, shared, manifest, family) -> bool:
     """Acknowledge only explicitly selected frozen receipts after success.
 
     A check wait or a bound hit owns its receipts elsewhere, and a unit that
     finished without selecting a token acknowledges nothing.
     """
-    if not manifest or finished.get("wait_for_check") or finished.get("bound") or context.bound_hit:
-        return
+    if not manifest or receipt_skip(context, finished):
+        return False
     tokens = set(finished.get("ack_events", []))
     chosen = [entry.ack_token for entry in manifest if entry.ack_token in tokens]
     if not chosen:
-        return
+        return False
     with lock(context.project.root / "locks" / "records.lock"):
         entries = shared._selected(context, manifest, chosen, family)
         shared.acknowledge(context.role.name, [asdict(entry) for entry in entries], manifest=manifest)
+    return True

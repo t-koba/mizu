@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from support import Fixture, ScriptDriver, without_blocked_age, with_vcs_wait_driver
 from mizu import delivery_settlement
 from mizu_development import vcs
-from mizu_development import proposal_waits
+from mizu_development import proposal_waits, work_wait_results
 from mizu_development import open_pages, wait_resolutions, waits
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
@@ -62,7 +62,7 @@ class ProposalWaitTests(Fixture):
         run.mkdir(parents=True)
         ctx = Context(self.config, self.project, self.config.roles[role_name], run,
                       self.project.snapshots.get(), self.project.workspace)
-        ctx.wait_events, ctx.proposal_wait_manifest = proposal_waits.delivery(
+        ctx.wait_events, ctx.wait_manifests["proposal"] = proposal_waits.delivery(
             self.store, role_name, limit=limit)
         return ctx
 
@@ -172,7 +172,7 @@ class ProposalWaitTests(Fixture):
         self.assertIsNone(wait_resolutions.observe(self.store, blocked))
         ctx = self.context("reviewer")
         self.assertEqual(live["evidence"],
-                         {"record_digest": ctx.proposal_wait_manifest[0].record_digest})
+                         {"record_digest": ctx.wait_manifests["proposal"][0].record_digest})
         delivery_settlement.register(ctx)
         families = set(delivery_settlement._read(
             self.project.root, ctx.run_dir.name)["manifests"])
@@ -181,15 +181,15 @@ class ProposalWaitTests(Fixture):
         self.poll()
         self.assertEqual(proposal_waits.pending(self.store, "reviewer"), original)
         token = original[0]["ack_token"]
-        proposal_waits.complete(ctx, {"outcome": "wait"})
+        work_wait_results.complete(ctx, "proposal", {"outcome": "wait"})
         with self.assertRaises(Denied):
             ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "bad ack",
                                   "ack_events": ["f" * 64]})
         finish = {"outcome": "wait", "wait_seconds": 60, "summary": "Merge observed", "state": "Merge observed",
                   "ack_events": [token]}
         ctx.handle("finish", finish)
-        proposal_waits.complete(ctx, finish)
-        proposal_waits.complete(ctx, finish)
+        work_wait_results.complete(ctx, "proposal", finish)
+        work_wait_results.complete(ctx, "proposal", finish)
         self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
         self.assertEqual(without_blocked_age(open_pages.page_ready(self.store, role_name="reviewer")),
                          without_blocked_age(ready))
@@ -202,7 +202,7 @@ class ProposalWaitTests(Fixture):
         self.poll()
         ctx = self.context("reviewer")
         event, = ctx.wait_events
-        entry, = ctx.proposal_wait_manifest
+        entry, = ctx.wait_manifests["proposal"]
         shared = proposal_waits.shared_store(self.store)
         delivery_settlement.register(ctx)
         original, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
@@ -218,7 +218,7 @@ class ProposalWaitTests(Fixture):
                   "ack_events": [event["ack_token"]]}
         self.assertEqual(ctx.handle("finish", finish), {"sealed": True})
         delivery_settlement.begin(ctx, finish)
-        proposal_waits.complete(ctx, finish)
+        work_wait_results.complete(ctx, "proposal", finish)
         delivery_settlement.succeeded(ctx, "proposal")
         delivery_settlement.finalized(ctx)
         ctx.closed = True
@@ -235,7 +235,7 @@ class ProposalWaitTests(Fixture):
         self.assertNotEqual(fresh_event["record_id"], event["record_id"])
         self.assertNotEqual(fresh_event["ack_token"], event["ack_token"])
         with self.assertRaises(Denied):
-            proposal_waits.validate_selection(fresh, [event["ack_token"]])
+            work_wait_results.validate_selection(fresh, "proposal", [event["ack_token"]])
         self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [fresh_event])
 
     def test_unsafe_or_corrupt_evidence_fails_closed(self):
@@ -379,19 +379,27 @@ class ProposalWaitTests(Fixture):
         self.assertEqual(ctx.wait_events, before)
         token = ctx.wait_events[0]["ack_token"]
         for flags in ({"outcome": "bounded", "bound": "requests"}, {"wait_for_check": "queued-check"}):
-            proposal_waits.complete(ctx, {"ack_events": [token], **flags})
+            skipped = self.context("reviewer", limit=2)
+            finish = {"ack_events": [token], **flags}
+            delivery_settlement.register(skipped)
+            delivery_settlement.begin(skipped, finish)
+            work_wait_results.complete(skipped, "proposal", finish)
+            delivery_settlement.succeeded(skipped, "proposal")
+            row = delivery_settlement._read(self.project.root, skipped.run_dir.name)
+            self.assertEqual(row["effects"]["proposal"][token],
+                             "bounded" if "bound" in flags else "check-join")
             self.assertEqual(proposal_waits.pending(self.store, "reviewer", limit=2), before)
         ctx.bound_hit = "requests"
-        proposal_waits.complete(ctx, {"ack_events": [token]})
+        work_wait_results.complete(ctx, "proposal", {"ack_events": [token]})
         self.assertEqual(proposal_waits.pending(self.store, "reviewer", limit=2), before)
         ctx.bound_hit = None
         with self.assertRaises(Denied):
-            proposal_waits.validate_selection(ctx, [token, token])
+            work_wait_results.validate_selection(ctx, "proposal", [token, token])
         ctx.role = self.config.roles["worker"]
         with self.assertRaises(Denied):
-            proposal_waits.validate_selection(ctx, [token])
+            work_wait_results.validate_selection(ctx, "proposal", [token])
         ctx.role = self.config.roles["reviewer"]
-        proposal_waits.complete(ctx, {"ack_events": [token]})
+        work_wait_results.complete(ctx, "proposal", {"ack_events": [token]})
         self.assertEqual([e["work_item"] for e in proposal_waits.pending(
             self.store, "reviewer", limit=2)], [i["id"] for i in items[1:]])
         self.poll()

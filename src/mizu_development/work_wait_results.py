@@ -10,7 +10,8 @@ from mizu_development import lifecycle, work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu_development import vcs
 from mizu_development import vcs_responses
-from mizu_development import ci_waits
+from mizu_development import ci_delivery, ci_waits, proposal_waits
+from mizu.shared_records import complete_selected, validate_selected
 from mizu.errors import Denied, MizuError
 
 from mizu.fs import canonical, digest, loads_finite, now, shared_lock
@@ -85,7 +86,6 @@ def shared_events(store, role, *, limit):
     """
     if role == _ROLE:
         return []
-    from . import proposal_waits
 
     with shared_lock(store.root / "locks" / "records.lock"):
         ci = ci_waits.readiness_init(store, role, limit=limit)
@@ -97,15 +97,29 @@ def shared_events(store, role, *, limit):
         return ci_waits.readiness_events(ci) + proposal_waits.readiness_events(proposals)
 
 
-def freeze_shared(store, role, *, limit):
-    """Freeze each shared source separately; queue results use message acknowledgement."""
-    if role == _ROLE:
-        return [], (), ()
-    from . import proposal_waits
+SHARED = {ci_delivery.FAMILY: ci_waits, "proposal": proposal_waits}
 
-    ci, ci_manifest = ci_waits.delivery(store, role, limit=limit)
-    proposals, proposal_manifest = proposal_waits.delivery(store, role, limit=limit)
-    return ci + proposals, ci_manifest, proposal_manifest
+
+def freeze_shared(store, role, *, limit):
+    """Direct sources have separate limits; the queue holder uses message receipts."""
+    events, manifests = [], {}
+    if role != _ROLE:
+        for family, source in SHARED.items():
+            page, entries = source.delivery(store, role, limit=limit)
+            events.extend(page)
+            if entries:
+                manifests[family] = entries
+    return events, manifests
+
+
+def validate_selection(context, family, tokens):
+    shared = SHARED[family].shared_store(context.project.work_items)
+    validate_selected(context, shared, context.wait_manifests.get(family, ()), tokens, family)
+
+
+def complete(context, family, finished):
+    shared = SHARED[family].shared_store(context.project.work_items)
+    return complete_selected(context, finished, shared, context.wait_manifests.get(family, ()), family)
 
 
 def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
@@ -568,8 +582,6 @@ def _source(observation: dict, binding: dict, wait: dict) -> dict:
             raise ValueError("CI result has no validated source evidence digest")
         return payload
     if kind == "proposal_merged":
-        from mizu_development import proposal_waits
-
         proposal_waits._validate(subject, payload)
         return payload
     raise ValueError("unsupported direct wait observation")
@@ -768,7 +780,6 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                         receipt_lookup=receipt_lookup, clock=clock)
                     if (observation.get("kind") == "proposal_merged" and isinstance(row, dict)
                             and row.get("queue") == QUEUE):
-                        from mizu_development import proposal_waits
                         proposal_waits.retire_worker_source(work_store, item)
                 except (MizuError, OSError, ValueError, TypeError, RecursionError):
                     if on_error is not None:
@@ -782,8 +793,6 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
 
 
 def _proposal_observation(store, item: dict) -> dict | None:
-    from mizu_development import proposal_waits
-
     wait = item["wait"]
     proposal_waits.normalize(store, wait, stored=True)
     retained = proposal_waits.evidence(store, item)
@@ -798,8 +807,6 @@ def _proposal_observation(store, item: dict) -> dict | None:
 
 
 def _direct_wait_items(store):
-    from mizu_development import proposal_waits
-
     kinds = (*ci_waits.KINDS, proposal_waits.KIND)
     indexed = store.receipt_wait_items(wait_kinds=kinds)
     if indexed is not None:
@@ -809,8 +816,6 @@ def _direct_wait_items(store):
 
 
 def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_error, items=None):
-    from mizu_development import proposal_waits
-
     if role != _ROLE:
         raise ValueError("receipt-backed queue results are currently routed to the worker")
     store = project.work_items

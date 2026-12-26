@@ -11,16 +11,16 @@ from dataclasses import asdict
 import re
 import stat
 
-from mizu_development import ci_delivery
+from mizu_development import ci_delivery as pins, work_wait_results
 from . import message_acks
 from .errors import Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier,
                  loads_finite, lock, reuse_owned_locks, safe_read, sync_dir)
-from .shared_records import MANIFEST_ROWS, Delivery, SharedRecords
+from .shared_records import MANIFEST_ROWS, Delivery, SharedRecords, receipt_skip
 
 DIRECTORY = 'delivery-settlements'
 #: Receipt-pinned waits and optional successful message-ack appends.
-FAMILIES = frozenset({'ci', 'proposal', 'messages'})
+FAMILIES = frozenset({'messages', *work_wait_results.SHARED})
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'schema', 'run', 'role', 'manifests', 'selected', 'effects', 'closed', 'finalized'}
 _STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded', 'source-unavailable'}
@@ -39,7 +39,7 @@ def _validate(row, run):
         raise Denied('Invalid delivery settlement binding')
     identifier(row['role'])
     manifests = row['manifests']
-    if (type(manifests) is not dict or 'ci' not in manifests or not manifests.keys() <= FAMILIES
+    if (type(manifests) is not dict or pins.FAMILY not in manifests or not manifests.keys() <= FAMILIES
             or type(row['effects']) is not dict or row['effects'].keys() != manifests.keys()):
         raise Denied('Invalid delivery settlement families')
     selected = row['selected']
@@ -77,7 +77,7 @@ def _validate(row, run):
             for token, state in effects.items():
                 if ((token not in tokens and state != 'not-selected')
                         or (token in tokens and state == 'not-selected')
-                        or (state in ('check-join', 'bounded') and family != 'ci')
+                        or (state in ('check-join', 'bounded') and family == 'messages')
                         or (state == 'source-unavailable' and family != 'messages')):
                     raise Denied('Invalid delivery settlement disposition')
     if len(canonical(row)) > MAX_FRAME:
@@ -121,9 +121,7 @@ def _write(root, row, *, exclusive=False):
 
 
 def register(context):
-    manifests = {'ci': context.ci_wait_manifest}
-    if context.proposal_wait_manifest:
-        manifests['proposal'] = context.proposal_wait_manifest
+    manifests = {pins.FAMILY: (), **context.wait_manifests}
     if not any(manifests.values()):
         return
     for entries in manifests.values():
@@ -140,7 +138,7 @@ def register(context):
         run = row['run']
         attempted = []
         try:
-            ci_delivery.pin_manifest(root, run, manifests['ci'], attempted)
+            pins.pin_manifest(root, run, manifests[pins.FAMILY], attempted)
             context.delivery_settlement_run = run
             _write(root, row, exclusive=True)
         except BaseException:
@@ -151,7 +149,7 @@ def register(context):
             except FileNotFoundError:
                 if getattr(context, 'delivery_settlement_run', None) == run:
                     del context.delivery_settlement_run
-                ci_delivery.rollback(root, run, attempted)
+                pins.rollback(root, run, attempted)
             except OSError:
                 pass
             raise
@@ -168,10 +166,9 @@ def _owned(context):
 
 
 def begin(context, finished):
-    eligible = not (finished.get('wait_for_check') or finished.get('bound')
-                    or getattr(context, 'bound_hit', None))
+    skip = receipt_skip(context, finished)
     entries = []
-    if eligible:
+    if not skip:
         try:
             selected = context.message_acks.selected(finished)
         except (AttributeError, ValueError, TypeError):
@@ -185,9 +182,9 @@ def begin(context, finished):
         tokens = sorted(allowed)
         row = {'schema': 1, 'run': context.run_dir.name, 'role': context.role.name,
                'closed': False, 'finalized': False,
-               'manifests': {'ci': [], 'messages': entries},
-               'selected': {'ci': [], 'messages': tokens},
-               'effects': {'ci': {}, 'messages': dict.fromkeys(tokens, 'unresolved')}}
+               'manifests': {pins.FAMILY: [], 'messages': entries},
+               'selected': {pins.FAMILY: [], 'messages': tokens},
+               'effects': {pins.FAMILY: {}, 'messages': dict.fromkeys(tokens, 'unresolved')}}
         context.delivery_settlement_run = row['run']
         _write(context.project.root, row, exclusive=True)
         return
@@ -200,11 +197,8 @@ def begin(context, finished):
         for token in effects:
             if token not in tokens:
                 effects[token] = 'not-selected'
-            elif family == 'ci':
-                if finished.get('wait_for_check'):
-                    effects[token] = 'check-join'
-                elif finished.get('bound') or getattr(context, 'bound_hit', None):
-                    effects[token] = 'bounded'
+            elif skip:
+                effects[token] = skip
     if entries:
         if 'messages' in row['manifests']:
             raise Denied('Message acknowledgement already selected')
@@ -302,7 +296,7 @@ def cleanup(root, run, *, queues=None, project=None):
             # Backup checks each persisted forward registration, including
             # terminal leftovers, so release stays covered until it is gone.
             sync_dir(path.parent)
-            ci_delivery.release(root, row)
+            pins.release(root, row)
             # The release above is durably complete (per-pin and retirement
             # directory syncs); only then remove the recovery record.
             path.unlink()
