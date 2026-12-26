@@ -142,89 +142,61 @@ def _read_stored(project) -> dict:
         return {"status": "unavailable", "rev": None, "record": None}
 
 
-def projection_for(context) -> dict | None:
-    """Prompt projection for the owning role; None when the grant is absent.
+def _unavailable():
+    return {"status": "unavailable", "rev": None, "generation": None}
 
-    Returns ``{"status", "rev", "generation", "items", "rationale", "actor",
-    "updated_at", "opening_generation"}`` on ``current``/``review_due``
-    (bounded), and ``opening_generation`` on ``absent``. Corrupt state reads
-    ``unavailable``, never empty/current. Never raises for prompt use.
-    """
-    try:
-        caps = set(getattr(context.role, "capabilities", ()))
-    except Exception:
-        return {"status": "unavailable", "rev": None, "generation": None}
-    if "work_order" not in caps:
-        return None
-    try:
-        opening = work_review.frozen_generation(context)
-    except Exception:
-        opening = None
-    try:
-        stored = _read_stored(context.project)
-    except Exception:
-        return {"status": "unavailable", "rev": None, "generation": None}
-    if opening is None:
-        return {"status": "unavailable", "rev": None, "generation": None}
-    if stored["status"] == "absent":
-        return {"status": "absent", "rev": 0, "generation": None,
-                "opening_generation": opening}
-    if stored["status"] != "current":
-        return {"status": "unavailable", "rev": None, "generation": None}
-    record = stored["record"]
-    if record["generation"] == opening:
-        return {"status": "current", "rev": record["rev"], "generation": record["generation"],
-                "items": list(record["items"]), "rationale": record["rationale"],
-                "actor": record["actor"], "updated_at": record["updated_at"],
-                "opening_generation": opening}
-    return {"status": "review_due", "rev": record["rev"], "generation": record["generation"],
+
+def _projection(record, generation):
+    """Expose only display fields from the validated, byte-bounded record."""
+    return {"status": "current" if record["generation"] == generation else "review_due",
+            "rev": record["rev"], "generation": record["generation"],
             "items": list(record["items"]), "rationale": record["rationale"],
-            "actor": record["actor"], "updated_at": record["updated_at"],
-            "opening_generation": opening}
+            "actor": record["actor"], "updated_at": record["updated_at"]}
+
+
+def projection_for(context) -> dict | None:
+    """Read the latest plan against the frozen inputs, not later arrivals."""
+    try:
+        if "work_order" not in context.role.capabilities:
+            return None
+        opening = work_review.frozen_generation(context)
+        if opening is None:
+            return _unavailable()
+        stored = _read_stored(context.project)
+        if stored["status"] == "absent":
+            view = {"status": "absent", "rev": 0, "generation": None}
+        elif stored["status"] == "current":
+            view = _projection(stored["record"], opening)
+        else:
+            return _unavailable()
+        return {**view, "opening_generation": opening}
+    except Exception:
+        return _unavailable()
 
 
 def status_for_project(project) -> dict:
     """Operator-readable freshness; never writes or refreshes the plan."""
     try:
         stored = _read_stored(project)
+        if stored["status"] == "absent":
+            return {"status": "absent", "rev": 0, "generation": None}
+        if stored["status"] != "current":
+            return _unavailable()
+        record = stored["record"]
+        roles = project.config.roles
+        name = record["actor"]
+        if name not in project.roles or name not in roles or "work_order" not in roles[name].capabilities:
+            name = next((key for key in project.roles
+                         if key in roles and "work_order" in roles[key].capabilities), None)
+            if name is None:
+                return _unavailable()
+        current = work_review.fresh_generation(project, roles[name])
+        view = _projection(record, current)
+        if view["status"] == "review_due":
+            view["current_generation"] = current
+        return view
     except Exception:
-        return {"status": "unavailable", "rev": None, "generation": None}
-    if stored["status"] == "absent":
-        return {"status": "absent", "rev": 0, "generation": None}
-    if stored["status"] == "unavailable":
-        return {"status": "unavailable", "rev": None, "generation": None}
-    record = stored["record"]
-    owner = record
-    candidate = None
-    try:
-        roles = getattr(project, "roles", [])
-        config_roles = getattr(getattr(project, "config", None), "roles", {})
-        if isinstance(owner.get("actor"), str) and owner["actor"] in roles \
-                and "work_order" in tuple(getattr(config_roles.get(owner["actor"]), "capabilities", ())):
-            candidate = owner["actor"]
-        else:
-            for name in roles:
-                role = config_roles.get(name)
-                if role is not None and "work_order" in tuple(getattr(role, "capabilities", ())):
-                    candidate = name
-                    break
-    except Exception:
-        candidate = None
-    if candidate is None:
-        return {"status": "unavailable", "rev": None, "generation": None}
-    try:
-        role = project.config.roles[candidate]
-        current = work_review.fresh_generation(project, role)
-    except Exception:
-        return {"status": "unavailable", "rev": None, "generation": None}
-    if record["generation"] == current:
-        return {"status": "current", "rev": record["rev"], "generation": record["generation"],
-                "items": list(record["items"]), "rationale": record["rationale"],
-                "actor": record["actor"], "updated_at": record["updated_at"]}
-    return {"status": "review_due", "rev": record["rev"], "generation": record["generation"],
-            "items": list(record["items"]), "rationale": record["rationale"],
-            "actor": record["actor"], "updated_at": record["updated_at"],
-            "current_generation": current}
+        return _unavailable()
 
 
 def write_plan(project, *, actor: str, run: str, items, rationale: str,
@@ -264,9 +236,10 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
             published = project.snapshots.get()
         except Exception as exc:
             raise Denied("Work-order snapshot is unavailable") from exc
+        store = QueueWorkStore(project)
         for item_id in items:
             try:
-                if not work_review.plan_eligible(QueueWorkStore(project), actor, item_id, published):
+                if not work_review.plan_eligible(store, actor, item_id, published):
                     raise Denied(f"Work-order item is not actionable: {item_id}")
             except Denied:
                 raise

@@ -121,39 +121,6 @@ def _wait_delivery(context: Context) -> dict:
     return {"wait_delivery": {"sources": sources, "trust": "external-untrusted"}} if sources else {}
 
 
-def _work_order_projection(context) -> dict | None:
-    """Writer's explicit order freshness for this unit opening (never raises).
-
-    Uses the unit-frozen semantic generation so full and delta share one
-    review; arrivals after opening stay unreviewed until the next unit.
-    ``absent`` means no plan, ``current`` means the stored generation
-    equals the opening one, ``review_due`` means inputs moved, and
-    ``unavailable`` means corrupt/unsafe state or an uncomputable opening
-    (fail closed, never empty/current). Only roles holding ``work_order``
-    see the field; others omit it. A valid plan only changes this display,
-    never ready-work, admission or selection.
-    """
-    try:
-        if "work_order" not in set(getattr(context.role, "capabilities", ())):
-            return None
-    except Exception:
-        return {"status": "unavailable"}
-    try:
-        from mizu_development import work_order as _plan
-        projected = _plan.projection_for(context)
-    except Exception:
-        return {"status": "unavailable"}
-    if projected is None:
-        return None
-    try:
-        from .fs import canonical as _canonical
-        if len(_canonical(projected)) > 1024 * 1024:
-            return {"status": "unavailable"}
-    except Exception:
-        return {"status": "unavailable"}
-    return projected
-
-
 def _prompt_tool_surface(context: Context) -> dict:
     """Names-only broker surface, bounded by this dispatch role's configured grants.
 
@@ -491,7 +458,7 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     inventory errors propagate rather than masquerading as an empty page.
     """
     caps = set(context.role.capabilities)
-    sections, ci, opening = captured
+    sections, fields, opening = captured
     work = opening["open_work_items"] if "open_work_items" in sections else {"items": []}
     checks = (check_jobs.prompt_projection(context) if "check_jobs" in sections
               else {"check_jobs": [], "shared_checks": []})
@@ -534,11 +501,9 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     if "research" in sections:
         payload["research_state"] = _prompt_research_state(context)
     payload["capture_limit"] = _prompt_capture_limit(context)
-    payload.update(ci)
+    payload.update(fields)
     if "report" in sections:
         payload["previous_report"] = _previous_report(context.project) if "report" in caps else None
-    if "work_order" in sections:
-        payload["work_order"] = _work_order_projection(context)
     payload["run"] = _prompt_run_identity(context)
     payload.update(_prompt_clock(context))
     return json.dumps(payload, ensure_ascii=False)

@@ -37,7 +37,7 @@ import time
 from mizu import host_drivers, prompt_sections, queue_facts
 from mizu.errors import MizuError
 from .ci_dispatch import MAX_CI_WORKFLOWS
-from . import ci_conclusions, work_review
+from . import ci_conclusions, work_order, work_review
 from .ci_wake import event_facts
 from mizu_development import ci_observation
 from mizu_development.ci_observation import (
@@ -176,7 +176,10 @@ def opening(context, *, requester=False):
               **({"ci_summary": aggregates} if "ci" in sections else {}),
               "publish_gap": publish_gap_fact(context, raw=raw)}
     # Freeze the review only after driver observations enter the displayed queues.
-    return sections, fields, work_review.capture_opening(context, poll=raw, sections=sections)
+    inputs = work_review.capture_opening(context, poll=raw, sections=sections)
+    if "work_order" in sections:
+        fields["work_order"] = work_order.projection_for(context)
+    return sections, fields, inputs
 
 
 def _observe(project, config, driver, request, key):
