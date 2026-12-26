@@ -220,14 +220,15 @@ def session_row_details(context: Context, last, grant, directory) -> dict | None
     try:
         details = last["row_details"]
         rows = details["rows"]
+        bounds = {work_rows.OPEN_PAGE: context.config.limits.work_items_prompt,
+                  "check_jobs": check_jobs.MAX_CHECK_JOB_PROJECTION_ROWS}
         if (not isinstance(rows, dict)
                 or set(details) != {"session", "key", "rows"}
                 or details["key"] != directory.name
                 or details["session"] != grant["session"]
-                or set(rows) != {"open_work_items", "check_jobs", "shared_checks"}):
+                or rows.keys() != bounds.keys()):
             return None
-        for group, bound in (("open_work_items", context.config.limits.work_items_prompt),
-                             ("check_jobs", 32), ("shared_checks", 32)):
+        for group, bound in bounds.items():
             page = rows[group]
             if (not isinstance(page, dict) or len(page) > bound
                     or any(not isinstance(key, str) or not 0 < len(key) <= 64
@@ -242,54 +243,39 @@ def session_row_details(context: Context, last, grant, directory) -> dict | None
 def session_row_evidence(context: Context, directory, grant) -> dict | None:
     """Replace cursor rows only after the driver proved same-session settlement."""
     rows = getattr(context, "prompt_row_fingerprints", None)
-    if grant is None or rows is None:
+    if grant is None or not rows or not any(rows.values()):
         return None
     return {"session": grant["session"], "key": directory.name, "rows": rows}
 
 
 def _row_detail_projection(context: Context, work: dict, checks: dict, prior=None) -> tuple:
-    """Copy only display rows; never mutate captured work/order or discovery state.
-
-    Fingerprint the complete bounded row, excluding only volatile age counters.
-    Identity, status, revision, wait, liveness, truncation and discovery metadata
-    always remain explicit. With elision enabled, exact-read-capable roles get
-    detail references in full and delta prompts; only validated prior rows can
-    additionally be marked unchanged. Current fingerprints replace (never accumulate in)
-    the existing session cursor after a settled dispatch.
-    """
+    """Fingerprint only rows whose previews are replaced by exact reads."""
     fingerprints = {}
-    projected = {}
-    caps = set(context.role.capabilities)
-    for group, rows in (("open_work_items", work["items"]),
-                        ("check_jobs", checks["check_jobs"]),
-                        ("shared_checks", checks["shared_checks"])):
-        fingerprints[group] = {}
-        projected[group] = []
-        for row in rows:
-            identifier = row["id"]
-            stable = work_rows.stable_display(row) if group in work_rows.OPENING_ROWS else row
-            fingerprint = digest(canonical(stable))
-            fingerprints[group][identifier] = fingerprint
-            detail_keys = (work_rows.PREVIEW_KEYS
-                           if group == "open_work_items" else {"command_preview", "error"})
-            # Shared candidates are projected before full input validation.
-            # `join` revalidates and subscribes, so it is not a guaranteed read.
-            if (group != "shared_checks"
-                    and context.config.limits.session_delta_details == "elide"
-                    and ("work_items_read" if group == "open_work_items" else "check_job") in caps
-                    and detail_keys.intersection(row)):
-                row = {k: v for k, v in row.items() if k not in detail_keys}
-                request = ({"tool": "mizu_work_items_read", "arguments": {"id": identifier}}
-                           if group == "open_work_items" else
-                           {"tool": "mizu_check_job", "arguments": {
-                               "action": "result", "id": identifier}})
-                row = {**row, "details_reference": request}
-                if prior is not None and prior[group].get(identifier) == fingerprint:
-                    row["details_unchanged"] = True
-            projected[group].append(row)
     context.prompt_row_fingerprints = fingerprints
-    return ({**work, "items": projected["open_work_items"]},
-            {**checks, **{k: projected[k] for k in ("check_jobs", "shared_checks")}})
+
+    def project(group, rows, previews, capability, **arguments):
+        page = fingerprints[group] = {}
+        if (context.config.limits.session_delta_details != "elide"
+                or capability not in context.role.capabilities):
+            return rows
+        view = work_rows.OPENING_ROWS.get(group)
+        projected = []
+        for row in rows:
+            if previews.intersection(row):
+                identifier = row["id"]
+                page[identifier] = digest(canonical(view(row) if view else row))
+                row = {k: v for k, v in row.items() if k not in previews}
+                row["details_reference"] = {"tool": "mizu_" + capability,
+                                            "arguments": {**arguments, "id": identifier}}
+                if prior is not None and prior[group].get(identifier) == page[identifier]:
+                    row["details_unchanged"] = True
+            projected.append(row)
+        return projected
+
+    # Joining a shared candidate requires revalidation, not just a read grant.
+    owned = project("check_jobs", checks["check_jobs"], {"command_preview", "error"},
+                    "check_job", action="result")
+    return work_rows.detail_page(work, project), {**checks, "check_jobs": owned}
 
 
 def _prompt_run_identity(context: Context) -> dict:
@@ -426,7 +412,7 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     """
     caps = set(context.role.capabilities)
     sections, fields, opening = captured
-    work = opening["open_work_items"] if "open_work_items" in sections else {"items": []}
+    work = opening[work_rows.OPEN_PAGE] if work_rows.OPEN_PAGE in sections else {"items": []}
     checks = (check_jobs.prompt_projection(context) if "check_jobs" in sections
               else {"check_jobs": [], "shared_checks": []})
     work, checks = _row_detail_projection(context, work, checks, prior_rows)
@@ -455,8 +441,8 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     if "queues" in sections:
         payload.update(queues=list(getattr(context, "queues", [])),
                        operator_messages=_operator_messages_projection(context))
-    if "open_work_items" in sections:
-        payload["open_work_items"] = work
+    if work_rows.OPEN_PAGE in sections:
+        payload[work_rows.OPEN_PAGE] = work
     payload.update(_event_sections(context, opening))
     payload.update(_wait_delivery(context))
     if "ready_work" in sections:

@@ -21,7 +21,13 @@ def stable_display(row):
     return stable
 
 
-OPENING_ROWS = dict.fromkeys(("ready_work", "open_work_items"), stable_display)
+OPEN_PAGE = "open_work_items"
+OPENING_ROWS = dict.fromkeys(("ready_work", OPEN_PAGE), stable_display)
+
+
+def detail_page(work, project):
+    """Only the by-ID work read can replace these previews."""
+    return {**work, "items": project(OPEN_PAGE, work["items"], PREVIEW_KEYS, "work_items_read")}
 
 
 def timestamp_order(value: str) -> int:

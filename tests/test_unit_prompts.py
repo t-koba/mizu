@@ -128,11 +128,11 @@ class UnitPromptSeamTests(Fixture):
                 ctx.config = dataclasses.replace(ctx.config, limits=dataclasses.replace(
                     ctx.config.limits, session_delta_details="full"))
                 before = build()
-                fingerprints = ctx.prompt_row_fingerprints
+                self.assertFalse(any(ctx.prompt_row_fingerprints.values()))
                 ctx.config = dataclasses.replace(ctx.config, limits=dataclasses.replace(
                     ctx.config.limits, session_delta_details="elide"))
                 after = build()
-                self.assertEqual(ctx.prompt_row_fingerprints, fingerprints)
+                self.assertNotIn("shared_checks", ctx.prompt_row_fingerprints)
                 baseline, compact = json.loads(before), json.loads(after)
                 for group, tool, arguments in (
                         ("open_work_items", "mizu_work_items_read", {}),

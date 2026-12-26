@@ -54,8 +54,7 @@ class PromptSectionTests(Fixture):
                 keys = self.keys(ctx, builder)
                 self.assertTrue(keys.isdisjoint({"check_jobs", "shared_checks", "check_continuation",
                                                  "check_discovery", "queues", "operator_messages"}))
-                self.assertEqual(ctx.prompt_row_fingerprints,
-                                 {"check_jobs": {}, "shared_checks": {}, "open_work_items": {}})
+                self.assertFalse(any(ctx.prompt_row_fingerprints.values()))
             self.assertEqual((checks.call_count, previews.call_count), (0, 0))
 
     def test_ci_is_opt_in_for_every_role_and_both_builders(self):

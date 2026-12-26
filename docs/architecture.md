@@ -1246,15 +1246,17 @@ and hashes, dispatch/liveness/authority and check execution are unchanged.
 This display-only byte reduction makes no cross-run or provider-cache claim.
 
 The existing atomic `prompt_state.json` cursor replaces bounded per-row SHA-256
-fingerprints under `row_details`, never retaining a growing seen-set. These hash
+fingerprints under `row_details` only for rows with detail references. These hash
 the complete current bounded row except `age_seconds`, `doing_age_seconds` and
 `blocked_age_seconds`; liveness transitions are not ignored. Cursor groups
-are limited to the configured work-item page and the existing two 32-check
-pages. A 64 KiB managed cursor envelope accommodates their ID/digest pairs and
+are limited to the configured work-item page and the 32 owned checks.
+Shared candidates and inline previews need no detail fingerprints.
+A 64 KiB managed cursor envelope accommodates their ID/digest pairs and
 the protocol-bounded grant. Missing, malformed, oversized, key/session-ID/
 creation-time/generation-mismatched cursors never mark details unchanged.
 Grant transitions and row reuse require the same validated prior grant: the
-cursor generation must match the live session, and a wrap-up requires a bound. Fingerprints are
+cursor generation must match the live session, and a wrap-up requires a bound.
+Fingerprints are
 written only after a settled dispatch whose observed selection proves the
 persistent session/generation, alongside (without replacing) grant evidence.
 The session's `prompt_state.json` cursor is exact schema 1: required
