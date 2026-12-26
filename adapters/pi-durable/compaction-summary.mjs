@@ -1,3 +1,4 @@
+import { LiveDoc } from '@earendil-works/pi-durable';
 import { serializeConversation } from '@earendil-works/pi-coding-agent';
 
 // Python resolves role > profile > default. Empty or absent delegates to the SDK.
@@ -45,7 +46,46 @@ export function buildCompactionPrompt({ messages }) {
 /** Build a `beforeCompact` hook that uses the metered models and falls back on any doubt. */
 export function createBeforeCompactHook({ model, thinkingLevel, instructions, reserveTokens = 16384 } = {}) {
   if (!validateCompactionSummaryInstructions(instructions)) return async () => undefined;
+  const pending = new Map();
   return async (compaction, api, context) => {
+    // Pi gives both tasks the same trigger. Only the blocking task may
+    // adopt: it appends directly while the background write would go stale.
+    if (compaction?.reason !== 'threshold' || !api?.settings?.compaction?.backgroundTokens) {
+      return summarize(compaction, api, context);
+    }
+    const id = api.conversationId;
+    // Pi only starts background work when no compaction is listed. A
+    // threshold joining a known background task must therefore be blocking.
+    const work = pending.get(id);
+    if (!work) {
+      const live = await api.snapshot(LiveDoc, id, context);
+      const status = live?.compactions?.find(task => task.taskId === api.taskId);
+      if (status?.blocking !== false) return summarize(compaction, api, context);
+      const current = { compaction, result: summarize(compaction, api, context) };
+      pending.set(id, current);
+      try {
+        const result = await current.result;
+        return current.adopted ? { kind: 'decline' } : result;
+      } finally {
+        pending.delete(id);
+      }
+    }
+    // Entry IDs identify immutable contributions. A moved cut cannot be
+    // adopted: the hook can supply text but cannot change Pi's firstKept.
+    const prior = work.compaction;
+    if (!api.signal.aborted &&
+        prior.firstKept === compaction.firstKept && prior.instructions === compaction.instructions &&
+        prior.entries.length === compaction.entries.length &&
+        prior.entries.every((entry, i) => entry.id === compaction.entries[i].id)) {
+      work.adopted = true;
+      const result = await work.result;
+      if (api.signal.aborted) return undefined;
+      if (result) return result;
+    }
+    return summarize(compaction, api, context);
+  };
+
+  async function summarize(compaction, api, context) {
     try {
       const signal = api?.signal;
       if (signal?.aborted) return undefined;
@@ -76,5 +116,5 @@ export function createBeforeCompactHook({ model, thinkingLevel, instructions, re
     } catch {
       return undefined;
     }
-  };
+  }
 }

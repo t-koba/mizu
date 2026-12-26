@@ -567,14 +567,11 @@ async function runOnce(cfg) {
   if (!Array.isArray(cfg.tools) || !cfg.tools.length) throw new Error('Effective configuration carries no bridge tools');
   // Live-context bound: operator compaction thresholds ride the Harness
   // policy (read at every resolution, so retuning keeps the conversation).
-  // Absent keeps the engine/provider default: no Mizu value is injected, so
-  // a future SDK default change applies without a Mizu release. A partial
-  // triple passes through; the Harness merges it over its built-ins.
   // Malformed refuses loudly. Enabled stays true: disabling automatic
   // compaction is not exposed, so live context stays bounded instead of
   // failing at overflow.
   const COMPACTION_MAX = 1073741824;
-  let compaction = undefined;
+  const compaction = {};
   if (cfg.compaction !== undefined) {
     if (typeof cfg.compaction !== 'object' || cfg.compaction === null || Array.isArray(cfg.compaction)) {
       throw new Error('Effective configuration carries an invalid compaction policy');
@@ -584,7 +581,6 @@ async function runOnce(cfg) {
     if (!keys.length || keys.length > allowed.length || !keys.every(k => allowed.includes(k))) {
       throw new Error('Effective configuration carries an invalid compaction policy');
     }
-    compaction = {};
     for (const key of keys) {
       const value = cfg.compaction[key];
       if (!Number.isSafeInteger(value) || value < 0 || value > COMPACTION_MAX) {
@@ -722,15 +718,9 @@ async function runOnce(cfg) {
   // second of streamed content, but this one-shot launcher reports provider
   // usage when a stream completes, so deferral adds no accounting gap beyond
   // the existing crash boundary. Setting 0 would multiply storage commits.
-  let settings = undefined;
-  if (compaction !== undefined || cacheRetention !== undefined) {
-    settings = {};
-    if (compaction !== undefined) settings.compaction = compaction;
-    if (cacheRetention !== undefined) settings.stream = { cacheRetention };
-  }
-  const harness = settings === undefined
-    ? await Harness.open(storage, { models, registry }, context)
-    : await Harness.open(storage, { models, registry, settings }, context);
+  const settings = { compaction };
+  if (cacheRetention !== undefined) settings.stream = { cacheRetention };
+  const harness = await Harness.open(storage, { models, registry, settings }, context);
   try {
     // Agent tools take the installed tool registrations (not bare names);
     // the registry holds the same objects installed above.

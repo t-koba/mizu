@@ -43,9 +43,8 @@ MAX_ATTEMPT_ORDINAL = 64 * 64
 
 
 #: Compaction token bound (matches limits.session_max_tokens ceiling).
-#: An unset durable_compaction_* option keeps the engine/provider default
-#: (today the pinned pi-durable DEFAULT_COMPACTION_POLICY); Mizu never
-#: injects its own value. Enabled stays true; disabling is not exposed.
+#: Pi cannot adopt a moved cut. Speculation is opt-in; reserve and recent
+#: retain engine defaults. Disabling automatic compaction is not exposed.
 COMPACTION_TOKEN_MAX = 1073741824
 #: Profile-option to Harness-policy field names for the live-context bound.
 COMPACTION_FIELDS = {
@@ -83,7 +82,7 @@ def durable_options(settings: dict) -> dict:
         raise ConfigError("durable_retention_days must be an integer in [0, 3650]")
     if "durable_max_turns" in options:
         raise ConfigError("durable_max_turns was removed; requests_per_run is the single per-unit spend bound")
-    compaction: dict[str, int] = {}
+    compaction = {"backgroundTokens": 0}
     for option_key, policy_key in COMPACTION_FIELDS.items():
         if option_key not in options:
             continue
@@ -95,7 +94,7 @@ def durable_options(settings: dict) -> dict:
     if "compaction_summary_instructions" in options:
         validate_compaction_summary_instructions(summary_instructions)
     return {"backend": backend, "resume": resume, "retention_days": retention,
-            "compaction": compaction or None,
+            "compaction": compaction,
             "summary_instructions": summary_instructions}
 
 
@@ -404,12 +403,7 @@ class PiDurableDriver:
         resources = durable_resources(settings)
         if resources:
             effective_config["resources"] = resources
-        # Unset keeps the engine/provider default: omit the field so the
-        # Harness resolves its own built-in policy instead of a Mizu value.
-        # A partial triple passes through; the Harness merges it over its
-        # defaults. Retuning keeps the same store (live keys).
-        if policy_options["compaction"] is not None:
-            effective_config["compaction"] = dict(policy_options["compaction"])
+        effective_config["compaction"] = policy_options["compaction"]
         if policy_options.get("summary_instructions") is not None:
             effective_config["compactionSummaryInstructions"] = policy_options["summary_instructions"]
         if options.get("thinkingLevel") is not None:

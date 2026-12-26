@@ -1602,18 +1602,20 @@ that engine: Pi `thinkingLevel`, `cacheRetention` (`none`|`short`|`long`; unset 
 0-3650 days; unset or 0 disables time-based pruning), and the per-profile
 live-context bound `durable_compaction_reserve_tokens`,
 `durable_compaction_keep_recent_tokens`, `durable_compaction_background_tokens`
-(each 0-1073741824; omit to keep the engine/provider default, 0 disables
-background). `requests_per_run` is the single per-unit spend bound on
+(each 0-1073741824; reserve and recent use engine defaults, background
+defaults to 0, off). `requests_per_run` is the single per-unit spend bound on
 pi-durable too: every provider request inside the submission passes `_budget`
 admission, and a per-run refusal aborts the submission (`request_bound`
 maps to a bound error, never a silent stop) instead of failing the unit. A set threshold rides the
 Harness `settings.compaction` policy as a partial override (enabled stays true;
 disabling is not exposed): generation blocks to compact above `contextWindow -
 reserveTokens`, background starts `backgroundTokens` below that, and the summary keeps
-`keepRecentTokens` verbatim. Unset keeps the engine default with no Mizu value
-injected, so a `plan` profile that sets nothing keeps the provider default while a
-`main` profile may set a half-window bound (operator policy, never a fixed
-mechanism value). Larger `reserveTokens` (or `backgroundTokens`)
+`keepRecentTokens` verbatim. By default only the blocking threshold applies, to
+avoid paying for speculative summaries. Opt into background work to reduce
+latency. If generation catches up, the blocking task takes over a pending
+managed summary of the same range. A different cut needs a separate request:
+Pi cannot move the retention boundary to fit an earlier summary. Empty summary
+instructions leave both tasks to the SDK. Larger `reserveTokens` (or `backgroundTokens`)
 bounds live context tighter without rotating the session away: retuning only these
 three keys (or `thinkingLevel` or `cacheRetention` or `compaction_summary_instructions`) continues the same durable store with the new
 thresholds on the next run. The per-run grant still binds `cacheRetention`, the compaction

@@ -124,16 +124,11 @@ class PolicyTests(Fixture):
         with self.assertRaises(ConfigError):
             pi_durable.durable_options({"options": {"durable_max_turns": 80}})
 
-    def test_unset_compaction_keeps_engine_default(self):
-        # Unset must mean engine/provider default, not a Mizu value: the
-        # driver omits the field so the Harness resolves its own built-ins.
-        policy = pi_durable.durable_options({"options": {}})
-        self.assertIsNone(policy["compaction"])
-
     def test_partial_compaction_passes_through(self):
         policy = pi_durable.durable_options(
-            {"options": {"durable_compaction_reserve_tokens": 500000}})
-        self.assertEqual(policy["compaction"], {"reserveTokens": 500000})
+            {"options": {"durable_compaction_reserve_tokens": 500000,
+                         "durable_compaction_background_tokens": 10000}})
+        self.assertEqual(policy["compaction"], {"reserveTokens": 500000, "backgroundTokens": 10000})
 
     def test_compaction_thresholds_refused_outside_bounds(self):
         for key in ("durable_compaction_reserve_tokens",
@@ -996,9 +991,7 @@ class AuthPathTests(Fixture):
         self.assertEqual(written["modelsPath"],
                          str(self.config.agent_dir("pi-durable") / "models.json"))
         self.assertEqual(written["requestId"], "run-key")
-        # Unset keeps the engine default: the effective file omits the field
-        # so no Mizu value is injected.
-        self.assertNotIn("compaction", written)
+        self.assertEqual(written["compaction"], {"backgroundTokens": 0})
 
     def test_run_once_forwards_extension_resources_and_refuses_other_kinds(self):
         import json

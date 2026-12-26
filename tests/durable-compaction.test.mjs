@@ -69,10 +69,10 @@ function summaryExtension(model) {
         compaction: { reserveTokens: 128 } }) }) })] });
 }
 
-async function openHarness(file, models, registry) {
+async function openHarness(file, models, registry, policy = {}) {
   const storage = await openNodeSqliteStorage(file);
   return Harness.open(storage, { models, registry,
-    settings: { compaction: { enabled: true, reserveTokens: 128, keepRecentTokens: 100, backgroundTokens: 0 } } },
+    settings: { compaction: { enabled: true, reserveTokens: 128, keepRecentTokens: 100, backgroundTokens: 0, ...policy } } },
   context);
 }
 
@@ -210,6 +210,49 @@ test('real compaction keeps model-written summaries historical across handoffs, 
     assert.ok(lastGeneration.messages.some(m => m.role === 'user' && m.text === 'four'));
     await harness.close(context);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('crossing the blocking threshold adopts a pending summary of the same cut',
+  { timeout: 10000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-overlap-'));
+  const { models, faux } = backend();
+  const registry = createRegistry();
+  const summarize = createBeforeCompactHook({ model: models.getModel('test-only', 'model'),
+    instructions: SUMMARY_FOCUS, reserveTokens: 128 });
+  const gate = Promise.withResolvers();
+  const cuts = [];
+  let requests = 0;
+  models.completeSimple = async () => {
+    requests++;
+    await gate.promise;
+    return fauxAssistantMessage(MODEL_SUMMARY_ONE);
+  };
+  registry.install(defineExtension({ name: 'summary', hooks: [hook(CompactionTask, {
+    beforeCompact(compaction, api, ctx) {
+      cuts.push(compaction.firstKept);
+      const result = summarize(compaction, api, ctx);
+      if (cuts.length === 2) gate.resolve();
+      return result;
+    },
+  })] }));
+  const harness = await openHarness(join(directory, 's.sqlite'), models, registry,
+    { backgroundTokens: 250, keepRecentTokens: 300 });
+  try {
+    const root = await harness.root(context, { agent: { model: { provider: 'test-only', modelId: 'model' } } });
+    faux.setResponses(['a'.repeat(3000), 'b'.repeat(200), 'ok'].map(text => fauxAssistantMessage(text)));
+    for (const content of ['one', 'two', 'c'.repeat(320)]) {
+      const submission = await root.submit({ type: 'input', content }, context);
+      assert.equal((await submission.wait(context)).status, 'done');
+    }
+    assert.equal(cuts.length, 2);
+    assert.equal(cuts[0], cuts[1]);
+    assert.equal(requests, 1);
+    assert.match(activeSummaryTexts(await root.context(context)).join(''), /MODEL-SUMMARY-ONE/);
+  } finally {
+    gate.resolve();
+    await harness.close(context);
     await rm(directory, { recursive: true, force: true });
   }
 });
