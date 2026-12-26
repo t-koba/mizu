@@ -13,6 +13,7 @@ EVIDENCE = "vcs-read/eid-1.json"
 
 def _context():
     context = Mock()
+    context.config.vcs = {"command": ["adapter"]}
     context.project.root = Path("/project")
     context.config.publication_evidence = "pub-policy"
     context.config.ci_requests = "ci-policy"

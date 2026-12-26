@@ -48,12 +48,12 @@ class QueueWorkStore(WorkItems):
             completion_evidence=project.config.completion_evidence,
             writer_roles_lookup=lambda: wait_writer_roles(project.config, project.roles),
             wait_settings=lambda: project.settings,
-            ci_wait_settings=project.ci_wait_settings,
             ci_request_settings=project.config.ci_requests,
             ci_request_roles=lambda: ci_dispatch.requester_roles(project.config, project.roles),
             record_kinds=project.config.record_kinds,
             publication_evidence=project.config.publication_evidence,
             effective_verification_projection=project.effective_verification_projection)
+        self.project = project
         #: The project ledger, which still owns the check-job index.
         self._ledger = project.ledger
         self._rows = None

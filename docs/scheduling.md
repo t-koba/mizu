@@ -818,7 +818,9 @@ when that holder is the project's only independently dispatched role with the
 ledger is completely known and has no unresolved attempt, and an exact poll
 has established zero provider runs. This keeps the exact blocked row in the holder's ready set, not CI success,
 a delivery event, an acknowledgement, or a ledger transition. A still-valid
-observation applies immediately to the same held wait. Missing evidence leaves
+observation applies immediately to the same held wait. It requires active polling,
+the same project lineage target and the same host-only wait action; disabling
+the adapter or granting the action to a role invalidates it. Missing evidence leaves
 ordinary blocked and terminal handling unchanged.
 
 A held `ci` or `publication_ci` wait is `impossible` in blocked-work and

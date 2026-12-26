@@ -27,8 +27,7 @@ def _fake_context():
     context.run_dir = Path("/runs/run-1")
     context.project.root = Path("/project")
     context.project.snapshots.capture_files.return_value = {"code_digest": DIGEST, "files": FILES}
-    context.project.vcs_settings.return_value = {"command": ["adapter"]}
-    context.config.vcs = {"approval_queue": "proposals"}
+    context.config.vcs = {"command": ["adapter"], "approval_queue": "proposals"}
     context.config.publication.source_commit_timeout_seconds = 7
     context.tools_cancelled = "cancel-token"
     before_local, observe = Mock(), Mock(return_value={"observed": True})
@@ -94,7 +93,7 @@ class ContextVcsPublishHandlerTests(unittest.TestCase):
              "approval": "message-1", "source_commit": SOURCE,
              "publication_id": "pub-1"})
         publish_via.assert_called_once_with(
-            context.project.vcs_settings.return_value, "push",
+            {**context.config.vcs, "lineage_target": context.project.lineage_target}, "push",
             {"branch": "main", "code_digest": DIGEST, "publication_id": "pub-1"},
             cancel="cancel-token", before_invoke=publish_via.call_args.kwargs["before_invoke"])
         publish_via.call_args.kwargs["before_invoke"]()

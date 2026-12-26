@@ -6,7 +6,7 @@ from mizu.kernel.queues import allows
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 from mizu_development.vcs import check_branch
 from .vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS, POLL_CALL_TIMEOUT_CAP,
-                              POLL_FETCH_TIMEOUT_CAP)
+                              POLL_FETCH_TIMEOUT_CAP, wait_action)
 
 #: Whole-artifact character budget; paged mode uses its own byte budget.
 DEFAULT_ARTIFACT_FULL_READ_CHARS = 524288
@@ -69,6 +69,11 @@ def cache_limits(settings: dict) -> tuple[int, int]:
     return capacity, checks
 
 
+def for_tool(context) -> dict:
+    """Bind the adapter and project target once for the request and its result."""
+    return {**context.config.vcs, "lineage_target": context.project.lineage_target}
+
+
 def parse(raw_vcs: dict, queues: dict, roles: dict, drivers: dict) -> dict:
     """Parse the VCS section and cross-check the queues it names."""
     from . import author_notices
@@ -119,9 +124,8 @@ def parse(raw_vcs: dict, queues: dict, roles: dict, drivers: dict) -> dict:
             raise ConfigError(f"vcs.owned_prefixes or vcs.protected_refs: {exc}") from exc
     number(vcs["ci_rewake_seconds"], "vcs.ci_rewake_seconds", 60, 86400)
     vcs["wait_driver"] = string(vcs["wait_driver"], "vcs.wait_driver")
-    wait_driver = drivers.get(vcs["wait_driver"]) if vcs["wait_driver"] else None
-    if vcs["wait_driver"] and (wait_driver is None or wait_driver.roles
-                                or wait_driver.observation_queue is not None):
+    wait_driver = wait_action(vcs, drivers)
+    if vcs["wait_driver"] and wait_driver is None:
         raise ConfigError("vcs.wait_driver must name a configured host-only action driver without roles or an observation queue")
     if vcs["poll_enabled"] and vcs["command"] and not wait_driver:
         raise ConfigError("Active VCS polling requires an explicit host-only vcs.wait_driver")

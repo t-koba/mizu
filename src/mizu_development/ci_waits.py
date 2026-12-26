@@ -32,7 +32,7 @@ from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from . import vcs_reads
 from mizu_development.vcs_responses import MAX_CHECKS, check_ci_name, parse_status_checks, parse_status_runs
 from mizu_development.vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS,
-                                  _vcs_poll_number)
+                                  _vcs_poll_number, vcs_poll_enabled, wait_action)
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
 
@@ -291,13 +291,16 @@ def _validate_run_inventory(wait, record):
         raise Denied("CI check result is outside its completed run inventory")
 
 
-def _absence_source(settings):
-    target = lineage.check_target(settings.get("lineage_target"))
-    driver_identity = settings.get("wait_driver_identity")
-    if target and isinstance(driver_identity, str) and DIGEST.fullmatch(driver_identity) \
-            and settings.get("poll_enabled"):
-        return target["repository"], digest(canonical([driver_identity, target]))
-    return None, None
+def _absence_source(config, lineage_target):
+    target = lineage.check_target(lineage_target)
+    if not target or not vcs_poll_enabled(config):
+        return None, None
+    driver = wait_action(config.vcs, config.drivers)
+    if driver is None:
+        return None, None
+    identity = digest(canonical([driver.name, list(driver.command), driver.timeout_seconds,
+                                 driver.max_bytes, driver.max_value_nodes]))
+    return target["repository"], digest(canonical([identity, target]))
 
 
 def _absence_dir(store):
@@ -373,11 +376,13 @@ def holder_only(store, item):
         record = _absence_record(store, _absence_path(store, item["id"]))
         if not record or store.ci_request_roles is None or store.ci_request_roles() != {item["holder"]}:
             return False
-        settings = store.ci_wait_settings()
-        repository, source = _absence_source(settings)
+        config = store.project.config
+        repository, source = _absence_source(config, store.project.lineage_target)
+        if source is None:
+            return False
         requests = CiRequests(store.root)
         activity = requests.activity()
-        if not _absence_matches(item, record, settings, source, activity, generation):
+        if not _absence_matches(item, record, config.vcs, source, activity, generation):
             return False
         wait = _resolved(store, item["wait"])
         target = _absence_target(store, wait, repository) if wait is not None else None
@@ -395,8 +400,8 @@ class _Absences:
     """
     def __init__(self, project, config):
         self.store = project.work_items
-        self.settings = project.vcs_settings(config)
-        self.repository, self.source = _absence_source(self.settings)
+        self.settings = config.vcs
+        self.repository, self.source = _absence_source(config, project.lineage_target)
         self.requests = CiRequests(project.root, config.ci_requests)
         self.activity = None
         if self.source is not None:
@@ -1113,9 +1118,7 @@ def unreachable(store, item):
         wait = _resolved(store, item["wait"])
         if wait is None:
             return None
-        settings = (store.ci_wait_settings() if callable(getattr(store, "ci_wait_settings", None))
-                    else store.vcs)
-        answer = vcs_reads.ci_reachable(settings, wait["sha"])
+        answer = vcs_reads.ci_reachable(store.project.config.vcs, wait["sha"])
         return answer["reason"] if answer["answer"] == "no" else None
     except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
             KeyError, OverflowError, RecursionError):
@@ -1802,8 +1805,7 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
     from mizu_development.vcs_poll_policy import upstream_fetch_due
     from mizu_development.vcs_responses import read_via_driver
-    if not config.vcs.get("poll_enabled") or not config.vcs.get("command") \
-            or not config.vcs.get("wait_driver"):
+    if not vcs_poll_enabled(config) or not config.vcs.get("wait_driver"):
         return None
     if not upstream_fetch_due(state.get("last_ci_wait_poll"), now, interval):
         return None

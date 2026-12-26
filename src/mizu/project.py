@@ -123,23 +123,6 @@ class ProjectSettings:
         self.recorded_batches = recorded_batches
         self.lineage_target = lineage_target
 
-    def vcs_settings(self, config: Config | None = None) -> dict:
-        """Shared VCS policy with this project's trusted target and driver identity."""
-        config = config or self.config
-        settings = {**config.vcs, "lineage_target": self.lineage_target}
-        name = settings.get("wait_driver")
-        driver = config.drivers.get(name) if isinstance(name, str) and name else None
-        if driver is not None:
-            from .fs import canonical, digest
-            settings["wait_driver_identity"] = digest(canonical([
-                driver.name, list(driver.command), driver.timeout_seconds,
-                driver.max_bytes, driver.max_value_nodes]))
-        return settings
-
-    def ci_wait_settings(self) -> dict:
-        """CI wait source identity bound to the configured provider operation."""
-        return self.vcs_settings()
-
 
 class Project(ProjectSettings):
     def __init__(self, config: Config, name: str, *, read_only: bool = False,

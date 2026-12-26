@@ -66,16 +66,22 @@ def vcs_poll_status_timeout(config) -> int:
                             POLL_CALL_TIMEOUT_CAP)
 
 
+def wait_action(settings, drivers):
+    """The sole authority for receipt polling and its cached absence evidence."""
+    name = settings.get("wait_driver")
+    driver = drivers.get(name) if isinstance(name, str) and name else None
+    if driver is not None and driver.roles == () and driver.observation_queue is None:
+        return driver
+    return None
+
+
 def vcs_poll_proposals_enabled(config) -> bool:
     """True only when proposal polling, its queue and a host-only wait driver are configured."""
     try:
-        name = config.vcs.get("wait_driver")
-        driver = config.drivers.get(name) if isinstance(name, str) and name else None
         return (vcs_poll_enabled(config)
                 and config.vcs.get("poll_proposals_enabled") is True
                 and bool(config.vcs.get("observation_queue"))
-                and driver is not None and not driver.roles
-                and driver.observation_queue is None)
+                and wait_action(config.vcs, config.drivers) is not None)
     except (AttributeError, TypeError):
         return False
 

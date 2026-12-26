@@ -3253,8 +3253,12 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assert_readiness(items, False)
             self.observe()
             driver = self.config.drivers["vcs_wait"]
-            with patch.dict(self.config.drivers, vcs_wait=dataclasses.replace(
-                    driver, command=("different-driver",))):
+            for change in ({"command": ("different-driver",)}, {"roles": ("worker",)},
+                           {"observation_queue": "events"}):
+                with self.subTest(change=change), patch.dict(
+                        self.config.drivers, vcs_wait=dataclasses.replace(driver, **change)):
+                    self.assert_readiness(items, False)
+            with patch.dict(self.config.vcs, command=[]):
                 self.assert_readiness(items, False)
             with patch.object(self.project, "lineage_target", None):
                 self.assert_readiness(items, False)

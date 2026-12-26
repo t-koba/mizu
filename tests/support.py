@@ -336,7 +336,6 @@ def work_store_project(root, queues, *, snapshots=None, vcs=None,
         publication_evidence=EvidenceBounds() if publication_evidence is None else publication_evidence,
         record_kinds=record_kinds or {}, ci_requests=ci_requests)
     return SimpleNamespace(root=Path(root), snapshots=snapshots, config=config,
-                           vcs_settings=vcs or {}, ci_wait_settings=lambda: vcs or {},
                            ledger=ledger, settings={}, roles=(),
                            effective_verification_projection=None)
 

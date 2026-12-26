@@ -5,7 +5,7 @@ from mizu_development import author_notices
 from mizu.errors import Denied, MizuError
 from mizu.fs import lock
 from mizu_development.publication import Publication, repository_contains, source_commit
-from . import reviews, vcs_approval, vcs_branches, vcs_proposals, vcs_responses
+from . import reviews, vcs_approval, vcs_branches, vcs_proposals, vcs_responses, vcs_settings
 
 #: Distinguishes "cannot decide" from an asserted line start (None).
 _UNKNOWN = object()
@@ -82,8 +82,9 @@ def publish(context, args: dict) -> dict:
 
             if receipt is None:
                 try:
+                    settings = vcs_settings.for_tool(context)
                     data = vcs_branches.publish_via(
-                        context.project.vcs_settings(context.config), args["op"],
+                        settings, args["op"],
                         {**publication.identity, "publication_id": publication.id},
                         cancel=context.tools_cancelled, before_invoke=before_invoke)
                 except (Denied, OSError) as exc:
@@ -91,7 +92,7 @@ def publish(context, args: dict) -> dict:
                 parent = _branch_parent(context, args["branch"], data["published_sha"])
                 receipt = publication.complete(
                     intent, data["published_sha"], data.get("lineage"),
-                    lineage_target=context.project.lineage_target,
+                    lineage_target=settings["lineage_target"],
                     snapshot_id=snapshot_id, snapshots=context.project.snapshots,
                     **({} if parent is _UNKNOWN else {"branch_parent": parent}),
                     policy=context.config.publication_evidence)

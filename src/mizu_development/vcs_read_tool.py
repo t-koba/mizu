@@ -1,7 +1,7 @@
 """Receipt-bound adapter reads, local listings and CI cost evidence."""
 from __future__ import annotations
 
-from mizu_development import ci_waits, vcs_reads
+from mizu_development import ci_waits, vcs_reads, vcs_settings
 from mizu import host_drivers
 from mizu_development import lineage
 from mizu.errors import Denied, LimitExceeded
@@ -69,7 +69,7 @@ def read(context, args: dict) -> dict:
     try:
         # Keep the one adapter response for diagnostics, then restore the
         # ordinary exact-SHA checks view. No extra network observation.
-        settings = context.project.vcs_settings(context.config)
+        settings = vcs_settings.for_tool(context)
         data = vcs_reads.read_via(settings, args["op"], params, cancel=context.tools_cancelled,
                                   preserve_status_rows=diagnose_waits)
     except OSError as exc:
@@ -84,7 +84,7 @@ def read(context, args: dict) -> dict:
             data["ci_waits"] = diagnostics
     if publication is not None:
         current = data.pop("lineage_observation")
-        expected = context.project.lineage_target
+        expected = settings["lineage_target"]
         data["lineage"] = lineage.status(publication, current, data.pop("lineage_reason"), expected)
         data["lineage"]["receipt"] = lineage.validate(publication.get("lineage"),
                                                       publication["published_sha"])

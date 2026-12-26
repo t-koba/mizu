@@ -155,10 +155,11 @@ def read_via_driver(config, op: str, params: dict, *, cancel=lambda: False,
     """
     from mizu.host_drivers import invoke as invoke_host_driver
 
-    name = config.vcs.get("wait_driver")
-    driver = config.drivers.get(name) if isinstance(name, str) and name else None
-    if driver is None or driver.roles or driver.observation_queue is not None:
+    from .vcs_poll_policy import wait_action
+    if wait_action(config.vcs, config.drivers) is None:
         raise Denied("Receipt-backed VCS polling requires its configured host-only action driver")
+
+    name = config.vcs["wait_driver"]
 
     def transport(_settings, request, *, cancel):
         return invoke_host_driver(config, name, request, cancel=cancel)

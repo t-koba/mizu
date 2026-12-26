@@ -114,7 +114,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
             self.assertEqual((live["state"], live["reason"]), ("impossible", REASON))
             current = self.store.get(self.item["id"])
             self.assertEqual((current["status"], current["rev"]), ("blocked", 2))
-        query.assert_called_with(self.store.ci_wait_settings(), SHA)
+        query.assert_called_with(self.project.config.vcs, SHA)
 
     def test_yes_and_unknown_stay_pending_even_with_a_reason(self):
         for answer in ("yes", "unknown"):
@@ -165,11 +165,12 @@ class UnreachableCiWaitTests(CiWaitFixture):
             self.assertIsNone(ci_waits.unreachable(self.store, self.item))
         self.assertEqual(query.call_count, 0)
 
-    def test_missing_settings_callback_falls_back_to_store_vcs(self):
-        with (patch.object(self.store, "ci_wait_settings", None),
-              self.answered("no", REASON) as query):
-            self.assertEqual(ci_waits.unreachable(self.store, self.item), REASON)
-        query.assert_called_once_with(self.store.vcs, SHA)
+    def test_disabled_live_adapter_does_not_use_old_store_command(self):
+        import dataclasses
+        disabled = dataclasses.replace(self.config, vcs={**self.config.vcs, "command": []})
+        with patch.object(self.project, "config", disabled), patch.object(vcs, "run") as run:
+            self.assertIsNone(ci_waits.unreachable(self.store, self.item))
+            run.assert_not_called()
 
     def test_held_doing_ci_wait_is_hinted_ready_and_not_counted_as_pending(self):
         seed = self.store.create(actor="worker", idempotency_key="held-ci-hint",
@@ -238,7 +239,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
                              ("impossible", REASON, "publication_ci"))
             ready = [r["id"] for r in open_pages.page_ready(self.store, role_name="worker")["items"]]
             self.assertIn(item["id"], ready)
-        query.assert_called_with(self.store.ci_wait_settings(), SHA)
+        query.assert_called_with(self.project.config.vcs, SHA)
 
     def probing_adapter(self):
         """An adapter that checks records.lock from another thread per query."""
