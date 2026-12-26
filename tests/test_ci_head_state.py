@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import ci_binding, Fixture
-from mizu import prompt_sections, queue_facts
+from mizu import queue_facts
 from mizu_development import ci_opening
 from mizu_development.vcs_read_tool import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
@@ -523,7 +523,6 @@ class CiHeadStateTests(Fixture):
                         self.opening(vcs_request=True, builder=builder,
                                      context_include=("ci",))["ci_head_state"], offered)
         self.assertEqual(len(self.calls), 6)
-        self.assertIn("ci_head_state", prompt_sections.FIXED_KEYS)
 
     def test_facts_are_a_read_only_projection(self):
         self.receipt(SHA)

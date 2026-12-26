@@ -1,69 +1,19 @@
-"""Optional context sections of the unit prompt and which role receives which.
+"""Select optional opening projections, never tool authority or fixed deliveries.
 
-Schema: every key of the unit-opening JSON object belongs to exactly one named
-section (the table ``SECTIONS``) or is a fixed key that every role receives
-(``FIXED_KEYS``: the unit statement, tool surface, snapshot pins, and every
-key that delivers something pending to the role: CI waits,
-and the fixed ci_branch configuration, external_check_wake facts and
-one-shot conclusions of requested CI runs,
-capability-gated details route and capability-gated ci_head_state facts.
-The ci section carries only aggregate summaries and is strictly opt-in via include.
-The previous_state section carries the prior finish summary and note for the
-current conversation and is present by default for every role; the fixed
-continuation_step carries the dispatch-validated typed handoff even when a
-higher-priority event supplies the writer's admission cause.
-Default membership is one uniform rule: a section is offered when the role holds a
-capability that reads or acts on it. Sections whose projection is already
-empty without that capability keep their (empty) keys, so a role's prompt only
-changes where content was being sent that the role could not use. Policy:
-``roles.<name>.context_sections = {include = [...], exclude = [...]}``
-restores or removes optional sections by name; unknown or fixed names, and a
-name in both lists, are refused at configuration load. Bounds: at most the
-number of defined sections per list. Trust: operator configuration. Failure:
-``ConfigError`` at load; nothing here reads state at prompt time.
+Each default is a set of alternative grants, empty for explicit opt-in.
+None includes the section by default even when its projection is empty.
 """
-from __future__ import annotations
+from mizu_development.driver_config import PROMPT_SECTIONS
 
-import dataclasses
-
-from mizu_development.driver_config import WORK_CAPABILITIES
-
-
-@dataclasses.dataclass(frozen=True)
-class Section:
-    keys: tuple[str, ...]
-    #: Capabilities that read or act on the section's content.
-    capabilities: frozenset
-    #: Whether the section stays (as its empty projection) when none is held.
-    #: False only where the projection carries content regardless of capability.
-    kept_without_capability: bool
-
-
-SECTIONS: dict[str, Section] = {
-    "open_work_items": Section(("open_work_items",), WORK_CAPABILITIES, False),
-    "ready_work": Section(("ready_work",), WORK_CAPABILITIES, False),
-    "work_order": Section(("work_order",), frozenset({"work_order"}), True),
-    "check_jobs": Section(("check_jobs", "check_continuation", "shared_checks", "check_discovery"),
-                          frozenset({"check_job"}), True),
-    "queues": Section(("queues", "operator_messages"), frozenset({"queues"}), False),
-    "research": Section(("research_state",), frozenset({"research_read", "research"}), True),
-    "ci": Section(("ci_summary",), frozenset(), False),
-    "acceptance": Section(("acceptance_commands",), frozenset({"verify"}), True),
-    "report": Section(("previous_report",), frozenset({"report"}), True),
-    "previous_state": Section(("previous_state",), frozenset(), True),
+SECTIONS = {
+    **PROMPT_SECTIONS,
+    "queues": frozenset({"queues"}),
+    "check_jobs": None,
+    "research": None,
+    "acceptance": None,
+    "report": None,
+    "previous_state": None,
 }
-
-#: Keys of the opening that are never optional.
-FIXED_KEYS = frozenset({
-    "unit", "unit_tool_surface", "goal_digest", "admission", "continuation_step", "grant_transition",
-    "published_snapshot", "recent_snapshots", "snapshot_delta", "workspace", "workspace_mode",
-    "failure_events", "wait_events", "wait_delivery",
-    "capture_limit", "review_authority", "publication_state", "ci_branch", "external_check_wake",
-    "ci_head_state", "publish_gap",
-    "run", "now", "timezone"})
-
-#: Row-fingerprint groups kept for session cursors, by the section that shows them.
-ROW_GROUPS = {"open_work_items": ("open_work_items",), "check_jobs": ("check_jobs", "shared_checks")}
 
 
 def validate(name: str, value) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -90,23 +40,5 @@ def validate(name: str, value) -> tuple[tuple[str, ...], tuple[str, ...]]:
 def included(role) -> frozenset:
     """Optional sections this role's unit prompt carries."""
     caps = set(role.capabilities)
-    names = {name for name, section in SECTIONS.items()
-             if section.kept_without_capability or section.capabilities & caps}
-    names |= set(role.context_include)
-    names -= set(role.context_exclude)
-    return frozenset(names)
-
-
-def shape(context, payload: dict) -> dict:
-    """Drop the keys of sections this role does not receive (order preserved)."""
-    keep = included(context.role)
-    drop = {key for name, section in SECTIONS.items() if name not in keep for key in section.keys}
-    fingerprints = getattr(context, "prompt_row_fingerprints", None)
-    if isinstance(fingerprints, dict):
-        # Rows that were not shown must not count as shown to a later delta.
-        for name, groups in ROW_GROUPS.items():
-            if name not in keep:
-                for group in groups:
-                    if group in fingerprints:
-                        fingerprints[group] = {}
-    return {key: value for key, value in payload.items() if key not in drop}
+    names = {name for name, grants in SECTIONS.items() if grants is None or grants & caps}
+    return frozenset(names.union(role.context_include).difference(role.context_exclude))

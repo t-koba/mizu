@@ -8,6 +8,8 @@ _WRITABLE = ("sync", "vcs_publish")
 _VISIBLE = ("vcs_retire", "vcs_dispose")
 WORK_CAPABILITIES = frozenset({"work_items_read", "work_items_create", "work_items_transition",
                                "work_items_reopen", "work_order"})
+PROMPT_SECTIONS = {"open_work_items": WORK_CAPABILITIES, "ready_work": WORK_CAPABILITIES,
+                   "work_order": None, "ci": frozenset()}
 CAPABILITIES = WORK_CAPABILITIES.union(_WRITABLE, _VISIBLE, {"review_verdict", "vcs_read", "vcs_request"})
 
 # New development grants stay with the caller until classified for children.

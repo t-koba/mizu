@@ -147,7 +147,8 @@ def opening(context, *, requester=False):
     config, project = context.config, context.project
     caps = context.role.capabilities
     head = "vcs_request" in caps and "ci_head_state" in config.drivers
-    summary = "ci" in prompt_sections.included(context.role) and "ci_summary" in config.drivers
+    sections = prompt_sections.included(context.role)
+    summary = "ci" in sections and "ci_summary" in config.drivers
     review = "work_order" in caps and ci_observation.effective_ci_wake_branches(config)
     raw = _read_poll(project) if head or summary or review else None
     heads = ci_head_state_facts(project, config, raw=raw) if head else []
@@ -157,10 +158,11 @@ def opening(context, *, requester=False):
     can_read = "vcs_read" in caps
     fields = {"external_check_wake": _external_check_wake(context, can_read, requester),
               "ci_branch": (config.vcs.get("ci_branch") or None) if can_read else None,
-              "ci_head_state": heads, "ci_summary": aggregates,
+              "ci_head_state": heads,
+              **({"ci_summary": aggregates} if "ci" in sections else {}),
               "publish_gap": publish_gap_fact(context, raw=raw)}
     # Freeze the review only after driver observations enter the displayed queues.
-    return fields, work_review.capture_opening(context, poll=raw)
+    return sections, fields, work_review.capture_opening(context, poll=raw)
 
 
 def _observe(project, config, driver, request, key):

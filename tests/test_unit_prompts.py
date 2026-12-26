@@ -211,15 +211,18 @@ class ExternalCheckWakePromptTests(Fixture):
                 yield from self.objects(nested)
 
     def test_capability_matrix_keeps_fixed_facts_and_only_one_vcs_details_route(self):
-        from mizu import prompt_sections
-        optional_keys = {key for section in prompt_sections.SECTIONS.values() for key in section.keys}
+        fixed = {"unit", "unit_tool_surface", "goal_digest", "admission", "continuation_step",
+                 "published_snapshot", "recent_snapshots", "snapshot_delta", "workspace", "workspace_mode",
+                 "failure_events", "wait_events", "wait_delivery", "capture_limit", "review_authority",
+                 "publication_state", "ci_branch", "external_check_wake", "ci_head_state", "publish_gap",
+                 "run", "now", "timezone"}
         for caps in (("vcs_read",), ("check_job",), (), ("vcs_read", "check_job")):
             rendered = []
             for builder, args in self.builders():
                 with self.subTest(capabilities=caps, builder=builder.__name__):
                     ctx = self.frozen_context(caps)
                     payload = json.loads(builder(ctx, *args))
-                    self.assertFalse(optional_keys & payload.keys())
+                    self.assertLessEqual(payload.keys(), fixed)
                     route = ({"tool": "mizu_vcs_read", "operations": ["status", "log"]}
                              if "vcs_read" in caps else None)
                     expected = {"facts": self.facts, "details": route}

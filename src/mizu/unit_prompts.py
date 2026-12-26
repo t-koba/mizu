@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from mizu_development import open_pages, work_rows
 
 from .shared_records import ack_handle
-from . import acceptance, check_jobs, prompt_sections, reaction_rules
+from . import acceptance, check_jobs, reaction_rules
 from mizu_development import reviews
 from mizu_development import ci_opening
 from .errors import ConfigError, Denied, LimitExceeded
@@ -492,45 +492,55 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     inventory errors propagate rather than masquerading as an empty page.
     """
     caps = set(context.role.capabilities)
-    ci, opening = captured
-    open_work_items, checks = _row_detail_projection(
-        context, opening["open_work_items"], check_jobs.prompt_projection(context), prior_rows)
-    acceptance = list(context.project.verify) if "verify" in caps else []
+    sections, ci, opening = captured
+    work = opening["open_work_items"] if "open_work_items" in sections else {"items": []}
+    checks = (check_jobs.prompt_projection(context) if "check_jobs" in sections
+              else {"check_jobs": [], "shared_checks": []})
+    work, checks = _row_detail_projection(context, work, checks, prior_rows)
     if delta:
         snapshot_fields = {"snapshot_delta": {key: context.snapshot[key] for key in ("id", "code_digest")}}
     else:
         history = context.project.snapshots.history(context.snapshot["id"], context.config.limits.prompt_snapshots)
         snapshot_fields = {"recent_snapshots": [
             {key: row[key] for key in ("id", "created_at", "outcome", "code_digest")} for row in history]}
-    return json.dumps(prompt_sections.shape(context, {
-                       "unit": context.role.unit_opening,
-                       "unit_tool_surface": _prompt_tool_surface(context),
-                       "goal_digest": context.goal_digest,
-                       **(grant_transition or {}),
-                       "admission": context.admission,
-                       "continuation_step": _continuation_step(context),
-                       "published_snapshot": _published_snapshot(context),
-                       "previous_state": _previous_state(context),
-                       **snapshot_fields,
-                       "workspace": "/workspace", "workspace_mode": context.role.workspace,
-                       **reviews.prompt(context),
-                       "queues": list(getattr(context, "queues", [])),
-                       "operator_messages": _operator_messages_projection(context),
-                       "open_work_items": open_work_items,
-                       **dict(_event_sections(context, opening)),
-                       **_wait_delivery(context),
-                       "ready_work": opening["ready_work"],
-                       **checks,
-                       "acceptance_commands": acceptance,
-                       "research_state": _prompt_research_state(context),
-                       "capture_limit": _prompt_capture_limit(context),
-                       **ci,
-                       "previous_report": (_previous_report(context.project)
-                                          if "report" in caps else None),
-                       "work_order": _work_order_projection(context),
-                       "run": _prompt_run_identity(context),
-                       **_prompt_clock(context)}),
-                      ensure_ascii=False)
+    payload = {
+        "unit": context.role.unit_opening,
+        "unit_tool_surface": _prompt_tool_surface(context),
+        "goal_digest": context.goal_digest,
+        **(grant_transition or {}),
+        "admission": context.admission,
+        "continuation_step": _continuation_step(context),
+        "published_snapshot": _published_snapshot(context),
+    }
+    if "previous_state" in sections:
+        payload["previous_state"] = _previous_state(context)
+    payload.update(snapshot_fields)
+    payload.update(workspace="/workspace", workspace_mode=context.role.workspace)
+    payload.update(reviews.prompt(context))
+    if "queues" in sections:
+        payload.update(queues=list(getattr(context, "queues", [])),
+                       operator_messages=_operator_messages_projection(context))
+    if "open_work_items" in sections:
+        payload["open_work_items"] = work
+    payload.update(_event_sections(context, opening))
+    payload.update(_wait_delivery(context))
+    if "ready_work" in sections:
+        payload["ready_work"] = opening["ready_work"]
+    if "check_jobs" in sections:
+        payload.update(checks)
+    if "acceptance" in sections:
+        payload["acceptance_commands"] = list(context.project.verify) if "verify" in caps else []
+    if "research" in sections:
+        payload["research_state"] = _prompt_research_state(context)
+    payload["capture_limit"] = _prompt_capture_limit(context)
+    payload.update(ci)
+    if "report" in sections:
+        payload["previous_report"] = _previous_report(context.project) if "report" in caps else None
+    if "work_order" in sections:
+        payload["work_order"] = _work_order_projection(context)
+    payload["run"] = _prompt_run_identity(context)
+    payload.update(_prompt_clock(context))
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def session_prompt(context: Context, role, run_dir: Path) -> tuple:
