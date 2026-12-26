@@ -4460,7 +4460,10 @@ refuses further execution/publication until operator recovery.
 
 The shell is closed before verification/check handoffs, workspace snapshot
 capture/publication, delegation/consultation handoffs and unit teardown (also on
-failure). Its state never spans units or model conversation sessions. Verification
+failure). An asynchronous loan closes the caller's shell before reserving
+its workspace. If a synchronous delegate cannot remove its shell, that
+cleanup failure also prevents the caller from sealing or lending the tree
+again. Shell state never spans units or model conversation sessions. Verification
 and check jobs always use fresh, independent, stateless one-shot contexts for
 each command; `Sandbox.execute()` and experiments remain one-shot regardless of
 the role option. Read-only exec routed through `check_job` stays on that existing

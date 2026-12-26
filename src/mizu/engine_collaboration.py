@@ -230,10 +230,8 @@ class EngineCollaborationMixin:
         finally:
             try:
                 if ctx is not None:
-                    from . import input_history
                     ctx.closed = True
-                    ctx.close_exec()
-                    input_history.close_context(ctx)
+                    ctx.close_resources(parent if live and not mode.asynchronous else None)
             finally:
                 if not live:
                     shutil.rmtree(workspace, ignore_errors=True)

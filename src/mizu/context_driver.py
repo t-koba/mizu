@@ -13,6 +13,18 @@ class ContextDriverMixin:
             self.exec_session.close()
             self.exec_session = None
 
+    def close_resources(self, lender=None):
+        """Release unit resources, keeping a failed shell on the workspace owner."""
+        from . import input_history
+        try:
+            self.close_exec()
+        finally:
+            if lender is not None and self.exec_session is not None:
+                # The synchronous caller closed its shell before the loan and
+                # still holds its dispatch mutex. It must not seal over ours.
+                lender.exec_session = self.exec_session
+            input_history.close_context(self)
+
     def persistent_execute(self, script):
         from .persistent_exec import ExecSession
         if not self.role.persistent_exec or "exec" not in self.role.capabilities:

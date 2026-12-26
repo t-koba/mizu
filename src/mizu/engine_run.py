@@ -961,7 +961,6 @@ class EngineRunMixin:
             with contextlib.suppress(MizuError, OSError, ValueError):
                 pending_units.settle(project.snapshots, continuation)
         if context is not None:
-            from . import input_history
             # Serialize shutdown with reservation commit/gate refresh.
             # Revoke before dropping Context authority, not merely in
             # the later ExitStack callback that releases admission.
@@ -970,8 +969,7 @@ class EngineRunMixin:
                     context._workspace_lease.close()
                 context._slot_lease = False
                 context.closed = True
-            context.close_exec()
-            input_history.close_context(context)
+            context.close_resources()
             with contextlib.suppress(MizuError, OSError, ValueError):
                 delivery_settlement.closed(context)
         # Read-only inputs are reproducible from the content-addressed snapshot.

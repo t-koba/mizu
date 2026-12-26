@@ -408,6 +408,8 @@ class _WorkspaceLease:
             attempt = digest(canonical([key, _request(request)]))
             if self.attempt is not None and self.attempt != attempt:
                 raise Denied('Workspace lease already used for another start')
+            # Background shell jobs must lose the tree before the loan commits.
+            parent.close_exec()
             self.attempt = attempt
             yield [self.run, key], request
 

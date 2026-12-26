@@ -334,6 +334,31 @@ class PersistentLifecycleTests(Fixture):
                 session.close.assert_called_once()
                 self.assertTrue(observed[0].closed)
 
+    def test_live_workspace_handoff_requires_shell_cleanup_on_both_sides(self):
+        from mizu.runtime import Engine
+        from support import ScriptDriver
+        from test_delegation_async import _configured
+        config = _configured(self)
+        self.replace_project(config)
+        for asynchronous in (True, False):
+            session = Mock()
+            session.close.side_effect = Denied('shell still live')
+            def work(ctx, *_):
+                if ctx.role.name == 'helper':
+                    self.assertFalse(asynchronous)
+                    ctx.exec_session = session
+                    raise Denied('child fault')
+                if asynchronous:
+                    ctx.exec_session = session
+                with self.assertRaisesRegex(Denied, 'shell still live'):
+                    ctx.handle('child', {'mode': 'delegate', 'roles': ['helper'],
+                                         'request': 'edit', 'async_mode': asynchronous})
+                self.assertFalse((self.project.root / 'delegation-jobs').exists())
+                with self.assertRaisesRegex(Denied, 'shell still live'):
+                    ctx.handle('finish', {'summary': 'done', 'state': 'done', 'outcome': 'wait', 'wait_seconds': 1})
+                session.close.side_effect = None
+            Engine(config, driver=ScriptDriver(work)).run(self.project, 'worker')
+
     def test_delegated_and_consultation_error_teardowns(self):
         from mizu.runtime import Engine
         from support import ScriptDriver
