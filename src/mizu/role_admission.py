@@ -99,12 +99,18 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
     observed cursor's ``finished_at``); a role that never finished has no
     baseline yet, which the evaluator treats as the first wake.
     """
-    from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts, evaluate
+    from .wake_rules import evaluate
     role = project.config.roles.get(name)
     if role is None or not role.wake_rules:
         return False
+    return evaluate(role.wake_rules, _rule_facts(
+        project, name, role.wake_rules, current_time, event_kinds, _role_cursor(project, name)))
+
+
+def _rule_facts(project, name, rules, current_time, event_kinds, cursor):
+    from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts
     pending_map, oldest_map = {}, {}
-    for queue in sorted({rule.queue for rule in role.wake_rules if rule.queue is not None}):
+    for queue in sorted({rule.queue for rule in rules if rule.queue is not None}):
         try:
             project.prepare_queues(name, project.config)
             view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1)
@@ -112,19 +118,18 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
             rows = view["messages"]
             if rows:
                 stamp = dt.datetime.fromisoformat(rows[0]["at"]).timestamp()
-                oldest_map[queue] = max(0.0, current_time - stamp)
+                oldest_map[queue] = current_time - stamp
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             pending_map[queue] = MAX_PENDING
             oldest_map[queue] = float(MAX_SECONDS)
     since = None
-    raw = _role_cursor(project, name).get("finished_at")
+    raw = cursor.get("finished_at")
     if isinstance(raw, str):
         try:
-            since = max(0.0, current_time - dt.datetime.fromisoformat(raw).timestamp())
+            since = current_time - dt.datetime.fromisoformat(raw).timestamp()
         except ValueError:
             since = None
-    return evaluate(role.wake_rules,
-                    WakeFacts(pending_map, oldest_map, frozenset(event_kinds), since))
+    return WakeFacts(pending_map, oldest_map, frozenset(event_kinds), since)
 
 
 def wake_rule_deadline(project: Project, name: str, current_time: float | None = None):
@@ -139,63 +144,25 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
     role = project.config.roles.get(name)
     if role is None or not role.wake_rules:
         return None
-    event_kinds = {rule.event for rule in role.wake_rules if rule.event is not None}
+    from .wake_rules import delay
+    rules = [rule for rule in role.wake_rules if rule.in_seconds or rule.oldest_seconds]
+    if not rules:
+        return None
+    event_kinds = {rule.event for rule in rules if rule.event is not None}
     events = set()
     if event_kinds.intersection({"wait", "unit_failure"}):
         events.update(_role_event_kinds_due(project, name))
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
-    if "operator" in event_kinds and _operator_woke(
-            project.control(), _role_cursor(project, name),
-            observer=role.workspace != "write"):
-        events.add("operator")
-    since = None
-    raw = _role_cursor(project, name).get("finished_at")
-    if isinstance(raw, str):
-        try:
-            since = max(0.0, current_time - dt.datetime.fromisoformat(raw).timestamp())
-        except ValueError:
-            pass
-    pending_map, oldest_map, queue_stamps = {}, {}, {}
-    for queue in sorted({rule.queue for rule in role.wake_rules if rule.queue is not None}):
-        try:
-            project.prepare_queues(name, project.config)
-            view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1)
-            pending_map[queue] = view["count"]
-            rows = view["messages"]
-            if rows:
-                stamp = dt.datetime.fromisoformat(rows[0]["at"]).timestamp()
-                queue_stamps[queue] = stamp
-                oldest_map[queue] = max(0.0, current_time - stamp)
-        except (Denied, LimitExceeded, OSError, ValueError):
-            pending_map[queue] = 1_000_000
-            oldest_map[queue] = 1_073_741_824.0
-    deadlines = []
-    for rule in role.wake_rules:
-        if rule.event is not None and rule.event not in events:
-            continue
-        if rule.pending is not None and pending_map.get(rule.queue, 0) < rule.pending:
-            continue
-        due_at = []
-        if rule.oldest_seconds is not None:
-            stamp = queue_stamps.get(rule.queue)
-            if stamp is None:
-                continue
-            due_at.append(stamp + rule.oldest_seconds)
-        if rule.in_seconds is not None:
-            last = raw
-            if isinstance(last, str):
-                try:
-                    due_at.append(dt.datetime.fromisoformat(last).timestamp() + rule.in_seconds)
-                except ValueError:
-                    due_at.append(current_time)
-            else:
-                due_at.append(current_time)
-        if due_at:
-            next_at = max(due_at)
-            if next_at > current_time:
-                deadlines.append(next_at)
-    return min(deadlines) if deadlines else None
+    cursor = _role_cursor(project, name)
+    if "operator" in event_kinds:
+        observer = role.workspace != "write"
+        base = cursor if observer else project.snapshots.get()
+        if _operator_woke(project.control(), base, observer=observer):
+            events.add("operator")
+    facts = _rule_facts(project, name, rules, current_time, events, cursor)
+    return min((current_time + remaining for rule in rules
+                if (remaining := delay(rule, facts))), default=None)
 
 
 def should_run(project: Project, snapshot: dict, current_time: float | None = None,

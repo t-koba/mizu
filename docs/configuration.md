@@ -1453,7 +1453,9 @@ many undelivered messages wait in the queue), `queue` plus `oldest_seconds`
 (the oldest undelivered message is at least that old), `in_seconds` (at
 least that many seconds passed since the role's last finished unit; a role
 that has never finished satisfies it at once, and its first wake starts the
-clock), or `event` (a wake kind from `event_wakes` is present). The pending
+clock), or `event` (a wake kind from `event_wakes` is present). An operator
+wake combined with a timer uses the generation consumed by the publication
+for writers and by the individual role cursor for observers. The pending
 and oldest-age conditions serve queues the menu wakes slowly or not at all:
 under an eight-hour `event_batch_seconds`, a `queue`/`pending = 10` rule
 wakes the role as soon as ten messages wait instead of when the batch

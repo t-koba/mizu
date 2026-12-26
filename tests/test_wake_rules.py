@@ -200,13 +200,23 @@ class DeadlineTests(support.Fixture):
         self.config = dataclasses.replace(self.config,
                                           roles={**self.config.roles, "worker": role})
         self.project.config = self.config
-        (self.project.root / "observed").mkdir(exist_ok=True)
+        from mizu.runtime import Engine
+        self.project.set_control(wake_generation="first")
+        Engine(self.config, driver=support.ScriptDriver()).run(self.project, "worker")
         write_json(self.project.root / "observed" / "worker.json",
                    {"schema": 1, "finished_at": "2026-01-01T00:00:00+00:00"})
         now = 1767226500.0  # 2026-01-01T00:15:00+00:00
         self.assertIsNone(wake_rule_deadline(self.project, "worker", now))
         write_json(self.project.root / "observed" / "worker.json",
                    {"schema": 1, "finished_at": "2026-01-01T00:10:00+00:00"})
+        self.assertEqual(wake_rule_deadline(self.project, "worker", now), now + 600)
+
+        # A writer consumes operator generations in the publication, not
+        # its local interval cursor. Only a new generation arms this rule.
+        self.config.roles["worker"] = dataclasses.replace(
+            role, wake_rules=(WakeRule(event="operator", in_seconds=900),))
+        self.assertIsNone(wake_rule_deadline(self.project, "worker", now))
+        self.project.set_control(wake_generation="second")
         self.assertEqual(wake_rule_deadline(self.project, "worker", now), now + 600)
 
 

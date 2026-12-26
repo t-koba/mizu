@@ -121,20 +121,23 @@ def parse_wake_rules(value, role_name: str, *, event_kinds) -> tuple[WakeRule, .
     return tuple(rules)
 
 
-def _fires(rule: WakeRule, facts: WakeFacts) -> bool:
-    if rule.pending is not None and facts.pending.get(rule.queue, 0) < rule.pending:
-        return False
-    if rule.oldest_seconds is not None \
-            and facts.oldest_seconds.get(rule.queue, 0) < rule.oldest_seconds:
-        return False
-    if rule.in_seconds is not None and (facts.since_wake_seconds is not None
-                                        and facts.since_wake_seconds < rule.in_seconds):
-        return False
+def delay(rule: WakeRule, facts: WakeFacts) -> float | None:
+    """Seconds to eligibility: zero if due, None if time alone cannot suffice."""
     if rule.event is not None and rule.event not in facts.events:
-        return False
-    return True
+        return None
+    if rule.pending is not None and facts.pending.get(rule.queue, 0) < rule.pending:
+        return None
+    remaining = 0.0
+    if rule.oldest_seconds is not None:
+        age = facts.oldest_seconds.get(rule.queue)
+        if age is None:
+            return None
+        remaining = max(remaining, rule.oldest_seconds - age)
+    if rule.in_seconds is not None and facts.since_wake_seconds is not None:
+        remaining = max(remaining, rule.in_seconds - facts.since_wake_seconds)
+    return remaining
 
 
 def evaluate(rules, facts: WakeFacts) -> bool:
     """True when any rule fires; no rules never wake (fail closed)."""
-    return any(_fires(rule, facts) for rule in rules)
+    return any(delay(rule, facts) == 0 for rule in rules)
