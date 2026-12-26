@@ -24,9 +24,8 @@ from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
 from . import dispatch_evidence, safe_point
 from .budget import Budget
-from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
+from .config import (MAX_NO_PROGRESS_BACKOFF_SECONDS,
                      Config, Role, load,
-                     role_cooldown_seconds, role_daemon_spacing_seconds,
                      role_policy_bytes, role_requests_per_run,
                      role_run_seconds, role_tools_per_run,
                      role_wrap_up_requests,

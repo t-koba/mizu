@@ -879,11 +879,8 @@ class Role:
     #: bound. Only this wake timer is per role; allowance, recovery and
     #: progress-record semantics stay project-wide.
     no_progress_backoff_seconds: int | None = None
-    #: Per-role writer-daemon cooldown override. None inherits the project
-    #: `[limits]` value; a set value must lie in 1-1073741824 like the
-    #: project bound. Only the writable daemon cooldown and its deferred
-    #: re-evaluation use it; read-only cadence stays on `idle_seconds` and
-    #: read-only deferrals stay on the project `cooldown_seconds`.
+    #: Selector deferral cooldown and default signals spacing for any role.
+    #: None inherits the project cooldown.
     cooldown_seconds: int | None = None
     #: Per-role progress-signal override. None inherits the project
     #: `[limits]` value; a set value (including empty, which disables
@@ -1016,51 +1013,23 @@ def role_no_progress_backoff_seconds(config: "Config", role: "Role") -> int:
 
 
 def role_cooldown_seconds(config: "Config", role: "Role") -> int:
-    """Effective writer-daemon cooldown for one role for one dispatch.
-
-    Schema: role override when set, else project `[limits]`
-    cooldown_seconds. Trust: configuration. Failure: never raises;
-    malformed overrides read as the project value (load already refuses
-    them fail-closed).
-    """
-    try:
-        value = getattr(role, "cooldown_seconds", None)
-    except Exception:
-        value = None
-    if type(value) is int and 1 <= value <= 1073741824:
-        return value
-    return config.limits.cooldown_seconds
+    """Retry interval for a handled selector failure, independent of cadence."""
+    value = role.cooldown_seconds
+    return value if type(value) is int and 1 <= value <= 1073741824 else config.limits.cooldown_seconds
 
 
-#: Explicit daemon scheduling policies for ``roles.<name>.daemon_policy``.
-DAEMON_POLICIES = frozenset({"signals", "periodic"})
+DAEMON_POLICIES = ("signals", "periodic")
 
 
-def role_daemon_spacing_seconds(config: "Config", role: "Role") -> int:
-    """Effective ordinary daemon spacing for one role for one dispatch.
-
-    Schema: explicit ``daemon_spacing_seconds`` when set, else the policy
-    default (``signals`` uses the effective ``cooldown_seconds``,
-    ``periodic`` uses ``idle_seconds``). Trust: configuration. Failure:
-    never raises; malformed overrides read as the policy default (load
-    already refuses them fail-closed). Deferred re-evaluation keeps its own
-    ``next_evaluation_at``/``idle_seconds``/``cooldown_seconds`` policy.
-    """
-    try:
-        policy = getattr(role, "daemon_policy", None)
-    except Exception:
-        policy = None
-    if policy not in DAEMON_POLICIES:
+def daemon_cadence(config: "Config", role: "Role") -> tuple[str, int]:
+    """Resolve the ordinary dispatch gate and spacing together before dispatch."""
+    policy = getattr(role, "daemon_policy", None)
+    if type(policy) is not str or policy not in DAEMON_POLICIES:
         raise ConfigError("Invalid daemon_policy; reload validated configuration")
-    try:
-        explicit = getattr(role, "daemon_spacing_seconds", None)
-    except Exception:
-        explicit = None
-    if type(explicit) is int and 1 <= explicit <= 1073741824:
-        return explicit
-    if policy == "signals":
-        return role_cooldown_seconds(config, role)
-    return config.limits.idle_seconds
+    spacing = role.daemon_spacing_seconds
+    if type(spacing) is not int or not 1 <= spacing <= 1073741824:
+        spacing = role_cooldown_seconds(config, role) if policy == "signals" else config.limits.idle_seconds
+    return policy, spacing
 
 
 #: Supported progress-signal names shared by project and per-role lists.
@@ -1999,13 +1968,9 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
             raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
     wake_rules = parse_wake_rules(role.get("wake_rules"), name, event_kinds=event_wakes)
-    raw_daemon_policy = role.get("daemon_policy")
-    if raw_daemon_policy is None:
-        daemon_policy = "signals" if workspace == "write" else "periodic"
-    else:
-        if type(raw_daemon_policy) is not str or raw_daemon_policy not in ("signals", "periodic"):
-            raise ConfigError(f"roles.{name}.daemon_policy must be signals or periodic")
-        daemon_policy = raw_daemon_policy
+    daemon_policy = role.get("daemon_policy", "signals" if workspace == "write" else "periodic")
+    if type(daemon_policy) is not str or daemon_policy not in DAEMON_POLICIES:
+        raise ConfigError(f"roles.{name}.daemon_policy must be signals or periodic")
     role_daemon_spacing = role.get("daemon_spacing_seconds")
     if role_daemon_spacing is not None:
         number(role_daemon_spacing, f"roles.{name}.daemon_spacing_seconds", 1, 1073741824)

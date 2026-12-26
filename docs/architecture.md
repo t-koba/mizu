@@ -456,7 +456,7 @@ ledger authority is independent of workspace mode and does not grant source
 write or publication authority. Eligible work overrides a prior `done`, `wait`
 or no-progress park and appears in the bounded `ready_work` prompt projection
 with its ledger age. The no-progress park applies only when no eligible ready
-item exists, and writer-daemon cooldown still applies. Read-only on-change
+item exists, and configured daemon spacing still applies. Read-only on-change
 roles use per-role completion cursors for progress and one-shot operator wakes;
 they do not inherit publisher inbox/goal/run-wait generations or its progress
 record. Event-triggered dispatch admits subscribed queue messages (including

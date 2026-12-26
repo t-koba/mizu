@@ -1,12 +1,12 @@
-"""Per-role daemon policy/spacing and writer-daemon cooldown: config, helper and runtime."""
+"""Per-role daemon policy/spacing and selector deferral cooldown: config, helper and runtime."""
 import copy
 import dataclasses
 import unittest
 from contextlib import nullcontext
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 from support import Fixture, deadline_wait, ScriptDriver
-from mizu.config import load, role_cooldown_seconds, role_daemon_spacing_seconds
+from mizu.config import load, role_cooldown_seconds
 from mizu.errors import ConfigError, ModelFailure
 from mizu.runtime import Engine, daemon
 
@@ -110,87 +110,14 @@ class RoleCooldownRuntimeTests(Fixture):
         self.assertEqual(result["status"], "deferred")
         self.assertEqual(result["next_evaluation_at"], 1005)
 
-    def test_readonly_deferred_ignores_role_override(self):
-        self.setup_selection("searcher")
-        self.config = dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, cooldown_seconds=5),
-            roles={**self.config.roles,
-                   "searcher": dataclasses.replace(self.config.roles["searcher"], cooldown_seconds=60)})
+    def test_readonly_deferred_uses_role_cooldown_not_ordinary_spacing(self):
+        role = self.setup_selection("searcher")
+        self.config = dataclasses.replace(self.config, roles={**self.config.roles,
+            "searcher": dataclasses.replace(role, cooldown_seconds=60, daemon_spacing_seconds=42)})
         self.project.config = self.config
         result = self.failing_result("searcher")
         self.assertEqual(result["status"], "deferred")
-        # Read-only deferrals stay on the project cooldown.
-        self.assertEqual(result["next_evaluation_at"], 1005)
-
-    def test_daemon_spacing_branch(self):
-        class StopClock:
-            """Advance time only on wait; stop after exactly two polls."""
-            def __init__(self):
-                self.now = 1000.0
-                self.waits = []
-
-            def is_set(self):
-                return len(self.waits) >= 2
-
-            def wait(self, seconds):
-                self.waits.append(seconds)
-                self.now += seconds
-                return self.is_set()
-
-        config = dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, cooldown_seconds=5, idle_seconds=15),
-            roles={**self.config.roles,
-                   "worker": dataclasses.replace(self.config.roles["worker"], cooldown_seconds=60),
-                   "searcher": dataclasses.replace(self.config.roles["searcher"], cooldown_seconds=60)})
-        # With no idle re-evaluation, the writer's exact cooldown deadline is
-        # the wake: it dispatches again at its own spacing, not before it. The
-        # read role still follows its explicit (15s) spacing.
-        for role_name, workspace, expected_runs, expected_waits, expected_now in (
-                ("worker", "write", [1000.0, 1060.0], [60, 60], 1120.0),
-                ("searcher", "read", [1000.0, 1015.0], [15, 15], 1030.0)):
-            with self.subTest(role=role_name):
-                self.assertEqual(config.roles[role_name].workspace, workspace)
-                clock = StopClock()
-                project = Mock()
-                project.control.return_value = {"armed": True}
-                dispatched_at = []
-
-                def run(*args, **kwargs):
-                    dispatched_at.append(clock.now)
-                    return {"status": "done"}
-
-                # Exercise the actual daemon loop, not a copy of its delay
-                # conditional. Readiness stays true, so only ordinary_after
-                # gates the writer's next dispatch at its exact cooldown.
-                with (patch("mizu.runtime.threading.Event", return_value=clock),
-                      patch("mizu.runtime.signal.signal"),
-                      patch("mizu.daemon_runtime.lock", return_value=nullcontext()),
-                      patch("mizu.daemon_runtime.load", return_value=config),
-                      patch("mizu.daemon_runtime.Project", return_value=project), patch("mizu.runtime.editor.ingest"),
-                      patch("mizu.daemon_runtime.should_run", return_value=True),
-                      patch("mizu.probes.service_due", return_value=None),
-                      patch("mizu.probes.next_deadline", return_value=None),
-                      patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None),
-                      patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=deadline_wait),
-                      patch("mizu.runtime.time.monotonic", side_effect=lambda: clock.now),
-                      patch("mizu.runtime.time.time", side_effect=lambda: clock.now),
-                      patch("mizu.runtime.Engine") as engine,
-                      patch("builtins.print")):
-                    engine.return_value.run.side_effect = run
-                    daemon(config, "sample", role_name)
-
-                self.assertEqual(clock.waits, expected_waits)
-                self.assertEqual(clock.now, expected_now)
-                self.assertEqual(dispatched_at, expected_runs)
-                self.assertEqual(engine.call_args_list,
-                                 [call(config, stop=clock)] * len(expected_runs))
-                self.assertEqual(engine.return_value.run.call_args_list,
-                                 [call(project, role_name, probes_serviced=True,
-                                       enqueue_busy=True)] * len(expected_runs))
-
-
+        self.assertEqual(result["next_evaluation_at"], 1060)
 
 
 class DaemonPolicyTests(Fixture):
@@ -269,39 +196,15 @@ capabilities = ["files", "read", "finish"]
         self.assertEqual(config.roles["searcher"].daemon_policy, "signals")
         self.assertEqual(config.roles["searcher"].daemon_spacing_seconds, 7)
 
-    def test_spacing_helper_effective_defaults(self):
-        config = dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, cooldown_seconds=5, idle_seconds=15))
-        worker = config.roles["worker"]
-        searcher = config.roles["searcher"]
-        # Omitted spacing follows the policy: signals uses the effective
-        # cooldown, periodic uses idle.
-        self.assertEqual(role_daemon_spacing_seconds(config, worker), 5)
-        self.assertEqual(role_daemon_spacing_seconds(config, searcher), 15)
-        cooled = dataclasses.replace(worker, cooldown_seconds=60)
-        self.assertEqual(role_daemon_spacing_seconds(config, cooled), 60)
-        # Explicit spacing wins for either policy, even cross-workspace.
-        self.assertEqual(
-            role_daemon_spacing_seconds(
-                config, dataclasses.replace(worker, daemon_policy="periodic",
-                                            daemon_spacing_seconds=42)), 42)
-        self.assertEqual(
-            role_daemon_spacing_seconds(
-                config, dataclasses.replace(searcher, daemon_policy="signals",
-                                            daemon_spacing_seconds=7)), 7)
-        # Malformed spacing overrides read as the policy default, but a
-        # malformed policy fails closed rather than consulting workspace.
-        self.assertEqual(
-            role_daemon_spacing_seconds(
-                config, dataclasses.replace(searcher, daemon_spacing_seconds=0)), 15)
-        self.assertEqual(
-            role_daemon_spacing_seconds(
-                config, dataclasses.replace(worker, daemon_spacing_seconds="60")), 5)
-        with self.assertRaises(ConfigError):
-            role_daemon_spacing_seconds(
-                config, dataclasses.replace(worker, daemon_policy="invalid",
-                                            daemon_spacing_seconds=42))
+    def test_default_spacing_follows_policy(self):
+        for name, delay in (("worker", 60), ("searcher", 15)):
+            with self.subTest(role=name):
+                role = dataclasses.replace(self.config.roles[name], cooldown_seconds=60)
+                config = dataclasses.replace(self.config, roles={**self.config.roles, name: role},
+                    limits=dataclasses.replace(self.config.limits, idle_seconds=15))
+                clock, dispatched, _, _ = self._run_loop(config, name, True, {"status": "done"})
+                self.assertEqual(dispatched, [1000, 1000 + delay])
+                self.assertEqual(clock.waits, [delay, delay])
 
     def _run_loop(self, config, role_name, should_run_value, result):
         """Drive the actual daemon loop twice on a fake clock; no model, no sleep."""
@@ -326,7 +229,7 @@ capabilities = ["files", "read", "finish"]
         def run(*args, **kwargs):
             dispatched_at.append(clock.now)
             if callable(result):
-                return result()
+                return result(clock.now)
             return result
 
         with (patch("mizu.runtime.threading.Event", return_value=clock),
@@ -370,7 +273,7 @@ capabilities = ["files", "read", "finish"]
                    "searcher": dataclasses.replace(self.config.roles["searcher"],
                                                    daemon_policy="signals",
                                                    daemon_spacing_seconds=7)})
-        # A refusing gate dispatches nothing but still polls at idle cadence.
+        # A refusing gate dispatches nothing.
         clock, dispatched_at, should_run, engine = self._run_loop(
             config, "searcher", False, {"status": "done"})
         self.assertGreaterEqual(should_run.call_count, 1)
@@ -405,48 +308,11 @@ capabilities = ["files", "read", "finish"]
                    "worker": dataclasses.replace(self.config.roles["worker"],
                                                  daemon_policy="signals",
                                                  daemon_spacing_seconds=60)})
-        clock_holder = {}
-
-        class StopClock:
-            def __init__(self):
-                self.now = 1000.0
-                self.waits = []
-
-            def is_set(self):
-                return len(self.waits) >= 2
-
-            def wait(self, seconds):
-                self.waits.append(seconds)
-                self.now += seconds
-                return self.is_set()
-
-        clock = StopClock()
-        clock_holder["clock"] = clock
-        project = Mock()
-        project.control.return_value = {"armed": True}
-
-        def waiting():
-            return {"status": "waiting", "next_evaluation_at": clock.now + 5}
-
-        with (patch("mizu.runtime.threading.Event", return_value=clock),
-              patch("mizu.runtime.signal.signal"),
-              patch("mizu.daemon_runtime.lock", return_value=nullcontext()),
-              patch("mizu.daemon_runtime.load", return_value=config),
-              patch("mizu.daemon_runtime.Project", return_value=project), patch("mizu.runtime.editor.ingest"),
-              patch("mizu.daemon_runtime.should_run", return_value=True),
-              patch("mizu.probes.service_due", return_value=None),
-              patch("mizu.probes.next_deadline", return_value=None),
-              patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None),
-              patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=deadline_wait),
-              patch("mizu.runtime.time.monotonic", side_effect=lambda: clock.now),
-              patch("mizu.runtime.time.time", side_effect=lambda: clock.now),
-              patch("mizu.runtime.Engine") as engine,
-              patch("builtins.print")):
-            engine.return_value.run.side_effect = lambda *a, **k: waiting()
-            daemon(config, "sample", "worker")
-        # Deferred re-entry uses next_evaluation_at capped by idle_seconds,
-        # not the explicit ordinary spacing of 60.
+        clock, dispatched_at, _, _ = self._run_loop(config, "worker", True,
+            lambda now: {"status": "deferred", "next_evaluation_at": now + 5})
+        self.assertEqual(dispatched_at, [1000, 1005])
         self.assertEqual(clock.waits, [5, 5])
+
 
 if __name__ == "__main__":
     unittest.main()

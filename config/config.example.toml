@@ -695,9 +695,8 @@ daemon = true
 # tools_per_run = 64
 # wrap_up_requests = 3
 # wrap_up_tools = 5
-# Per-role writer-daemon cooldown override (optional, 1-1073741824; unset keeps
-# [limits].cooldown_seconds; applies to writable daemon spacing and deferred
-# re-evaluation, read-only cadence stays on idle_seconds).
+# Selector deferral cooldown and default signals spacing for any role
+# (optional, 1-1073741824; unset inherits [limits].cooldown_seconds).
 # cooldown_seconds = 5
 # Explicit daemon scheduling policy (optional, signals|periodic; unset keeps the
 # workspace default: write uses signals, read/none use periodic). signals

@@ -970,13 +970,10 @@ class EngineRunMixin:
                                        resolved=resolved)
             else:
                 _clear_missing_finish_streak(project, role_name)
-            deferred_cooldown = (role_cooldown_seconds(self.config, role)
-                                     if role.workspace == "write"
-                                     else self.config.limits.cooldown_seconds)
             return {"run": run_id, "role": role_name, "status": "deferred",
                     "error": str(exc), "selection": decision, "selection_action": handled,
                     **({"selection_retries": selection_retries} if selection_retries else {}),
-                    "next_evaluation_at": time.time() + deferred_cooldown}
+                    "next_evaluation_at": time.time() + role_cooldown_seconds(self.config, role)}
         suppress_missing_finish_brake = (isinstance(exc, MissingFinish)
                                          and not self.config.limits.missing_finish_counts_as_failure)
         if is_deferred(exc, context):

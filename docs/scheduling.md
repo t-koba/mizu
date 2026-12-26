@@ -397,7 +397,9 @@ else the policy default: `signals` uses the role-effective `cooldown_seconds`
 `periodic` uses `idle_seconds`); it also spaces repeated immediate writer
 continuations, because the daemon applies it after each run before admitting the
 next handoff. It is separate from progress judgement and never changes deferred
-`next_evaluation_at` re-entry or the `cooldown_seconds` retry policy. Ready work
+`next_evaluation_at` re-entry. After a handled selector failure, every role
+uses its effective `cooldown_seconds` for that retry deadline, regardless of
+workspace access or daemon policy. Ready work
 does not accelerate it. Explicit one-shot `mizu run` calls are operator-driven,
 not daemon self-continuations, and do not use this spacing.
 

@@ -9,11 +9,7 @@ import threading
 import time
 
 from . import admission, check_jobs, daemon_wake, editor, failure_events, queue_facts
-from .config import (
-    DAEMON_POLICIES, Config, load,
-    role_daemon_spacing_seconds,
-    role_event_poll_seconds,
-)
+from .config import Config, daemon_cadence, load, role_event_poll_seconds
 from .errors import Busy, ConfigError, MizuError
 from .fs import lock, now
 from .project import Project
@@ -278,9 +274,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     else:
                         project.refresh_settings()
                     role = config.roles[role_name]
-                    policy = getattr(role, "daemon_policy", None)
-                    if policy not in DAEMON_POLICIES:
-                        raise ConfigError("Invalid daemon_policy; reload validated configuration")
+                    policy, spacing = daemon_cadence(config, role)
                     control = project.control()
                     ready = False
                     # An unarmed or paused project has no work: probes, editor
@@ -315,9 +309,8 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                                         enqueue_busy=True)
                         print(run_log_line(role_name, result), flush=True)
                         admission_wait = False
-                        delay = role_daemon_spacing_seconds(config, role)
                         # Cooldown gates dispatch, never just a state read.
-                        spacing_after = time.monotonic() + delay
+                        spacing_after = time.monotonic() + spacing
                         ordinary_after = spacing_after
                         hold_fingerprint = None
                         if result.get("status") in ("waiting", "deferred"):
