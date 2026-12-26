@@ -11,6 +11,19 @@ PREVIEW_FIELDS = ("description", "scope", "reason")
 PREVIEW_KEYS = frozenset(field + "_preview" for field in PREVIEW_FIELDS)
 
 
+def stable_display(row):
+    """Compare timestamps and liveness, not elapsed time at render."""
+    stable = {k: v for k, v in row.items()
+              if k not in {"age_seconds", "doing_age_seconds", "blocked_age_seconds"}}
+    wait = stable.get("wait_liveness")
+    if isinstance(wait, dict) and "blocked_age_seconds" in wait:
+        stable["wait_liveness"] = {k: v for k, v in wait.items() if k != "blocked_age_seconds"}
+    return stable
+
+
+OPENING_ROWS = dict.fromkeys(("ready_work", "open_work_items"), stable_display)
+
+
 def timestamp_order(value: str) -> int:
     """Convert a timezone-aware timestamp to exact UTC microseconds."""
     try:

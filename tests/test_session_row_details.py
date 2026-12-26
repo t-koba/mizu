@@ -2,6 +2,7 @@
 import copy
 import dataclasses
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
@@ -13,10 +14,32 @@ from mizu.fs import read_json, write_json
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.runtime import Engine, session_prompt
-from mizu.unit_prompts import _row_detail_projection
+from mizu.unit_prompts import _row_detail_projection, fitted_opening
 
 
 class RowProjectionTests(Fixture):
+    def test_intact_history_reuses_work_across_clock_ticks_not_liveness_changes(self):
+        ctx = self.context('worker')
+        identity = 'a' * 64
+        driver = SimpleNamespace(opening_history=lambda *_: identity)
+
+        def opening(age, state):
+            rows = [{'id': 'wi_' + key * 32, 'age_seconds': age,
+                     'wait_liveness': {'blocked_age_seconds': age,
+                                       'state': state if key == 'a' else 'pending'}}
+                    for key in 'ab']
+            data = {'ready_work': {'items': rows, 'total': 2}}
+            display, index, *_ = fitted_opening(ctx, driver, ctx.run_dir, data, json.dumps(data))
+            ctx.opening_baseline = {'identity': identity, 'sections': index}
+            return json.loads(display)
+
+        self.assertEqual(len(opening(1, 'pending')['ready_work']['items']), 2)
+        self.assertNotIn('ready_work', opening(2, 'pending'))
+        changed = opening(3, 'due')
+        row, = changed['ready_work']['items']
+        self.assertEqual(row['wait_liveness'], {'blocked_age_seconds': 3, 'state': 'due'})
+        self.assertIn('ready_work', changed['changed_rows_only'])
+
     def test_complete_rows_age_only_changes_and_full_override(self):
         ctx = self.context('worker')
         ctx.role = dataclasses.replace(ctx.role, capabilities=(*ctx.role.capabilities, 'check_job'))

@@ -333,8 +333,7 @@ def _row_detail_projection(context: Context, work: dict, checks: dict, prior=Non
         projected[group] = []
         for row in rows:
             identifier = row["id"]
-            stable = {k: v for k, v in row.items()
-                      if k not in {"age_seconds", "doing_age_seconds", "blocked_age_seconds"}}
+            stable = work_rows.stable_display(row) if group in work_rows.OPENING_ROWS else row
             fingerprint = digest(canonical(stable))
             fingerprints[group][identifier] = fingerprint
             detail_keys = (work_rows.PREVIEW_KEYS
@@ -554,7 +553,8 @@ def fitted_opening(context, driver, directory, decoded, prompt):
     pinned = set(deliveries)
     if results:
         pinned.add('check_jobs')
-    display, index, sizes = opening_delta.project(context, driver, directory, decoded, prompt, pinned=pinned)
+    display, index, sizes = opening_delta.project(
+        context, driver, directory, decoded, prompt, pinned=pinned, row_views=work_rows.OPENING_ROWS)
     return display, index, sizes, results, tuple(deliveries.values())
 
 

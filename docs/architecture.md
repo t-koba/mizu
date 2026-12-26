@@ -1227,7 +1227,7 @@ same current facts. The durable adapter exposes
 no internal compaction event; the harness does not infer one.
 
 `limits.session_delta_details` selects `full` or the default `elide` for both
-full and resumed prompts. Every bounded work/check row remains explicit,
+full and resumed prompts. Before session differencing, each work/check row is explicit,
 including identity, title/status/revision/wait/liveness, result and discovery
 metadata, page totals, truncation and coverage. Elision replaces only
 `description_preview`, `scope_preview`, `reason_preview`, and role-owned
@@ -1357,7 +1357,9 @@ cursor's `opening` binds the driver identity to section and row hashes. A match
 on the next dispatch omits unchanged sections. Lists with stable IDs can send
 only changed entries: `changed_rows_only` names those sections and lists IDs
 no longer on the bounded page, **not** necessarily deleted. Other lists are
-replaced as a whole. Nonempty delivery obligations (including acknowledgments,
+replaced as a whole. Open and ready work compare timestamps and wait states,
+not ticking age counters (including nested blocked age). Ages are samples at
+last display; changed rows carry fresh samples. Nonempty delivery obligations (including acknowledgments,
 queue bodies, check results and requester conclusions) remain explicit.
 Opening drivers identify sections to keep intact from the fitted JSON and
 supply their handoff callbacks at the same time. Only crossing into dispatch
