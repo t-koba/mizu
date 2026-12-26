@@ -6,8 +6,8 @@ import sys
 import unittest
 import uuid
 
+from mizu_development import vcs_branches
 from support import Fixture, ROOT, host_child_cost, with_vcs_wait_driver
-from mizu import vcs
 from mizu_development import vcs_responses
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import ConfigError, Denied
@@ -110,16 +110,16 @@ def make_context(fixture, config, role, workspace=None):
 class ClassifyTests(Fixture):
     def test_classes(self):
         policy = {"owned_prefixes": ["mizu/"], "protected_refs": ["main", "release/1"]}
-        self.assertEqual(vcs.classify_branch("mizu/x-1", **policy), "owned")
-        self.assertEqual(vcs.classify_branch("refs/heads/mizu/x-1", **policy), "owned")
-        self.assertEqual(vcs.classify_branch("main", **policy), "protected")
-        self.assertEqual(vcs.classify_branch("release/1", **policy), "protected")
-        self.assertEqual(vcs.classify_branch("refs/remotes/upstream/main", **policy), "tracking")
-        self.assertEqual(vcs.classify_branch("refs/pull/1/head", **policy), "external")
-        self.assertEqual(vcs.classify_branch("feature", **policy), "other")
+        self.assertEqual(vcs_branches.classify_branch("mizu/x-1", **policy), "owned")
+        self.assertEqual(vcs_branches.classify_branch("refs/heads/mizu/x-1", **policy), "owned")
+        self.assertEqual(vcs_branches.classify_branch("main", **policy), "protected")
+        self.assertEqual(vcs_branches.classify_branch("release/1", **policy), "protected")
+        self.assertEqual(vcs_branches.classify_branch("refs/remotes/upstream/main", **policy), "tracking")
+        self.assertEqual(vcs_branches.classify_branch("refs/pull/1/head", **policy), "external")
+        self.assertEqual(vcs_branches.classify_branch("feature", **policy), "other")
 
     def test_protected_wins_over_owned(self):
-        self.assertEqual(vcs.classify_branch(
+        self.assertEqual(vcs_branches.classify_branch(
             "mizu/main", owned_prefixes=["mizu/"],
             protected_refs=["mizu/main"]), "protected")
 
@@ -129,27 +129,27 @@ class ClassifyTests(Fixture):
         for ref, entry in (("mizu/main", "refs/heads/mizu/main"),
                            ("refs/heads/mizu/main", "mizu/main"),
                            ("refs/heads/mizu/main", "refs/heads/mizu/main")):
-            self.assertEqual(vcs.classify_branch(
+            self.assertEqual(vcs_branches.classify_branch(
                 ref, owned_prefixes=["mizu/"],
                 protected_refs=[entry]), "protected", f"{ref} vs {entry}")
         settings = grant_settings(RETIRE_OK)
         settings["protected_refs"] = ["refs/heads/mizu/main"]
         settings["owned_prefixes"] = ["mizu/"]
         with self.assertRaisesRegex(Denied, "protected"):
-            vcs.retire_via(settings, "mizu/main", SHA_A)
+            vcs_branches.retire_via(settings, "mizu/main", SHA_A)
 
     def test_prefix_matches_components_not_strings(self):
-        self.assertEqual(vcs.classify_branch("mizu-x", owned_prefixes=["mizu"]), "other")
-        self.assertEqual(vcs.classify_branch("mizu/x", owned_prefixes=["mizu"]), "owned")
+        self.assertEqual(vcs_branches.classify_branch("mizu-x", owned_prefixes=["mizu"]), "other")
+        self.assertEqual(vcs_branches.classify_branch("mizu/x", owned_prefixes=["mizu"]), "owned")
 
     def test_bad_refs_and_policy_refused(self):
         for bad in ("", "../escape", "a:b", "x\\y", "refs/remotes/"):
             with self.assertRaises(Denied, msg=bad):
-                vcs.classify_branch(bad, owned_prefixes=[], protected_refs=[])
+                vcs_branches.classify_branch(bad, owned_prefixes=[], protected_refs=[])
         with self.assertRaises(Denied):
-            vcs.classify_branch("mizu/x", owned_prefixes=[""], protected_refs=[])
+            vcs_branches.classify_branch("mizu/x", owned_prefixes=[""], protected_refs=[])
         with self.assertRaises(Denied):
-            vcs.classify_branch("mizu/x", owned_prefixes="../out", protected_refs=[])
+            vcs_branches.classify_branch("mizu/x", owned_prefixes="../out", protected_refs=[])
 
 
 class RetireGrantTests(Fixture):
@@ -157,31 +157,31 @@ class RetireGrantTests(Fixture):
         settings = grant_settings(RETIRE_OK)
         settings["retire_grant"] = False
         with self.assertRaisesRegex(Denied, "not granted"):
-            vcs.retire_via(settings, "mizu/x-1", SHA_A)
+            vcs_branches.retire_via(settings, "mizu/x-1", SHA_A)
 
     def test_non_owned_preserved(self):
         for branch, want in (("main", "protected"), ("feature", "other"),
                              ("refs/remotes/upstream/main", "tracking"),
                              ("refs/pull/1/head", "external")):
             with self.assertRaisesRegex(Denied, want, msg=branch):
-                vcs.retire_via(grant_settings(RETIRE_OK), branch, SHA_A)
+                vcs_branches.retire_via(grant_settings(RETIRE_OK), branch, SHA_A)
 
     def test_bad_sha_refused(self):
         with self.assertRaises(Denied):
-            vcs.retire_via(grant_settings(RETIRE_OK), "mizu/x-1", "not-a-sha")
+            vcs_branches.retire_via(grant_settings(RETIRE_OK), "mizu/x-1", "not-a-sha")
 
     def test_echo_mismatch_refused(self):
         with self.assertRaisesRegex(Denied, "confirm"):
-            vcs.retire_via(grant_settings(RETIRE_WRONG_SHA), "mizu/x-1", SHA_A)
+            vcs_branches.retire_via(grant_settings(RETIRE_WRONG_SHA), "mizu/x-1", SHA_A)
         with self.assertRaisesRegex(Denied, "confirm"):
-            vcs.retire_via(grant_settings(RETIRE_SILENT), "mizu/x-1", SHA_A)
+            vcs_branches.retire_via(grant_settings(RETIRE_SILENT), "mizu/x-1", SHA_A)
 
     def test_owned_retire_receipt(self):
         code = ("import sys,json; req=json.load(sys.stdin); "
                 "print(json.dumps({'op': req['op'], 'branch': req['branch'], "
                 "'sha': req['expected_sha'], 'deleted': True, "
                 "'live_refs': []}))")
-        out = vcs.retire_via(grant_settings(code), "mizu/x-1", SHA_A)
+        out = vcs_branches.retire_via(grant_settings(code), "mizu/x-1", SHA_A)
         self.assertEqual(out, {"branch": "mizu/x-1", "sha": SHA_A, "deleted": True,
                                "live_refs": [], "classification": "owned",
                                "trust": "external-untrusted"})
@@ -197,10 +197,10 @@ class RetireGrantTests(Fixture):
                     "'sha': %r, 'deleted': %s, "
                     "'live_refs': ['forge:owner/repo#7']}))")
         with self.assertRaisesRegex(Denied, "confirm"):
-            vcs.retire_via(grant_settings(template % (SHA_A, False)),
+            vcs_branches.retire_via(grant_settings(template % (SHA_A, False)),
                            "mizu/x-1", SHA_A)
         with self.assertRaisesRegex(Denied, "forge:owner/repo#7"):
-            vcs.retire_via(grant_settings(template % (SHA_A, True)),
+            vcs_branches.retire_via(grant_settings(template % (SHA_A, True)),
                            "mizu/x-1", SHA_A)
 
     def test_provider_timeout_refused(self):
@@ -212,7 +212,7 @@ class RetireGrantTests(Fixture):
         settings = grant_settings("import time; time.sleep(30)")
         settings["timeout_seconds"] = 1
         with self.assertRaisesRegex(Denied, "Configured VCS program timed out"):
-            vcs.retire_via(settings, "mizu/x-1", SHA_A)
+            vcs_branches.retire_via(settings, "mizu/x-1", SHA_A)
 
     def test_missing_or_malformed_affirmation_refused(self):
         # A provider that cannot affirm the atomic live-ref check fails
@@ -221,15 +221,15 @@ class RetireGrantTests(Fixture):
                   "print(json.dumps({'branch': 'mizu/x-1', 'sha': %r, "
                   "'deleted': True}))" % SHA_A)
         with self.assertRaisesRegex(Denied, "live proposal references"):
-            vcs.retire_via(grant_settings(no_key), "mizu/x-1", SHA_A)
+            vcs_branches.retire_via(grant_settings(no_key), "mizu/x-1", SHA_A)
         for refs in ("forge:owner/repo#7", [None], [""], ["x" * 129],
-                     ["ok", 7]):
+                     ["ok", 7], ["bad\x1b"]):
             code = ("import sys,json; json.load(sys.stdin); "
                     "print(json.dumps({'branch': 'mizu/x-1', 'sha': %r, "
                     "'deleted': True, 'live_refs': %r}))" % (SHA_A, refs))
-            with self.assertRaisesRegex(Denied, "live proposal references",
-                                        msg=repr(refs)):
-                vcs.retire_via(grant_settings(code), "mizu/x-1", SHA_A)
+            message = "Invalid VCS proposal id" if isinstance(refs, list) else "live proposal references"
+            with self.assertRaisesRegex(Denied, message, msg=repr(refs)):
+                vcs_branches.retire_via(grant_settings(code), "mizu/x-1", SHA_A)
 
 
 class ProviderGrantBoundTests(Fixture):
@@ -269,7 +269,7 @@ class ProviderGrantBoundTests(Fixture):
                 "'deleted': True, 'live_refs': ['forge:owner/repo#7']}))"
                 % (delay, SHA_A))
         with self.assertRaisesRegex(Denied, "forge:owner/repo#7"):
-            vcs.retire_via(grant_settings(code), "mizu/x-1", SHA_A)
+            vcs_branches.retire_via(grant_settings(code), "mizu/x-1", SHA_A)
 
 
 class RetireOpTests(Fixture):

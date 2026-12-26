@@ -127,6 +127,9 @@ Wait grammar, registration, validation and readiness (transferred):
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.
 
+- `mizu_development.vcs_branches` owns publication adapter requests and
+  acknowledgements, branch ownership and guarded retirement. The host
+  retains publication evidence, dispatch markers and transport.
 - Proposal acquisition and disposition: `mizu_development.vcs_proposals`
   checks proposal identities, exact revision pins and adapter receipts.
   The host retains adapter execution and one-shot mutation evidence.

@@ -542,7 +542,8 @@ def _external_record(record, publication_id: str) -> dict:
 
 def _check_product_binding(record, publication_id, *, receipt=False):
     """Validate a product intent, or a self-bound receipt if intent is absent."""
-    from .vcs import PUBLISH_OPS, check_branch
+    from .vcs import check_branch
+    from mizu_development.vcs_branches import PUBLISH_OPS
     schema = record.get("schema")
     label = "receipt" if receipt else "intent"
     if type(schema) is not int:
@@ -700,7 +701,8 @@ def _history_matches_entry(entry: dict, index_entry: dict) -> bool:
 
 def _validate_history_fields(entry: dict) -> None:
     """Validate summary and lineage fields of one history record."""
-    from .vcs import PUBLISH_OPS, check_branch
+    from .vcs import check_branch
+    from mizu_development.vcs_branches import PUBLISH_OPS
     kind = entry["kind"]
     op = entry["op"]
     if not isinstance(op, str) or not op:
@@ -797,7 +799,8 @@ class Publication:
         binds the projection; the projection digest is never a code digest.
         Failure: ``Denied``.
         """
-        from .vcs import PUBLISH_OPS, check_branch
+        from .vcs import check_branch
+        from mizu_development.vcs_branches import PUBLISH_OPS
         check_branch(branch)
         if op not in PUBLISH_OPS:
             raise Denied("vcs_publish cannot publish this operation")

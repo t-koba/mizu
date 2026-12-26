@@ -283,18 +283,6 @@ def strings(value: Any, name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _vcs_prefix(value, name):
-    """Validate one owned-branch namespace prefix (literal, no wildcards)."""
-    if (not isinstance(value, str) or not value or len(value) > 256
-            or value.startswith("/") or any(c.isspace() or c in "\x00\\:" for c in value)):
-        raise ConfigError(f"{name} must hold nonempty prefixes without whitespace (at most 256 chars)")
-    parts = value.split("/")
-    if any(part in (".", "..") for part in parts):
-        raise ConfigError(f"{name} must not hold dot or dot-dot components")
-    if any(part == "" for part in parts[:-1]):
-        raise ConfigError(f"{name} must not hold empty components except one trailing slash")
-
-
 def _lineage_target(value, name):
     """Validate the optional expected promotion-target descriptor."""
     from .lineage import check_target
@@ -2304,12 +2292,13 @@ def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
     vcs["close_grant"] = boolean(vcs["close_grant"], "vcs.close_grant")
     vcs["merge_grant"] = boolean(vcs["merge_grant"], "vcs.merge_grant")
     vcs["owned_prefixes"] = strings(vcs["owned_prefixes"], "vcs.owned_prefixes")
-    for prefix in vcs["owned_prefixes"]:
-        _vcs_prefix(prefix, "vcs.owned_prefixes")
     vcs["protected_refs"] = strings(vcs["protected_refs"], "vcs.protected_refs")
-    for ref in vcs["protected_refs"]:
-        if len(ref) > 256 or not ref or any(c.isspace() for c in ref):
-            raise ConfigError("vcs.protected_refs must hold branch names without whitespace (at most 256 chars)")
+    if vcs["owned_prefixes"] or vcs["protected_refs"]:
+        from mizu_development.vcs_branches import check_namespace
+        try:
+            check_namespace(vcs["owned_prefixes"], vcs["protected_refs"])
+        except Denied as exc:
+            raise ConfigError(f"vcs.owned_prefixes or vcs.protected_refs: {exc}") from exc
     number(vcs["ci_rewake_seconds"], "vcs.ci_rewake_seconds", 60, 86400)
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")

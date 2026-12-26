@@ -8,6 +8,7 @@ from unittest.mock import patch
 import unittest
 import uuid
 
+from mizu_development import vcs_branches
 from support import Fixture, ScriptDriver, set_project_target
 from mizu import vcs
 from mizu_development import vcs_approval
@@ -196,7 +197,7 @@ class VcsPublishTests(PublishFixture):
         with self.assertRaisesRegex(Denied, "cannot publish"):
             vcs.read_via(config.vcs, "push", {"branch": "main"})
         with self.assertRaisesRegex(Denied, "cannot publish"):
-            vcs.publish_via(config.vcs, "status", {"branch": "main", "code_digest": "a" * 64})
+            vcs_branches.publish_via(config.vcs, "status", {"branch": "main", "code_digest": "a" * 64})
         # vcs_read capability alone cannot reach publish (capability gate).
         with self.assertRaisesRegex(Denied, "no capability"):
             ctx.handle("vcs_publish", {"op": "push", "branch": "main"})
@@ -296,7 +297,7 @@ class VcsDigestBindingTests(PublishFixture):
 
     def test_publish_via_requires_digest_param(self):
         with self.assertRaisesRegex(Denied, "code digest"):
-            vcs.publish_via(adapter_settings(PUSH_OK), "push", {"branch": "main"})
+            vcs_branches.publish_via(adapter_settings(PUSH_OK), "push", {"branch": "main"})
 
 
 class PublicationReceiptTests(PublishFixture):
@@ -638,7 +639,7 @@ class PublicationReceiptTests(PublishFixture):
             for value in values:
                 with self.subTest(key=key, value=value), patch.object(vcs, "run") as adapter:
                     with self.assertRaises(Denied):
-                        vcs.publish_via(adapter_settings(PUSH_OK), "push", {**params, key: value})
+                        vcs_branches.publish_via(adapter_settings(PUSH_OK), "push", {**params, key: value})
                     adapter.assert_not_called()
         for sha in ("a" * 40, "b" * 64):
             with patch.object(vcs, "run", return_value=Result(0, json.dumps(
@@ -648,7 +649,7 @@ class PublicationReceiptTests(PublishFixture):
                      "projection_digest": params["projection_digest"],
                      "publication_id": params["publication_id"],
                      "published_sha": sha}), "", "exited", 0)):
-                self.assertEqual(vcs.publish_via(adapter_settings(PUSH_OK), "push", params)["published_sha"], sha)
+                self.assertEqual(vcs_branches.publish_via(adapter_settings(PUSH_OK), "push", params)["published_sha"], sha)
 
     def test_unavailable_or_invalid_source_git_refused(self):
         ctx, store, _, args = self.publication()

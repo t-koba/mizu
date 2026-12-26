@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from mizu_development import vcs_branches
 from support import Fixture
 from mizu import vcs
 from mizu.distribution import (
@@ -222,7 +223,7 @@ class PublishViaProjectionTests(Fixture):
             del bad[key]
             with self.subTest(key=key), patch.object(vcs, "run") as adapter:
                 with self.assertRaises(Denied):
-                    vcs.publish_via({"command": ["never"]}, "push", bad)
+                    vcs_branches.publish_via({"command": ["never"]}, "push", bad)
                 adapter.assert_not_called()
 
     def test_adapter_request_keeps_capture_and_projection_distinct(self):
@@ -239,7 +240,7 @@ class PublishViaProjectionTests(Fixture):
             # Mock acknowledgement only, not evidence of actual tree verification.
             return Result(0, json.dumps({**request, "published_sha": "a" * 40}), "", "exited", 0)
         with patch.object(vcs, "run", side_effect=adapter):
-            result = vcs.publish_via({"command": ["mock-adapter"]}, "push", params)
+            result = vcs_branches.publish_via({"command": ["mock-adapter"]}, "push", params)
         self.assertEqual(result["trust"], "external-untrusted")
         self.assertEqual(result["digest"], params["code_digest"])
         self.assertEqual(result["projection_digest"], params["projection_digest"])
@@ -260,7 +261,7 @@ class PublishViaProjectionTests(Fixture):
                 reply = Result(0, json.dumps(data), "", "exited", 0)
                 with self.subTest(key=key, missing=missing), patch.object(vcs, "run", return_value=reply):
                     with self.assertRaisesRegex(Denied, "projection identity"):
-                        vcs.publish_via({"command": ["never"]}, "push", params)
+                        vcs_branches.publish_via({"command": ["never"]}, "push", params)
 
 
 class EditorExportProjectionTests(Fixture):

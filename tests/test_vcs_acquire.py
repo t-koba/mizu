@@ -5,8 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from mizu_development import vcs_branches
 from support import Fixture
-from mizu import vcs
 from mizu_development import vcs_proposals
 from mizu.errors import Denied
 
@@ -147,7 +147,7 @@ class AcquireTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(acquire_code(receipt())))
         with self.assertRaises(Denied):
-            vcs.publish_via(config.vcs, "acquire",
+            vcs_branches.publish_via(config.vcs, "acquire",
                             {"branch": "x", "code_digest": "0" * 64})
 
 

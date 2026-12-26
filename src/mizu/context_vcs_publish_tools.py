@@ -12,7 +12,7 @@ from mizu_development import vcs_approval
 
 from . import held_fact_events
 from mizu_development import reviews
-from . import vcs as _vcs
+from mizu_development import vcs_branches
 from .errors import Denied, MizuError
 from .fs import lock
 from .publication import Publication, repository_contains, source_commit
@@ -92,7 +92,7 @@ class ContextVcsPublishMixin:
 
                 if receipt is None:
                     try:
-                        data = _vcs.publish_via(
+                        data = vcs_branches.publish_via(
                             self.project.vcs_settings(self.config), args["op"],
                             {**publication.identity, "publication_id": publication.id},
                             cancel=self.tools_cancelled, before_invoke=before_invoke)

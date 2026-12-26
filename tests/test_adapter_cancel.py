@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from mizu_development import vcs_branches
 from support import Fixture
 from mizu_development import vcs_proposals
 from mizu.errors import Denied
@@ -60,7 +61,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
         sha = "a" * 40
         cases = [
             (vcs.fetch_refs, (vcs_settings(),), {}),
-            (vcs.retire_via, (vcs_settings(), "mizu/main", sha),
+            (vcs_branches.retire_via, (vcs_settings(), "mizu/main", sha),
              {"retire_grant": True, "owned_prefixes": ["mizu/"]}),
             (vcs_proposals.dispose_via, (vcs_settings(), "close", "pr-1", sha, sha, "main"), {"close_grant": True}),
         ]
@@ -91,7 +92,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
         settings = vcs_settings()
         with patch.object(vcs, "run", boom):
             with self.assertRaises(Sentinel):
-                vcs.publish_via(settings, "push",
+                vcs_branches.publish_via(settings, "push",
                                 {"branch": "mizu/x", "code_digest": "d" * 64,
                                  "projection_schema": 1,
                                  "projection_algorithm": "mizu-public-source-v1",

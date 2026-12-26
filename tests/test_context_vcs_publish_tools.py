@@ -54,7 +54,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL) as require_approval, \
                 patch(f"{OWNER}.reviews.require_approvals", return_value=({"role": "reviewer"},)) as reviews, \
                 patch(f"{OWNER}.source_commit", return_value=SOURCE) as commit, \
-                patch(f"{OWNER}._vcs.publish_via", return_value=data) as publish_via, \
+                patch(f"{OWNER}.vcs_branches.publish_via", return_value=data) as publish_via, \
                 patch(f"{OWNER}.lock", return_value=contextlib.nullcontext()) as locked, \
                 patch(f"{OWNER}.Publication") as publication_cls:
             publication = publication_cls.return_value
@@ -108,7 +108,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL), \
                 patch(f"{OWNER}.reviews.require_approvals", return_value=()), \
                 patch(f"{OWNER}.source_commit", return_value=SOURCE), \
-                patch(f"{OWNER}._vcs.publish_via") as publish_via, \
+                patch(f"{OWNER}.vcs_branches.publish_via") as publish_via, \
                 patch(f"{OWNER}.lock", return_value=contextlib.nullcontext()), \
                 patch(f"{OWNER}.Publication") as publication_cls:
             publication = publication_cls.return_value
@@ -135,7 +135,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         context.project.kernel_queues.find_current.return_value = None
         with patch(f"{OWNER}.reviews.require_approvals") as reviews, \
                 patch(f"{OWNER}.source_commit") as commit, \
-                patch(f"{OWNER}._vcs.publish_via") as publish_via:
+                patch(f"{OWNER}.vcs_branches.publish_via") as publish_via:
             with self.assertRaises(Denied) as refused:
                 Context._op_vcs_publish(context, {"op": "push", "branch": "main"})
         self.assertEqual(str(refused.exception),
@@ -170,7 +170,7 @@ class ContextVcsPublishWakeTests(Fixture):
         with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL), \
                 patch(f"{OWNER}.reviews.require_approvals", return_value=()), \
                 patch(f"{OWNER}.source_commit", return_value=SOURCE), \
-                patch(f"{OWNER}._vcs.publish_via",
+                patch(f"{OWNER}.vcs_branches.publish_via",
                       return_value={"published_sha": SHA}) as publish_via, \
                 patch(f"{OWNER}.lock", return_value=contextlib.nullcontext()), \
                 patch(f"{OWNER}.Publication") as publication_cls:

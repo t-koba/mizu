@@ -7,7 +7,7 @@ grant, default or seam changes.
 """
 from __future__ import annotations
 
-from . import vcs as _vcs
+from mizu_development import vcs_branches
 from mizu_development import vcs_responses
 from .errors import Denied
 
@@ -39,7 +39,7 @@ class ContextVcsRetireMixin:
             "vcs-retire", "retire",
             {"branch": args.get("branch"), "expected_sha": args.get("expected_sha")})
         try:
-            data = _vcs.retire_via(self.config.vcs, args.get("branch"),
+            data = vcs_branches.retire_via(self.config.vcs, args.get("branch"),
                                    args.get("expected_sha"), cancel=self.tools_cancelled,
                                    before_invoke=before_invoke)
         except OSError as exc:
