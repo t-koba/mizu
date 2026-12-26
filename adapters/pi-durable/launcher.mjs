@@ -255,7 +255,7 @@ export function meterModels(models, hooks) {
       let sequence;
       const source = (async () => { sequence = await hooks.admit(); return original(...args); })();
       const pending = source.then(stream => stream.result()).then(async value => {
-        await hooks.report(value?.usage, value, isSummaryRequest(args[1]) ? 'summary' : undefined);
+        await hooks.report(value?.usage, value, isSummaryRequest(args[1]) ? 'summary' : undefined, args[1]?.messages);
         return value;
       }).then(async value => {
         if (sequence !== undefined) await hooks.done?.(sequence, false);
@@ -539,11 +539,29 @@ export async function submitWithCurrentAgent(harness, agent, input, context, onR
  * `seen` is run-local: each id is submitted at most once in this unit. The
  * host keeps the automatic wake ready until _check_steer_delivered confirms a
  * durable submission; a partial batch acknowledges only successful submissions.
- * This helper never acknowledges job output. Malformed or oversized responses
+ * Report prior notices present in generation separately. Malformed or oversized responses
  * are refused before any submission.
  */
-export async function deliverCheckSteer(bridge, root, context, seen = new Set(), { request: call = request } = {}) {
-  const response = await call(bridge, '_check_steer', {});
+export async function deliverCheckSteer(bridge, root, context, seen = new Set(), {
+  request: call = request, pending = new Map(), messages = [],
+} = {}) {
+  // A submitted steer can miss the next request (finish, compaction or
+  // interruption). Confirm only exact user inputs in a completed generation.
+  const read = [];
+  if (pending.size) {
+    for (let i = messages.length - 1; pending.size && i >= 0; i--) {
+      const message = messages[i];
+      if (message.role !== 'user') continue;
+      const content = message.content;
+      const text = typeof content === 'string' ? content : content?.length === 1 && content[0].text;
+      if (pending.has(text)) {
+        read.push(pending.get(text));
+        pending.delete(text);
+      }
+    }
+    pending.clear();
+  }
+  const response = await call(bridge, '_check_steer', read.length ? { read } : {});
   if (!response || typeof response !== 'object' || Array.isArray(response)
       || !Array.isArray(response.messages) || response.messages.length > MAX_STEER_NOTIFICATIONS) {
     throw new Error('Malformed check steer response');
@@ -568,6 +586,7 @@ export async function deliverCheckSteer(bridge, root, context, seen = new Set(),
       seen.add(id);
       submitted.push(input);
       submittedIds.push(id);
+      pending.set(message, id);
     }
   } finally {
     // A later failure must not hide an earlier durable submission. Acknowledge
@@ -656,10 +675,11 @@ async function runOnce(cfg) {
   // Steer lands at a model turn boundary. The host records wake delivery only
   // after a confirmed submission, so a delivery failure leaves the automatic
   // wake ready: never fail the model unit or disturb usage/admission accounting.
-  async function steerTurnBoundary() {
+  const pending = new Map();
+  async function steerTurnBoundary(messages) {
     if (!activeRoot) return;
     try {
-      await deliverCheckSteer(bridge, activeRoot, context, steerSeen);
+      await deliverCheckSteer(bridge, activeRoot, context, steerSeen, { pending, messages });
     } catch (error) {
       process.stderr.write(`pi-durable: check steer delivery failed: ${error?.message ?? error}\n`);
     }
@@ -688,14 +708,14 @@ async function runOnce(cfg) {
     requests++;
     return admittedSequence;
   }
-  async function reportUsage(usage, shape, purpose) {
+  async function reportUsage(usage, shape, purpose, messages) {
     if (usage) {
       observations.push({ provider: shape?.provider ?? cfg.provider, model: shape?.model ?? cfg.model,
         thinkingLevel: shape?.thinkingLevel ?? cfg.thinkingLevel ?? null });
       await request(bridge, '_model_usage', { sequence: ++sequence, usage,
         model: { provider: cfg.provider, model: cfg.model, thinkingLevel: cfg.thinkingLevel ?? null, purpose } });
     }
-    await steerTurnBoundary();
+    if (!purpose && messages && !['aborted', 'error'].includes(shape?.stopReason)) await steerTurnBoundary(messages);
   }
   meterModels(models, { admit, report: reportUsage,
     done: (sequence, failed = false) => request(bridge, '_request_done', { sequence, failed }) });

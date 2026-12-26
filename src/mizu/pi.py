@@ -96,6 +96,7 @@ class CheckSteer:
     def __init__(self, context, channel, presented=()):
         self.context, self.channel = context, channel
         self.presented = set(presented)
+        self.sent = {}
         self.active = False
         from . import check_jobs
         self.cursor = check_jobs.CheckSteerCursor(
@@ -112,17 +113,31 @@ class CheckSteer:
             # A steer queued after settlement could leak into a resumed
             # session instead of this unit, so stop at the run boundary.
             self.active = False
-        if not self.active or kind not in CHECK_STEER_BOUNDARIES:
+        if (not self.active or kind not in CHECK_STEER_BOUNDARIES
+                or 'check_job' not in self.context.role.capabilities):
             return
         from . import check_jobs
+        if kind == 'message_end' and self.sent:
+            message = event.get('message') or {}
+            if isinstance(message, dict) and message.get('role') == 'user':
+                content = message.get('content')
+                if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
+                    content = content[0].get('text')
+                if isinstance(content, str) and content in self.sent:
+                    # The channel reader and tool bridge share run state.
+                    with self.context.mutex:
+                        check_jobs.credit_steer(self.context, self.sent.pop(content), content)
         for job in check_jobs.steer_pending(self.context.project, self.context.role.name,
                                             self.presented, cursor=self.cursor):
             if job['id'] in self.presented:
                 continue
             self.presented.add(job['id'])
-            text = check_jobs.steer_message(job)
+            text = check_jobs.steer_message(self.context.project, job)
             self.channel.send({'id': 'steer-' + job['id'][:32], 'type': 'steer',
                                'message': text})
+            self.sent[text] = job['id']
+            if len(self.sent) > check_jobs.MAX_CHECK_STEER_NOTIFICATIONS:
+                self.sent.pop(next(iter(self.sent)))
             # Retain the exact host-generated notice only after the real
             # handoff boundary (the channel send returned). Best-effort and
             # capability-gated; without ``input_history`` nothing is kept.

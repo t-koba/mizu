@@ -175,9 +175,12 @@ and lets completion wake the role.
 Both managed engines, Pi and pi-durable, can deliver an owned result into the
 unit that is already running: when a job reaches a terminal state after that
 unit's opening prompt was captured, the host sends one bounded `steer`
-notification at the next model turn boundary. It names only the job ID and
-status and points back to `action=result`; it carries no output and is not
-acceptance. Terminal results already in the opening prompt are not repeated,
+notice at the next model turn boundary (up to eight notices of 1024 UTF-8
+bytes each). It names the job, status, verdict, code and result digests and
+available command evidence ID. For failures it includes a bounded excerpt of
+the first failing command's stderr or stdout, or a reason. This diagnostic
+is untrusted data, not instructions. `action=result` still returns the full
+retained result; `logs` pages command evidence. Terminal results already in the opening prompt are not repeated,
 and each new result is injected at most once per unit. Managed Pi captures the
 completion index high-water with the opening prompt, so a long pre-opening
 history of seeded or acknowledged results cannot consume a boundary or delay a
@@ -202,15 +205,21 @@ filter it out instead of steering it twice. A private in-memory repair carries
 its own generation and is rejected by the durable index, so it cannot become a
 stale resumable position. Unchanged boundaries touch no job records.
 The same `check_job` capability and `roles.<name>.check_result_wake` policy
-gate this path. Neither engine polls, sleeps, acknowledges output or needs a
-wake to keep the unit running; output stays behind `action=result`. Managed Pi
-presents the notification through its SDK steer channel and leaves the
-independent dispatch wake untouched. Managed pi-durable submits it as a durable
-steer input at a provider turn boundary and marks that result's automatic wake
-delivered only after the adapter confirms the durable submission to the host;
-that acknowledgement is wake bookkeeping, not output acknowledgement. A failed
-or unsubmitted steer leaves the automatic wake available. Idle waking and
-`result` retrieval stay as before.
+gate this path. Sending a notice alone never credits a read. Managed Pi
+matches exact text in an SDK user-message completion event against its last
+eight sends. Managed pi-durable marks the independent automatic wake delivered
+after durable submission, then reports which submitted notices appeared as
+user inputs in the next completed generation. The host accepts only distinct
+IDs from that confirmed batch. Lost confirmation or an omitted message leaves
+the result readable; a failed submission leaves its automatic wake available.
+
+A matching notice counts as reading the result, without a separate model tool
+call. The host rechecks the retained record against the original notice and
+uses the same verification checks as `action=result`, including current source
+and environment. A passing verdict describes the frozen input, not permission
+to publish a changed workspace. Read credit still requires ordinary successful
+finish settlement to acknowledge the job. Neither sending nor storing input
+history establishes model receipt by itself.
 
 When only that job remains, finish with `outcome=wait, wait_for_check=<id>`.
 The work unit ends and returns its model slot and workspace lock. The wait

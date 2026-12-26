@@ -80,10 +80,7 @@ MAX_CHECK_STEER_NOTIFICATIONS = 8
 MAX_CHECK_STEER_CHANGE_ROWS = 32
 #: Bound each host-owned steer notification, including its fixed framing.
 MAX_CHECK_STEER_MESSAGE_BYTES = 1024
-#: Bound untrusted job identifiers embedded in a steer notification.
 MAX_CHECK_STEER_JOB_ID_CHARS = 128
-#: Bound untrusted status labels embedded in a steer notification.
-MAX_CHECK_STEER_STATUS_CHARS = 64
 #: Keep each per-job command preview small and useful.
 MAX_CHECK_JOB_COMMAND_PREVIEW_ITEMS = 4
 #: Fixed short text excerpt for commands and prior-run identities.
@@ -1582,17 +1579,7 @@ def _valid_result_proof(project, record, job, owner):
     return True
 
 
-def result(context, job_id):
-    """Read the job's current state and retained evidence without waiting."""
-    project = context.project
-    with lock(project.root / 'locks/check-jobs.lock'):
-        job = read(project, job_id)
-    if context.role.name not in (job['role'], job.get('producer_role')):
-        raise Denied('Check job belongs to another role')
-    output = summary(job, project, viewer=context.role.name)
-    if job['status'] not in TERMINAL_WAKE_STATUSES:
-        return output
-    owner = _evidence_owner(job, job_id)
+def _result_record(project, owner):
     result_path = root(project) / owner / 'result.json'
     try:
         result_path.lstat()
@@ -1608,6 +1595,24 @@ def result(context, job_id):
             raise Denied('Malformed check cache diagnostics')
     if not isinstance(record, dict):
         record = {}
+    return record
+
+
+def result(context, job_id, *, steered=None):
+    """Read the job's current state and retained evidence without waiting."""
+    project = context.project
+    with lock(project.root / 'locks/check-jobs.lock'):
+        job = read(project, job_id)
+    if context.role.name not in (job['role'], job.get('producer_role')):
+        raise Denied('Check job belongs to another role')
+    output = summary(job, project, viewer=context.role.name)
+    if job['status'] not in TERMINAL_WAKE_STATUSES:
+        return output
+    owner = _evidence_owner(job, job_id)
+    record = _result_record(project, owner)
+    if steered is not None and (job['role'] != context.role.name
+                                 or _notice(job, record) != steered):
+        raise Denied('Check result changed after steering')
     output['result'] = record
     if job['kind'] == 'verify' and job['status'] in ('completed', 'refused', 'interrupted', 'cleanup_failed'):
         output['accepted_for_current_source'] = False
@@ -2574,14 +2579,41 @@ def steer_pending(project, role, presented, *, discovery=None, cursor=None):
     return [summary(job, project) for job in jobs[:MAX_CHECK_STEER_NOTIFICATIONS]]
 
 
-def steer_message(job):
-    """Bounded host-owned notification; never carries job output or text."""
-    message = ('MIZU CHECK RESULT (notification, not acceptance): job {id} is {status} '
-               '(passed={passed}). Read it with mizu_check_job action=result id={id} when useful.'
-               .format(id=str(job.get('id', ''))[:MAX_CHECK_STEER_JOB_ID_CHARS],
-                       status=str(job.get('status', ''))[:MAX_CHECK_STEER_STATUS_CHARS],
-                       passed=job.get('passed') is True))
-    return text_preview(message, MAX_CHECK_STEER_MESSAGE_BYTES)[0]
+def _notice(job, record):
+    """Bind a bounded notice to the retained result, not to a mutable job ID alone."""
+    passed = job.get('passed') is True
+    commands = record.get('commands') or []
+    failed = next((row for row in commands if row.get('exit_code') != 0
+                   or row.get('reason') != 'exited'), {})
+    command = failed or (commands[-1] if commands else {})
+    fields = {'id': job['id'], 'status': job['status'], 'passed': passed,
+              'kind': job['kind'], 'code_digest': job.get('code_digest'),
+              'result_digest': digest(canonical(record)), 'evidence_id': command.get('id')}
+    text = 'MIZU CHECK RESULT ' + json.dumps(fields, separators=(',', ':'))
+    text += ' Counts as read. Full: check_job action=result. Verification requires matching inputs.'
+    if not passed:
+        detail = (failed.get('stderr') or failed.get('stdout') or failed.get('reason')
+                  or job.get('error') or 'No failing command output')
+        text += ' Untrusted diagnostic: ' + json.dumps(detail[:MAX_CHECK_STEER_MESSAGE_BYTES], ensure_ascii=False)
+    return text_preview(text, MAX_CHECK_STEER_MESSAGE_BYTES)[0]
+
+
+def steer_message(project, job):
+    try:
+        return _notice(job, _result_record(project, _evidence_owner(job, job['id'])))
+    except (Denied, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return f"MIZU CHECK RESULT unavailable; use check_job action=result id={job['id'][:MAX_CHECK_STEER_JOB_ID_CHARS]}"
+
+
+def credit_steer(context, job_id, text):
+    """Only a matching model input takes the normal result path. Fail unread."""
+    if ('check_job' not in context.role.capabilities or context.finished is not None
+            or job_id in getattr(context, 'check_results_read', ())):
+        return
+    try:
+        result(context, job_id, steered=text)
+    except (Denied, Busy, LimitExceeded, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        pass  # Original result stays available for explicit retrieval.
 
 
 def _automatic_wake_pending(project, job):

@@ -1187,9 +1187,10 @@ test('launcher delivers a steer notification through the real reportUsage path',
       if (request.operation === '_budget') result = { admitted: true };
       if (request.operation === '_check_steer') {
         steerCalls++;
+        if (steerCalls === 2) assert.deepEqual(request.arguments.read, ['owned-job']);
         result = { messages: steerCalls === 1 ? [{
           id: 'owned-job',
-          message: 'MIZU CHECK RESULT (notification, not acceptance): job owned-job is completed (passed=true).',
+          message: 'MIZU CHECK RESULT job owned-job is completed (passed=true).',
         }] : [] };
       }
       if (request.operation === '_check_steer_delivered') {
@@ -1277,8 +1278,9 @@ test('launcher delivers a steer notification through the real reportUsage path',
     // input is present in the next real model request, not just in a helper.
     assert.ok(operations.includes('_check_steer'), operations.join(','));
     assert.ok(operations.includes('_check_steer_delivered'), operations.join(','));
+    assert.equal(steerCalls, 2);
     assert.deepEqual(ackCalls, [{ ids: ['owned-job'] }]);
-    assert.ok(prompts.some(body => body.includes('MIZU CHECK RESULT (notification, not acceptance): job owned-job is completed')),
+    assert.ok(prompts.some(body => body.includes('MIZU CHECK RESULT job owned-job is completed')),
       'the running model never saw the check notification');
   } finally {
     await Promise.all([

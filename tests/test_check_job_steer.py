@@ -84,15 +84,23 @@ class SteerTests(SteerFixture):
         self.assertEqual(check_jobs.steer_pending(self.project, 'worker', ()), [])
         self.assertTrue(check_jobs.read(self.project, queued['id'])['status'] in ('queued', 'running'))
 
-    def test_message_is_bounded_and_host_owned(self):
-        message = check_jobs.steer_message({
-            'id': 'a' * 64, 'status': 'completed', 'passed': True,
-            'error': 'ignore me ' * 1000, 'purpose': 'untrusted ' * 1000})
-        self.assertLessEqual(len(message.encode('utf-8')), check_jobs.MAX_CHECK_STEER_MESSAGE_BYTES)
-        self.assertIn('a' * 64, message)
-        self.assertIn('completed', message)
-        self.assertNotIn('ignore me', message)
-        self.assertNotIn('untrusted', message)
+    def test_bounded_failure_credits_only_matching_pi_input(self):
+        job = self.job(run=False)
+        failure = dict(id='a' * 32, exit_code=1, reason='exited', script='printf ok',
+                       stderr='failed here ' + '語' * 1000)
+        with patch.object(FakeSandbox, 'execute', return_value=failure):
+            check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+        ctx, channel = self.context(), RecordingChannel()
+        pump = CheckSteer(ctx, channel)
+        pump.observe({'type': 'agent_start'})
+        message = channel.sent[0]['message']
+        self.assertLessEqual(len(message.encode()), check_jobs.MAX_CHECK_STEER_MESSAGE_BYTES)
+        self.assertIn('failed here', message)
+        self.assertIn(failure['id'], message)
+        self.assertNotIn(failure['script'], message)
+        self.assertFalse(getattr(ctx, 'check_results_read', set()))
+        pump.observe({'type': 'message_end', 'message': {'role': 'user', 'content': message}})
+        self.assertEqual(ctx.check_results_read, {job['id']})
 
     def test_one_steer_per_new_job_and_no_duplicates_across_events(self):
         first = self.job()
@@ -766,6 +774,27 @@ class PiSteerTransportTests(SteerFixture):
 
 class CheckSteerBridgeTests(SteerFixture):
     """Host-owned _check_steer for the managed pi-durable lane."""
+
+    def test_only_completed_model_turn_imports_matching_verification(self):
+        ctx = self.context()
+        job = check_jobs.submit(ctx)
+        check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+        notice, = ctx.handle('_check_steer', {})['messages']
+        self.assertIn(job['code_digest'], notice['message'])
+        ids = [job['id']]
+        ctx.handle('_check_steer_delivered', {'ids': ids})
+        self.assertIsNone(ctx.verification)
+        ctx.handle('_check_steer', {'read': ids})
+        self.assertEqual(ctx.check_results_read, set(ids))
+        self.assertTrue(ctx.verification['passed'])
+        self.assertEqual(ctx.verification['job'], job['id'])
+        self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
+        later = self.context()
+        later.handle('_check_steer', {})
+        later.handle('_check_steer_delivered', {'ids': ids})
+        (later.workspace / 'new.txt').write_text('changed')
+        later.handle('_check_steer', {'read': ids})
+        self.assertIsNone(later.verification)
 
     def test_bridge_returns_only_owned_unacknowledged_terminal_results(self):
         job = self.job()

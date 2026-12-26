@@ -87,6 +87,7 @@ class ProtocolOwnerTests(Fixture):
         self.assertEqual(ctx.runtime_models[(ctx.execution_attempt, 1)], {"id": "m"})
         self.assertTrue((ctx.run_dir / "runtime-usage.json").exists())
 
+        ctx.role = dataclasses.replace(ctx.role, capabilities=("check_job",))
         jobs = [{"id": "job-1", "state": "blocked", "next_step": "wait"}]
         with patch("mizu.context_protocol.check_jobs.steer_pending", return_value=jobs), \
                 patch("mizu.context_protocol.check_jobs.steer_message", return_value="note"), \

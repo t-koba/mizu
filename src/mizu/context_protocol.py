@@ -139,6 +139,7 @@ class Hooks:
     add_tool_count: Callable[[int], int]
     add_request_count: Callable[[int], int]
     add_wrap_up_requests: Callable[[bool], None]
+    credit_check_steer: Callable[[str, str], None]
     capture_check_steer: Callable[[str, str], object]
 
 
@@ -179,6 +180,7 @@ class State:
     run_name: str
     project: object
     role_name: str
+    check_job: bool
     engine_tools: frozenset
     delegated_child: bool
     budget: BudgetInputs
@@ -265,21 +267,23 @@ def _model_usage(inputs: ProtocolInputs) -> dict:
 
 
 def _check_steer(inputs: ProtocolInputs) -> dict:
-    # Host-owned bridge operation for the managed pi-durable lane.
-    # It is not a model capability and never exposes job output:
-    # only the bounded, host-written notification reaches the
-    # running unit. The automatic wake stays available until the
-    # adapter confirms durable submission with the separate
-    # acknowledgement; unread output still needs action=result and
-    # the normal successful-finish acknowledgement. No history is
-    # captured here: the exact host texts are only preserved transiently
-    # (bounded to this batch) until the delivered boundary confirms them.
+    # Submission alone can race the final turn. Only a later model input
+    # containing the submitted text earns result credit, never the offer.
     arguments, state = inputs.arguments, inputs.state
-    if arguments != {}:
+    if not state.check_job:
+        return {'messages': []}
+    read = arguments.get('read', [])
+    stored = state.fields.check_steer_messages.get()
+    pending = state.fields.check_steer_pending.get()
+    if (set(arguments) - {'read'} or not isinstance(read, list) or len(read) > len(stored)
+            or any(not isinstance(key, str) or key not in stored or key in pending for key in read)
+            or len(set(read)) != len(read)):
         raise Denied("Unsupported check steer request")
+    for key in read:
+        state.hooks.credit_check_steer(key, stored.pop(key))
     seen = state.fields.check_steer_seen.get()
     jobs = check_jobs.steer_pending(state.project, state.role_name, seen)
-    messages = [{'id': job['id'], 'message': check_jobs.steer_message(job)}
+    messages = [{'id': job['id'], 'message': check_jobs.steer_message(state.project, job)}
                 for job in jobs[:check_jobs.MAX_CHECK_STEER_NOTIFICATIONS]]
     ids = [message['id'] for message in messages]
     state.fields.check_steer_seen.set(frozenset(set(seen) | set(ids)))
@@ -324,9 +328,7 @@ def _check_steer_delivered(inputs: ProtocolInputs) -> dict:
             pass
     check_jobs.mark_wake_delivered(state.project, state.role_name, ids, state.run_name)
     pending.difference_update(ids)
-    delivered = set(ids)
-    state.fields.check_steer_messages.set(
-        {key: value for key, value in stored.items() if key not in delivered})
+    # Retain the bounded batch until the next turn reports what it saw.
     return {"recorded": True}
 
 

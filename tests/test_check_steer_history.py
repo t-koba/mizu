@@ -72,7 +72,7 @@ class PiSteerHistoryTests(SteerHistoryFixture):
         pump.observe({'type': 'turn_end'})
         self.assertEqual(len(channel.sent), 1)
         sent = channel.sent[0]
-        expected = check_jobs.steer_message(check_jobs.read(self.project, job['id']))
+        expected = check_jobs.steer_message(self.project, check_jobs.read(self.project, job['id']))
         self.assertEqual(sent['message'], expected)
         # Retained row is exact host text with source/job provenance.
         page = input_history.list_page(self.project, 'worker', limit=100)
@@ -127,7 +127,7 @@ class DurableSteerHistoryTests(SteerHistoryFixture):
         ctx.check_steer_seen = frozenset()
         response = ctx.handle('_check_steer', {})
         self.assertEqual([m['id'] for m in response['messages']], [job['id']])
-        expected = check_jobs.steer_message(check_jobs.read(self.project, job['id']))
+        expected = check_jobs.steer_message(self.project, check_jobs.read(self.project, job['id']))
         self.assertEqual(response['messages'][0]['message'], expected)
         # Transient host copy is bounded to the current batch.
         self.assertEqual(ctx._check_steer_pending, {job['id']})
@@ -151,7 +151,7 @@ class DurableSteerHistoryTests(SteerHistoryFixture):
                          {'recorded': True})
         self.assertTrue(wake.exists())
         self.assertEqual(ctx._check_steer_pending, set())
-        self.assertEqual(ctx._check_steer_messages, {})
+        self.assertFalse(getattr(ctx, "check_results_read", set()))
         page = input_history.list_page(self.project, 'worker', limit=100)
         rows = [r for r in page['records'] if r['provenance'].get('part') == 'check_steer']
         self.assertEqual(len(rows), 1)
@@ -181,7 +181,10 @@ class DurableSteerHistoryTests(SteerHistoryFixture):
         self.assertEqual(ctx.handle('_check_steer_delivered', {'ids': [confirmed['id']]}),
                          {'recorded': True})
         self.assertEqual(ctx._check_steer_pending, {unsubmitted['id']})
-        self.assertEqual(ctx._check_steer_messages, {unsubmitted['id']: unsubmitted['message']})
+        with self.assertRaises(Denied):
+            ctx.handle('_check_steer', {'read': [unsubmitted['id']]})
+        ctx.handle('_check_steer', {'read': [confirmed['id']]})
+        self.assertEqual(ctx.check_results_read, {confirmed['id']})
         rows = [row for row in input_history.list_page(
             self.project, 'worker', limit=100)['records']
             if row['provenance'].get('part') == 'check_steer']
