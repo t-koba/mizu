@@ -706,13 +706,15 @@ class EngineContinuationTests(ContinuationFixture):
             # Same release/re-admit path used by selector retry waits. The
             # separate invocation owner must outlive the admission stack.
             stack = execute.call_args.args[1]
-            stack.close()
-            ctx._slot_lease = False
-            with self.assertRaises(Busy):
-                self.engine.run(self.project, "worker")
-            self.assertFalse((ctx.run_dir / "result.json").exists())
-            self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
-            engine._selection_retry_wait(ctx, self.project, stack, ctx.role, "worker", 0)
+            release = stack.close
+            def race():
+                release()
+                with self.assertRaises(Busy):
+                    self.engine.run(self.project, "worker")
+                self.assertFalse((ctx.run_dir / "result.json").exists())
+                self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+            with patch.object(stack, "close", race):
+                engine._selection_retry_wait(ctx, self.project, stack, ctx.role, "worker", 0)
         driver = ScriptDriver(work)
         engine = Engine(self.config, driver=driver)
         with patch.object(engine, "_execute_loop", wraps=engine._execute_loop) as execute:

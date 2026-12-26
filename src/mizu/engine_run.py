@@ -812,10 +812,8 @@ class EngineRunMixin:
                 project, role_name, role, snapshot, attributes, continuation=continuation)
             if coalesced is not None:
                 return coalesced
-            if continuation is not None:
-                captured = project.snapshots.capture_files(project.workspace)
-                if captured["skipped"] or captured["code_digest"] != snapshot["code_digest"]:
-                    raise Denied("Continuation requires the current published workspace tree")
+            if continuation is not None and engine_admission.workspace_digest(project) != snapshot["code_digest"]:
+                raise Denied("Continuation requires the current published workspace tree")
             run_dir = evidence.run_dir = (engine_admission.fresh_directory(project) if continuation is None
                                           else project.root / "runs" / continuation["successor"])
             run_id = run_dir.name

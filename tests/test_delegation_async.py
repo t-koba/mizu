@@ -266,12 +266,14 @@ class AsyncDelegationTests(Fixture):
             if len(jobs) == 2:
                 raise Denied('peer stopped before publication')
             stack = execute.call_args.args[1]
-            stack.close()
-            ctx._slot_lease = False
-            # A peer can replace the retained answer without changing head.
-            with self.assertRaisesRegex(Denied, 'peer stopped'):
-                self.run_parent(work)
-            engine._selection_retry_wait(ctx, self.project, stack, ctx.role, 'worker', 0)
+            release = stack.close
+            def race():
+                release()
+                # A peer can replace the retained answer without changing head.
+                with self.assertRaisesRegex(Denied, 'peer stopped'):
+                    self.run_parent(work)
+            with patch.object(stack, "close", race):
+                engine._selection_retry_wait(ctx, self.project, stack, ctx.role, 'worker', 0)
             with self.assertRaises(Denied):
                 ctx.handle('delegate', args)
 

@@ -6,15 +6,25 @@ import shutil
 import time
 import uuid
 
-from . import continuations, dispatch_evidence, lock_diagnostics, safe_point
+from . import continuations, delegation_gates, dispatch_evidence, lock_diagnostics, safe_point
 from .admission import admission, role_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Busy, Cancelled, Denied, InfraExceeded, RunDeadlineExceeded
-from .fs import ID, mkdir, sync_dir, write_json
+from .fs import ID, held, mkdir, sync_dir, write_json
 from .project import Project
 from .wake_evidence import read_cursor
+
+
+def workspace_digest(project):
+    """Inspect the admitted tree without storing unpublished objects."""
+    if not held(project.root / "locks" / "workspace.lock"):
+        raise Denied("Workspace inspection requires writer exclusion")
+    captured = project.snapshots.capture_files(project.workspace, persist=False)
+    if captured["skipped"]:
+        raise Denied("Cannot establish workspace identity with skipped files")
+    return captured["code_digest"]
 
 
 def fresh_directory(project, run_id=None):
@@ -124,9 +134,15 @@ class EngineAdmissionMixin:
         unit through the existing path for the raised error (original
         failure deferred, or the infra/authority/bound error itself).
         """
+        writer = selection_role.workspace == "write"
+        with context.mutex:
+            context._slot_lease = False
+            context._admission_id = None
+            if writer:
+                delegation_gates.refuse_live_tree(context._reservation_view, "Writer retry")
+                context.close_exec()
+                before = workspace_digest(project)
         stack.close()
-        context._slot_lease = False
-        context._admission_id = None
         deadline = time.monotonic() + max(0.0, wait_seconds)
         idle = self.config.limits.idle_seconds
         while True:
@@ -144,8 +160,9 @@ class EngineAdmissionMixin:
             project, role_name, selection_role, stack, wait=False,
             observation_sink=getattr(context, "_admission_observation_sink", None),
             identity_sink=identities.append)
-        if selection_role.workspace == "write":
-            if recovery is not None or project.snapshots.current_id() != context.snapshot["id"]:
+        if writer:
+            if (recovery is not None or project.snapshots.current_id() != context.snapshot["id"]
+                    or workspace_digest(project) != before):
                 raise Denied("Writer input changed during selection retry; start a new unit")
             _WorkspaceLease.bind(self, context, stack)
         elif read_cursor(project, role_name) != context.role_cursor:

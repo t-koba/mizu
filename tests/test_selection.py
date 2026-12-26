@@ -618,7 +618,7 @@ class SelectionTests(SelectionFixture):
         original_config = self.config
         for guard, error in [('deadline', RunDeadlineExceeded), ('authority', Cancelled),
                              ('budget', InfraExceeded), ('admission', Busy),
-                             ('publication', Denied), ('fence', Denied)]:
+                             ('workspace', Denied), ('publication', Denied), ('fence', Denied)]:
             with self.subTest(guard=guard), contextlib.ExitStack() as stack, \
                     contextlib.ExitStack() as competitor:
                 engine = Engine(original_config, driver=ScriptDriver())
@@ -653,6 +653,10 @@ class SelectionTests(SelectionFixture):
                         write_json(peer.run_dir / 'started.json', {
                             'run': peer.run_dir.name, 'role': role.name, 'snapshot': peer.snapshot['id']})
                         safe_point.begin(peer, 'primary')
+                    elif guard == 'workspace':
+                        engine._admit(self.project, role.name, role, competitor, wait=False)
+                        (self.project.workspace / 'app.py').write_text('peer edit without publication')
+                        competitor.close()
                     elif guard == 'publication':
                         store = self.project.snapshots
                         store.publish(store.create(store.capture_files(self.project.workspace),

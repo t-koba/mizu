@@ -104,7 +104,11 @@ revalidated without consuming anything, and fail-fast re-admission is required
 before the retry. The role's active pointer is removed before releasing the
 role lock and restored on successful re-admission with the original run start.
 A writer cannot resume against a different published snapshot or an unresolved
-safe-point fence. An observer cannot resume if its role’s completion cursor
+safe-point fence. The host also compares the snapshot-visible workspace digest
+under writer exclusion immediately before release and after re-admission,
+without storing objects. This preserves the caller’s own unpublished edits but
+refuses a retry if a peer changed the tree without publishing, or if files
+were skipped. No files are reset. An observer cannot resume if its role’s completion cursor
 changed or cannot be read: fresh dispatch must use the new observation rather
 than overwriting it with the older run. Waiting never renews deadlines.
 Budget, stop, wall/deadline
