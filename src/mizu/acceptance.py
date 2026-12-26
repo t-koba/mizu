@@ -592,6 +592,11 @@ def effective_projection(project, snapshot):
     """Return proof and a separate diagnostic; neither mutates the snapshot."""
     if snapshot.get("skipped"):
         return None, None
+    # No local or imported scope can select proof without a code index.
+    # Establish absence before locking or fingerprinting any live inputs.
+    code = snapshot.get('code_digest')
+    if is_digest(code) and not _present(project.root, f'{_BASE}/index/{code}'):
+        return None, None
     from .check_jobs import CacheOwned, cache_guard
     # Validate cache safety under exclusion, not as completion identity.
     # Local selection uses execution-start provenance; CI excludes cache input.
@@ -628,12 +633,6 @@ def effective_projection(project, snapshot):
                              'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
             return None, diagnostic
     except CacheOwned:
-        # A busy cache hides the live scope, not the answer when nothing is
-        # retained for this code: no scope can select a receipt that does not
-        # exist. Judge that case instead of reporting an unjudged projection.
-        code = snapshot.get('code_digest')
-        if is_digest(code) and not _present(project.root, f'{_BASE}/index/{code}'):
-            return None, None
         # Selection never reads cache content, so a receipt that matches the
         # non-cache scope can be judged even while its owner holds the lock.
         # A torn environment read can only miss, never match: _selected

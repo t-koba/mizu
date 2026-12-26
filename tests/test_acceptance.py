@@ -1239,7 +1239,6 @@ class AcceptanceTests(Fixture):
 
         worker = threading.Thread(target=mutate)
         original_index = acceptance._index
-        original_present = acceptance._present
         original_selected = acceptance._selected
 
         def index(*args):
@@ -1251,11 +1250,6 @@ class AcceptanceTests(Fixture):
             self.assertFalse(mutated.is_set())
             return original_index(*args)
 
-        def present(*args):
-            self.assertTrue(held(cache_lock))
-            self.assertFalse(mutated.is_set())
-            return original_present(*args)
-
         def selected(*args):
             self.assertTrue(held(cache_lock))
             self.assertFalse(mutated.is_set())
@@ -1265,7 +1259,6 @@ class AcceptanceTests(Fixture):
 
         try:
             with patch('mizu.acceptance._index', side_effect=index), \
-                    patch('mizu.acceptance._present', side_effect=present), \
                     patch('mizu.acceptance._selected', side_effect=selected):
                 self.assertEqual(acceptance.effective(self.project, ctx.snapshot), proof)
         finally:
@@ -1363,6 +1356,10 @@ class AcceptanceTests(Fixture):
         cache.mkdir(parents=True)
         (cache / 'object').write_text('too big')
         self.configure(check_input_bytes=1)
+        # No scope can select a receipt for unindexed code, even when
+        # the cache exceeds the input budget for indexed code.
+        self.assertEqual(acceptance.effective_projection(self.project, {'code_digest': 'c' * 64}),
+                         (None, None))
         self.assertIsNone(acceptance.scope(self.project))
         self.assertEqual(acceptance.effective_projection(self.project, ctx.snapshot),
                          (None, {'status': 'uncomputable', 'reason': 'cache_input_unbound'}))
