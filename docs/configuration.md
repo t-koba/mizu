@@ -211,8 +211,8 @@ can load; there is no inferred or old-schema fallback. To keep the
 `ci_summary` prompt facts working, a deployment whose config already exists
 must declare the three queue tables used by the prompt drivers
 (`[queues.ci_observations]`, `[queues.ci_head_state_observations]` and
-`[queues.ci_summary_observations]`, host-writable, role-readable, worker-wake,
-bounded schemas) and the three driver tables (`[drivers.ci_costs]`,
+`[queues.ci_summary_observations]`, host-writable, role-readable,
+bounded schemas; head and summary queues are non-waking with `retain_last = 1`) and the three driver tables (`[drivers.ci_costs]`,
 `[drivers.ci_head_state]` and `[drivers.ci_summary]`). To enable cached-CI
 wakes, also declare `[queues.ci_wake_observations]` with host-only write, host
 read, explicit role read/wake, author replacement and bounded retention, then set
@@ -248,9 +248,12 @@ or queue refusal fails closed without a success receipt. The `ci_costs` driver
 is one dedicated consumer: the host gathers exact receipt-bound status results
 and passes them with the dispatch page through the seam; the returned
 observation's JSON detail becomes the `vcs_read ci_costs` report, and an
-unconfigured driver fails closed. The `ci_head_state` driver is one prompt
-projection: the host passes only raw branch heads, exact-head publication pairs, recorded_at
-instants, cleaned run identities and validated CI request pages; the driver
+unconfigured driver fails closed. In full and resumed prompts,
+`mizu_development.ci_opening` uses one poll-cache generation for `ci_head_state`,
+`ci_summary` and `publish_gap`, refreshing queue previews once after the drivers.
+The `ci_head_state` driver receives raw branch heads, exact-head publication
+pairs, receipt instants, cleaned checks and run identities, coverage flags
+and validated CI request pages; the driver
 projects the bounded rows for the fixed prompt key, which stays empty when the
 driver is absent or refuses. The `ci_summary` driver is the other: the host
 passes one coherent poll-cache read as retained failure subject/revision pairs, validated

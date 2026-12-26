@@ -1,4 +1,10 @@
-"""Trusted host gathering of raw CI head evidence for an observation driver.
+"""Development CI projections for full and resumed openings.
+
+One opening reads at most one poll generation for head, gap and aggregate
+facts. Each projection selects its own branches and retains its own bounds.
+The optional summary driver receives retained failure subject/revision pairs,
+validated check summaries and a partial flag. It returns at most MAX_CI_WAKE_ROWS
+unique sorted aggregate facts. Driver failure yields no facts, not a verdict.
 
 The host caller assembles only evidence inputs: exact branch heads, the exact
 publication pairs and page flags at each head, receipt instants, cleaned observed checks
@@ -28,15 +34,17 @@ import datetime as dt
 import math
 import time
 
-from . import host_drivers
+from mizu import host_drivers, prompt_sections, queue_facts
+from mizu.errors import MizuError
+from .ci_dispatch import MAX_CI_WORKFLOWS
 from mizu_development import ci_observation
 from mizu_development.ci_observation import (
-    MAX_CI_WAKE_BRANCHES, _clean_ci_head_coverage, _valid_ci_run)
+    MAX_CI_WAKE_BRANCHES, MAX_CI_WAKE_ROWS, _valid_ci_summary_fact,
+    _clean_ci_head_coverage, _valid_ci_run)
 from mizu_development.ci_requests import CiRequests
-from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
-from .fs import loads_finite, read_json
-from .publication import ObsoletePublicationKeyIndex, Publication
-from .vcs import REF_STORE_NAME, read_ref
+from mizu.fs import loads_finite, read_json
+from mizu.publication import ObsoletePublicationKeyIndex, Publication
+from mizu.vcs import REF_STORE_NAME, read_ref
 from mizu_development.vcs_responses import check_ci_name
 from mizu_development.vcs_poll_policy import vcs_poll_enabled, vcs_poll_interval
 
@@ -104,7 +112,44 @@ def _recordings(project, publication_ids):
     return rows, incomplete
 
 
-def _poll_cache(project, config, branches):
+def _read_poll(project):
+    try:
+        raw = read_json(project.root / ci_observation.POLL_STATE_FILE, {})
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def opening(context):
+    """Gather only granted projections and refresh pending messages once."""
+    config, project = context.config, context.project
+    caps = context.role.capabilities
+    head = "vcs_request" in caps and "ci_head_state" in config.drivers
+    summary = "ci" in prompt_sections.included(context.role) and "ci_summary" in config.drivers
+    raw = _read_poll(project) if head or summary else None
+    heads = ci_head_state_facts(project, config, raw=raw) if head else []
+    aggregates = ci_summary_facts(project, config, raw=raw) if summary else []
+    if head or summary:
+        context.queues = queue_facts.opening(project, context.role.name)
+    return {"ci_head_state": heads, "ci_summary": aggregates,
+            "publish_gap": publish_gap_fact(context, raw=raw)}
+
+
+def _observe(project, config, driver, request, key):
+    """Accept exactly one observation containing only the requested detail key."""
+    if not request:
+        return []
+    response = host_drivers.observe(config, project, driver, request)
+    observations = response.get("observations") if isinstance(response, dict) else None
+    if (not isinstance(observations, list) or len(observations) != 1
+            or type(observations[0]) is not dict
+            or not isinstance(observations[0].get("detail"), str)):
+        return []
+    detail = loads_finite(observations[0]["detail"].encode("utf-8"))
+    return detail[key] if isinstance(detail, dict) and set(detail) == {key} else []
+
+
+def _poll_cache(raw, config, branches):
     """Observed checks by ``(branch, sha)`` from the validated cache, plus incompleteness.
 
     Each entry is ``{check, result, run_id?}`` with ``result`` ``failure`` for
@@ -120,12 +165,6 @@ def _poll_cache(project, config, branches):
     global_incomplete = False
     branch_incomplete = {branch: False for branch in branches}
     observed = {branch: {} for branch in branches}
-    try:
-        raw = read_json(project.root / ci_observation.POLL_STATE_FILE, {})
-    except Exception:
-        raw = None
-    if not isinstance(raw, dict):
-        return observed, True, branch_incomplete, {}
     try:
         last_poll = float(raw.get("last_poll"))
         poll_age = time.time() - last_poll
@@ -190,7 +229,7 @@ def _request_page(result):
     return {"items": items, "incomplete": incomplete}
 
 
-def head_state_request(project, config=None):
+def head_state_request(project, config=None, *, raw=None):
     """Assemble one bounded plain JSON request from local raw evidence."""
     if config is None:
         config = getattr(project, "config", None)
@@ -198,7 +237,7 @@ def head_state_request(project, config=None):
     if not branches or len(branches) > MAX_BRANCHES:
         return {}
     observed, cache_incomplete, cache_branch_incomplete, coverage = _poll_cache(
-        project, config, branches)
+        _read_poll(project) if raw is None else raw, config, branches)
     entries, by_branch, queries = [], {}, {}
     observed_at = time.time()
     poll_interval = vcs_poll_interval(config)
@@ -263,25 +302,13 @@ def head_state_request(project, config=None):
 
 
 
-def ci_head_state_facts(project, config=None) -> list:
+def ci_head_state_facts(project, config=None, *, raw=None) -> list:
     """Return the driver's bounded head-state rows, or ``[]`` when refused."""
     if config is None:
         config = getattr(project, "config", None)
     try:
-        request = head_state_request(project, config)
-        if not request:
-            return []
-        response = host_drivers.observe(config, project, "ci_head_state", request)
-        observations = response.get("observations") if isinstance(response, dict) else None
-        if (not isinstance(observations, list) or len(observations) != 1
-                or type(observations[0]) is not dict
-                or not isinstance(observations[0].get("detail"), str)):
-            return []
-        detail = loads_finite(observations[0]["detail"].encode("utf-8"))
-        if (not isinstance(detail, dict) or set(detail) != {"branches"}
-                or _RECORD_ENVELOPE_KEYS.intersection(detail)):
-            return []
-        rows = detail["branches"]
+        request = head_state_request(project, config, raw=raw)
+        rows = _observe(project, config, "ci_head_state", request, "branches")
         if (not isinstance(rows, list) or not rows or len(rows) > MAX_BRANCHES
                 or any(type(row) is not dict or set(row) != _ROW_KEYS for row in rows)):
             return []
@@ -330,3 +357,168 @@ def ci_head_state_facts(project, config=None) -> list:
         return rows
     except Exception:
         return []
+
+
+def summary_request(project, config=None, *, raw=None) -> dict:
+    """Assemble one bounded plain JSON request from one coherent cache read."""
+    if config is None:
+        config = getattr(project, "config", None)
+    try:
+        if raw is None:
+            raw = _read_poll(project)
+        rows, partial = ci_observation._ci_failures_projection(
+            raw, limit=MAX_CI_WAKE_ROWS, branches=None, config=config)
+        if not rows:
+            return {}
+        cleaned = ci_observation._clean_ci_check_summaries(
+            raw.get("ci_check_summaries"), config)
+        summaries = [[branch, entry["sha"], entry["non_passing_checks"],
+                      entry["may_be_incomplete"]]
+                     for branch in sorted(cleaned) for entry in cleaned[branch]]
+        # Only (subject, revision) identifies a failure for aggregation; the
+        # check name is host-validated and deliberately not sent to the driver.
+        return {"rows": [[row["branch"], row["sha"]] for row in rows],
+                "summaries": summaries, "partial": partial}
+    except Exception:
+        return {}
+
+
+def ci_summary_facts(project, config=None, *, raw=None) -> list:
+    """Return the driver's bounded aggregate facts, or ``[]`` when refused."""
+    if config is None:
+        config = getattr(project, "config", None)
+    try:
+        request = summary_request(project, config, raw=raw)
+        facts = _observe(project, config, "ci_summary", request, "facts")
+        if (not isinstance(facts, list) or len(facts) > MAX_CI_WAKE_ROWS
+                or any(not _valid_ci_summary_fact(fact) for fact in facts)):
+            return []
+        subjects = [(fact["subject"], fact["revision"]) for fact in facts]
+        if len(set(subjects)) != len(subjects) or subjects != sorted(subjects):
+            return []
+        return facts
+    except Exception:
+        return []
+
+
+#: Distinguishes an absent line assertion from an asserted line start (None).
+_ABSENT = object()
+
+
+def _correlated_workflows(runs):
+    """Workflow results from each request record's own terminal conclusion."""
+    workflows = []
+    for run in runs[:MAX_CI_WORKFLOWS]:
+        conclusion = run.get("conclusion")
+        result = conclusion if conclusion in ("success", "failure") else "unknown"
+        workflows.append({"workflow": run["workflow"], "run_id": run["run_id"], "result": result})
+    return workflows
+
+
+def publish_gap_fact(context, *, raw=None):
+    config, project = context.config, context.project
+    if not {"vcs_publish", "vcs_request"}.intersection(context.role.capabilities):
+        return None
+    try:
+        pages, omitted = Publication.branch_pages(project.root, config.publication_evidence)
+    except ObsoletePublicationKeyIndex:
+        raise
+    except (MizuError, OSError, ValueError, RecursionError):
+        pages, omitted = {}, True
+    rows = []
+    if pages:
+        cache, invalid, partial, _coverage = _poll_cache(
+            _read_poll(project) if raw is None else raw, config, pages)
+        store = CiRequests(project.root, config.ci_requests)
+        for branch, page in pages.items():
+            rows.append(_branch_gap(branch, page, store, cache[branch],
+                                    invalid or partial[branch]))
+    return {"branches": rows, "trust": "recorded-local-untrusted",
+            "may_be_incomplete": omitted or any(row["may_be_incomplete"] for row in rows)}
+
+
+def _branch_gap(branch, page, store, observed_by_sha, incomplete):
+    """Distance from the head to the newest publication with CI evidence.
+
+    A receipt's place in its branch's history is the order the branch itself
+    recorded: the page is newest first, so the first receipt with a recorded
+    run (or an observed check) is the newest tested publication, and the
+    receipts before it are the publications since then. No snapshot ancestry
+    is involved, and a receipt without a snapshot binding is no less exact.
+    """
+    fact = {"branch": branch, "head": None, "ancestor": None, "gap": None, "reason": None,
+            "pending": [], "workflows": [], "observed_checks": [],
+            "may_be_incomplete": True}
+
+    def revision(receipt):
+        return {key: receipt[key] for key in
+                ("publication_id", "published_sha", "snapshot_id", "recorded_at")
+                if key in receipt}
+
+    try:
+        head = next(page)
+        fact["head"] = revision(head)
+
+        def following():
+            # The page is consumed one receipt at a time: a tested receipt ends
+            # the walk before any older receipt is read.
+            receipts, budget_exhausted = next(page)
+            yield from receipts
+            return budget_exhausted
+
+        stream = following()
+        pending = []
+        current = head
+        while True:
+            sha = current["published_sha"]
+            rows, uncertain = store.exact_rows(current["publication_id"], sha)
+            runs = [{**run, "conclusion": row["conclusion"]} if "conclusion" in row else run
+                    for row in rows for run in row["runs"]]
+            observed = observed_by_sha.get(sha, [])
+            if runs or observed:
+                fact.update(ancestor=revision(current), gap=len(pending),
+                            workflows=_correlated_workflows(runs),
+                            observed_checks=observed[:MAX_IDENTITIES],
+                            may_be_incomplete=(incomplete or uncertain or len(runs) > MAX_CI_WORKFLOWS
+                                               or len(observed) > MAX_IDENTITIES
+                                               or len(pending) > MAX_IDENTITIES))
+                return fact
+            if uncertain or incomplete:
+                fact["reason"] = ("unreadable_request_evidence" if uncertain
+                                  else "incomplete_observation")
+                return fact
+            pending.append(revision(current))
+            fact["pending"] = pending[:MAX_IDENTITIES]
+            # Only an asserted line places older receipts under this one: a
+            # rewritten branch starts a new line and an unrecorded one is
+            # unknown, so neither inherits an older run.
+            parent = current.get("branch_parent", _ABSENT)
+            if parent is _ABSENT:
+                fact["reason"] = "unrecorded_line"
+                return fact
+            if parent is None:
+                # The line is complete and has no run: the count is what is
+                # known, and the reason explains the empty ancestor.
+                fact.update(gap=len(pending), reason="no_run_on_line",
+                            may_be_incomplete=len(pending) > MAX_IDENTITIES)
+                return fact
+            try:
+                current = next(stream)
+            except StopIteration as end:
+                budget_exhausted = end.value
+                break
+            if current["publication_id"] != parent:
+                fact["reason"] = "line_broken"
+                return fact
+        # The walk ended before the asserted parent was reached. A truncated
+        # page may still hold it; a complete history proves the line broken,
+        # and neither is a line start or a known gap.
+        fact["reason"] = ("incomplete_observation" if incomplete
+                          else "history_budget_exhausted" if budget_exhausted
+                          else "line_broken")
+    except ObsoletePublicationKeyIndex:
+        raise
+    except (MizuError, OSError, ValueError, KeyError, RecursionError):
+        # Unreadable evidence cannot establish a gap; the row says why.
+        fact["reason"] = "unreadable_publication_evidence"
+    return fact

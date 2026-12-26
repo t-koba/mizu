@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture
-from mizu import prompt_sections, queue_facts, summary_observation
+from mizu import prompt_sections, queue_facts
+from mizu_development import ci_opening
 from mizu_development import ci_observation
 from mizu.context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
@@ -44,7 +45,7 @@ class CiSummaryObservationTests(Fixture):
         write_json(self.project.root / ci_observation.POLL_STATE_FILE, state)
 
     def request(self, config=None):
-        return summary_observation.summary_request(self.project, config or self.config)
+        return ci_opening.summary_request(self.project, config or self.config)
 
     def facts(self, request=None):
         if request is None:
@@ -68,7 +69,7 @@ class CiSummaryObservationTests(Fixture):
     def facts_through_host(self, config=None):
         self.calls = []
         with patch("mizu.host_drivers.observe", side_effect=self.observed):
-            rows = summary_observation.ci_summary_facts(
+            rows = ci_opening.ci_summary_facts(
                 self.project, config or self.config)
         self.assertEqual(len(self.calls), 1)
         return rows
@@ -81,7 +82,7 @@ class CiSummaryObservationTests(Fixture):
         self.cache()
         self.assertEqual(self.request(), {})
         with patch("mizu.host_drivers.observe", side_effect=AssertionError("call")):
-            self.assertEqual(summary_observation.ci_summary_facts(
+            self.assertEqual(ci_opening.ci_summary_facts(
                 self.project, self.config), [])
         write_json(self.project.root / ci_observation.POLL_STATE_FILE, "[")
         self.assertEqual(self.request(), {})
@@ -175,13 +176,13 @@ class CiSummaryObservationTests(Fixture):
     def test_undeclared_or_refusing_driver_returns_empty(self):
         self.cache({"main": [{"sha": SHA, "check": "unit"}]})
         with patch("mizu.host_drivers.observe", side_effect=Denied("undeclared")):
-            self.assertEqual(summary_observation.ci_summary_facts(
+            self.assertEqual(ci_opening.ci_summary_facts(
                 self.project, self.config), [])
         with patch("mizu.host_drivers.observe", side_effect=RuntimeError("failed")):
-            self.assertEqual(summary_observation.ci_summary_facts(
+            self.assertEqual(ci_opening.ci_summary_facts(
                 self.project, self.config), [])
         without = dataclasses.replace(self.config, drivers={})
-        self.assertEqual(summary_observation.ci_summary_facts(self.project, without), [])
+        self.assertEqual(ci_opening.ci_summary_facts(self.project, without), [])
 
     def test_host_caller_fails_closed_on_malformed_detail(self):
         self.cache({"main": [{"sha": SHA, "check": "unit"}]})
@@ -205,14 +206,14 @@ class CiSummaryObservationTests(Fixture):
             with self.subTest(detail=detail[:80]):
                 with patch("mizu.host_drivers.observe", return_value={
                         "observations": [{"detail": detail}]}):
-                    self.assertEqual(summary_observation.ci_summary_facts(
+                    self.assertEqual(ci_opening.ci_summary_facts(
                         self.project, self.config), [])
         for response in (None, {}, {"observations": []},
                          {"observations": [{"detail": {}}]},
                          {"observations": [{"detail": valid}] * 2}):
             with self.subTest(response=response):
                 with patch("mizu.host_drivers.observe", return_value=response):
-                    self.assertEqual(summary_observation.ci_summary_facts(
+                    self.assertEqual(ci_opening.ci_summary_facts(
                         self.project, self.config), [])
         self.assertEqual(self.facts_through_host(), [
             dict(bad_fact, non_passing_checks=1, may_be_incomplete=True)])
@@ -282,7 +283,7 @@ class CiSummaryObservationTests(Fixture):
                              for slot in range(16)]
                     for index, branch in enumerate(branches)}
         self.cache(failures)
-        facts = summary_observation.ci_summary_facts(self.project, self.config)
+        facts = ci_opening.ci_summary_facts(self.project, self.config)
         self.assertEqual(len(facts), 1024)
         self.assertEqual(facts, sorted(facts,
                                        key=lambda row: (row["subject"], row["revision"])))

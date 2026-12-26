@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import ci_binding, Fixture
-from mizu import head_state_observation, prompt_sections, queue_facts
+from mizu import prompt_sections, queue_facts
+from mizu_development import ci_opening
 from mizu.context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -81,7 +82,7 @@ class CiHeadStateTests(Fixture):
             "head_coverage": head_coverage})
 
     def facts(self, config=None):
-        request = head_state_observation.head_state_request(self.project, config or self.config)
+        request = ci_opening.head_state_request(self.project, config or self.config)
         return driver.observed_head_state(request)["branches"]
 
     def observed(self, config, project, name, request):
@@ -102,7 +103,7 @@ class CiHeadStateTests(Fixture):
     def facts_through_host(self, config=None):
         self.calls = []
         with patch("mizu.host_drivers.observe", side_effect=self.observed):
-            rows = head_state_observation.ci_head_state_facts(
+            rows = ci_opening.ci_head_state_facts(
                 self.project, config or self.config)
         self.assertEqual(len(self.calls), 1)
         return rows
@@ -200,7 +201,7 @@ class CiHeadStateTests(Fixture):
                 "head_coverage": state["head_coverage"]})
 
         persist()
-        with patch("mizu.head_state_observation.time.time", return_value=1000.5):
+        with patch("mizu_development.ci_opening.time.time", return_value=1000.5):
             rows = {row["subject"]: row for row in self.facts(config)}
         self.assertEqual(rows["main"], driver._row(
             "main", SHA, checks=[{"check": "unit", "result": "success"}]))
@@ -212,7 +213,7 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(second["branches"], ["release"])
         self.assertEqual(set(state["head_coverage"]), {"main", "release"})
         persist()
-        with patch("mizu.head_state_observation.time.time", return_value=1001.5):
+        with patch("mizu_development.ci_opening.time.time", return_value=1001.5):
             rows = {row["subject"]: row for row in self.facts(config)}
         self.assertEqual(rows["main"], driver._row(
             "main", SHA, checks=[{"check": "unit", "result": "success"}]))
@@ -221,14 +222,14 @@ class CiHeadStateTests(Fixture):
         cache = json.loads((self.project.root / "vcs-poll.json").read_text())
         cache["head_coverage"].pop("main")
         write_json(self.project.root / "vcs-poll.json", cache)
-        with patch("mizu.head_state_observation.time.time", return_value=1001.5):
+        with patch("mizu_development.ci_opening.time.time", return_value=1001.5):
             rows = {row["subject"]: row for row in self.facts(config)}
         self.assertEqual(rows["main"], driver._row(
             "main", SHA, checks=[{"check": "unit", "result": "success"}],
             may_be_incomplete=True))
 
         self.inject_ref(LATER)
-        with patch("mizu.head_state_observation.time.time", return_value=1001.5):
+        with patch("mizu_development.ci_opening.time.time", return_value=1001.5):
             rows = {row["subject"]: row for row in self.facts(config)}
         self.assertEqual(rows["main"], driver._row(
             "main", LATER, may_be_incomplete=True))
@@ -263,7 +264,7 @@ class CiHeadStateTests(Fixture):
                     "successes": state.get("successes", {}),
                     "ci_check_summaries": state.get("ci_check_summaries", {}),
                     "head_coverage": state["head_coverage"]})
-                with patch("mizu.head_state_observation.time.time", return_value=1000.5):
+                with patch("mizu_development.ci_opening.time.time", return_value=1000.5):
                     row, = self.facts(config)
                 self.assertEqual(row, driver._row(
                     "main", SHA, checks=projected, may_be_incomplete=True))
@@ -273,7 +274,7 @@ class CiHeadStateTests(Fixture):
         self.inject_ref(SHA)
         self.cache(last_poll=1000.0,
                    head_coverage={"main": {"sha": SHA, "polled_at": 690.0}})
-        with patch("mizu.head_state_observation.time.time", return_value=1001.0):
+        with patch("mizu_development.ci_opening.time.time", return_value=1001.0):
             row, = self.facts()
         self.assertEqual(row, driver._row("main", SHA, may_be_incomplete=True))
 
@@ -352,10 +353,10 @@ class CiHeadStateTests(Fixture):
                     "next_cursor": None}
 
         page = self.matching_page([identity])
-        with patch("mizu.head_state_observation.Publication.list_receipts", side_effect=receipts), \
-                patch("mizu.head_state_observation.Publication.read_receipt",
+        with patch("mizu_development.ci_opening.Publication.list_receipts", side_effect=receipts), \
+                patch("mizu_development.ci_opening.Publication.read_receipt",
                       return_value={"recorded_at": "2026-10-01T00:00:00+00:00"}), \
-                patch("mizu.head_state_observation.CiRequests.matching_many",
+                patch("mizu_development.ci_opening.CiRequests.matching_many",
                       return_value={"main": page, "release": page}):
             rows = {row["subject"]: row for row in self.facts(self.two_branches())}
         expected = driver._row("", SHA, requests=[identity])
@@ -393,7 +394,7 @@ class CiHeadStateTests(Fixture):
         rows = [f"request-{index}" for index in range(10)]
         self.cache(successes={"main": [{"sha": SHA, "check": f"check-{index}",
                                         "run": f"run-{index}"} for index in range(10)]})
-        with patch("mizu.head_state_observation.CiRequests.matching_many",
+        with patch("mizu_development.ci_opening.CiRequests.matching_many",
                    return_value={"main": self.matching_page(rows)}):
             row = self.facts()[0]
         self.assertEqual(row["runs"], [f"run-{index}" for index in range(8)])
@@ -413,9 +414,9 @@ class CiHeadStateTests(Fixture):
 
         self.cache()
         self.inject_ref(SHA)
-        with patch("mizu.head_state_observation.read_ref", side_effect=OSError("unreadable")):
+        with patch("mizu_development.ci_opening.read_ref", side_effect=OSError("unreadable")):
             self.assertTrue(self.facts()[0]["may_be_incomplete"])
-        with patch("mizu.head_state_observation.Publication.list_receipts", return_value={
+        with patch("mizu_development.ci_opening.Publication.list_receipts", return_value={
                 "publications": [{"publication_id": head["publication_id"],
                                   "published_sha": SHA}],
                 "total": 2, "truncated": True, "scan_stopped": False}):
@@ -570,7 +571,7 @@ class CiHeadStateTests(Fixture):
     def test_driver_sorts_reversed_raw_branches_without_recomputing_them(self):
         self.receipt(SHA)
         self.receipt(OLDER, branch="release")
-        request = head_state_observation.head_state_request(self.project, self.two_branches())
+        request = ci_opening.head_state_request(self.project, self.two_branches())
         request["branches"].reverse()
         rows = driver.observed_head_state(request)["branches"]
         self.assertEqual([row["subject"] for row in rows], ["main", "release"])
@@ -580,7 +581,7 @@ class CiHeadStateTests(Fixture):
 
     def test_driver_rejects_malformed_raw_evidence(self):
         self.receipt(SHA)
-        request = head_state_observation.head_state_request(self.project, self.config)
+        request = ci_opening.head_state_request(self.project, self.config)
         bad_requests = [
             None, {}, {"branches": []}, {"branches": [{}]},
             {**request, "extra": 1},
@@ -608,7 +609,7 @@ class CiHeadStateTests(Fixture):
     def test_host_caller_fails_closed_on_refusal_and_reserved_or_invalid_detail(self):
         self.receipt(SHA)
         valid = canonical(driver.observed_head_state(
-            head_state_observation.head_state_request(self.project, self.config))).decode()
+            ci_opening.head_state_request(self.project, self.config))).decode()
         bad_details = [
             "[", "{}", '{"branches": []}', '{"branches": [], "op": "x"}',
             '{"branches": [], "trust": "external-untrusted"}',
@@ -638,23 +639,23 @@ class CiHeadStateTests(Fixture):
         bad_details.append(canonical({"branches": [driver._row("main", SHA)] * 2}).decode())
         bad_details.append(canonical({"branches": [driver._row("main", SHA)] * 9}).decode())
         with patch("mizu.host_drivers.observe", side_effect=Denied("undeclared")):
-            self.assertEqual(head_state_observation.ci_head_state_facts(
+            self.assertEqual(ci_opening.ci_head_state_facts(
                 self.project, self.config), [])
         with patch("mizu.host_drivers.observe", side_effect=RuntimeError("failed")):
-            self.assertEqual(head_state_observation.ci_head_state_facts(
+            self.assertEqual(ci_opening.ci_head_state_facts(
                 self.project, self.config), [])
         for detail in bad_details:
             with self.subTest(detail=detail):
                 with patch("mizu.host_drivers.observe", return_value={
                         "observations": [{"detail": detail}]}):
-                    self.assertEqual(head_state_observation.ci_head_state_facts(
+                    self.assertEqual(ci_opening.ci_head_state_facts(
                         self.project, self.config), [])
         for response in (None, {}, {"observations": []},
                          {"observations": [{"detail": {}}]},
                          {"observations": [{"detail": valid}] * 2}):
             with self.subTest(response=response):
                 with patch("mizu.host_drivers.observe", return_value=response):
-                    self.assertEqual(head_state_observation.ci_head_state_facts(
+                    self.assertEqual(ci_opening.ci_head_state_facts(
                         self.project, self.config), [])
 
     def test_every_configured_branch_is_projected_up_to_the_ceiling(self):
@@ -737,7 +738,7 @@ class CiHeadStateTests(Fixture):
                 "run": f"{slot:02d}" + "\u00e9\U0001f600" * 63}
                 for slot in range(driver.MAX_IDENTITIES)]
         self.cache(successes=successes)
-        rows = head_state_observation.ci_head_state_facts(self.project, config)
+        rows = ci_opening.ci_head_state_facts(self.project, config)
         self.assertEqual(len(rows), len(branches))
         self.assertTrue(all(len(row["runs"]) == driver.MAX_IDENTITIES
                             for row in rows))
@@ -752,6 +753,22 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(len(page["messages"]), 1)
         detail = json.loads(page["messages"][0]["body"]["detail"])
         self.assertEqual(len(detail["branches"]), len(branches))
+
+    def test_opening_keeps_one_poll_generation_across_driver_calls(self):
+        from mizu.host_drivers import observe
+        self.receipt(SHA)
+        self.cache(failures={"main": [{"sha": SHA, "check": "unit"}]})
+
+        def concurrent_poll(*args):
+            self.cache(successes={"main": [{"sha": SHA, "check": "unit"}]})
+            return observe(*args)
+
+        with patch("mizu.host_drivers.observe", side_effect=concurrent_poll):
+            payload = self.opening(context_include=("ci",))
+        checks = [{"check": "unit", "result": "failure"}]
+        self.assertEqual(payload["ci_head_state"][0]["checks"], checks)
+        self.assertEqual(payload["ci_summary"][0]["non_passing_checks"], 1)
+        self.assertEqual(payload["publish_gap"]["branches"][0]["observed_checks"], checks)
 
     def test_prompt_keeps_observation_as_readable_fact_without_waking(self):
         from mizu.runtime import Context

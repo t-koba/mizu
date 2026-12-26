@@ -12,7 +12,7 @@ from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import safe_read, write_json
 from mizu.publication import ObsoletePublicationKeyIndex, Publication
-from mizu.publish_gap import publish_gap_fact
+from mizu_development.ci_opening import publish_gap_fact
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
 

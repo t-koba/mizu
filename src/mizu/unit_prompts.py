@@ -8,7 +8,7 @@ for both prompt variants.
 
 Cached-CI facts are prompt enrichment from a host-authored declared queue
 event; generic queue delivery owns admission. Fixed ``ci_head_state`` facts
-come from the declared observation driver (:func:`_head_state_prompt_facts`),
+come from the declared observation driver in `mizu_development.ci_opening`,
 and opt-in ``ci_summary`` aggregates are projected by the ``ci_summary``
 observation driver the same way. Session selection and its rotation/recovery/fallback
 policy (:func:`session_prompt`) now also live here, re-exported by ``runtime``.
@@ -27,12 +27,10 @@ from mizu_development import open_pages, work_review, work_rows
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules
 from mizu_development import reviews
-from .publish_gap import publish_gap_fact
-from .head_state_observation import ci_head_state_facts
+from mizu_development import ci_opening
 from mizu_development.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
 from mizu_development.ci_wake import event_facts as _ci_wake_event_facts
 from mizu_development.ci_conclusions import MAX_PENDING, valid_entry
-from .summary_observation import ci_summary_facts
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, tool_definitions
@@ -89,38 +87,6 @@ def _prompt_research_state(context: Context):
                 "updated_at": record.get("updated_at")}
     return {"status": "current", "generation": seen["generation"],
             "updated_at": record.get("updated_at"), "state": record["state"]}
-
-
-def _head_state_prompt_facts(context: Context):
-    """Project the driver observation as a readable prompt fact.
-
-    The fixed key carries the observation's rows to the role. The same opening
-    also surfaces the appended observation in ``context.queues`` so the fact is
-    visible in the generic queue context; queue delivery owns admission.
-    """
-    caps = set(context.role.capabilities)
-    if "vcs_request" not in caps or "ci_head_state" not in context.config.drivers:
-        return []
-    rows = ci_head_state_facts(context.project, context.config)
-    from . import queue_facts
-    context.queues = queue_facts.opening(context.project, context.role.name)
-    return rows
-
-
-def _ci_summary_prompt_facts(context: Context):
-    """Project the opt-in aggregate observation as a readable prompt fact.
-
-    The driver appends a non-waking observation; the same opening surfaces it
-    in ``context.queues`` so the fact is visible without waking the role. CI
-    admission stays kernel-side. The projection is opt-in via the ``ci``
-    section and fails closed when the driver is undeclared.
-    """
-    if "ci" not in prompt_sections.included(context.role):
-        return []
-    rows = ci_summary_facts(context.project, context.config)
-    from . import queue_facts
-    context.queues = queue_facts.opening(context.project, context.role.name)
-    return rows
 
 
 def _operator_messages_projection(context: Context) -> list:
@@ -604,8 +570,7 @@ def prompt_for(context: Context) -> str:
     # `admission` is the exact normalized
     # dispatch label selected by the host. Publication/commit and `should_run`
     # transitions below are the fixed single-writer contract, not policy.
-    ci_head_state = _head_state_prompt_facts(context)
-    ci_summary = _ci_summary_prompt_facts(context)
+    ci = ci_opening.opening(context)
     opening = work_review.capture_opening(context)
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context))
@@ -639,9 +604,7 @@ def prompt_for(context: Context) -> str:
                        "research_state": _prompt_research_state(context),
                        "capture_limit": _prompt_capture_limit(context),
                        "ci_branch": ci_branch,
-                       "ci_summary": ci_summary,
-                       "ci_head_state": ci_head_state,
-                       "publish_gap": publish_gap_fact(context),
+                       **ci,
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
                        "work_order": _work_order_projection(context),
@@ -714,8 +677,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     synthesizing an empty inventory.
     """
     caps = set(context.role.capabilities)
-    ci_head_state = _head_state_prompt_facts(context)
-    ci_summary = _ci_summary_prompt_facts(context)
+    ci = ci_opening.opening(context)
     opening = work_review.capture_opening(context)
     acceptance = list(context.project.verify) if "verify" in caps else []
     ci_branch = context.config.vcs.get("ci_branch") or None
@@ -749,9 +711,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        **checks,
                        "acceptance_commands": acceptance,
                        "ci_branch": ci_branch,
-                       "ci_summary": ci_summary,
-                       "ci_head_state": ci_head_state,
-                       "publish_gap": publish_gap_fact(context),
+                       **ci,
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
                        "work_order": _work_order_projection(context),

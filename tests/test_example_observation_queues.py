@@ -23,8 +23,7 @@ from mizu.cli import configure
 from mizu.config import load
 from mizu.fs import write_json
 from mizu import queue_facts
-from mizu.head_state_observation import ci_head_state_facts
-from mizu.summary_observation import ci_summary_facts
+from mizu_development.ci_opening import ci_head_state_facts, ci_summary_facts
 from mizu.errors import Denied
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queues import allows
