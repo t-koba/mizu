@@ -379,6 +379,26 @@ class _RunState:
     max_selection_attempts: int = 1
 
 
+def _observe_unit(state, record, progress=None):
+    """Project only recorded top-level facts, never private state or error text."""
+    if not state.role.unit_queue:
+        return
+    body = {key: record[key] for key in ("role", "run", "started_at", "admission",
+                                          "finished_at", "status") if key in record}
+    if finish := record.get("finish"):
+        body.update({key: finish[key] for key in ("outcome", "summary", "wait_seconds")
+                     if key in finish})
+    if progress is not None:
+        body.update(signals=progress["signals"], selected=progress["selected"])
+        if "ready_inventory" in progress:
+            body["ready_total"] = progress["ready_inventory"].get("total")
+            body["parked_with_undelivered_facts"] = progress["parked_with_undelivered_facts"]
+    # Observations are not a commit point. Queue failures cannot turn a
+    # published run into an interruption or prevent dispatch.
+    with contextlib.suppress(Exception):
+        state.project.kernel_queues.append(state.role.unit_queue, body, "host")
+
+
 class EngineRunMixin:
     def _maintain(self, project: Project) -> None:
         """Run the due background maintenance a top-level run owns before admission."""
@@ -676,6 +696,7 @@ class EngineRunMixin:
             raise Denied("Missing finish intent")
         finished = state.context.finished
         effects = recorded_finish_effects(finished)
+        progress = None
         check_wait = None
         if finished.get("wait_for_check"):
             # The unit's own wait bound ends the deferral: a check
@@ -751,12 +772,11 @@ class EngineRunMixin:
                 observed["review"] = finished["review"]
             if state.role.workspace != "write":
                 state_digest = digest(finished.get("state", "").encode())
+                progress = finish_progress(state.context, state.role_cursor, finished, state_digest=state_digest)
                 observed.update(
                     wake_generation_digest=_wake_generation_digest(state.context.wake_generation),
                     state_digest=state_digest, outcome=finished["outcome"],
-                    finish_effects=effects,
-                    progress=finish_progress(
-                        state.context, state.role_cursor, finished, state_digest=state_digest))
+                    finish_effects=effects, progress=progress)
             if state.role.workspace == "write":
                 write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
         self._settle_delivery(state.context, state.project, state.role_name, state.run_id, snapshot, finished, check_wait)
@@ -764,6 +784,7 @@ class EngineRunMixin:
         # succeeds: an interrupted finish must remain runnable.
         if state.role.workspace != "write" and not finished.get("wait_for_check"):
             write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
+        _observe_unit(state, result, progress)
         return result
 
     def _run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
@@ -906,6 +927,7 @@ class EngineRunMixin:
                 exc = record_error
             else:
                 _clear_missing_finish_streak(project, role_name)
+                _observe_unit(state, result)
                 return result
         if isinstance(exc, ModelFailure) and context is not None and context.admission_error:
             if getattr(context, "admission_wait", False):
@@ -962,6 +984,7 @@ class EngineRunMixin:
             elif context is not None and hasattr(context, "model_evidence"):
                 error["model"] = context.model_evidence
             write_json(run_dir / "error.json", error)
+            _observe_unit(state, error)
             if result is not None:
                 write_json(run_dir / "result.json", {**result, "status": "interrupted", **error})
 
@@ -1092,6 +1115,7 @@ class EngineRunMixin:
             started["continuation"] = continuation_identity
         else:
             write_json(run_dir / "started.json", started)
+        _observe_unit(state, started)
         if continuation is not None:
             write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
         if wait_events:
@@ -1117,6 +1141,7 @@ class EngineRunMixin:
                               "continuation": continuations.identity(continuation)}
                              if continuation is not None else {})}
                 write_json(run_dir / "result.json", result)
+                _observe_unit(state, result)
                 with contextlib.suppress(OSError, ValueError, TypeError):
                     _write_wait(project, role_name, _wait_fingerprint2(decision),
                                 run_id, decision["next_evaluation_at"])

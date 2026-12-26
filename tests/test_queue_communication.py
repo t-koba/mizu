@@ -14,7 +14,8 @@ import support  # noqa: F401
 from support import (Fixture, ROOT, ScriptDriver, corrupt_history_record,
                      history_record)
 from mizu import cli, dispatch_evidence, queue_facts, unit_finish
-from mizu.errors import Denied, ProtocolError
+from mizu.config import load
+from mizu.errors import ConfigError, Denied, ProtocolError
 from mizu.kernel import parse_queues
 from mizu.project import Project
 from mizu.role_admission import should_run
@@ -50,6 +51,49 @@ class QueueFixture(Fixture):
             else:
                 code = cli.main(["--config", str(self.file), *argv])
         return code, (json.loads(out.getvalue()) if out.getvalue() else None), err.getvalue()
+
+
+class UnitObservationTests(Fixture):
+    def test_role_reads_its_own_recorded_units_without_waking(self):
+        original = self.file.read_text() + '\n[queues.timeline]\nwrite = ["host"]\nread = ["role:worker"]\n'
+        self.file.write_text(original)
+        config = load(self.file)
+        self.replace_project(config)
+        Engine(config, driver=ScriptDriver()).run(self.project, "worker")
+        self.assertFalse((self.project.root / "queues" / "timeline").exists())
+        enabled = original.replace("[roles.worker]", '[roles.worker]\nunit_queue = "timeline"')
+        for bad in (enabled.replace('[queues.timeline]', '[queues.other]'),
+                    enabled.replace('[queues.timeline]\nwrite = ["host"]',
+                                    '[queues.timeline]\nwrite = ["host", "role:worker"]')):
+            self.file.write_text(bad)
+            with self.assertRaisesRegex(ConfigError, "unit_queue"):
+                load(self.file)
+        self.file.write_text(enabled)
+        config = load(self.file)
+        self.replace_project(config)
+        engine = Engine(config, driver=ScriptDriver())
+        results = [engine.run(self.project, "worker") for _ in range(2)]
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+
+        def read_history(ctx, *_):
+            page = ctx.handle("queue_read", {"queue": "timeline", "cursor": 0, "limit": 4})
+            rows = page["messages"]
+            self.assertEqual([row["author"] for row in rows], ["host"] * 4)
+            bodies = [row["body"] for row in rows]
+            for index, result in enumerate(results):
+                start, end = bodies[index * 2:index * 2 + 2]
+                self.assertEqual((start["run"], end["run"]), (result["run"], result["run"]))
+                self.assertEqual(start["role"], "worker")
+                self.assertTrue(start["admission"])
+                self.assertEqual(end["finished_at"], result["finished_at"])
+                for key in ("outcome", "summary", "wait_seconds"):
+                    self.assertEqual(end[key], result["finish"][key])
+                self.assertEqual(end["ready_total"], 0)
+                self.assertNotIn("state", end)
+            parse = dt.datetime.fromisoformat
+            self.assertGreaterEqual(parse(bodies[2]["started_at"]), parse(bodies[1]["finished_at"]))
+
+        Engine(config, driver=ScriptDriver(read_history)).run(self.project, "worker")
 
 
 class QueueCliTests(QueueFixture):

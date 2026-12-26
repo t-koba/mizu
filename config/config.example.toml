@@ -105,6 +105,13 @@ reaction_rules = [
 # read and wake principals, retention and an optional body schema. Roles
 # reach them with the "queues" capability; the operator and host tooling use
 # `mizu queue`. What a message means is role policy (policies/*.md).
+# Optional history for readers with the queues grant. Enable together with
+# unit_queue on each role whose starts and results readers should see.
+# [queues.timeline]
+# write = ["host"]
+# read = ["role:worker"]
+# retain_last = 100
+
 [queues.proposals]       # knowledge and ideas for the product
 write = ["role:*", "operator", "host"]
 read = ["role:worker", "role:maintainer", "operator"]
@@ -694,6 +701,7 @@ diagnostic_bytes = 2048      # Failed adapter stderr tail sent to the model; 0 d
 # materialize = "The adapter warms the read-only dependency cache for offline builds."
 
 [roles.worker]
+# unit_queue = "timeline"
 # compaction_summary_instructions = ""  # Pi engines: override profile; empty delegates to the SDK.
 # Optional per-role text in full and resumed openings. Omit or set "" for facts only.
 # unit_opening = "Finish with mizu_finish and a short state."

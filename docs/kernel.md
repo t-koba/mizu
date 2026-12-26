@@ -596,6 +596,37 @@ wait = {readmit = false}
   `snapshot.get("author")`; system-created snapshots have no author. This fact
   serves wake subscriptions, not ownership or authority.
 
+### Unit observations
+
+To inspect earlier decisions, set `unit_queue = "timeline"` on each role
+whose runs should be visible. Use a dedicated host-written queue with the
+built-in bodies below (no custom schema or driver, editor or VCS observation
+route). Several roles may report to the same queue. For example:
+
+```toml
+[queues.timeline]
+write = ["host"]
+read = ["role:writer"]
+retain_last = 100
+```
+
+A reader with `queues` can use `queue_read` with `cursor = 0` to include
+retained history even after an opening delivered it. Ordinary queue grants,
+retention and wakes apply. The example wakes nobody; waking the producing
+role on its own observations can cause a loop.
+
+Match host messages by `role` and `run`. A top-level start reports `started_at`
+and `admission`; a result reports `finished_at` and `status`. A settled finish
+also includes `outcome`, effective `wait_seconds` and `summary` (model text,
+not a host judgement). When progress was recorded, `signals` and `selected`
+copy the observed flags and configured signal names. Where recorded,
+`ready_total` and
+`parked_with_undelivered_facts` report finish-time counts or null for unknown.
+State notes, item contents and errors are not copied. The timestamps are
+those of the run records, not queue delivery times. This is a best-effort
+observation, not a transaction log: an interrupted run, storage failure or
+retention may leave only part of a pair. Missing rows prove nothing.
+
 ## Held snapshot facts
 
 When a typed review verdict, a durable publication receipt, a passing CI
