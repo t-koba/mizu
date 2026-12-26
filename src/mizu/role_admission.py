@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import math
 import time
 from typing import TYPE_CHECKING
 
@@ -21,21 +20,12 @@ from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
-from mizu_development.finish import self_admission
+from mizu_development.finish import self_admission, wait_deadline
 from mizu_development.work_queue_store import QueueWorkStore
 from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
     from .project import Project
-
-
-def wait_deadline(snapshot, role_name, effects):
-    """A timed wake belongs to the publisher."""
-    at = snapshot.get("wake_at")
-    if (effects["waiting"] and snapshot.get("author") == role_name
-            and type(at) in (int, float) and math.isfinite(at)):
-        return at
-    return None
 
 
 def _role_event_kinds_due(project: Project, name: str, *, waits_checked=False,
@@ -195,6 +185,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         if continuation_ready(project.snapshots, role_name) is not None:
             facts = dataclasses.replace(facts, continuation_ready=True)
             decision = _scheduling.evaluate(facts)
+    effects = None
     waits_checked = False
     while decision.ready is None:
         needed = decision.needed
@@ -233,7 +224,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             value = _role_events_due(project, role_name, waits_checked=waits_checked,
                                      current_time=current_time, deadlines=deadlines)
         elif needed == "wait_expired":
-            deadline = None if observer else wait_deadline(snapshot, role_name, effects)
+            deadline = wait_deadline(project, role, snapshot, effects)
             value = deadline is not None and current_time >= deadline
             if deadlines is not None and deadline is not None and not value:
                 deadlines.append(deadline)

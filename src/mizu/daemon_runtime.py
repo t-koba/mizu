@@ -10,14 +10,15 @@ import time
 
 from . import admission, check_jobs, daemon_wake, editor, failure_events, queue_facts
 from .config import (
-    DAEMON_POLICIES, Config, load, recorded_finish_effects,
+    DAEMON_POLICIES, Config, load,
     role_daemon_spacing_seconds,
     role_event_poll_seconds,
 )
 from .errors import Busy, ConfigError, MizuError
 from .fs import lock, now
 from .project import Project
-from .role_admission import should_run, wait_deadline, wake_rule_deadline
+from .role_admission import should_run, wake_rule_deadline
+from mizu_development.finish import wait_deadline
 from . import scoped_pause
 from mizu_development import vcs_poll
 
@@ -161,9 +162,8 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
         # dispatch with no negative readiness memo. Only then look for an
         # earlier publisher wake that could lift the hold.
         try:
-            if held and config.roles[role_name].workspace == "write":
-                snapshot = project.snapshots.get()
-                at = wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
+            if held:
+                at = wait_deadline(project, config.roles[role_name])
                 if at is not None and at > now_wall:
                     wake(now_mono + (at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):

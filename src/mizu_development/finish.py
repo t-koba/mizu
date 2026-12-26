@@ -9,6 +9,7 @@ with distinct opening and finish observations.
 from __future__ import annotations
 
 import datetime as dt
+import math
 
 from mizu_development import author_notices
 from mizu.config import recorded_finish_effects
@@ -98,6 +99,21 @@ def writer_next_task(project, snapshot, role_name):
     parent = snapshot.get("parent")
     if parent != snapshot.get("id") and valid_parent(project, parent):
         return step
+    return None
+
+
+def wait_deadline(project, role, snapshot=None, effects=None):
+    """Only the publisher can resume its timed wait. Reuse pinned admission facts."""
+    if role.workspace != "write":
+        return None
+    if snapshot is None:
+        snapshot = project.snapshots.get()
+    if effects is None:
+        effects = recorded_finish_effects(snapshot)
+    at = snapshot.get("wake_at")
+    if (effects["waiting"] and snapshot.get("author") == role.name
+            and type(at) in (int, float) and math.isfinite(at)):
+        return at
     return None
 
 
