@@ -1,19 +1,15 @@
-"""Delegation request resolution, child authority and retry admission for Engine."""
+"""Delegation request resolution and child authority for Engine."""
 from __future__ import annotations
 
-import contextlib
 import dataclasses
-import time
 from typing import TYPE_CHECKING
 
 from .config import ASYNC_GRANTS, ConfigError, check_consult_role, check_delegate_role
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
-from .errors import Cancelled, Denied, RunDeadlineExceeded
+from .errors import Denied
 from .fs import canonical, loads_finite
 
 if TYPE_CHECKING:
-    from .config import Role
-    from .project import Project
     from .runtime import Context
 
 
@@ -131,38 +127,3 @@ class EngineDelegationMixin:
                 finally:
                     parent._reservation_view = DelegationJobs.reservation_projection(parent.project.root)
                 return loads_finite(canonical(parent._reservation_view))
-
-    def _selection_retry_wait(self, context: Context, project: Project, stack: contextlib.ExitStack,
-                              selection_role: Role, role_name: str, wait_seconds: float) -> None:
-        """Bounded retry wait holding no execution slot and spending nothing.
-
-        Mechanism: releases dispatch admission (slot plus role/workspace
-        locks), polls at idle_seconds with stop wake, revalidates
-        authority/budget without consuming anything, then fail-fast
-        re-admits. Waiting never renews deadlines, consumes budget or
-        requests, or holds a slot. Budget, stop, wall/deadline or
-        re-admission failure abandons the retry; the caller then drops the
-        unit through the existing path for the raised error (original
-        failure deferred, or the infra/authority/bound error itself).
-        """
-        stack.close()
-        context._slot_lease = False
-        context._admission_id = None
-        deadline = time.monotonic() + max(0.0, wait_seconds)
-        idle = self.config.limits.idle_seconds
-        while True:
-            if self.stop.is_set() or context.host_cancelled():
-                raise Cancelled("Run stopped before selection retry")
-            if context.wall_expired():
-                raise RunDeadlineExceeded("Whole-unit wall deadline exhausted before selection retry")
-            self._check_admission(project)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            self.stop.wait(min(idle, remaining))
-        self._admit(project, role_name, selection_role, stack, wait=False,
-                    observation_sink=getattr(context, "_admission_observation_sink", None),
-                    identity_sink=lambda identity: setattr(context, "_admission_id", identity))
-        context._slot_lease = True
-        if context.role.workspace == "write":
-            context._workspace_lease = _WorkspaceLease(self, context, stack)

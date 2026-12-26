@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import shutil
+import time
 
 from . import dispatch_evidence, lock_diagnostics, safe_point
 from .admission import admission, role_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role
-from .delegation_jobs import DelegationJobs
-from .errors import Busy, Denied, InfraExceeded
+from .delegation_jobs import DelegationJobs, _WorkspaceLease
+from .errors import Busy, Cancelled, Denied, InfraExceeded, RunDeadlineExceeded
 from .fs import ID
 from .project import Project
 
@@ -36,8 +37,8 @@ class EngineAdmissionMixin:
             raise InfraExceeded("Free disk space is below the configured reserve")
 
     def _admit(self, project: Project, role_name: str, role: Role, stack: contextlib.ExitStack,
-               *, wait: bool, enqueue: bool = False, observation_sink=None, identity_sink=None) -> float:
-        """Hold dispatch locks after FIFO admission and return its elapsed time."""
+               *, wait: bool, enqueue: bool = False, observation_sink=None, identity_sink=None) -> tuple[float, dict | None]:
+        """Hold dispatch locks after FIFO admission and return elapsed time and any recovery fence."""
         resources = [role_exclusion(project.root, role_name)]
         if role.workspace == "write":
             resources.append(project.root / "locks" / "workspace.lock")
@@ -72,6 +73,58 @@ class EngineAdmissionMixin:
         # Trusted starts hold workspace.lock too. Recheck after admission has
         # acquired it, before safe-point inspection or any live-tree work.
         DelegationJobs.guard(project.root)
-        if role.workspace == "write":
-            safe_point.guard(project.snapshots, role_name)
-        return elapsed
+        recovery = safe_point.guard(project.snapshots, role_name) if role.workspace == "write" else None
+        return elapsed, recovery
+
+    @staticmethod
+    def _activate(stack, project, role_name, run_id, started_at):
+        """The role lock owns the active pointer, including across selector retries."""
+        from .runtime import write_json
+        path = project.root / "active" / f"{role_name}.json"
+        def clear():
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+        stack.callback(clear)
+        write_json(path, {"run": run_id, "role": role_name, "started_at": started_at})
+
+    def _selection_retry_wait(self, context, project: Project, stack: contextlib.ExitStack,
+                              selection_role: Role, role_name: str, wait_seconds: float) -> None:
+        """Bounded retry wait holding no execution slot and spending nothing.
+
+        Mechanism: releases dispatch admission (slot plus role/workspace
+        locks), polls at idle_seconds with stop wake, revalidates
+        authority/budget without consuming anything, then fail-fast
+        re-admits. Waiting never renews deadlines, consumes budget or
+        requests, or holds a slot. Budget, stop, wall/deadline or
+        re-admission failure abandons the retry; the caller then drops the
+        unit through the existing path for the raised error (original
+        failure deferred, or the infra/authority/bound error itself).
+        """
+        stack.close()
+        context._slot_lease = False
+        context._admission_id = None
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        idle = self.config.limits.idle_seconds
+        while True:
+            if self.stop.is_set() or context.host_cancelled():
+                raise Cancelled("Run stopped before selection retry")
+            if context.wall_expired():
+                raise RunDeadlineExceeded("Whole-unit wall deadline exhausted before selection retry")
+            self._check_admission(project)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.stop.wait(min(idle, remaining))
+        identities = []
+        _, recovery = self._admit(
+            project, role_name, selection_role, stack, wait=False,
+            observation_sink=getattr(context, "_admission_observation_sink", None),
+            identity_sink=identities.append)
+        if selection_role.workspace == "write":
+            if recovery is not None or project.snapshots.current_id() != context.snapshot["id"]:
+                raise Denied("Writer input changed during selection retry; start a new unit")
+            context._workspace_lease = _WorkspaceLease(self, context, stack)
+        if context._run_started_at is not None:
+            self._activate(stack, project, role_name, context.run_dir.name, context._run_started_at)
+        context._admission_id = identities[-1] if identities else None
+        context._slot_lease = True

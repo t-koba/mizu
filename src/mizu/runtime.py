@@ -327,6 +327,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # Host-only lease: set by Engine.run while its admission stack owns
         # an execution slot. Ephemeral children never lend that slot onward.
         self._slot_lease = False
+        self._run_started_at = None
         self.operations_stopped = threading.Event()
         self.verification: dict | None = None
         self.commentary: dict | None = None

@@ -456,7 +456,7 @@ class QueueTests(Fixture):
                              ['reporter'], [], armed=True,
                              _smoke_root=run / 'projects' / name)
         with contextlib.ExitStack() as stack:
-            elapsed = Engine(self.config)._admit(
+            elapsed, _ = Engine(self.config)._admit(
                 project, 'reporter', self.config.roles['reporter'], stack, wait=False)
             self.assertIsInstance(elapsed, float)
             self.assertTrue((project.root / 'locks/run-reporter.lock').is_file())
@@ -1519,7 +1519,7 @@ class QueueTests(Fixture):
                     return contextlib.nullcontext(0.0)
 
                 with contextlib.ExitStack() as stack, patch('mizu.engine_admission.admission', side_effect=fake_admission):
-                    self.assertEqual(engine._admit(self.project, role_name, role, stack, wait=False), 0.0)
+                    self.assertEqual(engine._admit(self.project, role_name, role, stack, wait=False), (0.0, None))
                 names = tuple(path.name for path in seen['resources'])
                 self.assertEqual(names, expected)
                 self.assertTrue(all(path.parent == self.project.root / 'locks' for path in seen['resources']))

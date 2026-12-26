@@ -29,7 +29,7 @@ class EngineAdmissionTests(Fixture):
         role = self.config.roles['reporter']
         exclusion = role_exclusion(self.project.root, role.name)
         with ExitStack() as stack:
-            elapsed = Engine(self.config)._admit(self.project, role.name, role, stack, wait=False)
+            elapsed, _ = Engine(self.config)._admit(self.project, role.name, role, stack, wait=False)
             self.assertGreaterEqual(elapsed, 0.0)
             with self.assertRaises(Busy), lock(exclusion, blocking=False):
                 pass

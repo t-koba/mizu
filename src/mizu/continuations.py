@@ -171,7 +171,7 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
         owner.enter_context(lock(project.root / "locks" / f"continuation-{role_name}.lock",
                                  blocking=False))
         engine._check_admission(project)
-        elapsed = engine._admit(project, role_name, role, stack, wait=wait,
+        elapsed, recovery = engine._admit(project, role_name, role, stack, wait=wait,
                                 enqueue=enqueue, observation_sink=observation_sink, identity_sink=identity_sink)
         store = project.snapshots
         with lock(store.root / "locks" / "publication.lock"):
@@ -189,7 +189,7 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
                 # Validate the current history generation as well as manifest.
                 if store._history_ids()[-1] != current["id"]:
                     raise Denied("Continuation publication pointer mismatch")
-                descriptor = {**row, "current_snapshot": current["id"],
+                descriptor = {**row, "recovery": recovery, "current_snapshot": current["id"],
                               "next_step": seal.get("next_step"),
                               "admission_elapsed_seconds": elapsed}
         yield descriptor

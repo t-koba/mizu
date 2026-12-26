@@ -101,7 +101,10 @@ The retry wait is a bounded wait that holds NO execution slot and spends
 nothing: dispatch admission is released for the wait, the wait polls at
 `[limits] idle_seconds` with stop wake, authority and the daily budget are
 revalidated without consuming anything, and fail-fast re-admission is required
-before the retry. Waiting never renews deadlines. Budget, stop, wall/deadline
+before the retry. The role's active pointer is removed before releasing the
+role lock and restored on successful re-admission with the original run start.
+A writer cannot resume against a different published snapshot or an unresolved
+safe-point fence; those require fresh dispatch. Waiting never renews deadlines. Budget, stop, wall/deadline
 or re-admission failure abandons the retry and the unit drops through the
 existing path for the raised error (the original failure deferred, or the
 infra/authority/bound error itself).

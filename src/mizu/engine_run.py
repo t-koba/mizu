@@ -360,7 +360,6 @@ class _RunState:
     run_id: str
     run_dir: object
     workspace: object
-    active: object
     role: object
     context: object = None
     decision: object = None
@@ -425,20 +424,18 @@ class EngineRunMixin:
                 observation_sink=record_admission, identity_sink=bind_admission,
                 expected=intent, owner_stack=continuation_owner))
             if continuation is None:
-                return None, None, {"skipped": "stale-continuation"}
+                return None, None, None, {"skipped": "stale-continuation"}
             admission_elapsed = continuation["admission_elapsed_seconds"]
             recovered = continuations.recover(project.snapshots, continuation)
-            if recovered is not None:
-                return continuation, admission_elapsed, recovered
-            return continuation, admission_elapsed, None
-        admission_elapsed = self._admit(project, role_name, role, stack, wait=retry_busy,
+            return continuation, admission_elapsed, continuation["recovery"], recovered
+        admission_elapsed, recovery = self._admit(project, role_name, role, stack, wait=retry_busy,
                                        enqueue=enqueue_busy, observation_sink=record_admission,
                                        identity_sink=bind_admission)
         # A yield may have committed while this ordinary wake queued.
         # Do not allocate a different identity for the same demand.
         if role.workspace == "write" and continuations.ready(project.snapshots, role_name):
-            return None, admission_elapsed, {"skipped": "continuation-pending"}
-        return None, admission_elapsed, None
+            return None, admission_elapsed, None, {"skipped": "continuation-pending"}
+        return None, admission_elapsed, recovery, None
 
     def _prepare_execution(self, project: Project, role, role_name: str, run_dir, snapshot) -> tuple:
         """Check the run is still wanted, then prepare the sandbox and the input workspace."""
@@ -523,10 +520,8 @@ class EngineRunMixin:
         editor.ingest(project)
         return intent
 
-    def _recover_safe_point(self, project, role, role_name):
-        """Resolve a pending safe point, enforcing original-writer finish authority."""
-        recovery = (safe_point.guard(project.snapshots, role_name)
-                    if role.workspace == "write" else None)
+    def _recovery_role(self, role, recovery):
+        """Limit an admitted recovery to the original writer's finish authority."""
         if recovery is not None:
             recovery_profiles = {role.profile}
             if role.selector:
@@ -540,7 +535,7 @@ class EngineRunMixin:
                 raise Denied("Safe-point recovery requires original writer finish authority")
             role = dataclasses.replace(role, profile=recovery["profile"], selector="", engine_tools=(),
                 capabilities=tuple(c for c in role.capabilities if c in ("files", "read", "diff", "finish")))
-        return recovery, role
+        return role
 
     def _preflight_skip(self, project, role, role_name, event_trigger, intent,
                         event_rule_only=False):
@@ -792,14 +787,14 @@ class EngineRunMixin:
                 self.config.limits.queue_observations,
                 min(self.config.limits.file_bytes, MAX_STARTED_EVIDENCE_BYTES))
             lock_diagnostics.phase("admission")
-            continuation, admission_elapsed, early = self._admit_run(
+            continuation, admission_elapsed, recovery, early = self._admit_run(
                 project, role_name, role, stack, continuation_owner, intent,
                 retry_busy=retry_busy, enqueue_busy=enqueue_busy,
                 record_admission=evidence.record, bind_admission=evidence.bind)
             if early is not None:
                 return early
             recovery_authority = role
-            recovery, role = self._recover_safe_point(project, role, role_name)
+            role = self._recovery_role(role, recovery)
             dispatch_state = self._dispatch_state(
                 project, role_name, role, event_trigger=event_trigger,
                 event_rule_only=event_rule_only,
@@ -821,7 +816,6 @@ class EngineRunMixin:
                 captured = project.snapshots.capture_files(project.workspace)
                 if captured["skipped"] or captured["code_digest"] != snapshot["code_digest"]:
                     raise Denied("Continuation requires the current published workspace tree")
-            active = project.root / "active" / f"{role_name}.json"
             run_id = continuation["successor"] if continuation is not None else uuid.uuid4().hex
             run_dir = evidence.run_dir = project.root / "runs" / run_id
             mkdir(run_dir)
@@ -829,7 +823,7 @@ class EngineRunMixin:
             state = _RunState(
                 project=project, role_name=role_name, continuation=continuation,
                 dispatch_state=dispatch_state, snapshot=snapshot, run_id=run_id,
-                run_dir=run_dir, workspace=workspace, active=active, role=role,
+                run_dir=run_dir, workspace=workspace, role=role,
                 recovery=recovery)
             try:
                 early = self._open_unit(state, stack, attributes, probed, probe_error,
@@ -1008,7 +1002,6 @@ class EngineRunMixin:
         context = state.context
         role = state.role
         workspace = state.workspace
-        active = state.active
         if continuation is not None:
             # Failure leaves a pinned row for recovery. Never turn a
             # completed execution into an error over pointer cleanup.
@@ -1028,8 +1021,6 @@ class EngineRunMixin:
             input_history.close_context(context)
             with contextlib.suppress(MizuError, OSError, ValueError):
                 delivery_settlement.closed(context)
-        with contextlib.suppress(OSError):
-            active.unlink(missing_ok=True)
         # Read-only inputs are reproducible from the content-addressed snapshot.
         if role.workspace != "write":
             shutil.rmtree(workspace, ignore_errors=True)
@@ -1049,18 +1040,18 @@ class EngineRunMixin:
         snapshot = state.snapshot
         run_id = state.run_id
         run_dir = state.run_dir
-        active = state.active
         recovery = state.recovery
         decision = None
         selection_role = None
         queues = dispatch_state['queues']
         wait_events = dispatch_state['wait_events']
         _dispatch = dispatch_state['_dispatch']
+        started_at = now()
         if continuation is None:
-            write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
+            self._activate(stack, project, role_name, run_id, started_at)
         admission = _dispatch.admission
         started = evidence.started = {"run": run_id, "role": role_name,
-                    "snapshot": snapshot["id"], "started_at": now(),
+                    "snapshot": snapshot["id"], "started_at": started_at,
                     "admission_elapsed_seconds": round(admission_elapsed, 6),
                     "admission": admission,
                     "queue_messages": sum(row.get("count", 0) for row in queues),
@@ -1080,7 +1071,7 @@ class EngineRunMixin:
             write_json(run_dir / "started.json", started)
         _observe_unit(state, started)
         if continuation is not None:
-            write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
+            self._activate(stack, project, role_name, run_id, started_at)
         if wait_events:
             write_json(run_dir / "wait-events.json",
                        {"run": run_id, "role": role_name, "admission": admission,
@@ -1146,6 +1137,7 @@ class EngineRunMixin:
         context = Context(self.config, project, role, run_dir, snapshot, workspace,
                           stop=self.stop, consult=self.consult, delegate=self.delegate)
         state.context = context
+        context._run_started_at = started_at
         if role.workspace == "write":
             context._workspace_lease = _WorkspaceLease(self, context, stack)
         context.admission = admission

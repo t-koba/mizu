@@ -507,6 +507,7 @@ class SelectionTests(SelectionFixture):
         elapsed, waits, attempted, deadlines = [0.0], [], [], []
 
         def callback(ctx, *_):
+            self.assertEqual(read_json(self.project.root / 'active/worker.json')['run'], ctx.run_dir.name)
             attempted.append(ctx.role.profile)
             deadlines.append(ctx.deadline)
             if ctx.role.profile == 'primary':
@@ -520,6 +521,7 @@ class SelectionTests(SelectionFixture):
 
         def wait(seconds):
             ctx = driver.calls[-1][0]
+            self.assertFalse((self.project.root / 'active/worker.json').exists())
             self.assertFalse(ctx._slot_lease)
             self.assertEqual(ctx.request_count, 1)
             self.assertEqual(budget.usage(self.project.name)['used'], 1)
@@ -615,7 +617,8 @@ class SelectionTests(SelectionFixture):
         role, _ = self.setup_selection()
         original_config = self.config
         for guard, error in [('deadline', RunDeadlineExceeded), ('authority', Cancelled),
-                             ('budget', InfraExceeded), ('admission', Busy)]:
+                             ('budget', InfraExceeded), ('admission', Busy),
+                             ('publication', Denied), ('fence', Denied)]:
             with self.subTest(guard=guard), contextlib.ExitStack() as stack, \
                     contextlib.ExitStack() as competitor:
                 engine = Engine(original_config, driver=ScriptDriver())
@@ -644,6 +647,17 @@ class SelectionTests(SelectionFixture):
                     elif guard == 'budget':
                         engine.config = dataclasses.replace(original_config, limits=dataclasses.replace(
                             original_config.limits, daily_requests=0))
+                    elif guard == 'fence':
+                        from mizu import safe_point
+                        peer = self.context()
+                        write_json(peer.run_dir / 'started.json', {
+                            'run': peer.run_dir.name, 'role': role.name, 'snapshot': peer.snapshot['id']})
+                        safe_point.begin(peer, 'primary')
+                    elif guard == 'publication':
+                        store = self.project.snapshots
+                        store.publish(store.create(store.capture_files(self.project.workspace),
+                            goal=self.project.goal, state='New owner', run=None, outcome='wait',
+                            summary='Another writer published', parent=ctx.snapshot['id']))
                     else:
                         engine._admit(self.project, role.name, role, competitor, wait=False)
                     return False
