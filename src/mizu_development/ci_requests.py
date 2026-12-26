@@ -742,6 +742,14 @@ class CiRequests:
             raise Denied("Missing CI request seek proof")
         return entries
 
+    def pins_publication(self, publication: str) -> bool:
+        """Check receipt ownership under the dispatch lock, not run validity.
+
+        Any indexed request pins its receipt, even when its outcome is lost.
+        Only a validated empty proof and absent reservation establish freedom.
+        """
+        return bool(self.require_proof(publication)) or self.pending_batch(publication) is not None
+
     def indexed_dispatches(self, publication, journal=None):
         """Validate proof bindings before spending or reconciling a run."""
         retiring, invalid = self._seek_pending_read()
@@ -993,7 +1001,7 @@ class CiRequests:
         if not prepared:
             return {}
         # Read each proof once, then merge only the publications each page
-        # requested (retention asks for many disjoint singleton pages).
+        # requested.
         indexed = {}
         for wanted, _ in prepared.values():
             for publication in wanted:

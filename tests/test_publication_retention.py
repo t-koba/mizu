@@ -1037,9 +1037,8 @@ class FailureTests(RetentionFixture):
         records = [self.record(number) for number in range(1, 4)]
         # Ordinary writes retire each unreferenced predecessor.
         self.assertEqual(self.ids(), {records[-1]["publication_id"]})
-        with patch.object(publication_retention, "_ci_requests",
-                          side_effect=publication_retention.Uncertain):
-            fourth = self.record(4)
+        CiRequests(self.root)._reserve_path(records[-1]["publication_id"]).write_bytes(b"{}")
+        fourth = self.record(4)
         # Discovery is uncertain, so every candidate still live at the fourth
         # write is pinned. The narrow record budget bounds discovery scans,
         # not the live inventory, so the write commits and both remain.
@@ -1214,18 +1213,15 @@ class FailureTests(RetentionFixture):
         self.assertFalse(store._seek_pending_path().exists())
 
     def test_receipt_unlink_failure_retires_already_unlinked_victim_proofs(self):
-        def pin_all(store, policy, candidates):
-            return {candidate["id"] for candidate in candidates}
-
-        with patch.object(publication_retention, "_references", pin_all):
-            first = self.record(1)
-            second = self.record(2)
-            third = self.record(3)
+        first = self.record(1)
+        # Defer collection until all three victims are present.
+        journal = CiRequests(self.root)._reserve_path(first["publication_id"])
+        journal.write_bytes(b"{}")
+        second = self.record(2)
+        third = self.record(3)
+        journal.unlink()
         for record in (first, second, third):
             self.assertIn(record["publication_id"] + ".json", self.seek_ids())
-
-        def only_incoming(store, policy, candidates):
-            return {candidate["id"] for candidate in candidates if candidate["incoming"]}
 
         failing = self.directory / (second["publication_id"] + ".external.json")
         real_unlink = Path.unlink
@@ -1235,8 +1231,7 @@ class FailureTests(RetentionFixture):
                 raise OSError("receipt unlink refused")
             return real_unlink(path, *args, **kwargs)
 
-        with patch.object(publication_retention, "_references", only_incoming), \
-                patch.object(Path, "unlink", unlink):
+        with patch.object(Path, "unlink", unlink):
             fourth = self.record(4)
         self.assertEqual(self.ids(), {second["publication_id"],
                                       third["publication_id"],

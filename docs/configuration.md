@@ -3336,8 +3336,8 @@ or writer index validation is bounded by `name_processing_limit` (names
 processed) and the fixed `KEY_INDEX_BYTES` capacity, and a write that exceeds
 one of those names that bound (a full index is not an incomplete scan).
 Every receipt write collects receipts that nothing references: no
-retained snapshot with the same exact code digest on any branch, no pending
-CI request naming the publication, no retained CI acceptance object or declared
+retained snapshot with the same exact code digest on any branch, no indexed
+CI request or reservation naming the publication, no retained CI acceptance object or declared
 queue citation, no retained work-item history dependency, no pending work-item
 CI, publication CI or proposal merge wait, no lineage observation bound to the configured
 promotion target, and never the newest receipt of a branch or the incoming
@@ -3348,7 +3348,10 @@ receipt payload can be reclaimed on a long forward branch without raising
 a current inventory, a write hits a capacity bound when its name scan exceeds `name_processing_limit` or the index
 exceeds the `KEY_INDEX_BYTES` capacity, naming that bound. Reference discovery
 is bounded by `record_limit`; any uncertain or corrupt evidence pins candidates
-instead of deleting them. There is no age or count lifetime rule. These settings
+instead of deleting them. Only a validated empty CI seek proof with no
+reservation rules out a CI request reference. A nonempty proof pins the receipt
+without reading dispatch markers or outcomes; it does not establish a run or
+its result. There is no age or count lifetime rule. These settings
 do not change CI-request evidence budgets, dispatch or provider reads.
 
 A requested page is capped by both budgets and reads the writer-owned key index in

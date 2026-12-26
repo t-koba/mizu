@@ -2,7 +2,7 @@
 
 A receipt is removed only when the receipt writer can prove, from bounded
 local APIs, that nothing references it. References come from retained
-snapshots (exact code digest, any branch), pending CI requests (exact
+snapshots (exact code digest, any branch), indexed or reserved CI requests (exact
 publication ID), retained CI acceptance objects and declared queue citations,
 pending work-item waits (exact CI or proposal-merge publication
 ID, a publication CI wait's branch/digest, or a snapshot-bearing receipt for
@@ -30,7 +30,6 @@ the index from the directory, never deletes on that basis alone.
 """
 from __future__ import annotations
 
-import datetime as dt
 from contextlib import ExitStack
 import tomllib
 from pathlib import Path
@@ -129,27 +128,6 @@ def _ci_store(project_root: Path, policy):
         record_limit=policy.record_limit))
 
 
-def _ci_requests(project_root: Path, policy, publication_ids):
-    """Publication IDs named by a recorded CI request, or an uncertain set."""
-    ci = _ci_store(project_root, policy)
-    try:
-        if not publication_ids:
-            return set()
-        pages = ci.matching_many(
-            {publication_id: ([publication_id], dt.date.min)
-             for publication_id in publication_ids})
-        referenced = set()
-        for publication_id in publication_ids:
-            page = pages.get(publication_id)
-            if not isinstance(page, dict) or page.get("incomplete"):
-                raise Uncertain
-            if page.get("items") or ci.pending_batch(publication_id) is not None:
-                referenced.add(publication_id)
-        return referenced
-    except UNCERTAIN as exc:
-        raise Uncertain from exc
-
-
 def _work_item_refs(items, policy, candidates):
     """Collect replay pins and live ancestry anchors in one validated pass.
 
@@ -197,7 +175,7 @@ def _candidates(store, entries, incoming):
         name = module._receipt_file_name(publication_id, kind)
         candidate = {"entry": entry, "id": publication_id, "kind": kind,
                      "name": name, "valid": False, "record": None,
-                     "raw": None, "sha": None,
+                     "sha": None,
                      "incoming": (incoming_key == (publication_id, kind))}
         if candidate["incoming"]:
             raw, record = incoming["raw"], incoming["record"]
@@ -227,7 +205,7 @@ def _candidates(store, entries, incoming):
         if any(entry[field] != value for field, value in metadata.items()):
             candidates.append(candidate)
             continue
-        candidate.update(valid=True, record=record, raw=raw, sha=sha)
+        candidate.update(valid=True, record=record, sha=sha)
         candidates.append(candidate)
     return candidates
 
@@ -245,7 +223,7 @@ def _may_follow(snapshots, checkers, anchor, sid):
         return False
 
 
-def _references(store, policy, candidates):
+def _references(store, policy, candidates, ci):
     """Return IDs that must be retained, or raise ``Uncertain``."""
     from .publication import _check_snapshot_binding, _snapshot_store
     from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
@@ -273,9 +251,8 @@ def _references(store, policy, candidates):
     # The incoming receipt is already pinned and its proof is created only
     # after discovery (before exposure under the same locks); a brand-new ID
     # cannot have CI requests yet, so its missing proof must not pin others.
-    pinned.update(_ci_requests(project_root, policy,
-                               [candidate["id"] for candidate in candidates
-                                if not candidate["incoming"]]))
+    pinned.update(candidate["id"] for candidate in candidates
+                  if not candidate["incoming"] and ci.pins_publication(candidate["id"]))
 
     history_candidates = {candidate["id"] for candidate in candidates} - pinned
     if not history_candidates:
@@ -369,7 +346,7 @@ def collect(store, policy, index, entries, keys, incoming):
             locks.enter_context(lock(ci.lock, blocking=False))
             observed_stamp = module._directory_stamp(store.root)
             candidates = _candidates(store, entries, incoming)
-            pinned = _references(store, policy, candidates)
+            pinned = _references(store, policy, candidates, ci)
             if all(candidate["id"] in pinned for candidate in candidates):
                 return None
             locks.enter_context(lock(root / "locks/acceptance.lock", blocking=False))
