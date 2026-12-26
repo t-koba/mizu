@@ -6,6 +6,7 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
 from . import open_pages, waits, work_rows
+from .driver_config import WORK_CAPABILITIES
 from .work_queue_store import QueueWorkStore
 
 
@@ -130,16 +131,22 @@ def capture_opening(context, *, poll=None, sections=None) -> dict:
     caps = set(getattr(context.role, "capabilities", ()))
     review = "work_order" in caps
     event_signature = None
-    store = QueueWorkStore(context.project)
-    if "work_items_transition" in caps:
-        name = context.role.name
-        consumer = context.project.wake_subscription(name)
-        # Admission compares configured roles, before profile selection.
-        if consumer and consumer.authorized(context.project, context.config, name, context.config.roles.get(name)):
-            event_signature = open_pages.ready_work_event_signature(store, consumer.history.name)
     if sections is None:
         sections = prompt_sections.included(context.role)
-    inputs = _pages(store, context.config, context.role, review=review, sections=sections)
+    # A narrowed tool surface cannot discard a configured progress baseline.
+    name = context.role.name
+    configured = context.config.roles.get(name)
+    if (context.role.workspace == "write" or caps & WORK_CAPABILITIES
+            or configured and not WORK_CAPABILITIES.isdisjoint(configured.capabilities)
+            or "open_work_items" in sections or "ready_work" in sections):
+        store = QueueWorkStore(context.project)
+        if "work_items_transition" in caps:
+            consumer = context.project.wake_subscription(name)
+            if consumer and consumer.authorized(context.project, context.config, name, configured):
+                event_signature = open_pages.ready_work_event_signature(store, consumer.history.name)
+        inputs = _pages(store, context.config, context.role, review=review, sections=sections)
+    else:
+        inputs = {"ready_signature": None}
     context.ready_work_signature = inputs["ready_signature"]
     context.ready_work_event_signature = event_signature
     inputs.update(_captured=True, wait_events=list(getattr(context, "wait_events", []) or []))

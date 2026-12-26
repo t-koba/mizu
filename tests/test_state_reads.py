@@ -226,3 +226,13 @@ class StateReadTests(Fixture):
             ctx.handle("ready_work_read", {})
         self.assertEqual(before, self.state_files())
         self.assertFalse(ctx.progress_tool)
+
+        # A role outside the work workflow must still be able to open a unit.
+        self.config.roles["reviewer"] = dataclasses.replace(
+            self.config.roles["reviewer"], capabilities=("finish",))
+        observer = self.context("reviewer")
+        for render in (prompt_for, prompt_delta_for):
+            payload = json.loads(render(observer))
+            self.assertNotIn("open_work_items", payload)
+            self.assertNotIn("ready_work", payload)
+        self.assertIsNone(observer.ready_work_signature)
