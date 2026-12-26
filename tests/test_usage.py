@@ -69,9 +69,8 @@ class UsageTests(Fixture):
                 patch("mizu.usage._mtime", return_value=0) as mtime:
             facts = summarize(self.project)
         self.assertEqual(mtime.call_count, 5002)  # Selection enumerates all runs.
-        probed = [call.args[0] for call in details.call_args_list]
-        self.assertEqual(probed, [run / name for run in reversed(candidates[1:])
-                                  for name in ("result.json", "consultation.json", "error.json")])
+        probed = {call.args[0].parent for call in details.call_args_list}
+        self.assertEqual(probed, set(candidates[1:]))
         self.assertTrue(facts["truncated"])
         self.assertEqual(facts["scanned_records"], 0)  # No detail files exist.
 

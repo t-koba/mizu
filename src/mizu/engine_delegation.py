@@ -74,7 +74,7 @@ class EngineDelegationMixin:
             capabilities=tuple(c for c in dict.fromkeys([*role.capabilities, "finish"])
                                if c != "check_job"))
 
-    def _delegate_profile(self, project, role, snapshot):
+    def _child_profile(self, project, role, snapshot):
         if role.selector:
             # Same trusted, config-only preview as synchronous delegation;
             # never consume routing or guess a profile when selection waits.
@@ -82,7 +82,7 @@ class EngineDelegationMixin:
             decision = prepare(self, project, role, snapshot, None, preview=True)
             profile = decision.get("profile") or ""
             if not profile:
-                raise Denied("Delegation selector has no selectable profile: "
+                raise Denied("Child selector has no selectable profile: "
                              + str(decision.get("reason") or "waiting"))
             role = dataclasses.replace(role, profile=profile, selector="")
         return role
@@ -118,7 +118,7 @@ class EngineDelegationMixin:
         if "delegate" not in spend_role.capabilities:
             raise Denied("Delegation owner lacks the delegation grant")
         snapshot = project.snapshots.get(request["source_snapshot"])
-        role = self._delegate_profile(
+        role = self._child_profile(
             project, self._delegate_role(spend_role, request["role"]), snapshot)
         if request["profile"] is not None and request["profile"] != role.profile:
             raise Denied("Delegation profile differs from resolved role")

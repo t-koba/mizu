@@ -1,8 +1,8 @@
 """Bounded usage facts from run evidence, never pricing or a monetary limit.
 
 Logical model requests, turns and queries are distinct units.
-Completed/interrupted normal and child consultation records are canonical;
-parent consultation records refer to child runs. Unknown usage is explicit.
+Completed/interrupted normal and child run records are canonical;
+parent collaboration records refer to child runs. Unknown usage is explicit.
 Records are never rewritten. Corrupt individual records increment skipped.
 """
 from __future__ import annotations
@@ -287,8 +287,7 @@ def summarize(project) -> dict:
     run_count = unknown_usage_runs = unknown_request_runs = 0
     for run_dir in candidates[:policy.runs_scanned]:
         jobs = []
-        canonical_found = False
-        for name in ("result.json", "consultation.json", "error.json"):
+        for name in ("result.json", "consultation.json", "delegation.json", "error.json"):
             target = run_dir / name
             try:
                 if target.is_symlink():
@@ -305,9 +304,6 @@ def summarize(project) -> dict:
                     skipped += 1
                     continue
                 if isinstance(record.get("model"), dict):
-                    if canonical_found:
-                        continue
-                    canonical_found = True
                     run_count += 1
                     source = record["model"]
                     unknown_request_runs += source.get("requests_known", True) is False
@@ -324,6 +320,7 @@ def summarize(project) -> dict:
                 else:
                     continue
                 scanned += 1
+                break  # One canonical model record per run, even after an error rewrite.
             except (OSError, ValueError, TypeError, AttributeError):
                 skipped += 1
         for run_id, record, model in jobs:

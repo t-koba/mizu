@@ -263,7 +263,12 @@ operator configuration choice, not a role-name or cache-affinity preference.
 Each runtime context records a schema-1 `activity` aggregate in durable run
 records: `result.json` for normally sealed or wall-bounded main runs,
 `error.json` for interrupted main runs, and `consultation.json` /
-`delegation.json` (or child `error.json`) for child runs. It contains
+`delegation.json` (or child `error.json`) for child runs. Both child modes
+use one execution path after admission. A sealed answer records `completed`
+or `bounded` with the host limit (`deadline`, `requests`, `tools` or `drain`).
+Both are terminal for retention when bound to the started child and input;
+neither releases a workspace reservation. Usage counts one model record per run.
+The activity aggregate contains
 `elapsed_seconds`, `exclusive_seconds`, aggregate `counts`, and
 `max_concurrent_model_requests`, `open_model_requests`, and
 `reaped_model_requests`. Exclusive buckets are `model_request`,

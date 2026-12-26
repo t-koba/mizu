@@ -176,7 +176,13 @@ def _terminal(run, started, records, clock):
                 if status not in ("interrupted", "bounded") or not isinstance(record.get("error"), str):
                     return False
             elif name in ("consultation.json", "delegation.json"):
-                if (status != "completed" or record.get("parent_run") != started.get("parent_run")
+                if status == "bounded":
+                    if record.get("bound") not in ("deadline", "drain", "requests", "tools"):
+                        return False
+                elif status != "completed" or "bound" in record:
+                    return False
+                if (record.get("parent_run") != started.get("parent_run")
+                        or record.get("snapshot") != started.get("snapshot")
                         or not isinstance(record.get("answer"), str)
                         or not isinstance(record.get("snapshot"), str)
                         or not DIGEST.fullmatch(record["snapshot"])):

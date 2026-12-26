@@ -45,6 +45,8 @@ class ChildSlotTests(Fixture):
                         stored = read_json(self.project.root / "runs" / child["run"] /
                                            ("consultation.json" if operation == "consult" else "delegation.json"))
                         self.assertEqual(stored["status"], "completed")
+                        from mizu.usage import summarize
+                        self.assertIn(child["run"], {row["run"] for row in summarize(self.project)["recent_entries"]})
                         ctx.handle("finish", FINISH)
                     else:
                         self.assertFalse(ctx._slot_lease)

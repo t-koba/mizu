@@ -255,7 +255,11 @@ class CompletedRunRetentionTests(Fixture):
         error = self.run_record(terminal="error.json", status="bounded")
         bounded = self.run_record(status="bounded")
         self.change(bounded, "result.json", error="deadline")
-        self.assertEqual(self.candidates(), {error, bounded})
+        parent = self.run_record()
+        child = self.run_record(parent=parent, terminal="delegation.json", status="bounded")
+        self.assertEqual(self.candidates(), {error, bounded})  # missing bound is ambiguous
+        self.change(child, "delegation.json", bound="deadline")
+        self.assertEqual(self.candidates(), {error, bounded, parent, child})
 
     def test_source_error_envelopes_and_unknown_statuses(self):
         parent = self.run_record(age=1)

@@ -29,12 +29,8 @@ def observe_child(parent: Context, result: dict, *, job_id=None):
 
 class EngineCollaborationMixin:
     def consult(self, parent: Context, args: dict) -> dict:
-        # Runtime still owns these bindings; resolve them at call time so
-        # existing ``mizu.runtime`` patch seams keep intercepting this call.
-        from .runtime import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError,
-                              DEFINITIONS, Context, Denied, RunDeadlineExceeded,
-                              check_consult_role, delegation_gates, mkdir, now,
-                              prompt_for, text_preview, validate, write_json)
+        from .runtime import (Busy, ConfigError, DEFINITIONS, Denied, check_consult_role,
+                              delegation_gates, text_preview, validate, write_json)
 
         # Direct callers must pass the same fence as Context dispatch.
         validate(args, DEFINITIONS["consult"][1])
@@ -78,92 +74,25 @@ class EngineCollaborationMixin:
         @self.config.runtime_policy()
         def ask(role_name: str) -> dict:
             run_dir = parent.project.root / "runs" / uuid.uuid4().hex
-            workspace = run_dir / "input"
-            ctx = None
-            role = self.config.roles[role_name]
-            profile = ""
-            try:
-                mkdir(run_dir)
-                if role.selector:
-                    # Config-only gate: preview() also requires project
-                    # enablement, but a consultation child is ephemeral
-                    # (caller slot, no role lock, no dispatch gate), so any
-                    # configured read-only role qualifies as the docs say.
-                    # Resolve through the same bounded preview without the
-                    # project-membership check and without consuming routing.
-                    from .classification import prepare as _prepare_selection
-                    decision = _prepare_selection(
-                        self, parent.project, role,
-                        snap if reserved else parent.project.snapshots.get(), None, preview=True)
-                    profile = decision.get("profile") or ""
-                    if not profile:
-                        raise Denied("Consultation selector has no selectable profile: "
-                                     + str(decision.get("reason") or "waiting"))
-                    role = dataclasses.replace(role, profile=profile, selector="")
-                else:
-                    profile = role.profile
-                write_json(run_dir / "started.json", {"run": run_dir.name,
-                           "parent_run": parent.run_dir.name, "role": role.name,
-                           "profile": profile, "snapshot": snap["id"], "started_at": now()})
-                # A consultation workspace is a disposable copy of a retained
-                # snapshot: a crash rebuilds it, so it needs visibility only.
-                parent.project.snapshots.materialize(snap, workspace, durable=False)
-                ctx = Context(self.config, parent.project, role,
-                              run_dir, snap, workspace, stop=parent.stop, goal=parent.goal)
-                ctx.ephemeral = True
-                ctx.parent_run = parent.run_dir.name
-                ctx.dispatch_class = "consult"
-                model = self._execute(ctx, self.resolve(profile), prompt_for(ctx) + "\n\nRequest:\n" + args["request"], profile=profile)
-                if ctx.host_cancelled() or (ctx.finished is None and ctx.cancelled()):
-                    raise Cancelled("Consultation cancelled before completion")
-                if ctx.finished is None:
-                    raise Denied("Consultation did not finish")
-                result = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-                          "role": role.name, "status": "completed", "finished_at": now(),
-                          "profile": profile, "snapshot": snap["id"],
-                          "answer": ctx.finished["summary"], "model": model,
-                          "activity": ctx.activity_summary()}
-                write_json(run_dir / "consultation.json", result)
-                return result
-            except Exception as exc:
-                result = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-                          "role": role_name, "status": "bounded" if isinstance(exc, (RunDeadlineExceeded, AuthorityGrantMismatch)) else "interrupted",
-                          "finished_at": now(), "profile": profile, "snapshot": snap["id"], "error": str(exc)}
-                if ctx is not None:
-                    result["activity"] = ctx.activity_summary()
-                    if hasattr(ctx, "model_evidence"):
-                        result["model"] = ctx.model_evidence
-                try:
-                    mkdir(run_dir)
-                    write_json(run_dir / "error.json", result)
-                except (OSError, ValueError, TypeError, AttributeError):
-                    pass
-                return result
-            finally:
-                if ctx is not None:
-                    from . import input_history
-                    ctx.closed = True
-                    ctx.close_exec()
-                    input_history.close_context(ctx)
-                shutil.rmtree(workspace, ignore_errors=True)
+            return self._run_child(parent, self.config.roles[role_name], args["request"],
+                                   snap, run_dir, live=False, pinned_input=reserved)
+
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, role_names))
-        record = {"snapshot": snap["id"], "question": args["request"], "roles": list(role_names), "answers": [{"run": r["run"], "role": r["role"], "profile": r["profile"], **({"error": r["error"]} if "error" in r else {})} for r in results]}
+        record = {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
+                  "answers": [{k: r[k] for k in ("run", "role", "profile", "error") if k in r}
+                              for r in results]}
         write_json(parent.run_dir / "consultations" / f"{uuid.uuid4().hex}.json", record)
-        answers=[]
+        answers = []
         for result in results:
             observe_child(parent, result)
-            answer={k:result[k] for k in ('run','role','profile','snapshot') if k in result}
-            if 'answer' in result:
-                answer['answer']=result['answer']
-            if 'error' in result:
-                answer['error'],answer['error_truncated']=text_preview(result['error'],2048)
+            answer = {k: result[k] for k in ("run", "role", "profile", "snapshot", "answer") if k in result}
+            if "error" in result:
+                answer["error"], answer["error_truncated"] = text_preview(result["error"], 2048)
             answers.append(answer)
-        return {**record,'answers':answers}
+        return {**record, "answers": answers}
 
     def delegate(self, parent: Context, args: dict) -> dict:
-        # Runtime still owns these bindings; resolve them at call time so
-        # existing ``mizu.runtime`` patch seams keep intercepting this call.
         from .runtime import (Busy, Denied, delegation_gates)
         from .fs import canonical, digest
 
@@ -209,16 +138,9 @@ class EngineCollaborationMixin:
                         *, resolved_profile: str | None = None, context_sink=None,
                         role_guard=None) -> dict:
         """One ephemeral child execution, shared by sync and in-process async."""
-        from .runtime import (AuthorityGrantMismatch, Busy, Cancelled, Denied,
-                              DrainYieldExceeded, RequestYieldExceeded,
-                              RunDeadlineExceeded, ToolYieldExceeded, Context,
-                              check_jobs, cleanup, container_runtime,
-                              lock, mkdir, now, prompt_for, role_exclusion,
-                              write_json)
+        from .runtime import Busy, Denied, lock, role_exclusion, write_json
 
         role_name = role.name
-        ctx = None
-        profile = ""
         # The child is an invocation of its own role, so it takes that role's
         # exclusion for its whole life: a sibling cleanup cannot remove the
         # child's containers while it runs, and a role runs once at a time in
@@ -232,78 +154,94 @@ class EngineCollaborationMixin:
             except Busy as exc:
                 guard.close()
                 raise Denied("The delegate role is active; delegation needs the role free") from exc
-        try:
-            mkdir(run_dir)
-            # Synchronous routing still uses the published current snapshot,
-            # exactly as before the queued-reservation path existed; the new
-            # unpublished capture stays the child's input snapshot only. An
-            # async child instead uses the profile resolved into its durable
-            # request, so a later configuration drift cannot reselect it.
-            if resolved_profile is None:
-                role = self._delegate_profile(parent.project, role, parent.project.snapshots.get())
-            else:
-                role = dataclasses.replace(role, profile=resolved_profile, selector="")
-            profile = role.profile
-            write_json(run_dir / "started.json", {"run": run_dir.name,
-                       "parent_run": parent.run_dir.name, "delegation": True,
-                       "role": role.name, "profile": profile, "snapshot": snap["id"],
-                       "workspace": str(parent.workspace), "started_at": now()})
-            driver = self.resolve(profile)
-            if getattr(driver, "requires_sandbox", True) and any(
-                    c in role.capabilities for c in ("exec", "experiment", "verify")):
-                container_runtime(self.config)
-                cleanup(self.config, parent.project.root, role_name, owner=True)
-            ctx = Context(self.config, parent.project, role,
-                          run_dir, snap, parent.workspace, stop=parent.stop, goal=parent.goal)
-            ctx.ephemeral = True
-            ctx.parent_run = parent.run_dir.name
-            ctx.dispatch_class = "delegate"
-            ctx.consult = None
-            ctx.spend_role = parent.role
-            ctx.delegated_child = True
-            ctx._spend = parent._spend
-            if context_sink is not None:
-                context_sink(ctx)
-            try:
-                model = self._execute(ctx, driver, prompt_for(ctx) + "\n\nTask:\n" + task
-                                       + "\n\nThis delegation returns the finish summary to the caller; "
-                                       "it publishes nothing.")
-            finally:
-                # Shared spend bounds still constrain the caller's seal (a
-                # child's deadline is local). Pending admission refusals are
-                # invocation-local: the returned child result is their evidence,
-                # not authority to relabel a later caller provider failure.
-                if ctx.bound_hit != "deadline":
-                    parent.bound_hit = parent.bound_hit or ctx.bound_hit
-            if ctx.host_cancelled() or (ctx.finished is None and ctx.cancelled()):
-                raise Cancelled("Delegation cancelled before completion")
-            if ctx.finished is None:
-                raise Denied("Delegation did not finish")
-            result = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-                      "role": role.name,
-                      "status": "bounded" if "bound" in ctx.finished else "completed",
-                      **({"bound": ctx.finished["bound"]} if "bound" in ctx.finished else {}),
-                      "finished_at": now(), "profile": profile, "snapshot": snap["id"],
-                      "answer": ctx.finished["summary"], "model": model,
-                      **ctx.run_evidence()}
-            result["check_jobs"] = [j for j in check_jobs.list_jobs(parent.project, parent.role.name) if j["run"] == run_dir.name]
-            write_json(run_dir / "delegation.json", result)
-            record = {"task": task, "role": role.name, "run": run_dir.name,
-                      "snapshot": snap["id"], "profile": profile, "answer": ctx.finished["summary"],
-                      "status": result["status"],
-                      **({"bound": result["bound"]} if "bound" in result else {}),
-                      "check_jobs": result["check_jobs"]}
+        with guard:
+            result = self._run_child(parent, role, task, snap, run_dir, live=True,
+                                     resolved_profile=resolved_profile, context_sink=context_sink)
+            if "error" in result:
+                return result
+            record = {"task": task, **{k: result[k] for k in (
+                "role", "run", "snapshot", "profile", "answer", "status", "bound", "check_jobs") if k in result}}
             write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
             return record
+
+    def _run_child(self, parent, role, task, snap, run_dir, *, live, pinned_input=False,
+                   resolved_profile=None, context_sink=None):
+        """Execute one admitted child. Only the live-tree caller lends write authority."""
+        from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
+                              DrainYieldExceeded, RequestYieldExceeded,
+                              RunDeadlineExceeded, ToolYieldExceeded, Context,
+                              check_jobs, cleanup, container_runtime, mkdir, now,
+                              prompt_for, write_json)
+
+        workspace = parent.workspace if live else run_dir / "input"
+        kind = "Delegation" if live else "Consultation"
+        identity = {"run": run_dir.name, "parent_run": parent.run_dir.name,
+                    "role": role.name, "snapshot": snap["id"], "profile": ""}
+        ctx = None
+        try:
+            mkdir(run_dir)
+            # Preview selectors without consuming routing. A reservation pins
+            # the read input or the already resolved implementation profile.
+            if resolved_profile is not None:
+                role = dataclasses.replace(role, profile=resolved_profile, selector="")
+            elif role.selector:
+                route = snap if pinned_input else parent.project.snapshots.get()
+                role = self._child_profile(parent.project, role, route)
+            identity["profile"] = role.profile
+            started = {**identity, "started_at": now()}
+            if live:
+                started.update(delegation=True, workspace=str(workspace))
+            write_json(run_dir / "started.json", started)
+            if not live:
+                parent.project.snapshots.materialize(snap, workspace, durable=False)
+            driver = self.resolve(role.profile)
+            if live and getattr(driver, "requires_sandbox", True) and any(
+                    c in role.capabilities for c in ("exec", "experiment", "verify")):
+                container_runtime(self.config)
+                cleanup(self.config, parent.project.root, role.name, owner=True)
+            ctx = Context(self.config, parent.project, role, run_dir, snap, workspace,
+                          stop=parent.stop, goal=parent.goal)
+            ctx.ephemeral = True
+            ctx.parent_run = parent.run_dir.name
+            ctx.dispatch_class = "delegate" if live else "consult"
+            if live:
+                ctx.consult = None
+                ctx.spend_role = parent.role
+                ctx.delegated_child = True
+                ctx._spend = parent._spend
+                if context_sink is not None:
+                    context_sink(ctx)
+                request = ("Task:\n" + task + "\n\nThis delegation returns the finish summary "
+                           "to the caller; it publishes nothing.")
+            else:
+                request = "Request:\n" + task
+            try:
+                model = self._execute(ctx, driver, prompt_for(ctx) + "\n\n" + request, profile=role.profile)
+            finally:
+                # Only shared spend bounds constrain the caller's seal.
+                if live and ctx.bound_hit != "deadline":
+                    parent.bound_hit = parent.bound_hit or ctx.bound_hit
+            if ctx.host_cancelled() or (ctx.finished is None and ctx.cancelled()):
+                raise Cancelled(f"{kind} cancelled before completion")
+            if ctx.finished is None:
+                raise Denied(f"{kind} did not finish")
+            result = {**identity, "status": "completed", "finished_at": now(),
+                      "answer": ctx.finished["summary"], "model": model, **ctx.run_evidence()}
+            if "bound" in ctx.finished:
+                result.update(status="bounded", bound=ctx.finished["bound"])
+            if live:
+                result["check_jobs"] = [j for j in check_jobs.list_jobs(parent.project, parent.role.name)
+                                        if j["run"] == run_dir.name]
+            write_json(run_dir / ("delegation.json" if live else "consultation.json"), result)
+            return result
         except Exception as exc:
             bound = next((kind for error, kind in (
                 (RunDeadlineExceeded, "deadline"), (RequestYieldExceeded, "requests"),
                 (ToolYieldExceeded, "tools"), (DrainYieldExceeded, "drain"),
                 (AuthorityGrantMismatch, "authority")) if isinstance(exc, error)), None)
-            result = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-                      "role": role_name, "status": "bounded" if bound is not None else "interrupted",
+            result = {**identity, "status": "bounded" if bound is not None else "interrupted",
                       **({"bound": bound} if bound is not None else {}),
-                      "finished_at": now(), "profile": profile, "snapshot": snap["id"], "error": str(exc)}
+                      "finished_at": now(), "error": str(exc)}
             if ctx is not None:
                 result.update(ctx.run_evidence())
                 if hasattr(ctx, "model_evidence"):
@@ -322,4 +260,5 @@ class EngineCollaborationMixin:
                     ctx.close_exec()
                     input_history.close_context(ctx)
             finally:
-                guard.close()
+                if not live:
+                    shutil.rmtree(workspace, ignore_errors=True)
