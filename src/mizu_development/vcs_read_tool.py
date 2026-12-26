@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from mizu_development import ci_waits, vcs_reads, vcs_settings
 from mizu import host_drivers
+from mizu.tool_results import NativePage
 from mizu_development import lineage
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import loads_finite, write_json
@@ -105,7 +106,10 @@ def read(context, args: dict) -> dict:
                         "projection_algorithm": publication["projection_algorithm"],
                         "projection_digest": publication["projection_digest"]}
         data = {**data, "publication": observed}
-    return _record(context, args["op"], data, "external-untrusted", branch=params.get("branch"))
+    record = _record(context, args["op"], data, "external-untrusted", branch=params.get("branch"))
+    if args["op"] == "artifact" and "offset" in params and "limit" in params:
+        return NativePage(record)
+    return record
 
 
 def _record(context, op, result, trust, **scope):

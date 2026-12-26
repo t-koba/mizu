@@ -511,7 +511,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 if operation != "finish" and not _is_observational_operation(operation, arguments, result):
                     self.progress_tool = True
                 self.tool_admission_exception = None
-                bounded_result = tool_results.bounded(self, operation, arguments, result)
+                bounded_result = tool_results.bounded(self, operation, result)
                 if "input_history" in self.role.capabilities:
                     try:
                         from . import input_history as _input_history

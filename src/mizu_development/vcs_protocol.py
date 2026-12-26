@@ -98,9 +98,3 @@ TOOLS = {
                     "target_repo": text(256), "target_ref": text(256),
                     "target_sha": text(64)}, ("op",))),
 }
-
-
-def self_bounded(operation: str, arguments: dict) -> bool:
-    """Only paired artifact byte pages have a frame-safe continuation contract."""
-    return (operation == "vcs_read" and arguments.get("op") == "artifact"
-            and "offset" in arguments and "limit" in arguments)

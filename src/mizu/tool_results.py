@@ -19,22 +19,23 @@ by run retention. Trust: local run state; the cursor is a content digest valid
 only in the run and for the role that received the first page. Failure:
 unknown cursor, other role, an offset past the text or inside a UTF-8
 character raise ``Denied``; a result that is not canonical JSON is returned
-unchanged. ``vcs_read`` ``op=artifact`` with offset/limit keeps its own bound
-(``vcs.artifact_page_bytes``).
+unchanged. Producers with their own frame-safe continuation contract
+return a ``NativePage`` instead of triggering a second layer of paging.
 """
 from __future__ import annotations
 
 import re
 
-from mizu_development import vcs_protocol
 from . import message_acks
 from .errors import Denied
 from .fs import MAX_FRAME, canonical, digest, mkdir, read_json, write_json
 
 CURSOR = re.compile(r"[0-9a-f]{32}\Z")
-#: Operations whose results are never paged: the unit seal and the pager itself.
-UNPAGED = frozenset({"finish", "result_read"})
 _OVERHEAD = 1024
+
+
+class NativePage(dict):
+    """A page bounded by its host producer, never a flag in untrusted JSON."""
 
 
 def _page(operation: str, cursor: str, text: bytes, offset: int, bound: int) -> dict:
@@ -52,13 +53,13 @@ def _page(operation: str, cursor: str, text: bytes, offset: int, bound: int) -> 
             response["continue"] = {"tool": "mizu_result_read", "cursor": cursor, "offset": end}
         excess = len(canonical(response)) - bound
         if excess <= 0 or budget <= 1:
-            return response
+            return NativePage(response)
         budget = max(1, budget - excess)
 
 
-def bounded(context, operation: str, arguments: dict, result):
+def bounded(context, operation: str, result):
     """Return ``result`` unchanged when within the bound, else its first page."""
-    if operation in UNPAGED or vcs_protocol.self_bounded(operation, arguments):
+    if operation == "finish" or isinstance(result, NativePage):
         return result
     # The bridge wraps every result in its success envelope, so reserve room
     # for that envelope even when the deployment chooses the maximum

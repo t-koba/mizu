@@ -16,8 +16,8 @@ class ToolResultTests(Fixture):
             ctx.config.limits, tool_response_bytes=bound))
         return ctx
 
-    def pages(self, ctx, operation, arguments, result):
-        first = tool_results.bounded(ctx, operation, arguments, result)
+    def pages(self, ctx, operation, result):
+        first = tool_results.bounded(ctx, operation, result)
         out = [first]
         while out[-1]["next_offset"] is not None:
             out.append(tool_results.read(ctx, {"cursor": first["cursor"], "offset": out[-1]["next_offset"]}))
@@ -26,12 +26,12 @@ class ToolResultTests(Fixture):
     def test_small_results_are_unchanged(self):
         ctx = self.ctx()
         result = {"items": ["x"]}
-        self.assertIs(tool_results.bounded(ctx, "files", {}, result), result)
+        self.assertIs(tool_results.bounded(ctx, "files", result), result)
 
     def test_pages_concatenate_and_every_response_honours_the_bound(self):
         ctx = self.ctx(4096)
         result = {"rows": [{"id": i, "t": "é\"\\\n雪" * 9, "c": "\x01"} for i in range(700)]}
-        pages = self.pages(ctx, "work_items_read", {"limit": 5}, result)
+        pages = self.pages(ctx, "work_items_read", result)
         self.assertGreater(len(pages), 3)
         for page in pages:
             self.assertLessEqual(len(canonical(page)), 4096)
@@ -59,7 +59,7 @@ class ToolResultTests(Fixture):
 
     def test_invalid_continuations_are_refused(self):
         ctx = self.ctx()
-        first = tool_results.bounded(ctx, "search", {}, {"r": "x" * 20000})
+        first = tool_results.bounded(ctx, "search", {"r": "x" * 20000})
         cursor = first["cursor"]
         self.assertEqual(first["continue"], {"tool": "mizu_result_read", "cursor": cursor,
                                              "offset": first["next_offset"]})
@@ -68,7 +68,7 @@ class ToolResultTests(Fixture):
         for bad in ({**good, "cursor": "0" * 32}, {**good, "cursor": "zz"}, {**good, "offset": 10 ** 7}):
             with self.assertRaises(Denied):
                 tool_results.read(ctx, bad)
-        wide = tool_results.bounded(ctx, "search", {}, {"r": "雪" * 5000})
+        wide = tool_results.bounded(ctx, "search", {"r": "雪" * 5000})
         with self.assertRaises(Denied):
             tool_results.read(ctx, {"cursor": wide["cursor"], "offset": 7})
         # A cursor is valid only for the role that received it, and only in its run.
@@ -116,15 +116,6 @@ class ToolResultTests(Fixture):
         for role in self.config.roles.values():
             self.assertIn("result_read", role.capabilities)
         self.assertEqual(self.config.roles["worker"].capabilities.count("finish"), 1)
-
-    def test_paged_artifact_reads_keep_their_own_bound(self):
-        ctx = self.ctx()
-        big = {"result": "x" * 20000}
-        args = {"op": "artifact", "branch": "b", "artifact": "a", "offset": 0, "limit": 65536}
-        self.assertIs(tool_results.bounded(ctx, "vcs_read", args, big), big)
-        whole = {k: v for k, v in args.items() if k not in ("offset", "limit")}
-        self.assertTrue(tool_results.bounded(ctx, "vcs_read", whole, big)["truncated"])
-        self.assertIs(tool_results.bounded(ctx, "result_read", {}, big), big)
 
     def test_limit_is_configuration_validated_at_load(self):
         from mizu.config import load

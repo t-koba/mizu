@@ -534,7 +534,6 @@ class ArtifactTests(Fixture):
                              {"branch": "mizu", "artifact": NAME})
 
     def test_largest_accepted_page_fits_bridge_frame(self):
-        from mizu import tool_results
         from mizu.fs import MAX_FRAME, canonical
         self.assertEqual(MAX_ARTIFACT_PAGE_BYTES, MAX_FRAME // 8)
         self.assertEqual(MAX_ARTIFACT_PAGE_BYTES, 131072)
@@ -587,9 +586,10 @@ class ArtifactTests(Fixture):
         self.assertIn("evidence", record)
         self.assertLessEqual(len(canonical(record)), MAX_FRAME)
         self.assertLessEqual(len(canonical({"ok": True, "result": record})), MAX_FRAME)
-        # Artifact byte pages keep their own bound and paging contract: the
-        # generic result_read layer still bypasses them, without a second layer.
-        self.assertIs(tool_results.bounded(ctx, "vcs_read", args, record), record)
+        # Whole reads, unlike native byte pages, still use the generic pager.
+        with patch.object(vcs_reads, "read_via", return_value=artifact("x" * 65536)):
+            whole = ctx.handle("vcs_read", {"op": "artifact", "branch": branch, "artifact": NAME})
+        self.assertEqual(whole["continue"]["tool"], "mizu_result_read")
 
 
 if __name__ == "__main__":
