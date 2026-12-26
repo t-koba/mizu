@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, pending_units, engine_admission, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
-from mizu_development import reviews, work_wait_results
+from mizu_development import work_wait_results
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .config import (failure_reaction, recorded_finish_effects,
@@ -658,10 +658,9 @@ class EngineRunMixin:
                 next_step=finished.get("next_step"), author=state.role.name,
                 finish_effects=effects,
                 parent=state.context.snapshot["id"])
-        review_snapshot, notify = reviews.record(state.context, finished, wake_at)
-        if publication is not None and review_snapshot is not None:
-            raise Denied("A unit cannot publish and independently review")
-        snapshot = state.snapshot = publication or review_snapshot or state.snapshot
+        base = state.dispatch_state["wake_base"]
+        snapshot, cursor, notify = base.prepare_completion(state.context, publication, effects, wake_at)
+        state.snapshot = snapshot
         if state.decision:
             from .selection import State
             State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
@@ -690,15 +689,14 @@ class EngineRunMixin:
         write_json(state.run_dir / "result.json", result)
         if "bound" not in finished and not state.context.bound_hit:
             self._release_finish_checks(state.project, state.role_name, state.context, finished, snapshot)
-        base = state.dispatch_state["wake_base"]
-        if check_wait is None:
+        if cursor is not None:
+            cursor["finished_at"] = now()
             path = state.project.root / "observed" / f"{state.role_name}.json"
-            cursor = base.completion_cursor(state.context, snapshot, review_snapshot, effects, now(), wake_at)
             if not base.observer:
                 write_json(path, cursor)
         self._settle_delivery(state.context, state.project, state.role_name, state.run_id, snapshot, finished, check_wait)
         # Observers commit only after finalization: interruptions remain runnable.
-        if check_wait is None and base.observer:
+        if cursor is not None and base.observer:
             write_json(path, cursor)
             progress = cursor["progress"]
             if notify is not None:

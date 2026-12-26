@@ -980,9 +980,11 @@ no model-facing driver grant exposes provider dispatch.
 Review authority comes from the fixed `review_verdict` role capability, not a
 role-name convention. Holders are read-only roles with `finish`, without
 `delegate` or `vcs_publish`; consultants and delegates cannot seal verdicts.
-Every holder's `on_change` completion validates a typed receipt for the reviewed
-code digest and host-bound role/run identity, keeping the reviewed input snapshot
-as evidence.
+Development finish policy prepares the observer cursor and any typed receipt
+for the input digest and host-bound role/run together. The result names the
+receipt, but the cursor still observes the input. The engine commits that cursor
+only after delivery settlement, then notifies the author. A check hold commits
+neither a cursor nor a verdict.
 `publication.reviewers` selects explicitly granted holders in order.
 `mizu_development.reviews` checks their current cursors for exact-digest
 approvals, never scanning unselected holders or falling back to older receipts.

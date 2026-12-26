@@ -181,25 +181,35 @@ class WakeBase:
         context.progress_input = (bool(context.failure_events or context.wait_events)
                                   or self.operator_woke({"wake_generation": context.wake_generation}))
 
-    def completion_cursor(self, context, snapshot, receipt, effects, at, deadline):
-        """Publisher progress is already sealed. Observers keep it on their own cursor."""
-        from .reviews import observation
+    def prepare_completion(self, context, publication, effects, deadline):
+        """Prepare result snapshot, observed cursor and post-commit notification together."""
+        from . import reviews
 
-        cursor = {"schema": OBSERVED_CURSOR_SCHEMA, "finished_at": at, **observation(snapshot, receipt)}
-        if self.observer:
-            if deadline is not None:
-                cursor["wake_at"] = deadline
-            finished = context.finished
-            state = digest(finished.get("state", "").encode())
-            previous = (self.cursor["state_digest"] if "state_digest" in self.cursor
-                        else digest(self.snapshot["state"].encode()))
-            progress = _progress(context, self.cursor, finished, code=False, state=state != previous,
-                ready_work=None, ready_inventory=None,
-                ready_work_event_signature=getattr(context, "ready_work_event_signature", None))
-            cursor.update(wake_generation_digest=_wake_generation_digest(context.wake_generation),
-                          state_digest=state, outcome=finished["outcome"], finish_effects=effects,
-                          progress=progress)
-        return cursor
+        finished = context.finished
+        source = publication or context.snapshot
+        if "review" in finished and (publication is not None or finished.get("wait_for_check")):
+            raise Denied("A unit cannot independently review while publishing or waiting for a check")
+        if finished.get("wait_for_check"):
+            return source, None, None
+        cursor = {"schema": OBSERVED_CURSOR_SCHEMA,
+                  "snapshot": source["id"], "code_digest": source["code_digest"]}
+        if not self.observer:
+            return source, cursor, None
+        if deadline is not None:
+            cursor["wake_at"] = deadline
+        state = digest(finished.get("state", "").encode())
+        previous = (self.cursor["state_digest"] if "state_digest" in self.cursor
+                    else digest(self.snapshot["state"].encode()))
+        progress = _progress(context, self.cursor, finished, code=False, state=state != previous,
+            ready_work=None, ready_inventory=None,
+            ready_work_event_signature=getattr(context, "ready_work_event_signature", None))
+        cursor.update(wake_generation_digest=_wake_generation_digest(context.wake_generation),
+                      state_digest=state, outcome=finished["outcome"], finish_effects=effects,
+                      progress=progress)
+        receipt, notify = reviews.record(context, finished, deadline)
+        if receipt is not None:
+            cursor.update(review_receipt=receipt["id"], review=receipt["review"])
+        return receipt or source, cursor, notify
 
 
 def _progress(context, previous, finished, *, code, state, **facts):

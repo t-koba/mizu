@@ -91,14 +91,6 @@ def record(context, finished, wake_at):
     return receipt, lambda: author_notices.emit(context.project, source, receipt)
 
 
-def observation(snapshot, receipt) -> dict:
-    """A review observes the input, never its own unpublished receipt."""
-    if receipt is None:
-        return {"snapshot": snapshot["id"], "code_digest": snapshot["code_digest"]}
-    return {"snapshot": receipt["parent"], "code_digest": receipt["code_digest"],
-            "review_receipt": receipt["id"], "review": receipt["review"]}
-
-
 def cursor_review(project, expected_role: str, cursor, source):
     """Return the typed review validated for the source's code digest.
 
