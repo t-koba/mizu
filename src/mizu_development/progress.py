@@ -215,6 +215,16 @@ def progress_projection(value: dict | None) -> dict | None:
     return projected
 
 
+def _progress_role(value, config, role_name):
+    """Admission and session recovery require the same role-local evidence."""
+    name = value.get("role") if role_name is None else role_name
+    role = config.roles.get(name)
+    validate_progress(value, writer=role.workspace == "write")
+    if value["role"] != name or set(value["selected"]) != set(role_progress_signals(config, role)):
+        raise Denied("Progress does not match the current role policy")
+    return role
+
+
 def progress_disposition(record: dict, config, role_name: str | None = None,
                          current_time: float | None = None, *, deadlines=None) -> str:
     """Describe progress-based self-admission, not overall run readiness.
@@ -228,13 +238,8 @@ def progress_disposition(record: dict, config, role_name: str | None = None,
         return "missing_progress"
     try:
         limits = config.limits
-        role = value.get("role") if role_name is None else role_name
-        role_config = config.roles.get(role)
-        writer = role_config.workspace == "write"
-        validate_progress(value, writer=writer)
-        if value["role"] != role or set(value["selected"]) != set(role_progress_signals(config, role_config)):
-            return "reevaluate"
-        if writer:
+        role_config = _progress_role(value, config, role_name)
+        if role_config.workspace == "write":
             return "not_applicable"
         effects = recorded_finish_effects(record)
         if not (effects["progress"] and effects["no_progress"] and effects["continuation"]):
@@ -278,17 +283,8 @@ def no_progress_recovery_due(record: dict, config, role_name: str | None = None)
     if value is None:
         return False
     try:
-        validate_progress(value, writer=True)
-        limits = config.limits
-        role = value["role"] if role_name is None else role_name
-        role_config = config.roles.get(role)
-        effects = recorded_finish_effects(record)
-        if role_config.workspace != "write" or not effects["no_progress"]:
-            return False
-        selected = role_progress_signals(config, role_config)
-        return (value["role"] == role
-                and set(value["selected"]) == set(selected)
-                and not value["has_progress"]
-                and value["no_progress_count"] >= limits.no_progress_recovery_after)
+        _progress_role(value, config, role_name)
+        return (recorded_finish_effects(record)["no_progress"]
+                and value["no_progress_count"] >= config.limits.no_progress_recovery_after)
     except (AttributeError, TypeError, ValueError, Denied):
         return False

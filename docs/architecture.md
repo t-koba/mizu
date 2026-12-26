@@ -437,11 +437,11 @@ otherwise effective `cooldown_seconds` for `signals` or `idle_seconds` for
 the timer wake; a positive value permits a parked on-change cursor to wake after
 that delay measured from its recorded progress timestamp. Holder-only waits
 surface as ready without losing blocked status; `no_progress_recovery_after = 2`
-rotates a persistent writer conversation to a fresh generation on the next
-independently admitted dispatch after two unchanged-input empty writer
-snapshots with a `wait`, `blocked`, `continue` or `bounded` outcome; it does not
-admit or schedule a run. `mizu status` exposes whether that recovery threshold
-is due and the count, so parked empty work is visible while awaiting its next
+rotates a persistent conversation on the next independently admitted dispatch
+when the role’s own streak reaches two and its last finish pins `no_progress`.
+The source is the same publication or observer cursor used for admission.
+Rotation does not schedule a run. `mizu status` exposes the publication’s
+recovery threshold and count, so parked empty work is visible while awaiting its next
 trigger; these fields are evidence, not a scheduler verdict.
 Writer-daemon readiness checks goal and operator generations, role-eligible
 ready work, and retained work-item CI wait evidence (including

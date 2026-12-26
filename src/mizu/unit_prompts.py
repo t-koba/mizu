@@ -596,8 +596,9 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     path, saved = session_record(context, role.profile, settings)
     session_dir = path.parent
     key = session_dir.name
-    progress = context.snapshot.get("progress")
-    recovery_due = no_progress_recovery_due(context.snapshot, context.config, context.role.name)
+    baseline = context.role_cursor if context.role_cursor is not None else context.snapshot
+    progress = baseline.get("progress")
+    recovery_due = no_progress_recovery_due(baseline, context.config, context.role.name)
     recovery_reason = (
         f"no-progress units {progress['no_progress_count']} "
         f">={context.config.limits.no_progress_recovery_after}") if recovery_due else None

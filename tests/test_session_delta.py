@@ -429,6 +429,18 @@ class SessionDeltaTests(Fixture):
         self.assertEqual(session_generation(path.parent), 1)
         self.assertFalse(path.exists())
 
+    def test_persistent_observer_recovers_from_its_own_cursor(self):
+        roles = dict(self.config.roles)
+        roles["searcher"] = dataclasses.replace(roles["searcher"], profile=roles["worker"].profile)
+        config = dataclasses.replace(self.config, roles=roles, limits=dataclasses.replace(
+            self.config.limits, no_progress_recovery_after=1))
+        engine = Engine(config, driver=Capture())
+        engine.run(self.project, "searcher")  # Initial operator wake counts as input.
+        empty = engine.run(self.project, "searcher")
+        self.assertFalse(projection(self, empty["run"])["rotation"])
+        result = engine.run(self.project, "searcher")
+        self.assertIn("no-progress units 1", projection(self, result["run"])["rotation"])
+
     def test_no_progress_recovery_rotates_even_without_saved_session_id(self):
         from mizu.runtime import session_prompt
         from mizu.engine_config import session_generation
