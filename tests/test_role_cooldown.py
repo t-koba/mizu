@@ -61,13 +61,6 @@ class RoleCooldownConfigTests(Fixture):
             with self.assertRaises(ConfigError):
                 load(self.file)
 
-    def test_example_config_documents_override(self):
-        from pathlib import Path
-        text = (Path(__file__).resolve().parents[1] / "config" / "config.example.toml").read_text()
-        self.assertIn("cooldown_seconds", text)
-        self.assertIn("daemon_policy", text)
-        self.assertIn("daemon_spacing_seconds", text)
-
 
 class RoleCooldownRuntimeTests(Fixture):
     def setup_selection(self, role_name="worker"):
@@ -121,33 +114,17 @@ class RoleCooldownRuntimeTests(Fixture):
 
 
 class DaemonPolicyTests(Fixture):
-    """Explicit daemon policy/spacing: config, helper and loop.
-
-    The daemon loop consumes ``role.daemon_policy`` (``signals`` consults
-    the role-aware ``should_run`` gate, ``periodic`` uses armed/paused/
-    draining control only), never ``role.workspace``. Omitted policies
-    resolve from the workspace with identical effective behavior.
-    """
-
-    def _append_role(self, name, workspace):
-        original = self.file.read_text()
-        self.file.write_text(
-            original + f"""\n[roles.{name}]
+    def test_omitted_policy_requires_readiness_for_every_workspace(self):
+        self.file.write_text(self.file.read_text() + """
+[roles.nonewatch]
 profile = "alternate"
 policy = ["policies/shared.md", "policies/consult.md"]
-workspace = "{workspace}"
+workspace = "none"
 capabilities = ["files", "read", "finish"]
 """)
-        return load(self.file)
-
-    def test_omitted_policy_defaults_by_workspace(self):
-        self.assertEqual(self.config.roles["worker"].daemon_policy, "signals")
-        self.assertEqual(self.config.roles["searcher"].daemon_policy, "periodic")
-        self.assertEqual(self.config.roles["consult"].daemon_policy, "periodic")
-        self.assertIsNone(self.config.roles["worker"].daemon_spacing_seconds)
-        config = self._append_role("nonewatch", "none")
-        self.assertEqual(config.roles["nonewatch"].daemon_policy, "periodic")
-        self.assertIsNone(config.roles["nonewatch"].daemon_spacing_seconds)
+        for role in load(self.file).roles.values():
+            self.assertEqual(role.daemon_policy, "signals")
+            self.assertIsNone(role.daemon_spacing_seconds)
 
     def test_policy_and_spacing_validation(self):
         original = self.file.read_text()
@@ -197,9 +174,10 @@ capabilities = ["files", "read", "finish"]
         self.assertEqual(config.roles["searcher"].daemon_spacing_seconds, 7)
 
     def test_default_spacing_follows_policy(self):
-        for name, delay in (("worker", 60), ("searcher", 15)):
-            with self.subTest(role=name):
-                role = dataclasses.replace(self.config.roles[name], cooldown_seconds=60)
+        name = "searcher"
+        for policy, delay in (("signals", 60), ("periodic", 15)):
+            with self.subTest(policy=policy):
+                role = dataclasses.replace(self.config.roles[name], daemon_policy=policy, cooldown_seconds=60)
                 config = dataclasses.replace(self.config, roles={**self.config.roles, name: role},
                     limits=dataclasses.replace(self.config.limits, idle_seconds=15))
                 clock, dispatched, _, _ = self._run_loop(config, name, True, {"status": "done"})

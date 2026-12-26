@@ -918,10 +918,8 @@ class Role:
     #: Explicit daemon scheduling policy: ``signals`` consults the
     #: role-aware ``should_run`` readiness gate, ``periodic`` runs at the
     #: ordinary cadence while the project is armed and neither paused nor
-    #: draining. Load resolves an omitted value from the workspace
-    #: (``write`` keeps ``signals``, ``read``/``none`` keep ``periodic``)
-    #: so the daemon loop consumes this policy, never ``workspace``.
-    daemon_policy: str = "periodic"
+    #: draining. Periodic dispatch requires explicit opt-in.
+    daemon_policy: str = "signals"
     #: Optional ordinary daemon spacing override in seconds (1-1073741824).
     #: None keeps the policy default: ``signals`` uses the effective
     #: ``cooldown_seconds``, ``periodic`` uses ``idle_seconds``. It affects
@@ -1968,7 +1966,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
             raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
     wake_rules = parse_wake_rules(role.get("wake_rules"), name, event_kinds=event_wakes)
-    daemon_policy = role.get("daemon_policy", "signals" if workspace == "write" else "periodic")
+    daemon_policy = role.get("daemon_policy", Role.daemon_policy)
     if type(daemon_policy) is not str or daemon_policy not in DAEMON_POLICIES:
         raise ConfigError(f"roles.{name}.daemon_policy must be signals or periodic")
     role_daemon_spacing = role.get("daemon_spacing_seconds")

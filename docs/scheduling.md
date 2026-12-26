@@ -346,11 +346,11 @@ below. Both the diagnostic and admission require the cursor's pinned `progress`,
 `no_progress` and `continuation` effects. No-progress session rotation on an already admitted run and missing-finish
 nudges remain recovery mechanisms, not general scheduling sources.
 
-Daemon readiness follows the explicit per-role `daemon_policy` in
-`src/mizu/daemon_runtime.py`, never `workspace`: `signals` (the default for `write`
-roles) consults the role-aware `should_run` gate, while `periodic` (the
-default for `read`/`none` roles) runs at the ordinary cadence when the project
-is armed and neither paused nor draining, without consulting `should_run`.
+Daemon readiness defaults to `signals` for every role: the daemon consults
+`should_run` before dispatch. Set `daemon_policy = "periodic"` explicitly
+for roles that should run at the ordinary cadence whenever the project is
+armed and neither paused nor draining, without consulting `should_run`.
+Workspace permissions do not select a scheduling policy.
 
 A readiness signal does not itself name a delivered event. The normal
 prompt projects ready work and the work order; terminal work-item events and

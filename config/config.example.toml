@@ -698,12 +698,9 @@ daemon = true
 # Selector deferral cooldown and default signals spacing for any role
 # (optional, 1-1073741824; unset inherits [limits].cooldown_seconds).
 # cooldown_seconds = 5
-# Explicit daemon scheduling policy (optional, signals|periodic; unset keeps the
-# workspace default: write uses signals, read/none use periodic). signals
-# consults the role-aware should_run gate, periodic runs at the ordinary cadence
-# while armed and neither paused nor draining. The daemon loop consumes this
-# policy, never workspace.
-# daemon_policy = "signals"
+# All roles default to signals (consult the role-aware should_run gate).
+# Choose periodic to run at ordinary cadence while armed, not paused or draining.
+# daemon_policy = "periodic"
 # Optional ordinary daemon spacing in seconds (optional, 1-1073741824; unset keeps
 # the policy default: signals uses the effective cooldown_seconds, periodic uses
 # [limits].idle_seconds). Affects ordinary daemon spacing only, never deferred
