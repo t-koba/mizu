@@ -82,10 +82,7 @@ class EngineDispatchMixin:
         wait_events, ci_manifest, proposal_manifest = work_wait_results.freeze_shared(
             work_items, role_name, limit=project.config.limits.wait_events_limit)
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
-        try:
-            ci_conclusions = deliverable(project, self.config, role_name)
-        except Exception:
-            ci_conclusions = []
+        ci_conclusions = deliverable(project, self.config, role_name)
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.

@@ -6,6 +6,7 @@ from mizu_development.ci_conclusions import (MAX_PENDING, consume_pending, deliv
                                  note_pending, read_pending, valid_entry)
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
+from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.publication import Publication
 
@@ -91,12 +92,17 @@ class CiConclusionTests(Fixture):
         note_pending(self.project, "worker", identities)
         self.assertEqual(read_pending(self.project, "worker"), identities[-MAX_PENDING:])
 
-    def test_a_damaged_pending_record_reads_as_empty(self):
+    def test_unsafe_requester_records_block_registration_but_not_openings(self):
         path = self.project.root / "vcs-ci-conclusions-worker.json"
-        for raw in ("{", json.dumps({"version": 1, "pending": ["not-an-identity"]}),
-                    json.dumps({"version": 99, "pending": []})):
+        valid = {"version": 1, "pending": ["a" * 64]}
+        for raw in ("{", "null", " " * 1024 + json.dumps(valid),
+                    json.dumps({**valid, "version": True}),
+                    json.dumps({**valid, "pending": ["not-an-identity"]}),
+                    json.dumps({**valid, "pending": valid["pending"] * 2})):
             path.write_text(raw)
-            self.assertEqual(read_pending(self.project, "worker"), [])
+            with self.assertRaises(Denied):
+                note_pending(self.project, "worker", ["b" * 64])
+            self.assertEqual(path.read_text(), raw)
             self.assertEqual(deliverable(self.project, self.config, "worker"), [])
 
     def test_valid_entry_is_the_exact_bounded_schema(self):

@@ -2786,7 +2786,12 @@ order incomplete). An entry is named once in the opening that carries it and the
 dispatch handoff, a success exactly like a failure. Its request identity is registered to the
 original requester before adapter dispatch; an exact replay cannot re-enroll it after handoff. The
 list is a courtesy record, never authority, so a missing, damaged or overflowed entry hides a
-conclusion and settles nothing.
+conclusion and settles nothing. Each `vcs-ci-conclusions-<role>.json` is at most
+1024 bytes, exactly `{version: 1, pending: [request_id, ...]}` with one to eight
+distinct lowercase 64-hex IDs, oldest first. The last removal deletes the file.
+An unreadable or invalid record is not proof of absence: registration refuses to
+replace it, and interrupted reservation recovery refuses to infer a new owner
+until the record is repaired.
 
 Every full and delta opening also carries a fixed `ci_head_state` array, gated
 only by the `vcs_request` capability (other roles receive `[]`) and never by

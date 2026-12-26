@@ -183,11 +183,17 @@ class CiRequestTests(PublicationFixture):
             before_invoke()
             raise AssertionError("provider invocation must not follow registration failure")
 
-        with patch("mizu_development.ci_conclusions.note_pending", return_value=False), \
-             patch("mizu_development.vcs_request_tool.host_drivers.invoke", side_effect=invoke) as driver:
-            with self.assertRaisesRegex(Denied, "persist CI conclusion requester"):
+        path = self.project.root / "vcs-ci-conclusions-worker.json"
+        damaged = '{"pending":[],"version":99}'
+        path.write_text(damaged)
+        with patch("mizu_development.vcs_request_tool.host_drivers.invoke", side_effect=invoke):
+            with self.assertRaisesRegex(Denied, "version 99.*expected 1"):
                 self.request(ctx)
-        driver.assert_called_once()
+            # Recovery may not assume the original requester is unknown and
+            # transfer its conclusion when that role's record cannot be read.
+            with self.assertRaisesRegex(Denied, "version 99.*expected 1"):
+                self.request(self.context_for_request_role(ctx, "reviewer"))
+        self.assertEqual(path.read_text(), damaged)
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         ledger = CiRequests(self.project.root)
         self.assertEqual(ledger.pending_batch(self.receipt["publication_id"]), identity)

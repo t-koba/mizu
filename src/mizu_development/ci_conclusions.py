@@ -14,50 +14,45 @@ registration, refusal cleanup and opening settlement share the request lock.
 """
 from __future__ import annotations
 
-import re
-
 from mizu.errors import Denied, MizuError
-from mizu.fs import lock, read_json, write_json
+from mizu.fs import identifier, is_digest, lock, read_json, write_json
 
 CONCLUSIONS_VERSION = 1
 #: Most identities one role keeps pending; the oldest is dropped first.
 MAX_PENDING = 8
 
-_IDENTITY = re.compile(r"[0-9a-f]{64}")
+# Eight 64-hex request IDs plus the versioned JSON envelope.
+MAX_PENDING_BYTES = 1024
+_MISSING = object()
 
 
 def _path(project, role_name):
-    """Per-role pending record path (None when unusable, never raises)."""
-    try:
-        name = str(role_name)
-        if not name or any(bad in name for bad in ("/", "\\", "\x00", "..")):
-            return None
-        return project.root / f"vcs-ci-conclusions-{name}.json"
-    except Exception:
-        return None
+    return project.root / f"vcs-ci-conclusions-{identifier(role_name)}.json"
 
 
 def read_pending(project, role_name) -> list:
-    """Bounded valid identities, oldest first (never raises)."""
+    """Only absence establishes an empty record for registration or recovery."""
     try:
-        path = _path(project, role_name)
-        raw = read_json(path, None) if path is not None else None
-        if not isinstance(raw, dict) or raw.get("version") != CONCLUSIONS_VERSION:
-            return []
-        pending = raw.get("pending")
-        if not isinstance(pending, list) or len(pending) > MAX_PENDING:
-            return []
-        if not all(isinstance(entry, str) and _IDENTITY.fullmatch(entry) for entry in pending):
-            return []
-        return list(pending)
-    except Exception:
+        raw = read_json(_path(project, role_name), _MISSING, max_bytes=MAX_PENDING_BYTES)
+    except (MizuError, OSError, ValueError, RecursionError) as exc:
+        raise Denied("Cannot read CI conclusion requester record") from exc
+    if raw is _MISSING:
         return []
+    if not isinstance(raw, dict) or set(raw) != {"version", "pending"}:
+        raise Denied("Malformed CI conclusion requester record")
+    version = raw["version"]
+    if type(version) is not int or version != CONCLUSIONS_VERSION:
+        found = version if type(version) is int else type(version).__name__
+        raise Denied(f"CI conclusion requester version {found}; expected {CONCLUSIONS_VERSION}")
+    pending = raw["pending"]
+    if (not isinstance(pending, list) or not 1 <= len(pending) <= MAX_PENDING
+            or not all(map(is_digest, pending)) or len(set(pending)) != len(pending)):
+        raise Denied("Invalid pending CI request identities")
+    return pending
 
 
 def _write(project, role_name, pending) -> None:
     path = _path(project, role_name)
-    if path is None:
-        raise Denied("Invalid CI conclusion requester")
     if not pending:
         try:
             path.unlink()
@@ -67,17 +62,18 @@ def _write(project, role_name, pending) -> None:
     write_json(path, {"version": CONCLUSIONS_VERSION, "pending": list(pending)})
 
 
-def note_pending(project, role_name, identities) -> bool:
-    """Append unique valid identities, dropping the oldest beyond the bound."""
+def note_pending(project, role_name, identities) -> None:
+    """Append unique identities under the request lock; refuse an unsafe update."""
+    entries = read_pending(project, role_name)
+    for identity in identities:
+        if not is_digest(identity):
+            raise Denied("Invalid pending CI request identity")
+        if identity not in entries:
+            entries.append(identity)
     try:
-        entries = read_pending(project, role_name)
-        for identity in identities:
-            if isinstance(identity, str) and _IDENTITY.fullmatch(identity) and identity not in entries:
-                entries.append(identity)
         _write(project, role_name, entries[-MAX_PENDING:])
-        return True
-    except Exception:
-        return False
+    except OSError as exc:
+        raise Denied("Cannot persist CI conclusion requester before dispatch") from exc
 
 
 def register_pending(project, requester, markers, *, recover_from):
@@ -90,8 +86,8 @@ def register_pending(project, requester, markers, *, recover_from):
                     raise Denied("CI conclusion requester is ambiguous")
                 identities[identity] = name
     new = [identity for identity, owner in identities.items() if owner is None]
-    if new and not note_pending(project, requester, new):
-        raise Denied("Cannot persist CI conclusion requester before dispatch")
+    if new:
+        note_pending(project, requester, new)
 
 
 def consume_pending(project, role_name, identities) -> None:
@@ -108,10 +104,13 @@ def consume_for_roles(project, roles, identities) -> None:
         from mizu_development.ci_requests import CiRequests
         with lock(CiRequests(project.root).lock):
             for role_name in roles:
-                entries = read_pending(project, role_name)
-                kept = [entry for entry in entries if entry not in removed]
-                if kept != entries:
-                    _write(project, role_name, kept)
+                try:
+                    entries = read_pending(project, role_name)
+                    kept = [entry for entry in entries if entry not in removed]
+                    if kept != entries:
+                        _write(project, role_name, kept)
+                except (MizuError, OSError):
+                    continue
     except Exception:
         return
 
@@ -177,8 +176,8 @@ def valid_entry(entry) -> bool:
         if not isinstance(entry, dict) or set(entry) - {"request_id", "publication_id", "sha",
                                                        "workflow", "conclusion", "branch", "moved"}:
             return False
-        if not (_IDENTITY.fullmatch(entry.get("request_id") or "")
-                and _IDENTITY.fullmatch(entry.get("publication_id") or "")):
+        if not (is_digest(entry.get("request_id"))
+                and is_digest(entry.get("publication_id"))):
             return False
         if not isinstance(entry.get("sha"), str) or not 1 <= len(entry["sha"]) <= 64:
             return False
