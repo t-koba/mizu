@@ -237,16 +237,10 @@ def _row(work, entry):
 
 
 def _entries(work, rows):
-    """View entries for replayed rows, reading each item's last sequence."""
-    store = QueueStore(work.root, work.queues)
+    """View entries for replayed rows, using each row's validated sequence."""
     entries = {}
-    for item_id, entry in rows.items():
+    for item_id, (entry, seq) in rows.items():
         rev = json.loads(entry[11])["rev"]
-        seq = _pointer(store, history_id(item_id, HISTORY_RETIREMENT_ORDINAL))
-        if seq is None:
-            seq = _pointer(store, history_id(item_id, rev))
-        if seq is None:
-            raise Denied("Missing work-item history pointer")
         entries[item_id] = [entry[11], entry[7], entry[9], entry[10], rev, seq]
     return entries
 
@@ -264,7 +258,8 @@ def _write(work, view):
 
 def _rebuild(work, position):
     """The validating replay, stored only when its exact position is known."""
-    rows = {entry[0]: entry for _, entry in work.ledger_entries()}
+    rows = {entry[0]: (entry, seq)
+            for _, entry, seq in work.ledger_entries(with_sequences=True)}
     entries = _entries(work, rows)
     view = {"schema": SCHEMA, "position": position, "head_id": None,
             "terminal_digest": closed_index.EMPTY, "terminal_seq": 0, "items": {}}

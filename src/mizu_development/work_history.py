@@ -371,12 +371,12 @@ class WorkItems:
         return get(self.root, receipt_id)
 
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
-                    verify_snapshots: bool = True, superseded_waits=None):
+                    verify_snapshots: bool = True, superseded_waits=None, seed=None):
         if history_revisions is _HISTORY_UNSET:
             history_revisions = self._history_revisions(item_id)
         chain_hash = hashlib.sha256()
         for current in self._validated_revisions(item_id, history_revisions, verify_snapshots,
-                                                 superseded_waits):
+                                                 superseded_waits, seed=seed):
             chain_hash.update(canonical(current) + b"\n")
             yield current
         chain_sha256 = chain_hash.hexdigest()
@@ -385,8 +385,10 @@ class WorkItems:
         if retirement is not None:
             retirement.update(chain_sha256=chain_sha256, record=terminal, head=head)
 
-    def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_waits):
-        current = self._seed(item_id)
+    def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_waits, *, seed=None):
+        # The ledger already validated this exact creation record; reuse it
+        # instead of rereading and revalidating the seed message.
+        current = self._seed(item_id) if seed is None else seed
         yield current
         for ordinal in sorted(history_revisions or ()):
             record = self._history_record(item_id, ordinal, current)
@@ -410,12 +412,14 @@ class WorkItems:
                                   verify_current_delivery=verify_current_delivery)[0]
 
     def _current_hold(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
-                      verify_current_delivery: bool = False, blocked_waiter=None, superseded_waits=None) -> tuple:
+                      verify_current_delivery: bool = False, blocked_waiter=None, superseded_waits=None,
+                      seed=None) -> tuple:
         since = None
         current = None
         retirement = {}
         for current in self._iter_chain(item_id, history_revisions=history_revisions, retirement=retirement,
-                                        verify_snapshots=verify_snapshots, superseded_waits=superseded_waits):
+                                        verify_snapshots=verify_snapshots, superseded_waits=superseded_waits,
+                                        seed=seed):
             if blocked_waiter is not None:
                 if current["status"] == "open":
                     blocked_waiter.clear()
@@ -436,7 +440,8 @@ class WorkItems:
             raise Denied(f"Work item {item_id} has no immutable seed")
         creator = creation.get("actor")
         item, since, blocked_since = self._current_hold(
-            item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True)
+            item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True,
+            seed=creation["work_item"])
         return self._index_row(item, creator, since, blocked_since)
 
     @staticmethod
@@ -449,22 +454,32 @@ class WorkItems:
                 creator, None if wait is None else wait["kind"], since, blocked_since,
                 canonical(item).decode())
 
-    def ledger_entries(self, *, recover: bool = False, skip=frozenset(), strict=False, errors=None):
+    def ledger_entries(self, *, recover: bool = False, skip=frozenset(), strict=False, errors=None,
+                       with_sequences: bool = False):
         if recover:
             self._recover_history()
-            yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors)
+            yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors,
+                                                   with_sequences=with_sequences)
         else:
             with _queue_read_stable(self.root):
-                yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors)
+                yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors,
+                                                       with_sequences=with_sequences)
 
-    def _ledger_entries_stable(self, *, skip=frozenset(), strict=False, errors=None):
+    def _ledger_entries_stable(self, *, skip=frozenset(), strict=False, errors=None, with_sequences=False):
         inventory = history_inventory(self.root, self.queues)
         for item_id in sorted(inventory):
             if item_id in skip:
                 continue
             try:
                 revisions = set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
-                yield ("item", self._ledger_row(item_id, revisions, strict=strict))
+                row = self._ledger_row(item_id, revisions, strict=strict)
+                if with_sequences:
+                    # The inventory validated this item's ordinals and their
+                    # sequences under the same stable lock; its maximum is
+                    # the retirement sequence when present, else the head's.
+                    yield ("item", row, max(inventory[item_id].values()))
+                else:
+                    yield ("item", row)
             except (Denied, LimitExceeded) as exc:
                 if errors is None:
                     raise
