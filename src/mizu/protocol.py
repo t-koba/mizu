@@ -105,8 +105,6 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
             parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
         parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake.")
-    if writer and "waiting" in used:
-        parts.extend(work_protocol.parking_contract(role))
     if any(outcome in effects.waiting for outcome in outcomes):
         parts.append(_wait_deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):
@@ -120,9 +118,6 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
                      "outcome and a structurally valid next_step; progress signals and "
                      "repeating the same step do not gate it. Automatic self-continuations "
                      "are paced by the declared daemon-spacing bound.")
-    parts.append("Ready work and progress are observed facts recorded at finish, not "
-                 "kernel verdicts; no finish is refused for them, but integrity "
-                 "failures still are.")
     return " ".join(parts)[:MAX_FINISH_EFFECT_CONTRACT_CHARS]
 
 
@@ -233,6 +228,7 @@ def finish_definition(outcomes: tuple[str, ...], *,
         "other subscribers are unaffected. "
         "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
         "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
+        + (work_protocol.parking_contract(role) if can_wait else "")
         + work_protocol.FINISH_WAIT_TEXT
         + "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."

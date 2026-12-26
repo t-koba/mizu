@@ -84,6 +84,13 @@ def handoff_step(owner, record) -> str | None:
     return validate_next_step(record["next_step"]) if "next_step" in record else None
 
 
+def bare_wait_policy(role) -> str | None:
+    """Only publishers managing work must justify indefinite parking."""
+    if role is not None and role.workspace == "write" and "work_items_transition" in role.capabilities:
+        return "allow" if role.ready_work_bare_wait == "allow" else "refuse"
+    return None
+
+
 def carries_handoff(role, outcomes, effects) -> bool:
     """Only publishers can declare a handoff. None describes the generic tool."""
     return ((role is None or getattr(role, "workspace", None) == "write")

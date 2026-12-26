@@ -10,16 +10,18 @@ from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
 from .creation import MAX_ORIGIN_CHARS
+from .progress import bare_wait_policy
 from mizu.source_refs import MAX_SOURCE_REFS, SOURCE_REF_PATTERN
 
 
-
-def parking_contract(role):
-    if role is not None and "work_items_transition" in role.capabilities:
-        requirement = ("complete" if role.ready_work_bare_wait == "allow"
-                       else "complete and empty (including unheld items)")
-        yield (f"Bare wait requires a {requirement} ready inventory, no approved publication "
-               "awaiting harvest and complete terminal evidence for dispatched CI on this code.")
+def parking_contract(role) -> str:
+    policy = bare_wait_policy(role)
+    if policy is None:
+        return ""
+    requirement = "complete" if policy == "allow" else "complete and empty (including unheld items)"
+    return (f"Bare wait requires a {requirement} ready inventory, no approved publication "
+            "awaiting harvest and complete terminal evidence for dispatched CI on this code. "
+            "A bare wait names neither wait_seconds nor wait_for_check.\n\n")
 
 
 SMOKE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 32, "maxLength": 32,

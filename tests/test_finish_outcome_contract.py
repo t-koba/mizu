@@ -171,20 +171,6 @@ class FinishOutcomeContractTests(Fixture):
         self.assertNotIn(fact, text)
         self.assertNotIn("wait_seconds", text)
 
-    def test_ready_facts_are_recorded_not_judged(self):
-        fact = ("Ready work and progress are observed facts recorded at finish, not "
-                "kernel verdicts; no finish is refused for them, but integrity "
-                "failures still are.")
-        role = self.config.roles["consult"]
-        for unit in (role, replace(role, workspace="write")):
-            with self.subTest(workspace=unit.workspace):
-                text = _writer_continuation_contract(unit.finish_outcomes, self.config, unit)
-                self.assertIn(fact, text)
-                self.assertNotIn("Ready work can block parking", text)
-                self.assertNotIn("does not accept ready work", text)
-                self.assertNotIn("ready work item or another wake", text)
-                self.assert_resolved(text, self.config, unit)
-
     def test_wait_deadline_claim_tracks_the_scheduler_branch(self):
         """wait_seconds promises a deadline only where one is scheduled: a
         writer's wake_at, or a check-wait timeout, never an ordinary read."""

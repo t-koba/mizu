@@ -23,7 +23,8 @@ from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
-                       handoff_step, progress_self_admits, validate_progress, validate_ready_inventory)
+                       bare_wait_policy, handoff_step, progress_self_admits,
+                       validate_progress, validate_ready_inventory)
 
 
 #: Progress records keep their ``obligations_digest`` field: the digest of an
@@ -265,7 +266,7 @@ def _record_ready_inventory(context):
         context.ready_work_signature = inventory["signature"]
 
 
-def _bare_wait_work_denial(context):
+def _bare_wait_work_denial(context, policy):
     """Apply bare-wait policy only to a complete canonical ready inventory."""
     inventory = context.finish_ready_inventory
     if inventory["status"] != "observed":
@@ -275,7 +276,7 @@ def _bare_wait_work_denial(context):
     if any(not isinstance(item.get("id"), str)
            or item.get("holder") not in (None, context.role.name) for item in items):
         return "Bare writer wait refused because role-ready work inventory is malformed"
-    if not total or context.role.ready_work_bare_wait == "allow":
+    if not total or policy == "allow":
         return None
     role_name = context.role.name
     held = sum(item.get("holder") == role_name for item in items)
@@ -290,10 +291,10 @@ def _bare_wait_work_denial(context):
 
 def _record_parking_facts(context, finished):
     """Use the seal inventory for parking decisions without another work scan."""
-    if ("wait_seconds" not in finished and "wait_for_check" not in finished
-            and "work_items_transition" in context.role.capabilities):
+    policy = bare_wait_policy(context.role)
+    if policy is not None and "wait_seconds" not in finished and "wait_for_check" not in finished:
         from . import reviews
-        denial = _bare_wait_work_denial(context) or reviews.bare_wait_denial(context)
+        denial = _bare_wait_work_denial(context, policy) or reviews.bare_wait_denial(context)
         if denial:
             raise Denied(denial)
     finished["wait_liveness"] = open_pages._writer_wait_liveness(

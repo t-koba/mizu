@@ -85,10 +85,6 @@ class FinishOutcomeTests(Fixture):
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertIn("Writable units accept done only after configured verification passes.",
                       finish["description"])
-        self.assertIn("Ready work and progress are observed facts recorded at finish, "
-                      "not kernel verdicts; no finish is refused for them, but "
-                      "integrity failures still are.", finish["description"])
-        self.assertNotIn("Ready work can block parking", finish["description"])
 
     def test_role_opening_is_optional_bounded_literal_text(self):
         original = self.file.read_text()
@@ -123,8 +119,6 @@ class FinishOutcomeTests(Fixture):
         self.assertIn("next_step is recorded but applies no handoff here.", reader)
         self.assertIn("next_step carries the continuation handoff.", description)
         for text in (reader, description):
-            self.assertIn("Ready work and progress are observed facts recorded at finish", text)
-            self.assertNotIn("Ready work can block parking:", text)
             self.assertEqual(text.count("Finish effects:"), 1)
             for outcome in ("continue", "wait", "blocked", "done"):
                 self.assertIn(f"{outcome}=[", text)
@@ -432,6 +426,7 @@ class BareWaitHeldItemsTests(BareWaitFixture):
                 self._configure(policy, grant)
                 role = self.config.roles["worker"]
                 manual, _ = finish_definition(role.finish_outcomes, config=self.config, role=role)
+                self.assertNotIn("no finish is refused", manual)
                 self.assertEqual("Bare wait requires" in manual, grant)
                 self.assertEqual("including unheld items" in manual, grant and policy == "refuse")
                 self._seed(seed)
