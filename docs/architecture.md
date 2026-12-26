@@ -260,8 +260,7 @@ operator configuration choice, not a role-name or cache-affinity preference.
 
 Each runtime context records a schema-1 `activity` aggregate in durable run
 records: `result.json` for normally sealed or wall-bounded main runs,
-`error.json` for interrupted main runs, and `consultation.json` /
-`delegation.json` (or child `error.json`) for child runs. Both child modes
+`error.json` for interrupted main runs, and `child.json` (or child `error.json`) for child runs. Both child modes
 use one execution path after admission. A sealed answer records `completed`
 or `bounded` with the host limit (`deadline`, `requests`, `tools` or `drain`).
 Both are terminal for retention when bound to the started child and input;

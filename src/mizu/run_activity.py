@@ -5,6 +5,10 @@ import time
 
 from .fs import now
 
+# Per-run envelopes carrying activity and usage. Presence alone is not
+# terminal proof (e.g. a prepared result still needs publication).
+RUN_RECORDS = ("result.json", "child.json", "error.json")
+
 
 def activity_bucket(context) -> str:
     if context._activity_join is not None:

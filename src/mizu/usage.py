@@ -12,6 +12,7 @@ import heapq
 import re
 
 from .config import DispatchEvidence, Usage
+from .run_activity import RUN_RECORDS
 from .errors import MizuError
 from .fs import read_json
 
@@ -287,7 +288,7 @@ def summarize(project) -> dict:
     run_count = unknown_usage_runs = unknown_request_runs = 0
     for run_dir in candidates[:policy.runs_scanned]:
         jobs = []
-        for name in ("result.json", "consultation.json", "delegation.json", "error.json"):
+        for name in RUN_RECORDS:
             target = run_dir / name
             try:
                 if target.is_symlink():

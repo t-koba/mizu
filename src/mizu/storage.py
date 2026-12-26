@@ -24,6 +24,7 @@ from pathlib import Path
 from .delegation_jobs import DelegationJobs
 from .admission import check_slot_exclusions, role_exclusions
 from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_BYTES
+from .run_activity import RUN_RECORDS
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, read_json,
@@ -619,8 +620,8 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                 continue
             if run_dir.name in settlement_pins:
                 continue
-            finished = (run_dir / "result.json").exists() or (run_dir / "error.json").exists() or (run_dir / "consultation.json").exists()
-            if not limited and finished and (run_dir / "input").is_dir():
+            if (not limited and (run_dir / "input").is_dir()
+                    and any((run_dir / name).exists() for name in RUN_RECORDS)):
                 candidates.append(run_dir / "input")
             raw, compressed = _event_log_paths(run_dir)
             for path in raw:
@@ -1149,7 +1150,7 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         except OSError:
             skipped_references.add(run_dir)
             continue
-        for name in ("started.json", "result.json", "consultation.json", "delegation.json", "error.json", "prompt_projection.json"):
+        for name in ("started.json", *RUN_RECORDS, "prompt_projection.json"):
             reference_dict(run_dir / name, "snapshot", run_ids)
         # Parent-held records remain citations even if a child directory is absent.
         for name in ("consultations", "delegations"):

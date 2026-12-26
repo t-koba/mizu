@@ -543,13 +543,13 @@ class FinishSealTests(Fixture):
         engine = Engine(config, driver=driver)
         records = []
         def caller(ctx, *_):
-            records.append((engine.consult(ctx, {"role": "consult", "request": "review"})["answers"][0], "consultation.json"))
-            records.append((engine.delegate(ctx, {"role": "searcher", "task": "inspect"}), "delegation.json"))
+            records.append(engine.consult(ctx, {"role": "consult", "request": "review"})["answers"][0])
+            records.append(engine.delegate(ctx, {"role": "searcher", "task": "inspect"}))
             self.assertIsNone(ctx.admission_error)
         Engine(config, driver=ScriptDriver(caller)).run(self.project, "reporter")
-        for record, filename in records:
+        for record in records:
             self.assertEqual(record["answer"], FINISH["summary"])
-            stored = read_json(self.project.root / "runs" / record["run"] / filename)
+            stored = read_json(self.project.root / "runs" / record["run"] / "child.json")
             self.assertEqual(stored["status"], "completed")
             self.assertFalse(stored["model"]["settled"])
         self.assertEqual(self.project.snapshots.get()["id"], before)  # Children publish nothing.

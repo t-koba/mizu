@@ -39,7 +39,7 @@ class AutomaticPruneTests(Fixture):
         if parent:
             started["parent_run"] = parent
             result["parent_run"] = parent
-        if terminal in ("consultation.json", "delegation.json"):
+        if terminal == "child.json":
             result.update(answer="answer", snapshot="a" * 64, profile="primary")
         elif terminal == "error.json":
             result.update(status=status or "interrupted", error="failure")

@@ -603,7 +603,7 @@ else:
         result=self.admitted_call(Engine(config,driver=ScriptDriver(work)), 'consult',{'request':'\x01'*8000,'roles':list(names)})
         self.assertTrue(all(len(a['answer'])==12000 for a in result['answers']))
         self.assertLess(len(canonical({'content':[{'text':canonical(result).decode()}]})),MAX_FRAME)
-        child=self.project.root/'runs'/result['answers'][0]['run']/'consultation.json'
+        child=self.project.root/'runs'/result['answers'][0]['run']/'child.json'
         self.assertEqual(len(read_json(child)['answer']),12000)
 
     def test_large_read_results_have_progressing_pages(self):

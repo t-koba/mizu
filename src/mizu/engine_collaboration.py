@@ -243,7 +243,7 @@ class EngineCollaborationMixin:
             if live:
                 result["check_jobs"] = [j for j in check_jobs.list_jobs(parent.project, parent.role.name)
                                         if j["run"] == run_dir.name]
-            write_json(run_dir / ("delegation.json" if live else "consultation.json"), result)
+            write_json(run_dir / "child.json", result)
             return result
         except Exception as exc:
             bound = next((kind for error, kind in (

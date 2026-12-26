@@ -133,10 +133,10 @@ class UsageTests(Fixture):
         model = {"provider": "acme", "model": "m2", "requests": 2,
                  "usage": [usage_value], "usage_observations": [
                      {"provider": "acme", "model": "m2", "usage": usage_value}]}
-        write_json(run_dir / "consultation.json", {"request": "q", "answers": [{"run": "child", "model": model}]})
+        write_json(run_dir / "consultations" / "question.json", {"request": "q", "answers": [{"run": "child", "model": model}]})
         child = self.project.root / "runs" / "child"
         mkdir(child)
-        write_json(child / "consultation.json", {"run": "child", "parent_run": run_dir.name,
+        write_json(child / "child.json", {"run": "child", "parent_run": run_dir.name,
                    "role": "consult", "status": "completed", "finished_at": "2026-10-03T00:00:00+00:00", "model": model})
         facts = summarize(self.project)
         self.assertEqual(facts["totals"]["input_tokens"], 3)

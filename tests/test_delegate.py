@@ -185,7 +185,7 @@ class DelegateTests(Fixture):
         self.assertGreater(child_spend["requests"], 1)
         runs = self.project.root / "runs"
         child_runs = [d for d in runs.iterdir()
-                      if d.is_dir() and (d / "delegation.json").is_file()]
+                      if d.is_dir() and (d / "child.json").is_file()]
         self.assertEqual(len(child_runs), 1)
         started = read_json(child_runs[0] / "started.json")
         self.assertEqual(started["workspace"], str(self.project.workspace))
@@ -196,7 +196,7 @@ class DelegateTests(Fixture):
         self.assertEqual(dispatch["role"], "helper")
         self.assertEqual(dispatch["usage"]["status"], "unknown")
         self.assertIsNone(dispatch["usage"]["cache_read_tokens"])
-        delegation = read_json(child_runs[0] / "delegation.json")
+        delegation = read_json(child_runs[0] / "child.json")
         self.assertEqual(delegation["answer"], "child saw marker")
         self.assertEqual(delegation["activity"]["schema"], 1)
         self.assertGreaterEqual(delegation["activity"]["elapsed_seconds"], 0.0)
@@ -236,7 +236,7 @@ class DelegateTests(Fixture):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(seen["response"]["status"], "bounded")
         self.assertEqual(seen["response"]["bound"], "requests")
-        stored = read_json(self.project.root / "runs" / seen["response"]["run"] / "delegation.json")
+        stored = read_json(self.project.root / "runs" / seen["response"]["run"] / "child.json")
         self.assertEqual(stored["status"], "bounded")
         self.assertEqual(stored["bound"], "requests")
         self.assertEqual(seen["child_bound"], "requests")
@@ -687,7 +687,7 @@ class DelegateTests(Fixture):
 
     def test_child_result_storage_failure_remains_interrupted(self):
         config = _configured(self)
-        for filename in ("delegation.json", "parent-reference"):
+        for filename in ("child.json", "parent-reference"):
             with self.subTest(filename=filename):
                 seen = {}
                 def failing_write(path, value):
@@ -710,8 +710,8 @@ class DelegateTests(Fixture):
                 self.assertIn("child result storage failed", seen["error"])
                 self.assertNotIn("answer", seen)
                 directory = self.project.root / "runs" / seen["run"]
-                self.assertEqual((directory / "delegation.json").exists(), filename == "parent-reference")
-                self.assertEqual((directory / "error.json").exists(), filename == "delegation.json")
+                self.assertEqual((directory / "child.json").exists(), filename == "parent-reference")
+                self.assertEqual((directory / "error.json").exists(), filename == "child.json")
 
     def test_selector_delegate_resolves_without_inference(self):
         import copy

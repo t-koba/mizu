@@ -4,6 +4,20 @@
 
 すべての CLI 操作は一般ユーザー権限で実行します。標準出力の JSON と標準エラー出力のエラー JSON は UTF-8 で出力されます（`--config PATH` を指定する場合はサブコマンドの前に指定）。
 
+### Offline child evidence conversion
+
+Before starting this version on existing data (including restored backups),
+drain units and resolve any pending run quarantine with the producing version.
+Stop all writers and take a backup. In each project's `runs/<run>/`, rename
+`consultation.json` or `delegation.json` to `child.json` without changing the
+bytes. Require a regular single-link file in a real run directory, matching
+`run`, `parent_run`, `role` and `snapshot` in `started.json`. Stop on unsafe
+paths, conflicting envelopes or an existing destination; never overwrite.
+Only runs still containing a source name need conversion on restart. Leave
+parent references, interrupted runs and already converted records intact.
+Verify that no source names remain and compare usage totals on the same run
+set before resuming. The runtime reads only the current names.
+
 ### Finish-only unit health metric
 
 `mizu status PROJECT` / `Project.status()` includes `finish_only_unit_rate`.
@@ -48,7 +62,7 @@ hardlinks or special files; portable identity checks where openat pinning is
 unavailable). The `runs` root and each entry are validated as real
 directories via `lstat`, without following symlinks or Windows reparse
 points/junctions. A normal `result.json` never carries `parent_run` (children
-write `consultation.json`/`delegation.json`);
+write `child.json`);
 any present value is invalid, never an excluded child. A missing `result.json`
 excludes a child only when its stored `started.json` is internally consistent:
 matching run name, valid bounded role and parent-run identifier distinct from

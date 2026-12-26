@@ -693,7 +693,7 @@ def finish_only_rates(project, *, as_of=None) -> dict:
             try:
                 record = read(f"runs/{name}/result.json")
             except (OSError, ValueError, Denied, LimitExceeded, RecursionError) as exc:
-                # Child records live in consultation/delegation.json, not
+                # Child records live in child.json, not
                 # result.json. Only a genuinely absent result may be
                 # excluded when the stored started identity is internally
                 # consistent with a child; malformed/unsafe results remain

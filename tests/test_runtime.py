@@ -670,7 +670,7 @@ class EngineTests(Fixture):
         self.assertEqual(result["answers"][1]["role"], "advisor-b")
         for answer in result["answers"]:
             child_dir = self.project.root / "runs" / answer["run"]
-            evidence_path = child_dir / ("error.json" if "error" in answer else "consultation.json")
+            evidence_path = child_dir / ("error.json" if "error" in answer else "child.json")
             activity = read_json(evidence_path)["activity"]
             self.assertEqual(activity["schema"], 1)
             self.assertGreaterEqual(activity["elapsed_seconds"], 0.0)
@@ -745,7 +745,7 @@ class EngineTests(Fixture):
         child_dir = self.project.root / "runs" / answer["run"]
         started = read_json(child_dir / "started.json")
         records = {name: read_json(child_dir / name) if (child_dir / name).exists() else None
-                   for name in ("result.json", "error.json", "consultation.json", "delegation.json")}
+                   for name in ("result.json", "error.json", "child.json")}
         from mizu.storage_runs import _terminal
         self.assertTrue(_terminal(answer["run"], started, records,
                                   dt.datetime.now(dt.timezone.utc).timestamp() + 1))

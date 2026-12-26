@@ -19,6 +19,7 @@ from bisect import bisect_left
 from pathlib import Path
 
 from .config import MAX_STORAGE_RUN_ENTRIES, is_outcome_name
+from .run_activity import RUN_RECORDS
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, loads_finite, read_json, safe_read, sync_dir, write_json
 
@@ -175,7 +176,7 @@ def _terminal(run, started, records, clock):
             if name == "error.json" or (name == "result.json" and status in ("interrupted", "bounded")):
                 if status not in ("interrupted", "bounded") or not isinstance(record.get("error"), str):
                     return False
-            elif name in ("consultation.json", "delegation.json"):
+            elif name == "child.json":
                 if status == "bounded":
                     if record.get("bound") not in ("deadline", "drain", "requests", "tools"):
                         return False
@@ -506,7 +507,7 @@ def _run_facts(scan, directory, clock):
     if started is not None:
         seen(directory / "started.json")
     records = {}
-    for name in ("result.json", "error.json", "consultation.json", "delegation.json"):
+    for name in RUN_RECORDS:
         record = scan.optional(directory / name)
         records[name] = record
         if record is not None:

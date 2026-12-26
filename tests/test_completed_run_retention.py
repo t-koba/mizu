@@ -42,7 +42,7 @@ class CompletedRunRetentionTests(Fixture):
         if parent:
             started["parent_run"] = parent
             result["parent_run"] = parent
-        if terminal in ("consultation.json", "delegation.json"):
+        if terminal == "child.json":
             result.update(answer="answer", snapshot="a" * 64, profile="primary")
         elif terminal == "error.json":
             result.update(status=status or "interrupted", error="failure")
@@ -256,9 +256,9 @@ class CompletedRunRetentionTests(Fixture):
         bounded = self.run_record(status="bounded")
         self.change(bounded, "result.json", error="deadline")
         parent = self.run_record()
-        child = self.run_record(parent=parent, terminal="delegation.json", status="bounded")
+        child = self.run_record(parent=parent, terminal="child.json", status="bounded")
         self.assertEqual(self.candidates(), {error, bounded})  # missing bound is ambiguous
-        self.change(child, "delegation.json", bound="deadline")
+        self.change(child, "child.json", bound="deadline")
         self.assertEqual(self.candidates(), {error, bounded, parent, child})
 
     def test_source_error_envelopes_and_unknown_statuses(self):
@@ -281,7 +281,7 @@ class CompletedRunRetentionTests(Fixture):
         parent = self.run_record()
         free = self.run_record()
         kept = [parent]
-        for terminal in ("result.json", "consultation.json", "delegation.json"):
+        for terminal in ("result.json", "child.json"):
             with self.subTest(terminal=terminal):
                 run = self.run_record(parent=parent if terminal != "result.json" else None,
                                       terminal=terminal)
@@ -289,10 +289,6 @@ class CompletedRunRetentionTests(Fixture):
                          "finished_at": stamp(CLOCK - 40 * DAY + 2), "error": "rewrite failed"}
                 write_json(self.project.root / "runs" / run / "error.json", error)
                 kept.append(run)
-        multiple = self.run_record(parent=parent, terminal="consultation.json")
-        write_json(self.project.root / "runs" / multiple / "delegation.json",
-                   self.read(multiple, "consultation.json"))
-        kept.append(multiple)
         self.assertEqual(self.candidates(), {free})
         prune(self.project, apply=True)
         self.assertFalse((self.project.root / "runs" / free).exists())
@@ -321,14 +317,14 @@ class CompletedRunRetentionTests(Fixture):
 
     def test_nested_links_and_young_or_incomplete_member_keep_component(self):
         a = self.run_record()
-        b = self.run_record(parent=a, terminal="consultation.json")
-        c = self.run_record(parent=b, terminal="delegation.json", age=1)
+        b = self.run_record(parent=a, terminal="child.json")
+        c = self.run_record(parent=b, terminal="child.json", age=1)
         free = self.run_record()
         self.assertEqual(self.candidates(), {free})
         self.change(c, "started.json", started_at=stamp(CLOCK - 40 * DAY))
-        self.change(c, "delegation.json", finished_at=stamp(CLOCK - 39 * DAY))
+        self.change(c, "child.json", finished_at=stamp(CLOCK - 39 * DAY))
         self.assertEqual(self.candidates(), {a, b, c, free})
-        (self.project.root / "runs" / c / "delegation.json").unlink()
+        (self.project.root / "runs" / c / "child.json").unlink()
         self.assertEqual(self.candidates(), {free})
 
     def test_parent_side_links_and_pin_anywhere_keep_whole_component(self):
@@ -541,8 +537,8 @@ class CompletedRunRetentionTests(Fixture):
 
     def test_invalid_child_completion_keeps_existing_component(self):
         parent = self.run_record()
-        malformed = self.run_record(parent=parent, terminal="consultation.json")
-        self.change(malformed, "consultation.json", status="interrupted", error="not a consultation schema")
+        malformed = self.run_record(parent=parent, terminal="child.json")
+        self.change(malformed, "child.json", status="interrupted", error="not a consultation schema")
         free = self.run_record()
         self.assertEqual(self.candidates(), {free})
 
