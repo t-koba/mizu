@@ -49,7 +49,8 @@ def _role(principal):
 
 def queue_role(queues):
     """One durable result stream has one recipient; all others use direct delivery."""
-    queue = queues.get(QUEUE)
+    from .work_history import HISTORY_QUEUE
+    queue = queues.get(QUEUE) if HISTORY_QUEUE in queues else None
     if queue is None:
         return None
     if len(queue.wake) != 1:
@@ -992,14 +993,11 @@ def replay_wait_event(project, result: dict) -> dict:
     return event
 
 
-def settle_ack(project, store: QueueStore, source: Source, role: str, token: str) -> bool:
-    """Ordinary selections need only the append; wait results also retire evidence."""
-    if source.queue != QUEUE:
-        return source.append(store, role, token)
-    if role != queue_role(store.queues):
+def settle_ack(project, source: Source, role: str, token: str) -> bool:
+    """Only an exact wait receipt can retire result evidence."""
+    store = project.kernel_queues
+    if source.ack_queue != ACK_QUEUE or role != queue_role(store.queues):
         raise Denied("Only the result queue holder can acknowledge a wait")
-    if project is None:
-        raise Denied("Work wait result acknowledgement replay needs the project")
     try:
         result = store.message(source.id, "host")
     except Denied:

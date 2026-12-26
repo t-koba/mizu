@@ -77,7 +77,7 @@ class DeliverySettlementTests(Fixture):
     def test_success_binds_all_exact_manifests_and_cleans_only_after_close(self):
         original = settlement.cleanup
         seen = []
-        def cleanup(root, run):
+        def cleanup(root, run, **kwargs):
             row = settlement._read(root, run)
             self.assertTrue(self.contexts[0].closed)
             self.assertTrue(settlement.terminal(row))
@@ -89,7 +89,7 @@ class DeliverySettlementTests(Fixture):
             with self.assertRaises(Denied):
                 settlement._write(root, row)
             seen.append(run)
-            original(root, run)
+            original(root, run, **kwargs)
         with patch.object(settlement, 'cleanup', side_effect=cleanup):
             result = self.run_role()
         self.assertEqual(seen, [result['run']])

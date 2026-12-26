@@ -1,5 +1,5 @@
 """Exact unit-local queue handoffs and the deterministic acknowledgement append."""
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from .errors import Denied
 from .fs import canonical
@@ -10,6 +10,9 @@ READS = frozenset({"queue_read", "message_read", "message_refs"})
 
 
 class Source(AckSource):
+    def managed(self, handler):
+        return handler is not None and self.queue == handler.QUEUE
+
     def append(self, store, role, token):
         if token != self.token(role):
             raise Denied("Acknowledgement token mismatch")
@@ -33,10 +36,27 @@ class Source(AckSource):
         return True
 
 
+@dataclass(frozen=True)
+class Selection:
+    source: Source
+    # Recovery must never downgrade a managed receipt to an ordinary append.
+    managed: bool
+
+    def settle(self, project, role, token):
+        handler = project.config.wait_source
+        if self.managed != (self.source.managed(handler)):
+            raise Denied("Acknowledgement route changed after selection")
+        if self.managed:
+            return handler.settle_ack(project, self.source, role, token)
+        return self.source.append(project.kernel_queues, role, token)
+
+
 def manifest(role, rows):
     entries = {}
     for raw in rows:
-        source = Source(**raw)
+        if type(raw) is not dict or set(raw) != {"source", "managed"} or type(raw["managed"]) is not bool:
+            raise Denied("Invalid queue acknowledgement route")
+        source = Source(**raw["source"])
         if (not NAME.fullmatch(source.queue) or not NAME.fullmatch(source.ack_queue)
                 or not _DIGEST.fullmatch(source.body_digest)
                 or not _DIGEST.fullmatch(source.refs_digest)):
@@ -45,7 +65,7 @@ def manifest(role, rows):
         token = source.token(role)
         if token in entries:
             raise Denied("Duplicate queue acknowledgement binding")
-        entries[token] = source
+        entries[token] = Selection(source, raw["managed"])
     return entries
 
 
@@ -173,6 +193,6 @@ class UnitHandoffs:
         else:
             del self.pages[cursor]
 
-    def selected(self, finished):
-        return [asdict(self.offered[token]) for token in finished.get("ack_events", ())
-                if token in self.delivered]
+    def selected(self, finished, handler):
+        sources = (self.offered[t] for t in finished.get("ack_events", ()) if t in self.delivered)
+        return [asdict(Selection(source, source.managed(handler))) for source in sources]

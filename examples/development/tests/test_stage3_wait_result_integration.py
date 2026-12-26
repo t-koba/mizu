@@ -421,7 +421,13 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         delivery_settlement.begin(self.ctx, finish)
         delivery_settlement.finalized(self.ctx)
         self.ctx.closed = True
-        delivery_settlement.closed(self.ctx)
+        # Removing the workflow cannot turn recovery into a generic append.
+        ordinary = {q: d for q, d in self.config.queues.items() if q != "work_history"}
+        with patch.object(self.project, "config", replace(self.config, queues=ordinary)):
+            with self.assertRaisesRegex(Denied, "route changed"):
+                delivery_settlement.closed(self.ctx)
+        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 1)
+        delivery_settlement.cleanup(self.project.root, self.ctx.run_dir.name, project=self.project)
 
         result = self.queues.message(row["id"], "host")
         ack = self.queues.message(token[:32], "host")

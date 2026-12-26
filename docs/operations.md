@@ -213,6 +213,14 @@ systemctl --user stop mizu-4-demo-worker.service \
 mizu cleanup demo
 ```
 
+## 配送決済の移行
+
+更新前に停止した状態で、旧版の設定と `prune` で再試行可能な決済を完了します。
+`delivery-settlements/` に `manifests.messages` が残る場合（バックアップを復元するときも同様）、
+旧形式の各要素を `{source: 元の要素, managed: 真偽値}` に変換し、レコードの正規化ダイジェストを
+再計算してから再開します。`managed` は選択時に作業待ち結果の専用決済を要した場合のみ真です。
+当時の経路を確認できなければ移行を止め、未解決の記録を削除したり受領済みにしたりしないでください。
+
 ## データ保存構造
 
 各プロジェクトのデータディレクトリ（`data_dir/projects/NAME/`）には、以下のファイルおよびディレクトリが配置されます。`mizu backup` の対象は `storage.py` の `MEMBERS`（下記のうち `★`）のみで、それ以外は稼働中の live 状態でありバックアップ・復元の対象外です。

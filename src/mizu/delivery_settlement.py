@@ -171,13 +171,7 @@ def _owned(context):
 
 def begin(context, finished):
     skip = receipt_skip(context, finished)
-    entries = []
-    if not skip:
-        try:
-            selected = context.message_acks.selected(finished)
-        except (AttributeError, ValueError, TypeError):
-            selected = []
-        entries = selected or []
+    entries = [] if skip else context.message_acks.selected(finished, context.project.config.wait_source)
     row = _owned(context)
     create = row is None
     if create:
@@ -240,7 +234,7 @@ def _pending_messages(row):
             and 'unresolved' in row['effects'].get('messages', {}).values())
 
 
-def _append_messages(store, row, *, project=None):
+def _append_messages(project, row):
     effects = row['effects']['messages']
     entries = message_acks.manifest(row['role'], row['manifests']['messages'])
     changed = False
@@ -248,13 +242,12 @@ def _append_messages(store, row, *, project=None):
         for token in row['selected']['messages']:
             if effects[token] != 'unresolved':
                 continue
-            source = entries[token]
-            applied = work_wait_results.settle_ack(project, store, source, row['role'], token)
+            applied = entries[token].settle(project, row['role'], token)
             effects[token] = 'succeeded' if applied else 'source-unavailable'
             changed = True
     finally:
         if changed:
-            _write(store.root, row)
+            _write(project.root, row)
 
 
 def terminal(row):
@@ -263,7 +256,7 @@ def terminal(row):
                     for state in effects.values()))
 
 
-def cleanup(root, run, *, queues=None, project=None):
+def cleanup(root, run, *, project=None):
     """Exact idempotent replay after the durable terminal boundary only."""
     path = _path(root, run)
     with lock(root / "locks" / "records.lock"):
@@ -273,12 +266,12 @@ def cleanup(root, run, *, queues=None, project=None):
             return
         row = _read(root, run)
         if _pending_messages(row):
-            if queues is None:
-                raise Denied('Message acknowledgement replay needs queue declarations')
+            if project is None or project.root != root:
+                raise Denied('Message acknowledgement replay needs the matching project')
             # Confirm the closed success boundary before making an append
             # visible. A partially applied batch retries exact operation IDs.
             sync_dir(path.parent)
-            _append_messages(queues, row, project=project)
+            _append_messages(project, row)
         if terminal(row):
             # Recover an ambiguous terminal write before releasing any pin,
             # then release pins before removing the sole recovery record. A
@@ -304,11 +297,7 @@ def closed(context):
     if row is not None:
         row['closed'] = True
         _write(context.project.root, row)
-        if _pending_messages(row):
-            cleanup(context.project.root, row['run'], queues=context.project.kernel_queues,
-                    project=context.project)
-        else:
-            cleanup(context.project.root, row['run'])
+        cleanup(context.project.root, row['run'], project=context.project)
 
 
 def _registrations(root, scan):
@@ -413,7 +402,7 @@ def backup_preflight(root, scan):
                 if shared_records._bytes(receipt, shared_records.RECEIPT_BYTES) != receipt_raw:
                     raise Denied("Backup refused: noncanonical settlement success receipt")
 
-def recover(root, settled, temporary, *, queues=None, project=None):
+def recover(root, settled, temporary, *, project=None):
     """Under maintenance exclusions, replay closed message appends and terminal cleanup, and abandon temps.
 
     atomic_write renames, never links, its temporary. A leftover .new- file is
@@ -422,7 +411,7 @@ def recover(root, settled, temporary, *, queues=None, project=None):
     """
     with reuse_owned_locks((root / "locks" / "records.lock",)):
         for run in settled:
-            cleanup(root, run, queues=queues, project=project)
+            cleanup(root, run, project=project)
     for name in temporary:
         (root / DIRECTORY / name).unlink()
     if temporary:

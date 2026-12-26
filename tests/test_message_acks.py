@@ -216,7 +216,14 @@ class MessageAckTests(Fixture):
                          (set(), [], []))
 
     def test_ack_retry_after_ambiguous_append_and_host_processing(self):
-        src = self.seed()
+        # Without work history even a development queue name is just a queue.
+        name = "work_wait_results"
+        decls = {name: QUEUES["source"], "handled": dict(QUEUES["handled"], schema={
+            **ACK_SCHEMA, "source_queue": dict(ACK_SCHEMA["source_queue"], values=[name])})}
+        self.config = dataclasses.replace(self.config, queues=parse_queues(decls))
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.kernel_queues
+        src = self.store.append(name, {"text": "ordinary"}, "host")
         emit = message_acks.Source.append
 
         def interrupted(source, *args):

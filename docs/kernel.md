@@ -180,7 +180,10 @@ are not acknowledged, and neither failure, a harness bound, nor joining a
 check appends an acknowledgement. A successfully handled `blocked` finish
 does acknowledge its explicitly selected tokens, like any other success.
 Selected message bindings are persisted in the existing delivery settlement
-at `begin`, before any effect; no parallel ledger is created. Only after a
+at `begin`, before any effect; no parallel ledger is created. Each message
+selection records the exact `source` and whether a configured wait source
+manages settlement (`managed`). Recovery refuses a change between managed
+settlement and ordinary append, even if both queue names still match. Only after a
 successful finish and execution closure does the host append, authoring the
 message as `host` with the handling principal in the body, `id =
 ack_token[:32]`, `refs = [source_id]`, and the six body fields above. The
