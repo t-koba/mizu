@@ -107,10 +107,10 @@ a role outside the project cannot borrow another role’s waits, queues or
 handoff. It first rejects unarmed/paused/draining control (and deferred sandbox-check
 waits). For an enabled writer, an exact committed internal continuation
 then supplies readiness, subject to the producer veto. See [the registry](#internal-writer-continuation-registry).
-Otherwise it checks changed goal digest and operator wake-generation, then a
-new exact item-wait fact, an observer-only lazy queue-consumer wake, owned check-result
-wake / receipt-pinned CI wait, and pending role-readable queue messages in
-evaluator order. Queue-consumer wakes never admit writers; the installed
+Otherwise `mizu_development.scheduling` requests facts once in order, stopping
+at the first decisive fact: changed goal digest, operator wake generation,
+queue-consumer wake, owned check result or direct receipt wait, then pending
+messages on queues that wake the role. Queue-consumer wakes never admit writers; the installed
 `ready_set` evaluator supplies the `ready_work` label. Owned check
 results and queue messages are checked before the `done` gate; the existing
 project wake-generation cursor remains a separate signal.

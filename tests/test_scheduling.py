@@ -1,4 +1,4 @@
-"""Focused scheduler-policy migration slice: pure evaluator plus runtime parity."""
+"""Development wake policy and runtime parity."""
 import dataclasses
 import unittest
 from unittest.mock import Mock, patch
@@ -7,25 +7,7 @@ from contextlib import contextmanager
 from support import Fixture, ScriptDriver
 from mizu.config import outcome_effects
 from mizu.runtime import Engine, should_run
-from mizu.scheduling import (
-    DaemonFacts,
-    DispatchFacts,
-    evaluate,
-    evaluate_daemon,
-    evaluate_dispatch,
-)
-
-
-def _daemon(**overrides):
-    base = {
-        "armed": True, "paused": False, "draining": False,
-        "goal_changed": False, "operator_woke": False,
-        "consumer_wake": "", "wait_due": False, "terminal": False, "progress_eligible": True,
-        "messages_due": False, "routed_events_due": False,
-        "wait_expired": False, "progress_admits": True,
-    }
-    base.update(overrides)
-    return DaemonFacts(**base)
+from mizu_development.scheduling import DispatchFacts, evaluate_daemon, evaluate_dispatch
 
 
 def _dispatch(**overrides):
@@ -42,58 +24,21 @@ def _dispatch(**overrides):
 
 
 class DaemonEvaluatorTests(unittest.TestCase):
-    def test_inputs_are_immutable(self):
-        facts = _daemon()
-        with self.assertRaises(dataclasses.FrozenInstanceError):
-            facts.armed = False  # type: ignore[misc]
-
-    def test_evaluator_requests_only_next_fact(self):
-        facts = DaemonFacts(armed=True, paused=False, draining=False)
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "goal_changed"))
-        facts = dataclasses.replace(facts, goal_changed=False)
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "operator_woke"))
-        facts = dataclasses.replace(facts, operator_woke=False)
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "consumer_wake"))
-        facts = dataclasses.replace(facts, consumer_wake="")
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "wait_due"))
-        facts = dataclasses.replace(facts, wait_due=False)
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "terminal"))
-        # Queue wake is already collected; it short-circuits outcome collection.
-        queued = dataclasses.replace(facts, messages_due=True)
-        self.assertEqual((evaluate_daemon(queued).ready,
-                          evaluate_daemon(queued).reason), (True, "queue"))
-        facts = dataclasses.replace(facts, messages_due=False)
-        facts = dataclasses.replace(facts, terminal=True)
-        decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.reason, decision.needed),
-                         (False, "done", None))
-        # Non-done readiness collects each signal only after its predecessors.
-        facts = dataclasses.replace(facts, terminal=False, progress_eligible=True)
-        for name in ("routed_events_due", "wait_expired"):
-            decision = evaluate_daemon(facts)
-            self.assertEqual((decision.ready, decision.needed), (None, name))
-            facts = dataclasses.replace(facts, **{name: False})
-        self.assertEqual(evaluate_daemon(facts).needed, "progress_admits")
-
-    def test_progress_gate_comes_from_facts(self):
-        self.assertEqual(evaluate_daemon(_daemon()).reason, "progress")
-        decision = evaluate_daemon(_daemon(progress_eligible=False))
-        self.assertEqual((decision.ready, decision.reason), (False, "outcome"))
-
-    def test_consumer_wake_precedes_outcomes_but_not_control_or_explicit_wakes(self):
-        for terminal in (True, False):
-            facts = _daemon(consumer_wake="ready_work", terminal=terminal, progress_admits=False)
-            self.assertEqual(evaluate(facts).reason, "ready_work")
-            self.assertTrue(evaluate(facts).ready)
-            for gates in ({"armed": False}, {"paused": True}, {"draining": True}):
-                self.assertFalse(evaluate(dataclasses.replace(facts, **gates)).ready)
-            self.assertEqual(evaluate(dataclasses.replace(facts, goal_changed=True)).reason, "goal")
-            self.assertEqual(evaluate(dataclasses.replace(facts, operator_woke=True)).reason, "operator")
+    def test_lower_priority_stores_are_not_probed(self):
+        # Missing keys fail the test if admission probes past its decision.
+        facts = {}
+        for name in ("goal_changed", "operator_woke", "consumer_wake", "wait_due", "messages_due"):
+            self.assertTrue(evaluate_daemon({**facts, name: True}.__getitem__))
+            facts[name] = False
+        for effects in (None, {"terminal": True}):
+            self.assertFalse(evaluate_daemon({**facts, "effects": effects}.__getitem__))
+        facts["effects"] = {}
+        for name in ("routed_events_due", "wait_expired", "wake_rule_due"):
+            self.assertTrue(evaluate_daemon({**facts, name: True}.__getitem__))
+            facts[name] = False
+        self.assertFalse(evaluate_daemon(facts.__getitem__))
+        facts.update(effects={"continuation": True}, progress_admits=True)
+        self.assertTrue(evaluate_daemon(facts.__getitem__))
 
 
 class DispatchEvaluatorTests(unittest.TestCase):
@@ -121,13 +66,13 @@ class DispatchEvaluatorTests(unittest.TestCase):
 
     def test_event_trigger_needs_substantive_event(self):
         # Snapshot-wide wakes/progress alone do not admit an event trigger.
-        decision = evaluate(_dispatch(event_trigger=True, explicit_wake=True,
+        decision = evaluate_dispatch(_dispatch(event_trigger=True, explicit_wake=True,
                                       progress_self_admits=True))
         self.assertEqual((decision.admitted, decision.skipped), (False, "no-event"))
         for flag in ("has_message", "consumer_wake", "has_wait"):
             with self.subTest(flag=flag):
                 value = "ready_work" if flag == "consumer_wake" else True
-                decision = evaluate(_dispatch(event_trigger=True, **{flag: value}))
+                decision = evaluate_dispatch(_dispatch(event_trigger=True, **{flag: value}))
                 self.assertTrue(decision.admitted)
                 self.assertIsNone(decision.skipped)
 
@@ -142,33 +87,33 @@ class DispatchEvaluatorTests(unittest.TestCase):
                 # Unchanged-code dispatch and event-trigger dispatch share precedence.
                 for context in ({"code_unchanged": True, "on_change": True},
                                 {"event_trigger": True}):
-                    decision = evaluate(_dispatch(**{**flags, **context}))
+                    decision = evaluate_dispatch(_dispatch(**{**flags, **context}))
                     self.assertEqual(decision.admission, label, (name, context))
 
     def test_normalized_wake_and_progress_admit_unchanged(self):
         for wake in ({"explicit_wake": True}, {"progress_self_admits": True}):
             with self.subTest(wake=wake):
-                decision = evaluate(_dispatch(on_change=True, code_unchanged=True, **wake))
+                decision = evaluate_dispatch(_dispatch(on_change=True, code_unchanged=True, **wake))
                 self.assertEqual((decision.admitted, decision.admission), (True, "change"))
-        operator = evaluate(_dispatch(event_trigger=True, code_unchanged=True,
+        operator = evaluate_dispatch(_dispatch(event_trigger=True, code_unchanged=True,
                                      operator_woke=True, explicit_wake=True))
         self.assertEqual((operator.admitted, operator.admission), (True, "operator"))
         # Generic publisher-only wakes are not event subscriptions.
-        self.assertEqual(evaluate(_dispatch(event_trigger=True, explicit_wake=True)).skipped,
+        self.assertEqual(evaluate_dispatch(_dispatch(event_trigger=True, explicit_wake=True)).skipped,
                          "no-event")
 
     def test_role_eligible_consumer_wake_admits(self):
         for event_trigger in (False, True):
             facts = _dispatch(consumer_wake="ready_work", code_unchanged=True, on_change=True,
                               event_trigger=event_trigger)
-            result = evaluate(facts)
+            result = evaluate_dispatch(facts)
             self.assertEqual((result.admitted, result.admission), (True, "ready_work"))
-        self.assertEqual(evaluate(_dispatch(consumer_wake="ready_work",
+        self.assertEqual(evaluate_dispatch(_dispatch(consumer_wake="ready_work",
                          event_trigger=True)).admission, "ready_work")
 
     def test_event_trigger_treats_unobserved_code_change_as_event(self):
         # Unscheduled on_change with unobserved code admits the probe with change.
-        decision = evaluate(_dispatch(event_trigger=True, on_change=True,
+        decision = evaluate_dispatch(_dispatch(event_trigger=True, on_change=True,
                                       code_unchanged=False, has_code_event=True))
         self.assertEqual((decision.admitted, decision.skipped, decision.admission),
                          (True, None, "change"))
@@ -176,37 +121,36 @@ class DispatchEvaluatorTests(unittest.TestCase):
         for flag, label in (("has_message", "queue"),
                             ("has_wait", "wait")):
             with self.subTest(flag=flag):
-                decision = evaluate(_dispatch(event_trigger=True, on_change=True,
+                decision = evaluate_dispatch(_dispatch(event_trigger=True, on_change=True,
                                               code_unchanged=False, has_code_event=True,
                                               **{flag: True}))
                 self.assertEqual((decision.admitted, decision.admission), (True, label))
         # Observed code with no subscribed input still probes cheaply.
-        decision = evaluate(_dispatch(event_trigger=True, on_change=True,
+        decision = evaluate_dispatch(_dispatch(event_trigger=True, on_change=True,
                                       code_unchanged=True, has_code_event=False))
         self.assertEqual((decision.admitted, decision.skipped), (False, "no-event"))
         # Roles without on_change never treat code as an event.
-        decision = evaluate(_dispatch(event_trigger=True, on_change=False,
+        decision = evaluate_dispatch(_dispatch(event_trigger=True, on_change=False,
                                       code_unchanged=False, has_code_event=False))
         self.assertEqual((decision.admitted, decision.skipped), (False, "no-event"))
         # Scheduled on_change keeps timer discovery: --event stays no-event.
-        decision = evaluate(_dispatch(event_trigger=True, on_change=True,
+        decision = evaluate_dispatch(_dispatch(event_trigger=True, on_change=True,
                                       code_unchanged=False, has_code_event=False))
         self.assertEqual((decision.admitted, decision.skipped), (False, "no-event"))
 
     def test_change_vs_schedule(self):
         # Changed code dispatches for either workspace mode.
-        self.assertEqual(evaluate(_dispatch(
+        self.assertEqual(evaluate_dispatch(_dispatch(
             on_change=True, code_unchanged=False)).admission, "change")
-        self.assertEqual(evaluate(_dispatch(
+        self.assertEqual(evaluate_dispatch(_dispatch(
             on_change=False, code_unchanged=False)).admission, "schedule")
         # Changed code with timer events keeps the change label; event triggers use events.
-        decision = evaluate(_dispatch(on_change=True, code_unchanged=False,
+        decision = evaluate_dispatch(_dispatch(on_change=True, code_unchanged=False,
                                       has_message=True))
         self.assertEqual(decision.admission, "change")
-        decision = evaluate(_dispatch(on_change=True, code_unchanged=False,
+        decision = evaluate_dispatch(_dispatch(on_change=True, code_unchanged=False,
                                       event_trigger=True, has_message=True))
         self.assertEqual(decision.admission, "queue")
-        self.assertEqual(evaluate_dispatch(_dispatch()), evaluate(_dispatch()))
 
 
 class SchedulingParityTests(Fixture):

@@ -101,25 +101,6 @@ class ParseTests(unittest.TestCase):
                     self.parse(value)
 
 
-class SchedulingBranchTests(unittest.TestCase):
-    def test_wake_rule_due_branch_and_collection_request(self):
-        from mizu.scheduling import DaemonFacts, evaluate_daemon
-        base = dict(armed=True, paused=False, draining=False, goal_changed=False,
-                    operator_woke=False, consumer_wake="", wait_due=False,
-                    messages_due=False)
-        common = {**base, "terminal": False, "routed_events_due": False,
-                  "wait_expired": False}
-        decision = evaluate_daemon(DaemonFacts(**common, wake_rule_due=None))
-        self.assertIsNone(decision.ready)
-        self.assertEqual(decision.needed, "wake_rule_due")
-        decision = evaluate_daemon(DaemonFacts(**common, wake_rule_due=True))
-        self.assertTrue(decision.ready)
-        self.assertEqual(decision.reason, "wake_rule")
-        # Default (no collection) preserves the pre-rule order exactly.
-        decision = evaluate_daemon(DaemonFacts(**base, terminal=False))
-        self.assertEqual(decision.needed, "routed_events_due")
-
-
 class LoadTests(support.Fixture):
     def extend_config(self, text):
         return text + '\n[[roles.worker.wake_rules]]\nqueue = "proposals"\npending = 10\n'

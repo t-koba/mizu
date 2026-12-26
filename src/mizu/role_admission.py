@@ -6,7 +6,6 @@ Runtime re-exports them for their established seam.
 """
 from __future__ import annotations
 
-import dataclasses
 import datetime as dt
 import time
 from typing import TYPE_CHECKING
@@ -14,7 +13,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, failure_events,
                queue_facts)
 from mizu_development import reviews, work_wait_results
-from . import scheduling as _scheduling
+from mizu_development.scheduling import evaluate_daemon
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
@@ -145,7 +144,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
 
 def should_run(project: Project, snapshot: dict, role_name: str, *,
                current_time: float | None = None, config=None, deadlines=None) -> bool:
-    """Collect daemon signals lazily, following the pure due evaluator's order.
+    """Collect daemon signals lazily, following the development policy's order.
 
     The evaluator names one next fact at a time. This preserves the
     short-circuit contract: absent receipt-pinned wait evidence, done does not
@@ -163,23 +162,17 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
     base = WakeBase(project, role, snapshot)
     if check_jobs.waiting(project, role_name):
         return False
-    facts = _scheduling.DaemonFacts(
-        armed=bool(control.get("armed")),
-        paused=_scoped_pause.gate_paused(project, role_name, current_time=current_time,
-                                       control=control,
-                                       facts=lambda: observed_facts(project)),
-        draining=bool(control.get("draining")),
-        messages_due=None,
-        wake_rule_due=None if role.wake_rules else False,
-    )
-    decision = _scheduling.evaluate(facts)
-    if decision.ready is None and committed_handoff(project, role) is not None:
-        facts = dataclasses.replace(facts, continuation_ready=True)
-        decision = _scheduling.evaluate(facts)
+    paused = _scoped_pause.gate_paused(project, role_name, current_time=current_time,
+                                       control=control, facts=lambda: observed_facts(project))
+    if not control.get("armed") or paused or control.get("draining"):
+        return False
+    if committed_handoff(project, role) is not None:
+        return True
     effects = None
     waits_checked = False
-    while decision.ready is None:
-        needed = decision.needed
+
+    def read(needed):
+        nonlocal effects, waits_checked
         if needed == "goal_changed":
             value = base.goal_changed()
         elif needed == "operator_woke":
@@ -199,18 +192,14 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         elif needed == "messages_due":
             project.prepare_queues(role_name, effective)
             value = queue_facts.due(project, role_name, deadlines=deadlines)
-        elif needed == "terminal":
-            # An observer without a cursor has not finished yet. A named
-            # finish without a valid pin cannot authorize ordinary events.
+        elif needed == "effects":
             if base.observer and not base.record:
-                value = False
-            else:
-                try:
-                    effects = recorded_finish_effects(base.record)
-                except Denied:
-                    return False
-                value = effects["terminal"]
-                facts = dataclasses.replace(facts, progress_eligible=effects["continuation"])
+                return {}  # No completed unit yet.
+            try:
+                effects = recorded_finish_effects(base.record)
+            except Denied:
+                return None  # Invalid pin cannot authorize ordinary admission.
+            return effects
         elif needed == "routed_events_due":
             value = _role_events_due(project, role_name, config=effective, waits_checked=waits_checked,
                                      current_time=current_time, deadlines=deadlines)
@@ -221,13 +210,12 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
                 deadlines.append(deadline)
         elif needed == "wake_rule_due":
             # Every positive direct wake already short-circuited admission.
-            value = _wake_rule_due(base, current_time, deadlines=deadlines)
+            value = role.wake_rules and _wake_rule_due(base, current_time, deadlines=deadlines)
         elif needed == "progress_admits":
             step, progress = base.self_admission(effective, current_time, deadlines=deadlines)
             value = bool(step) or progress
         else:
             raise RuntimeError(f"scheduler evaluator requested unknown fact: {needed!r}")
-        facts = dataclasses.replace(facts, **{needed: value})
-        decision = _scheduling.evaluate(facts)
-    return bool(decision.ready)
+        return value
 
+    return evaluate_daemon(read)
