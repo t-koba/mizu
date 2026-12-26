@@ -2731,13 +2731,18 @@ persisted poll state.
 `mizu_development.vcs_upstream_poll` owns both grant-gated writer `sync`
 and the best-effort periodic fetch coordinated by `mizu_development.vcs_poll`.
 
+`ci_branch`, `default_branch` and every `ci_wake_extra_branches` entry must
+pass the VCS branch check (at most 256 characters) and contain no whitespace.
+Only the two single-branch settings accept an empty string. An invalid name
+rejects configuration rather than silently disabling the selected wake set.
+
 | Key | Default | Description |
 |---|---|---|
 | `command` | `[]` | Trusted argv executable; JSON stdin/stdout, never a shell string. Empty disables |
 | `timeout_seconds` | `20` | Per-invocation deadline for on-demand tools (1–16,777,216) |
 | `max_bytes` | `524288` | Maximum adapter request/response payload, 512 KiB (1–16,777,216) |
 | `artifact_full_read_chars` | `524288` | Whole-file artifact character cap (1–9,223,372,036,854,775,807); never applied to paged files |
-| `artifact_page_bytes` | `min(131072, 524288, max(1, max_bytes // 8))` | Per-page UTF-8 byte cap (65,536 with default `max_bytes`; intrinsic ceiling 131,072 = `MAX_FRAME // 8`). Explicit values must be integers from 1 through `min(131072, max(1, max_bytes // 8))`; reserves worst-case JSON escaping plus envelope headroom so valid pages fit the Bridge frame without a second `result_read` layer |
+| `artifact_page_bytes` | `min(131072, max(1, max_bytes // 8))` | Per-page UTF-8 byte cap (65,536 with default `max_bytes`; intrinsic ceiling 131,072 = `MAX_FRAME // 8`). Explicit values must be integers from 1 through `min(131072, max(1, max_bytes // 8))`; reserves worst-case JSON escaping plus envelope headroom so valid pages fit the Bridge frame without a second `result_read` layer |
 | `diagnostic_bytes` | `2048` | Maximum stderr tail on a nonzero exit or optional VCS CI typed-outcome diagnostic (0–8192; `0` disables); both are labelled `external-untrusted` and model-visible. The typed text is informational and never changes outcome validation |
 | `ci_branch` | `""` | CI/reporting branch exposed only to `vcs_read` roles and included in the default CI wake set when nonempty |
 | `default_branch` | `""` (shipped example: `"main"`) | Default branch added to the CI live-ref inventory and used as the empty-workspace poll target and for the `sync` receipt `upstream` SHA; empty adds no branch and leaves `upstream` null |
@@ -3576,7 +3581,7 @@ To page, supply both as integers (not booleans): `offset` is a UTF-8 byte
 position from 0 through 9,223,372,036,854,775,807 inclusive (the intrinsic
 signed-64-bit adapter arithmetic bound). `limit` is 1 through the configured
 `vcs.artifact_page_bytes` (default 65,536 bytes). The default formula is
-`min(131072, 524288, max(1, vcs.max_bytes // 8))`; an explicit value may be at most
+`min(131072, max(1, vcs.max_bytes // 8))`; an explicit value may be at most
 `min(131072, max(1, vcs.max_bytes // 8))`, where 131072 is the intrinsic
 `MAX_FRAME // 8` ceiling for worst-case JSON escaping (one UTF-8 byte to six
 characters) plus the VCS record wrapper and the Bridge success envelope. A valid

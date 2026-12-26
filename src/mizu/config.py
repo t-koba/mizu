@@ -18,10 +18,10 @@ from mizu_development import review_policy
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
-from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, lock_policy
+from .fs import ID, READ_PAGE_CHARS, canonical, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
-from mizu_development.vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
+
 CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify", "check_job", "fetch", "probe",
                           "driver_tools",
                           "search", "feed_updates", "consult", "delegate", "delegate_join",
@@ -35,14 +35,6 @@ ENGINES = ("pi", "pi-durable", "codex", "claude")
 MEBIBYTE_BYTES = 1024 * 1024
 #: Default web-response cache TTL; explicit ``[web].cache_seconds`` wins.
 DEFAULT_WEB_CACHE_SECONDS = 1800
-#: Whole-artifact character budget; paged mode uses its own byte budget.
-DEFAULT_ARTIFACT_FULL_READ_CHARS = 524288
-#: Protocol-safe intrinsic ceiling for one artifact page (MAX_FRAME // 8).
-#: Worst-case JSON escaping expands one UTF-8 byte to six characters, plus the
-#: VCS record wrapper and the Bridge success envelope; valid pages therefore
-#: always fit the Bridge frame even though tool_results bypasses generic paging
-#: for artifact byte pages. Mechanism, never operator policy.
-MAX_ARTIFACT_PAGE_BYTES = MAX_FRAME // 8
 #: Recovery-probe identity hashing uses this maximum executable size by default.
 #: The operator may adjust the host I/O budget; values use the TOML integer range.
 DEFAULT_PROBE_EXECUTABLE_BYTES = 256 * 1024 * 1024
@@ -102,12 +94,6 @@ DEFAULT_SMOKE_RETENTION_METADATA_BYTES = 64 * 1024 * 1024
 DEFAULT_SMOKE_RETENTION_REPORT_BYTES = 5000 * 16 * 1024 * 1024
 
 MAX_RESOURCES = 64
-#: Fixed bound for explicitly added CI wake branches beyond `ci_branch`.
-MAX_CI_WAKE_EXTRA_BRANCHES = 64
-# CI observation retention defaults; the total per-map envelope stays fixed.
-DEFAULT_CI_CACHE_MAX_BRANCHES = 128
-DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH = 16
-MAX_CI_CACHE_ROWS = 2048
 #: Protocol wait bound mirrored in protocol.finish.wait_seconds; keep both at 86400.
 MAX_WAIT_SECONDS = 86400
 MAX_NO_PROGRESS_BACKOFF_SECONDS = MAX_WAIT_SECONDS
@@ -210,14 +196,6 @@ def _independent_wait_roles(config: Config, names):
              else ((name, config.roles[name]) for name in names if name in config.roles))
     return ((name, role) for name, role in items
             if role.event_wakes or role.daemon or role.interval_seconds or role.calendar)
-
-
-def artifact_page_bytes(settings: dict) -> int:
-    """Configured page budget, defaulting below the adapter JSON envelope cap
-    and the protocol-safe intrinsic page ceiling."""
-    default = min(524288, max(1, settings.get("max_bytes", 524288) // 8))
-    default = min(MAX_ARTIFACT_PAGE_BYTES, default)
-    return settings.get("artifact_page_bytes", default)
 
 
 def _tz_database_missing() -> bool:
@@ -2171,142 +2149,6 @@ def _validate_effects(config: Config, roles: dict) -> None:
                 raise ConfigError(f"{scope}.outcome_effects.terminal conflicts with {effect}: {sorted(overlap)}")
 
 
-
-def _vcs(data: dict, queues: dict, roles: dict, drivers: dict) -> dict:
-    """Parse the VCS section and cross-check the queues it names."""
-    vcs = data.get("vcs", {})
-    keys(vcs, {"artifact_full_read_chars", "artifact_page_bytes", "command", "timeout_seconds",
-               "max_bytes", "diagnostic_bytes", "ci_branch", "default_branch", "ci_wake_extra_branches", "ci_rewake_seconds",
-               "poll_enabled", "poll_proposals_enabled", "wait_driver", "observation_queue", "ci_wake_queue", "approval_queue", "author_queues", "change_stream_enabled", "ci_wait_descendants",
-               "poll_interval_seconds", "poll_max_branches", "poll_max_ci_wait_targets",
-               "ci_cache_max_branches", "ci_cache_max_checks_per_branch",
-               "poll_fetch_timeout_seconds", "poll_status_timeout_seconds",
-               "retire_grant", "owned_prefixes", "protected_refs",
-               "close_grant", "merge_grant"}, "vcs")
-    from mizu_development import author_notices
-    author_notices.validate(vcs.get("author_queues", {}), queues, roles, drivers)
-    raw_vcs = vcs
-    vcs = {"command": [], "timeout_seconds": 20,
-           "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,
-           "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
-           "ci_branch": "", "default_branch": "", "ci_wake_extra_branches": [], "ci_rewake_seconds": 1800,
-           "poll_enabled": False, "poll_proposals_enabled": False, "wait_driver": "", "observation_queue": "", "ci_wake_queue": "", "approval_queue": "",
-           "change_stream_enabled": False, "ci_wait_descendants": True,
-           "poll_interval_seconds": DEFAULT_VCS_POLL_INTERVAL_SECONDS, "poll_max_branches": 4, "poll_max_ci_wait_targets": 16,
-           "ci_cache_max_branches": DEFAULT_CI_CACHE_MAX_BRANCHES,
-           "ci_cache_max_checks_per_branch": DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
-           "poll_fetch_timeout_seconds": 30,
-           "poll_status_timeout_seconds": 15, "retire_grant": False,
-           "owned_prefixes": [], "protected_refs": [],
-           "close_grant": False, "merge_grant": False, **vcs}
-    vcs["change_stream_enabled"] = boolean(vcs["change_stream_enabled"], "vcs.change_stream_enabled")
-    strings(vcs["command"], "vcs.command")
-    if vcs["command"] and any(not s or "\n" in s for s in vcs["command"]):
-        raise ConfigError("vcs.command must be a nonempty argv array without newlines")
-    for k in ("timeout_seconds", "max_bytes"):
-        number(vcs[k], f"vcs.{k}", 1, 16777216)
-    number(vcs["artifact_full_read_chars"], "vcs.artifact_full_read_chars", 1, TOML_INTEGER_MAX)
-    vcs["artifact_page_bytes"] = artifact_page_bytes(vcs)
-    number(vcs["artifact_page_bytes"], "vcs.artifact_page_bytes", 1,
-           min(MAX_ARTIFACT_PAGE_BYTES, max(1, vcs["max_bytes"] // 8)))
-    number(vcs["diagnostic_bytes"], "vcs.diagnostic_bytes", 0, ADAPTER_DIAGNOSTIC_BYTES_MAX)
-    vcs["ci_branch"] = string(vcs["ci_branch"], "vcs.ci_branch")
-    if vcs["ci_branch"] and (len(vcs["ci_branch"]) > 256 or any(c.isspace() for c in vcs["ci_branch"])):
-        raise ConfigError("vcs.ci_branch must be empty or a branch name without whitespace (at most 256 chars)")
-    vcs["default_branch"] = string(vcs["default_branch"], "vcs.default_branch")
-    if vcs["default_branch"] and (len(vcs["default_branch"]) > 256
-                                  or any(c.isspace() for c in vcs["default_branch"])):
-        raise ConfigError("vcs.default_branch must be empty or a branch name without whitespace (at most 256 chars)")
-    vcs["ci_wake_extra_branches"] = strings(
-        vcs["ci_wake_extra_branches"], "vcs.ci_wake_extra_branches")
-    if len(vcs["ci_wake_extra_branches"]) > MAX_CI_WAKE_EXTRA_BRANCHES:
-        raise ConfigError("vcs.ci_wake_extra_branches must contain at most 64 branch names")
-    from .vcs import check_branch as _check_vcs_branch
-    for branch in vcs["ci_wake_extra_branches"]:
-        try:
-            _check_vcs_branch(branch)
-            if any(character.isspace() for character in branch):
-                raise ValueError("whitespace in branch name")
-        except Exception as exc:
-            raise ConfigError(
-                "vcs.ci_wake_extra_branches must contain valid branch names") from exc
-    from mizu_development.vcs_responses import MAX_CHECKS
-    number(vcs["ci_cache_max_branches"], "vcs.ci_cache_max_branches", 1, MAX_CI_CACHE_ROWS)
-    number(vcs["ci_cache_max_checks_per_branch"], "vcs.ci_cache_max_checks_per_branch",
-           1, MAX_CHECKS)
-    selected = set(vcs["ci_wake_extra_branches"])
-    if vcs["ci_branch"]:
-        selected.add(vcs["ci_branch"])
-    capacity = max(vcs["ci_cache_max_branches"], len(selected), 1)
-    if capacity * vcs["ci_cache_max_checks_per_branch"] > MAX_CI_CACHE_ROWS:
-        raise ConfigError("vcs CI cache effective branches times checks per branch must not exceed 2048")
-    vcs["retire_grant"] = boolean(vcs["retire_grant"], "vcs.retire_grant")
-    vcs["close_grant"] = boolean(vcs["close_grant"], "vcs.close_grant")
-    vcs["merge_grant"] = boolean(vcs["merge_grant"], "vcs.merge_grant")
-    vcs["owned_prefixes"] = strings(vcs["owned_prefixes"], "vcs.owned_prefixes")
-    vcs["protected_refs"] = strings(vcs["protected_refs"], "vcs.protected_refs")
-    if vcs["owned_prefixes"] or vcs["protected_refs"]:
-        from mizu_development.vcs_branches import check_namespace
-        try:
-            check_namespace(vcs["owned_prefixes"], vcs["protected_refs"])
-        except Denied as exc:
-            raise ConfigError(f"vcs.owned_prefixes or vcs.protected_refs: {exc}") from exc
-    number(vcs["ci_rewake_seconds"], "vcs.ci_rewake_seconds", 60, 86400)
-    vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
-    vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
-    vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
-    vcs["wait_driver"] = string(vcs["wait_driver"], "vcs.wait_driver")
-    wait_driver = drivers.get(vcs["wait_driver"]) if vcs["wait_driver"] else None
-    if vcs["wait_driver"] and (wait_driver is None or wait_driver.roles
-                                or wait_driver.observation_queue is not None):
-        raise ConfigError("vcs.wait_driver must name a configured host-only action driver without roles or an observation queue")
-    if vcs["poll_enabled"] and vcs["command"] and not wait_driver:
-        raise ConfigError("Active VCS polling requires an explicit host-only vcs.wait_driver")
-    if vcs["poll_proposals_enabled"] and not (vcs["poll_enabled"] and wait_driver
-                                               and vcs["observation_queue"]):
-        raise ConfigError("vcs.poll_proposals_enabled requires poll_enabled, vcs.wait_driver and observation_queue")
-    active_ci_wake = (vcs["poll_enabled"] and bool(vcs["command"])
-                      and bool(vcs["ci_branch"] or vcs["ci_wake_extra_branches"]))
-    if active_ci_wake and "ci_wake_queue" not in raw_vcs:
-        raise ConfigError(
-            "Active cached-CI wake policy requires an explicit vcs.ci_wake_queue; "
-            "declare its queue or set vcs.ci_wake_queue = \"\" to disable it")
-    from .kernel.queues import allows as _queue_allows
-    for key, writer in (("observation_queue", "host"), ("ci_wake_queue", "host"), ("approval_queue", "operator")):
-        vcs[key] = string(vcs[key], f"vcs.{key}")
-        if vcs[key] and (vcs[key] not in queues or not _queue_allows(queues[vcs[key]].write, writer)):
-            raise ConfigError(f"vcs.{key} must name a declared queue that {writer} may write")
-        if key == "ci_wake_queue" and vcs[key]:
-            queue = queues[vcs[key]]
-            if (set(queue.write) != {"host"} or not _queue_allows(queue.read, "host")
-                    or not queue.wake):
-                raise ConfigError("vcs.ci_wake_queue must be host-only writable, host-readable and declare role wake readers")
-            from mizu_development.ci_wake import validate_queue_schema as _validate_ci_wake_queue_schema
-            _validate_ci_wake_queue_schema(queue)
-            if not ({"host", "author"} & set(queue.replace)):
-                raise ConfigError("vcs.ci_wake_queue must allow the host to replace its prior event")
-            from .prompt_sections import included as _prompt_sections_included
-            for principal in queue.wake:
-                role_name = principal.removeprefix("role:")
-                role = roles.get(role_name)
-                if role is None:
-                    raise ConfigError("vcs.ci_wake_queue wake readers must name configured roles")
-                if not _queue_allows(queue.read, principal):
-                    raise ConfigError("vcs.ci_wake_queue wake readers must have queue read access")
-                if "queues" not in _prompt_sections_included(role):
-                    raise ConfigError("vcs.ci_wake_queue wake readers must include queue prompt context")
-                if not role.daemon and "queue" not in role.event_wakes:
-                    raise ConfigError("non-daemon vcs.ci_wake_queue readers must subscribe to queue events")
-    number(vcs["poll_interval_seconds"], "vcs.poll_interval_seconds", 15, 86400)
-    number(vcs["poll_max_branches"], "vcs.poll_max_branches", 1, 64)
-    number(vcs["poll_max_ci_wait_targets"], "vcs.poll_max_ci_wait_targets", 1, 64)
-    number(vcs["poll_fetch_timeout_seconds"], "vcs.poll_fetch_timeout_seconds", 1, 300)
-    number(vcs["poll_status_timeout_seconds"], "vcs.poll_status_timeout_seconds", 1, 300)
-    if wait_driver is not None and wait_driver.timeout_seconds > vcs["poll_status_timeout_seconds"]:
-        raise ConfigError("vcs.wait_driver.timeout_seconds must not exceed poll_status_timeout_seconds")
-    return vcs
-
-
 def load(file: Path) -> Config:
     file = file.expanduser().resolve()
     data, input_files = _load_merged(file)
@@ -2357,12 +2199,8 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
-    vcs = _vcs(data, queues, roles, drivers)
-    ci_wake_queue = vcs["ci_wake_queue"]
-    if ci_wake_queue and (vcs["observation_queue"] == ci_wake_queue
-                          or any(driver.observation_queue == ci_wake_queue
-                                 for driver in drivers.values())):
-        raise ConfigError("vcs.ci_wake_queue must be dedicated to cached-CI wake events")
+    from mizu_development import vcs_settings
+    vcs = vcs_settings.parse(data.get("vcs", {}), queues, roles, drivers)
     editor = editor_settings(data.get("editor", {}), queues)
     observation_queues = {driver.observation_queue for driver in drivers.values()}
     observation_queues.update((editor.queue, vcs["observation_queue"]))

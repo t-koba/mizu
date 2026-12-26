@@ -10,7 +10,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-# Mirrors config.MAX_CI_WAKE_EXTRA_BRANCHES + 1; this stdlib-only
+# Mirrors vcs_settings.MAX_CI_WAKE_EXTRA_BRANCHES + 1; this stdlib-only
 # driver cannot import the kernel configuration module.
 MAX_BRANCHES = 65
 MAX_IDENTITIES = 8

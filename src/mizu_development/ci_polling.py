@@ -15,7 +15,7 @@ from mizu_development.ci_observation import (ci_cache_limits, _clean_ci_failures
                              _clean_ci_head_coverage, _valid_ci_run,
                              effective_ci_wake_branches)
 from mizu_development.ci_requests import CiRequests
-from mizu.config import MAX_CI_CACHE_ROWS
+from .vcs_settings import MAX_CI_CACHE_ROWS
 from mizu.errors import Denied, MizuError
 from mizu.fs import now as now_iso
 from mizu.publication import Publication

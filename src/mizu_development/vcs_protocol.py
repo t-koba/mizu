@@ -1,5 +1,5 @@
 """Shipped version control tool manuals, wire schemas and paging contract."""
-from mizu.config import MAX_ARTIFACT_PAGE_BYTES
+from .vcs_settings import MAX_ARTIFACT_PAGE_BYTES
 from mizu.tool_schema import array, obj, text
 from .ci_dispatch import MAX_CI_REQUEST_ATTEMPT, MAX_CI_WORKFLOWS
 from .ci_requests import MAX_COVERED_ITEMS

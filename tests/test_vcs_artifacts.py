@@ -8,7 +8,8 @@ from unittest.mock import patch
 from support import Fixture
 from mizu_development import vcs_reads
 from mizu import vcs
-from mizu.config import DEFAULT_ARTIFACT_FULL_READ_CHARS, artifact_page_bytes, load
+from mizu.config import load
+from mizu_development.vcs_settings import DEFAULT_ARTIFACT_FULL_READ_CHARS, MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes
 from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
 
@@ -248,7 +249,7 @@ class ArtifactConfigTests(Fixture):
             with self.subTest(maximum=maximum):
                 configured(max_bytes=maximum)
                 self.assertEqual(load(self.file).vcs["artifact_page_bytes"],
-                                 min(131072, 524288, max(1, maximum // 8)))
+                                 min(131072, max(1, maximum // 8)))
                 page_max = min(131072, max(1, maximum // 8))
                 for value in (1, page_max, page_max + 1, 0, -1, 'true', '"1"', '1.5'):
                     with self.subTest(value=value):
@@ -301,7 +302,6 @@ class ArtifactTests(Fixture):
         self.assertEqual(eof["content"], "")
 
     def test_configured_page_full_read_and_adapter_response_bounds(self):
-        from mizu.config import MAX_ARTIFACT_PAGE_BYTES
         params = {"branch": "mizu", "artifact": NAME}
         for content in ("é😀", "x" * 524289):
             payload = artifact(content)
@@ -475,7 +475,6 @@ class ArtifactTests(Fixture):
         schema = DEFINITIONS["vcs_read"][1]["properties"]
         self.assertEqual(schema["cursor"]["maxLength"], vcs_reads.MAX_ARTIFACT_CURSOR)
         self.assertEqual(schema["offset"]["maximum"], 2**63 - 1)
-        from mizu.config import MAX_ARTIFACT_PAGE_BYTES
         self.assertEqual(schema["limit"]["maximum"], MAX_ARTIFACT_PAGE_BYTES)
         settings = adapter_settings(PAGING_ADAPTER)
         config = dataclasses.replace(self.config, vcs=settings)
@@ -537,7 +536,6 @@ class ArtifactTests(Fixture):
 
     def test_largest_accepted_page_fits_bridge_frame(self):
         from mizu import tool_results
-        from mizu.config import MAX_ARTIFACT_PAGE_BYTES
         from mizu.fs import MAX_FRAME, canonical
         self.assertEqual(MAX_ARTIFACT_PAGE_BYTES, MAX_FRAME // 8)
         self.assertEqual(MAX_ARTIFACT_PAGE_BYTES, 131072)

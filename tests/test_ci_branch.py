@@ -52,12 +52,12 @@ class CiBranchTests(Fixture):
     def test_branch_and_extra_branch_validation(self):
         self._with_vcs_line("ci_branch", 'ci_branch = "mizu"')
         self.assertEqual(load(self.file).vcs["ci_branch"], "mizu")
-        for bad in ('ci_branch = "has space"', 'ci_branch = "has\\nnewline"',
-                    "ci_branch = 3", 'ci_branch = "' + "x" * 257 + '"'):
-            self._with_vcs_line("ci_branch", bad)
-            with self.assertRaises(ConfigError):
-                load(self.file)
-        self._with_vcs_line("ci_branch", 'ci_branch = ""')
+        for key in ("ci_branch", "default_branch"):
+            for bad in ("has space", "has\nnewline", 3, "x" * 257, "../escape", "bad:ref"):
+                self._with_vcs_line(key, f"{key} = {json.dumps(bad)}")
+                with self.subTest(key=key, bad=bad), self.assertRaises(ConfigError):
+                    load(self.file)
+            self._with_vcs_line(key, f'{key} = ""')
         self._with_vcs_line("ci_wake_extra_branches",
                             'ci_wake_extra_branches = ["release/next", "mizu"]')
         self.assertEqual(load(self.file).vcs["ci_wake_extra_branches"],

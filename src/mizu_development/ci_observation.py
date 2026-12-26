@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import math
 
-from mizu.config import (DEFAULT_CI_CACHE_MAX_BRANCHES, DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
-                     MAX_CI_CACHE_ROWS, MAX_CI_WAKE_EXTRA_BRANCHES)
+from mizu.errors import ConfigError
 from mizu.fs import read_json
+from .vcs_settings import (DEFAULT_CI_CACHE_MAX_BRANCHES, DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
+                           MAX_CI_CACHE_ROWS, MAX_CI_WAKE_EXTRA_BRANCHES, cache_limits, wake_branches)
 
 #: Shared per-project poll state filename (timestamps, cursors, bounded CI
 #: facts). Runtime persists it; this module only reads it. Single source so
@@ -41,16 +42,10 @@ def ci_cache_limits(config=None) -> tuple[int, int]:
     settings = getattr(config, "vcs", config)
     if not isinstance(settings, dict):
         settings = {}
-    branches = settings.get("ci_cache_max_branches", MAX_CI_FAILURE_BRANCHES)
-    checks = settings.get("ci_cache_max_checks_per_branch", MAX_CI_CHECKS_PER_BRANCH)
-    from mizu_development.vcs_responses import MAX_CHECKS
-    if (type(branches) is not int or not 1 <= branches <= MAX_CI_CACHE_ROWS
-            or type(checks) is not int or not 1 <= checks <= MAX_CHECKS):
+    try:
+        return cache_limits(settings)
+    except ConfigError:
         return MAX_CI_FAILURE_BRANCHES, MAX_CI_CHECKS_PER_BRANCH
-    branches = max(branches, len(effective_ci_wake_branches(config)), 1)
-    if branches * checks > MAX_CI_CACHE_ROWS:
-        return MAX_CI_FAILURE_BRANCHES, MAX_CI_CHECKS_PER_BRANCH
-    return branches, checks
 
 
 def _valid_ci_run(value) -> str | None:
@@ -356,31 +351,10 @@ def current_ci_failures(project, *, limit: int = MAX_CI_FAILURES) -> list:
 
 def effective_ci_wake_branches(project_config) -> tuple[str, ...]:
     """Deduplicated configured CI wake branches, fail-closed on bad runtime values."""
+    settings = getattr(project_config, "vcs", project_config)
     try:
-        settings = getattr(project_config, "vcs", None)
-        if settings is None and isinstance(project_config, dict):
-            settings = project_config
-        if not isinstance(settings, dict):
-            return ()
-        from mizu.vcs import check_branch as _check_branch
-        primary = settings.get("ci_branch", "")
-        extras = settings.get("ci_wake_extra_branches", ())
-        if (not isinstance(primary, str)
-                or not isinstance(extras, (list, tuple))
-                or len(extras) > MAX_CI_WAKE_EXTRA_BRANCHES):
-            return ()
-        candidates = ([primary] if primary else []) + list(extras)
-        result = set()
-        for candidate in candidates:
-            try:
-                valid = _check_branch(candidate)
-                if any(character.isspace() for character in valid):
-                    return ()
-            except Exception:
-                return ()
-            result.add(valid)
-        return tuple(sorted(result))
-    except Exception:
+        return wake_branches(settings) if isinstance(settings, dict) else ()
+    except ConfigError:
         return ()
 
 

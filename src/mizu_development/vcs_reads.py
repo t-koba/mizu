@@ -5,7 +5,7 @@ import hashlib
 import re
 
 from mizu import vcs
-from mizu.config import DEFAULT_ARTIFACT_FULL_READ_CHARS, MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes
+from .vcs_settings import DEFAULT_ARTIFACT_FULL_READ_CHARS, MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes
 from mizu.errors import Denied
 from mizu.vcs import _SHA, _reject_terminal_controls, check_branch
 from . import vcs_proposals, vcs_responses
