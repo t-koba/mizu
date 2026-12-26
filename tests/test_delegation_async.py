@@ -15,8 +15,9 @@ from mizu import delegation_async
 from mizu.admission import role_exclusion
 from mizu.delegation_jobs import DelegationJobs, digest
 from mizu.errors import Busy, Denied
-from mizu.fs import lock
+from mizu.fs import lock, lock_timeout
 from mizu.config import load
+from mizu.platform import current_pipe_poll_interval
 from mizu.project import Project
 from mizu.protocol import tool_definitions
 from mizu.runtime import Engine
@@ -279,11 +280,14 @@ class AsyncDelegationTests(Fixture):
             engine.run(self.project, 'worker')
         self.assertEqual(len(set(jobs)), 2)
 
-    def test_spend_is_shared_and_child_has_no_collaboration_tools(self):
+    def test_child_shares_spend_and_runtime_policy_but_not_collaboration_tools(self):
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, lock_timeout_seconds=7, pipe_poll_interval_ms=17))
         seen = {}
 
         def work(ctx, *_):
             if ctx.role.name == 'helper':
+                seen['policy'] = lock_timeout(), current_pipe_poll_interval()
                 seen['spend_child'] = ctx._spend
                 seen['tools'] = [tool['name'] for tool in tool_definitions(ctx.role.capabilities)]
                 seen['delegate_injection'] = ctx.delegate
@@ -295,6 +299,7 @@ class AsyncDelegationTests(Fixture):
             seen['result'] = _join_until_terminal(ctx, accepted['id'])
 
         self.run_parent(work)
+        self.assertEqual(seen['policy'], (7, 0.017))
         self.assertIs(seen['spend_child'], seen['spend_parent'])
         self.assertNotIn('mizu_delegate', seen['tools'])
         self.assertNotIn('mizu_delegate_join', seen['tools'])

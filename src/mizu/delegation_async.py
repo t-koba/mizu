@@ -163,7 +163,8 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
             with launch:
                 if not admitted:
                     return
-            _run(engine, parent, child, role, snap)
+            with engine.config.runtime_policy():
+                _run(engine, parent, child, role, snap)
 
         with launch:
             try:

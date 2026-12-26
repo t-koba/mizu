@@ -618,7 +618,8 @@ invocations.
 
 Lock timeout policy is execution-local, not a process-global setting changed by loading
 configuration or creating a project. CLI execution, Engine runs, tool-handler threads
-and consultation workers bind their owning configuration; the daemon rebinds after a
+and child workers (including async handback) bind their owning configuration;
+the daemon rebinds after a
 successful reload. Concurrent or nested configurations cannot overwrite one another's
 policy. Each half has its own budget (up to twice the configured value in total, not
 including filesystem operations or the critical section). The validated 86,400-second
