@@ -13,16 +13,15 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events, held_fact_events,
                queue_facts)
-from mizu_development import ci_waits, proposal_waits, reviews
+from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
-from .fs import digest, shared_lock
+from .fs import digest
 from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
-from mizu_development import lifecycle
 from mizu_development.work_queue_store import QueueWorkStore
 from .wake_evidence import _operator_woke, _role_cursor, is_current_observed_cursor
 
@@ -79,26 +78,6 @@ def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
     except Exception:
         return False
 
-def _receipt_wait_due(store, role, *, limit=1) -> bool:
-    """Whether a CI or exact proposal wait has a deliverable event for the role.
-
-    Holds ``records.lock`` shared once (read-only, so simultaneous observers do
-    not serialize while writers stay excluded) and feeds this role's CI and
-    proposal waits from the current-state index to the route-owned read-only
-    accumulator; CI evidence and time-dependent readiness are reevaluated each
-    poll. Index failures abort. No recovery, writes, syncs or delivery/ack
-    observation.
-    """
-    ci_state = ci_waits.readiness_init(store, role, limit=limit)
-    proposal_state = proposal_waits.readiness_init(store, role, limit=limit)
-    with shared_lock(store.root / "locks" / "records.lock"):
-        for item in store.current_items(statuses=lifecycle.HOLDING, holder=role,
-                                        wait_kinds=(*ci_waits.KINDS, proposal_waits.KIND)):
-            ci_waits.readiness_feed(ci_state, store, item)
-            proposal_waits.readiness_feed(proposal_state, store, item)
-        return bool(ci_waits.readiness_events(ci_state)
-                    or proposal_waits.readiness_events(proposal_state))
-
 
 def _held_fact_due(project: Project, role_name, config) -> bool:
     """Whether a configured role has an unacknowledged verdict fact held for it."""
@@ -140,7 +119,7 @@ def _role_event_kinds_due(project: Project, role_name=None, *,
                 if first_only:
                     return frozenset(kinds)
             if (not wait_probes_completed
-                    and _receipt_wait_due(QueueWorkStore(project), name, limit=1)):
+                    and work_wait_results.shared_events(QueueWorkStore(project), name, limit=1)):
                 kinds.add("wait")
                 if first_only:
                     return frozenset(kinds)
@@ -343,7 +322,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             try:
                 receipt_waits = QueueWorkStore(project)
                 value = any(check_jobs.wake_ready(project, name)
-                            or _receipt_wait_due(receipt_waits, name, limit=1)
+                            or work_wait_results.shared_events(receipt_waits, name, limit=1)
                             for name in names)
                 if not value:
                     # The identical role set is examined again later by

@@ -3843,10 +3843,13 @@ For a receipt-pinned `ci` wait, the existing exact status poll also records a
 first qualifying check in normalized name order must have exactly one matching
 name, the pinned SHA, `state="cancelled"` and valid `completed_at` in a
 complete response. One notice per waiter revision coalesces subsequent
-cancellations. The holder receives it in `wait_events` with the receipt,
+cancellations. The notice names the receipt,
 branch, SHA and one external-untrusted check (including run if present).
-Explicit `ack_events` confirms only this notice; otherwise it replays until
-terminal evidence or waiter replacement supersedes it. It grants no dispatch
+The worker receives it on `work_wait_results` (include `ci_cancelled` in the
+queue's required `kind` values); other holders receive it in `wait_events`.
+Terminal evidence or waiter replacement suppresses new notices. An already
+queued notice remains pending until explicitly acknowledged. `ack_events`
+confirms only the selected delivery. It grants no dispatch
 permission and changes no work item. A complete exact set of terminal checks
 (`success`, `failure` or `cancelled`) settles the wait: a cancelled check is a
 finished observation of that revision, so it delivers a non-success terminal

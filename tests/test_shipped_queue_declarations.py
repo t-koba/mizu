@@ -194,7 +194,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
                 self.assertIn("wait_event", result_queue.query_indexes)
                 self.assertIn("wait_event", result_queue.query_live_indexes)
                 self.assertEqual(result_queue.fields["kind"].values,
-                                 ("ci", "publication_recorded", "publication_outcome", "proposal_merged"))
+                                 ("ci", "ci_cancelled", "publication_recorded", "publication_outcome", "proposal_merged"))
                 self.assertTrue(queues["work_wait_result_acks"].removal_binding)
                 self.assertEqual(set(queues["work_wait_result_acks"].query_indexes),
                                  {"source_id", "ack_token"})

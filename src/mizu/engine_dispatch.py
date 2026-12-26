@@ -11,8 +11,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events, held_fact_events,
                lock_diagnostics, queue_facts)
-from mizu_development import ci_waits
-from mizu_development import proposal_waits
+from mizu_development import work_wait_results
 from . import scheduling as _scheduling
 from mizu_development.ci_conclusions import deliverable
 from .config import failure_reaction, recorded_finish_effects
@@ -87,19 +86,8 @@ class EngineDispatchMixin:
                          "subscribed": (held_fact_events.SOURCE,) if subscribed_held else (),
                          "events": []}
         held_fact_rows = held_page["events"]
-        wait_limit = project.config.limits.wait_events_limit
-        if role_name == "worker":
-            # Receipt-backed wait results for the operational work holder are
-            # host-produced queue messages; never expose the legacy shared
-            # delivery side channel to that role. Other holders retain their
-            # configured shared-record route.
-            ci_events, ci_manifest = [], ()
-            proposal_events, proposal_manifest = [], ()
-        else:
-            ci_events, ci_manifest = ci_waits.delivery(work_items, role_name, limit=wait_limit)
-            proposal_events, proposal_manifest = proposal_waits.delivery(
-                work_items, role_name, limit=wait_limit)
-        wait_events = [*ci_events, *proposal_events]
+        wait_events, ci_manifest, proposal_manifest = work_wait_results.freeze_shared(
+            work_items, role_name, limit=project.config.limits.wait_events_limit)
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         try:
             ci_conclusions = deliverable(project, self.config, role_name)

@@ -11,7 +11,7 @@ from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import PREVIEW_BYTES, canonical, now
 from mizu.project import Project
-from mizu.runtime import should_run
+from mizu.runtime import _role_events_due
 from mizu.storage import audit, reclaim
 
 DECLARATION = '''
@@ -98,34 +98,32 @@ class HostRecordTests(CiWaitFixture):
             self.assertEqual(self.write()['record']['subject'], self.subject)
 
     def test_refusal_wakes_only_holder_and_explicit_ack_never_completes(self):
-        item = self.block()
-        snap = {**self.snapshot, 'outcome': 'done', 'wake_generation': self.project.control()['wake_generation']}
-        self.assertFalse(should_run(self.project, snap, role_name='worker'))
+        item = self.block(actor='reviewer')
+        self.assertFalse(_role_events_due(self.project, 'reviewer'))
         result = self.write()
         with patch('mizu.vcs.invoke', side_effect=AssertionError('No provider call')):
-            self.assertTrue(should_run(self.project, snap, role_name='worker'))
-            self.assertEqual(ci_waits.pending(self.store, 'reviewer'), [])
-            context = self.delivery_context()
+            self.assertTrue(_role_events_due(self.project, 'reviewer'))
+            self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
+            context = self.delivery_context('reviewer')
         event = context.wait_events[0]
         self.assertEqual(event['outcome'], self.refused)
         self.assertEqual(event['source_digest'], result['record_digest'])
         self.assertEqual(event['snapshot_id'], self.snapshot['id'])
         ci_waits.complete(context, {'outcome': 'wait'})
-        self.assertEqual(self.delivery_context().wait_events, context.wait_events)
-        foreign = self.delivery_context('reviewer')
+        self.assertEqual(self.delivery_context('reviewer').wait_events, context.wait_events)
+        foreign = self.delivery_context('worker')
         with self.assertRaises(Denied):
             ci_waits.validate_selection(foreign, [event['ack_token']])
         self.acknowledge_delivery(context)
-        self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
-        # Acknowledgement retires the event wake, not the blocked work item;
-        # ready work alone does not wake a writer.
-        self.assertFalse(should_run(self.project, snap, role_name='worker'))
-        ready = open_pages.page_ready(self.store, role_name='worker')
+        self.assertEqual(ci_waits.pending(self.store, 'reviewer'), [])
+        # Acknowledgement retires the event wake, not the blocked item.
+        self.assertFalse(_role_events_due(self.project, 'reviewer'))
+        ready = open_pages.page_ready(self.store, role_name='reviewer')
         self.assertEqual(ready['items'][0]['wait_liveness']['outcome'], 'refused')
-        self.assertEqual(open_pages.page_ready(self.store, role_name='reviewer')['total'], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['total'], 0)
         self.assertEqual(self.store.get(item['id']), item)
-        second = self.block('another-wait')
-        self.assertEqual(ci_waits.pending(self.store, 'worker')[0]['work_item'], second['id'])
+        second = self.block('another-wait', actor='reviewer')
+        self.assertEqual(ci_waits.pending(self.store, 'reviewer')[0]['work_item'], second['id'])
 
     def test_exact_supersession_accepts_retained_unpublished_replacement(self):
         item = self.block()

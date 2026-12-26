@@ -183,14 +183,14 @@ def fresh_generation(project, role) -> str:
     if not isinstance(goal, str) or not goal.strip():
         raise Denied("Work-order goal is unavailable")
     from mizu import queue_facts
-    from mizu_development import ci_waits
+    from mizu_development import work_wait_results
     from mizu_development.ci_observation import wake_ci_facts
     config = project.config
     goal_digest = digest(goal.encode("utf-8"))
     store = QueueWorkStore(project)
     inputs = _pages(store, config, role, review=True)
     inputs.update(goal_digest=goal_digest, ci_current_summary=wake_ci_facts(project, config),
-                  wait_events=list(ci_waits.pending(store, role.name,
-                                                    limit=config.limits.wait_events_limit)),
+                  wait_events=work_wait_results.shared_events(
+                      store, role.name, limit=config.limits.wait_events_limit),
                   queues=queue_facts.opening(project, role.name))
     return generation_from_captured(inputs)

@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
                      with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement, held_fact_events, vcs
-from mizu_development import ci_requests, ci_waits
+from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu.config import PublicationEvidence
 from mizu.kernel import Driver
 from mizu.errors import Denied
@@ -142,7 +142,7 @@ class CiWaitTests(CiWaitFixture):
                 if check_job else worker.capabilities)
             with self.subTest(expected_calls=expected_calls), \
                     patch("mizu.runtime.check_jobs.wake_ready", return_value=False) as check_ready, \
-                    patch("mizu.role_admission._receipt_wait_due", wait_due):
+                    patch("mizu_development.work_wait_results.shared_events", wait_due):
                 self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
             self.assertEqual(check_ready.call_count, 1)
             self.assertEqual(wait_due.call_count, expected_calls)
@@ -151,29 +151,18 @@ class CiWaitTests(CiWaitFixture):
     def test_wait_arriving_between_probes_is_seen_on_next_evaluation(self):
         self.block()
         snapshot = self._idle_writer_snapshot()
-        from mizu import role_admission as admission_module
-        original_due = admission_module._receipt_wait_due
-        calls = 0
+        from mizu import queue_facts
+        original_due = queue_facts.due
 
-        def due_then_publish(store, role, *, limit=1):
-            nonlocal calls
-            calls += 1
-            due = original_due(store, role, limit=limit)
-            if calls == 1:
-                # Publish durable CI evidence after the first successful empty
-                # probe, at the point the old second scan would have seen it.
-                self.poll()
+        def due_then_publish(project, role):
+            due = original_due(project, role)
+            self.poll()
+            work_wait_results.mirror_pending(project)
             return due
 
-        with (patch("mizu.project.Project.consumer_wake", side_effect=AssertionError("writer scan")),
-              patch("mizu.runtime.check_jobs.wake_ready", return_value=False),
-              patch("mizu.role_admission._receipt_wait_due", side_effect=due_then_publish) as wait_due):
+        with patch.object(queue_facts, "due", side_effect=due_then_publish):
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-            self.assertEqual(wait_due.call_count, 1)
-            # The negative result is local to the first evaluation. The new
-            # durable receipt is found by the next call, not lost in a cache.
-            self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-            self.assertEqual(wait_due.call_count, 2)
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
 
     def test_terminal_ci_event_wakes_without_ready_cursor_change(self):
         reviewer = dataclasses.replace(
@@ -219,28 +208,42 @@ class CiWaitTests(CiWaitFixture):
             self.poll(rows)
             self.assertFalse(ci_waits.pending(self.store, "worker"))
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        generation = work_wait_results.input_generation(self.project)
         result, reader = self.poll([row])
         reader.assert_called_once()
         self.assertEqual(result["observed"], 0)
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-        context = self.delivery_context()
-        notice, = context.wait_events
-        self.assertEqual((notice["kind"], notice["checks"]), ("ci_cancelled", [row]))
-        self.acknowledge_delivery(context)
-        self.poll([row])
+        # A partial cancellation is not terminal evidence. The worker has no
+        # shared delivery, so only a real queue message may wake the writer.
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+        self.assertNotEqual(work_wait_results.input_generation(self.project), generation)
+        notice, = work_wait_results.mirror_pending(self.project)
+        detail = json.loads(notice["body"]["detail"])
+        self.assertEqual((detail["kind"], detail["checks"]), ("ci_cancelled", [row]))
+        self.assertNotIn("conclusion", detail)
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+
+        def consume(ctx, *_):
+            message, = ctx.handle("queue_read", {"queue": work_wait_results.QUEUE})["messages"]
+            self.assertEqual(message["id"], notice["id"])
+            ctx.handle("finish", {"outcome": "wait", "summary": "Notice received",
+                                  "state": "Now: partial cancellation.\nNext: Await CI",
+                                  "wait_seconds": 3600, "ack_events": [message["ack_token"]]})
+
+        run = Engine(self.config, driver=ScriptDriver(consume)).run(self.project, "worker", event_trigger=True)
+        self.assertEqual(run["status"], "completed")
+        self.poll([row])
+        self.assertEqual(work_wait_results.mirror_pending(self.project), [])
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
         self.assertEqual(self.store.get(item["id"]), item)
         self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
         self.poll()
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-        success, = self.delivery_context().wait_events
-        self.assertEqual(success["publication_id"], notice["publication_id"])
-        self.assertEqual(success["conclusion"], "success")
-        self.assertNotEqual(success["ack_token"], notice["ack_token"])
+        success, = work_wait_results.mirror_pending(self.project)
+        self.assertNotEqual(success["id"], notice["id"])
+        self.assertEqual(json.loads(success["body"]["detail"])["conclusion"], "success")
         self.store.transition(item["id"], expected_rev=2, status="open", actor="worker",
                               reason="Replacement passed")
         with self.assertRaises(Denied):
-            ci_waits.shared_store(self.store).get(notice["record_id"])
+            ci_waits.shared_store(self.store).get(f"ci-wait:{item['id']}:2:cancelled")
 
     def test_complete_cancelled_set_settles_the_wait_as_failure(self):
         item = self.block()
@@ -665,24 +668,24 @@ class CiWaitTests(CiWaitFixture):
             self.assertFalse(payload["reported_checks_truncated"])
 
     def test_terminal_failure_wakes_and_only_explicit_receipt_stops_replay(self):
-        item = self.block()
+        item = self.block(actor="reviewer")
         result, _ = self.poll([self.rows()[0], {**self.rows()[1], "state": "failure"}])
         self.assertEqual(result["observed"], 1)
-        context = self.delivery_context()
+        context = self.delivery_context("reviewer")
         events = context.wait_events
         self.assertEqual((len(events), events[0]["conclusion"], events[0]["rev"]), (1, "failure", 2))
         self.assertEqual(events[0]["publication_id"], self.publication.id)
         self.assertEqual(events[0]["trust"], "external-untrusted")
         self.assertEqual(events[0]["checks"][1]["run"], "run-unit")
-        self.assertTrue(_role_events_due(self.project, "worker"))
-        self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
+        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
         result, reader = self.poll()
         self.assertEqual(result["polled"], 0)
         reader.assert_not_called()
         self.acknowledge_delivery(context)
         self.acknowledge_delivery(context)
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertFalse(_role_events_due(self.project, "worker"))
+        self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
         self.assertEqual(self.store.get(item["id"]), item)
 
     def test_nonworker_dispatch_preserves_shared_ci_delivery_and_rechecks_waiter(self):
@@ -1230,22 +1233,22 @@ class CiWaitTests(CiWaitFixture):
         self.assertIsNone(ci_waits.poll(self.config, self.project, resumed,
                                        now=self.clock, interval=15, reader=reader))
 
-    def test_writer_wakes_after_done_but_control_gates_and_ack_still_hold(self):
+    def test_writer_result_queue_wakes_after_done_but_control_gates_still_hold(self):
         self.block()
         snap = {**self.project.snapshots.get(), "outcome": "done",
                 "wake_generation": self.project.control()["wake_generation"]}
         self.assertFalse(should_run(self.project, snap, role_name="worker"))
         self.poll()
+        work_wait_results.mirror_pending(self.project)
         self.assertTrue(should_run(self.project, snap, role_name="worker"))
         for control in ({"paused": True}, {"draining": True}, {"armed": False}):
             self.project.set_control(armed=True, paused=False, draining=False)
             self.project.set_control(**control)
             self.assertFalse(should_run(self.project, snap, role_name="worker"))
         self.project.set_control(armed=True, paused=False, draining=False)
-        context = self.delivery_context()
-        self.acknowledge_delivery(context)
-        self.assertFalse(_role_events_due(self.project, "worker"))
-        self.assertTrue(should_run(self.project, snap, role_name="worker"))  # Unhandled blocked work stays ready.
+        self.assertFalse(_role_events_due(self.project, "worker"))  # Not a second shared wake.
+        self.assertTrue(should_run(self.project, snap, role_name="worker"))
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 1)
 
     def test_poll_project_persists_ci_wait_state(self):
         self.block()
@@ -1893,17 +1896,15 @@ class PublicationCiWaitTests(CiWaitFixture):
                 waits.stored(self.store, {**item["wait"], key: value})
 
     def test_matching_receipt_terminal_result_uses_host_poll_and_explicit_replay_ack(self):
-        item = self.block()
-        snap = {**self.snapshot, "outcome": "done",
-                "wake_generation": self.project.control()["wake_generation"]}
-        self.assertFalse(should_run(self.project, snap, role_name="worker"))
+        item = self.block(actor="reviewer")
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
         receipt = Publication.record_external(
             self.project.root, branch="published", published_sha=SHA,
             code_digest=self.snapshot["code_digest"], approval="approval", run="external-run",
             projection=public_source_identity(self.snapshot["files"]))
         # The exact publication notice wakes the holder; it is not a CI result,
         # a branch-head fallback or automatic dispatch.
-        self.assertTrue(should_run(self.project, snap, role_name="worker"))
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
         with patch("mizu_development.vcs_poll.poll_upstream", return_value=None), \
                 patch("mizu_development.vcs_poll.poll_ci", return_value=None), \
                 patch("mizu_development.vcs_poll.poll_proposals", return_value=None), \
@@ -1911,9 +1912,9 @@ class PublicationCiWaitTests(CiWaitFixture):
             events = poll_project_vcs(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(events[0]["observed"], 1)
         self.assertEqual(adapter.call_args.args[2], {"op": "status", "branch": "published", "sha": SHA})
-        self.assertTrue(should_run(self.project, snap, role_name="worker"))
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
         self.assertEqual(ci_waits.pending(self.store, "searcher"), [])
-        context = self.delivery_context()
+        context = self.delivery_context("reviewer")
         notice = next(event for event in context.wait_events
                       if event["kind"] == "publication_recorded")
         self.assertEqual({key: notice[key] for key in ("snapshot_id", "code_digest", "publication_id", "sha")},
@@ -1927,12 +1928,11 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(event["conclusion"], "failure")
         self.assertEqual(event["snapshot_relation"], "exact")
         ci_waits.complete(context, {"outcome": "wait", "summary": "Not handled"})
-        self.assertEqual(self.delivery_context().wait_events, context.wait_events)
+        self.assertEqual(self.delivery_context("reviewer").wait_events, context.wait_events)
         self.acknowledge_delivery(context)
-        self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertFalse(_role_events_due(self.project, "worker"))
-        self.assertFalse(should_run(self.project, snap, role_name="worker"))
-        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["items"][0]["wait_liveness"]["outcome"], "failure")
+        self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
+        self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["items"][0]["wait_liveness"]["outcome"], "failure")
         result, reader = self.poll()
         self.assertEqual(result["observed"], 0)
         reader.assert_not_called()

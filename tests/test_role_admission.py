@@ -1,14 +1,10 @@
-"""Focused owner tests for bounded role-admission facts and their runtime seam."""
+"""Focused owner tests for bounded role-admission facts."""
 import unittest
 from unittest.mock import patch
 
-from mizu import role_admission, runtime
+from mizu import role_admission
 from mizu.config import OutcomeEffects
 from mizu_development.finish import progress_record
-
-OWNED = ('_progress_self_admits', '_on_change_observed',
-         '_receipt_wait_due', '_role_events_due')
-
 
 def _progress(role):
     return progress_record({}, role, (), {}, "continue", ready_work=None,
@@ -16,11 +12,6 @@ def _progress(role):
 
 
 class RoleAdmissionOwnerTests(unittest.TestCase):
-    def test_runtime_reexports_owner_functions_by_identity(self):
-        for name in OWNED:
-            with self.subTest(name=name):
-                self.assertIs(getattr(runtime, name), getattr(role_admission, name))
-
     def test_on_change_observation_requires_the_current_cursor_schema(self):
         snapshot = {"id": "a" * 64, "code_digest": "b" * 64}
         unversioned = {"snapshot": snapshot["id"], "code_digest": snapshot["code_digest"]}

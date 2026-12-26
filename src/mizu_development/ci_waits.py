@@ -961,17 +961,22 @@ def _notice_observation(store, item, *, receipt_keys=None, persist=True):
     return observed if persist or observed[1] is not None else None
 
 
-def _cancellation(item, row):
+def cancellation_notice(item, row):
     wait = item["wait"]
     if (row["check"] not in wait["checks"] or row["sha"] != wait["sha"]
             or row["state"] != "cancelled" or "completed_at" not in row
             or not concluded(row)):
         return None
-    return _envelope(item, {"kind": "ci_cancelled", "trust": "external-untrusted",
-                            "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
-                            "publication_id": wait["publication_id"], "branch": wait["branch"],
-                            "sha": wait["sha"], "checks": [{k: row[k] for k in
-                                ("check", "state", "sha", "completed_at", "run") if k in row}]})
+    return {"kind": "ci_cancelled", "trust": "external-untrusted",
+            "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
+            "publication_id": wait["publication_id"], "branch": wait["branch"],
+            "sha": wait["sha"], "checks": [{k: row[k] for k in
+                ("check", "state", "sha", "completed_at", "run") if k in row}]}
+
+
+def _cancellation(item, row):
+    notice = cancellation_notice(item, row)
+    return _envelope(item, notice) if notice else None
 
 
 def _cancel_observation(shared, item):

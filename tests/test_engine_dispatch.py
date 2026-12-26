@@ -31,9 +31,9 @@ class WorkerWaitRouteTests(Fixture):
     def test_worker_dispatch_does_not_open_legacy_ci_or_proposal_manifests(self):
         engine = Engine(self.config)
         role = self.config.roles["worker"]
-        with (patch("mizu.engine_dispatch.ci_waits.delivery",
+        with (patch("mizu_development.ci_waits.delivery",
                     side_effect=AssertionError("legacy CI manifest read")) as ci,
-              patch("mizu.engine_dispatch.proposal_waits.delivery",
+              patch("mizu_development.proposal_waits.delivery",
                     side_effect=AssertionError("legacy proposal manifest read")) as proposals):
             state = engine._dispatch_state(self.project, "worker", role,
                                            event_trigger=False, prepare=False)

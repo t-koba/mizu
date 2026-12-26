@@ -84,7 +84,8 @@ class SharedCiWaitTests(CiWaitFixture):
         with patch.object(shared_records, "atomic_write", side_effect=AssertionError("read-only")), \
              patch.object(ci_waits, "sync_dir", side_effect=AssertionError("read-only")):
             pending = self.pending()
-            self.assertTrue(_role_events_due(self.project, "worker"))
+            self.assertTrue(_role_events_due(self.project, "reviewer"))
+            self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertFalse((self.project.root / "shared-records").exists())
         events, manifest = self.page()
         expected = sorted(items, key=lambda i: (i["updated_at"], i["id"]))
@@ -642,7 +643,7 @@ class PublicationNoticeTests(CiWaitFixture):
         snapshot = self.project.snapshots.get()
         self.assertFalse(_role_events_due(self.project, "worker"))
         receipt = self.publish()
-        self.assertTrue(_role_events_due(self.project, "worker"))
+        self.assertFalse(_role_events_due(self.project, "worker"))
         with (patch("mizu_development.ci_waits.poll", side_effect=AssertionError("read-only probe")),
               patch("mizu_development.ci_waits.sync_dir", side_effect=AssertionError("read-only probe")),
               patch.object(shared_records.SharedRecords, "put",
@@ -694,6 +695,8 @@ class PublicationNoticeTests(CiWaitFixture):
         self.assertFalse((self.project.root / "waits").exists())
         self.assertEqual(self.liveness()["state"], "pending")
         self.assertEqual([event["kind"] for event in self.pending()], ["publication_recorded"])
+        from mizu_development.work_wait_results import mirror_pending
+        mirror_pending(self.project)
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), "worker"))
 
     def test_legacy_shared_notice_does_not_wake_worker_runtime(self):

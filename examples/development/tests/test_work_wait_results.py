@@ -196,7 +196,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertEqual(queue.query_indexes, ("kind", "wait_event", "work_item"))
         self.assertEqual(queue.fields.keys(), build()["body"].keys())
         self.assertTrue(all(field.required for field in queue.fields.values()))
-        self.assertEqual(queue.fields["kind"].values, ("ci", "publication_recorded", "publication_outcome", "proposal_merged"))
+        self.assertEqual(queue.fields["kind"].values, ("ci", "ci_cancelled", "publication_recorded", "publication_outcome", "proposal_merged"))
         self.assertEqual({k: field.type for k, field in queue.fields.items()}, {
             "kind": "string", "work_item": "string", "wait_event": "id", "wait_rev": "integer",
             "holder": "principal", "wait_digest": "digest", "source_digest": "digest",

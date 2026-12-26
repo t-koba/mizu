@@ -13,7 +13,7 @@ from mizu_development import vcs_responses
 from mizu_development import ci_waits
 from mizu.errors import Denied, MizuError
 
-from mizu.fs import canonical, digest, loads_finite, now
+from mizu.fs import canonical, digest, loads_finite, now, shared_lock
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
@@ -25,7 +25,7 @@ ACK_QUEUE = "work_wait_result_acks"
 _ROLE = "worker"
 _HOLDER = f"role:{_ROLE}"
 MAX_DETAIL = 131072
-_RESULT_KINDS = {"ci": ("ci",),
+_RESULT_KINDS = {"ci": ("ci", "ci_cancelled"),
                  "publication_ci": ("publication_recorded", "publication_outcome", "ci"),
                  "proposal_merged": ("proposal_merged",)}
 _PAGE_SIZE = 16
@@ -36,6 +36,37 @@ _FIELDS = {"kind", "work_item", "wait_event", "wait_rev", "holder", "wait_digest
            "source_digest", "observed_at", "detail"}
 _ACK_FIELDS = {"source_queue", "source_id", "source_digest", "source_refs_digest", "ack_token", "principal"}
 _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "body"}
+
+
+def shared_events(store, role, *, limit):
+    """Probe only events dispatch can freeze, without writing or observing delivery.
+
+    The queue holder wakes on messages, never on a second copy of source
+    evidence. Other holders share one current-item scan under records.lock.
+    """
+    if role == _ROLE:
+        return []
+    from . import proposal_waits
+
+    with shared_lock(store.root / "locks" / "records.lock"):
+        ci = ci_waits.readiness_init(store, role, limit=limit)
+        proposals = proposal_waits.readiness_init(store, role, limit=limit)
+        for item in store.current_items(statuses=lifecycle.HOLDING, holder=role,
+                                        wait_kinds=(*ci_waits.KINDS, proposal_waits.KIND)):
+            ci_waits.readiness_feed(ci, store, item)
+            proposal_waits.readiness_feed(proposals, store, item)
+        return ci_waits.readiness_events(ci) + proposal_waits.readiness_events(proposals)
+
+
+def freeze_shared(store, role, *, limit):
+    """Freeze each shared source separately; queue results use message acknowledgement."""
+    if role == _ROLE:
+        return [], (), ()
+    from . import proposal_waits
+
+    ci, ci_manifest = ci_waits.delivery(store, role, limit=limit)
+    proposals, proposal_manifest = proposal_waits.delivery(store, role, limit=limit)
+    return ci + proposals, ci_manifest, proposal_manifest
 
 
 def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
@@ -467,6 +498,12 @@ def _source(observation: dict, binding: dict, wait: dict) -> dict:
     if (type(payload.get("rev")) is not int or any(payload.get(k) != v for k, v in subject.items())
             or payload.get("trust") != trust):
         raise ValueError("observation differs from work wait subject or source trust")
+    if kind == "ci_cancelled":
+        item = {"id": subject["work_item"], "rev": subject["rev"], "holder": _ROLE, "wait": wait}
+        rows = vcs_responses.parse_status_checks({"checks": payload.get("checks")})
+        if len(rows) != 1 or ci_waits.cancellation_notice(item, rows[0]) != payload:
+            raise ValueError("cancellation notice does not bind an exact cancelled check")
+        return payload
     wait_digest = binding["wait_digest"]
     # Proposal delivery binds the entire wait rather than sending its digest.
     if payload.get("wait_digest", wait_digest if proposal else None) != wait_digest:
@@ -552,6 +589,8 @@ def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
 
     checks = wait.get("checks")
     ci_waits._check_names(checks)
+    if kind == "ci_cancelled":
+        return  # A notice is not a terminal check set.
     if kind == "publication_recorded":
         if {"checks", "conclusion", "snapshot_relation"} & payload.keys():
             raise ValueError("publication notice cannot report CI results")
@@ -574,7 +613,7 @@ def _verify_observation(wait_event: dict, observation: dict, holder: str,
     result = _result_args({"kind": kind, **binding}, observation)
     payload = _source(observation, binding, wait)
     _verify_receipt(payload, wait, receipt_lookup)
-    if kind != "proposal_merged":
+    if kind not in ("proposal_merged", "ci_cancelled"):
         _timestamp(payload.get("observed_at"))
     return result, payload
 
@@ -587,7 +626,7 @@ def _verify_stored_result(row: dict, result: dict, payload: dict, wait_event: di
         binding = _tombstone(row)
         expected = {"author": "host", "refs_digest": digest(canonical(result["refs"])),
                     "deliver_at": None}
-        if kind != "proposal_merged":
+        if "observed_at" in payload:
             result["body"]["observed_at"] = payload["observed_at"]
             expected["body_digest"] = digest(canonical(result["body"]))
         if any(binding[key] != value for key, value in expected.items()):
@@ -611,7 +650,7 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
     row = _read_exact(store, QUEUE, identifier, missing_ok=True)
     appended = False
     if row is None:
-        stamp = clock() if kind == "proposal_merged" else payload["observed_at"]
+        stamp = payload["observed_at"] if "observed_at" in payload else clock()
         _timestamp(stamp)
         result["body"]["observed_at"] = stamp
         try:
@@ -692,6 +731,8 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                 return rows
             for observation in observations:
                 try:
+                    if observation["kind"] == "ci_cancelled" and ci_waits._read(work_store, current) is not None:
+                        continue  # Terminal evidence won the race before append.
                     row, appended = _append_observation(
                         project.kernel_queues, event, observation, holder=_HOLDER,
                         receipt_lookup=receipt_lookup, clock=clock)
@@ -765,6 +806,10 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
                 on_error()
         return receipt_keys
 
+    def ci_cancellation(item):
+        source = ci_waits._notice_observation(store, item)
+        return source[0]["payload"] if source is not None else None
+
     rows = []
     for item in items:
         if item.get("holder") != _ROLE:
@@ -772,6 +817,8 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
         wait_kind = (item.get("wait") or {}).get("kind")
         builders = []
         keys = read_receipt_keys() if wait_kind in ci_waits.KINDS else None
+        if wait_kind == "ci":
+            builders.append(ci_cancellation)
         if wait_kind == "publication_ci" and keys is not None:
             builders.append(lambda record, keys=keys: ci_waits.publication_notice(
                 store, record, receipt_keys=keys))
@@ -867,6 +914,7 @@ def input_generation(project) -> str | None:
         root = project.root
         work = project.work_items
         paths = ((work.root / "evidence" / "ci-waits", True),
+                 (work.root / "shared-records" / "ci-wait", True),
                  (work.root / "shared-records" / "proposal-wait", True),
                  (root / "waits", True),
                  (root / "evidence" / "publications", True),
@@ -886,8 +934,8 @@ def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callab
     The current work-history index only locates candidates. Each append replays
     the exact history row, rechecks that the revision/wait is still current,
     then validates its CI/publication receipt or complete proposal observation.
-    SharedRecords remains available to other holder routes, not as a worker
-    result source or projection side channel.
+    Retained cancellation and merge observations are host evidence, not
+    SharedRecords deliveries to the worker.
     """
     if role != _ROLE:
         raise ValueError("receipt-backed queue results are currently routed to the worker")

@@ -618,6 +618,8 @@ Kinds are:
   recorded. It is not a CI conclusion.
 - `publication_outcome`: the exact declared publisher refusal or supersession
   for a `publication_ci` wait.
+- `ci_cancelled`: one cancelled check while the `ci` wait is still incomplete.
+  This notice never settles the wait or authorizes a retry.
 - `ci`: a terminal observation for a `ci` or `publication_ci` wait.
 - `proposal_merged`: the exact merge observation for a pinned `proposal_merged`
   wait.

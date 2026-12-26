@@ -181,7 +181,7 @@ class CollectorTests(support.Fixture):
             self.project.kernel_queues.append(
                 "proposals", {"title": f"event-{index}", "body": "b"}, "role:searcher")
         with patch("mizu.role_admission.check_jobs.wake_ready", return_value=False), \
-                patch("mizu.role_admission._receipt_wait_due", return_value=False), \
+                patch("mizu_development.work_wait_results.shared_events", return_value=False), \
                 patch("mizu.role_admission.failure_events.pending", return_value={"events": True}), \
                 patch("mizu.role_admission._held_fact_due", return_value=False):
             kinds = _role_event_kinds_due(self.project, "worker")

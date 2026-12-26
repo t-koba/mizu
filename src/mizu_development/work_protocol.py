@@ -264,7 +264,7 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     if any(name not in results.fields or results.fields[name].type != field_type
            or not results.fields[name].required for name, field_type in result_fields.items()):
         raise ConfigError("work_wait_results schema does not match the receipt-backed result contract")
-    if (results.fields["kind"].values != ("ci", "publication_recorded", "publication_outcome", "proposal_merged")
+    if (results.fields["kind"].values != ("ci", "ci_cancelled", "publication_recorded", "publication_outcome", "proposal_merged")
             or results.fields["detail"].max is None or results.fields["detail"].max < 131072):
         raise ConfigError("work_wait_results kind or detail bounds do not match the result contract")
     ack_fields = {

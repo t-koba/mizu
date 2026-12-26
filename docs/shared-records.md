@@ -349,8 +349,12 @@ verified as durable; a work transition also retires the source for each exact
 superseded worker wait. Later complete proposal polls verify the deterministic
 live result or retained acknowledgement tombstone before suppressing source
 recreation. Non-worker source records and their receipts stay on their existing
-delivery lifecycle. The worker's `engine_dispatch` route omits SharedRecords
-CI/proposal delivery.
+delivery lifecycle. Worker dispatch, admission and work-order review all
+exclude SharedRecords deliveries: a retained source cannot reawaken the
+worker after queue acknowledgement. For a partial cancellation the first
+exact host observation is retained for the wait revision, preventing later
+cancellations from creating another notice. Its queue projection is
+nonterminal and independent of the final result.
 
 `mizu_development.vcs_poll.poll_project_vcs` derives a non-authorizing input generation
 from the current work-history head and metadata for the durable evidence paths.
@@ -370,7 +374,7 @@ match the pinned wait. Invalid, incomplete or ambiguous evidence produces no
 result. A wait that is no longer current is not retargeted.
 
 For each current observation, the host appends a deterministic
-`work_wait_results` message with `kind` (`ci`, `publication_recorded`,
+`work_wait_results` message with `kind` (`ci`, `ci_cancelled`, `publication_recorded`,
 `publication_outcome`, or `proposal_merged`), `work_item`, exact `wait_event`
 reference, `wait_rev`, `holder`, `wait_digest`, `source_digest`, `observed_at`
 and bounded serialized `detail`. The message ID and ref bind the exact source
