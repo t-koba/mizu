@@ -637,6 +637,10 @@ returned, `summary`. Asynchronous results also identify `job_id`. Tasks,
 questions, state and error details are not copied as fields. Grant read
 access only to principals trusted with the answers, which can quote inputs.
 
+For both routes, the admitted role, project and engine must select the same
+queue. The queue declaration, including its readers, must agree with the
+project store in both configurations. A mismatch skips the observation.
+
 These are best-effort result observations, not permission to access a
 workspace. An asynchronous child emits only after proven handback, never
 on a pending or repeated join. A join can return before delivery. Queue

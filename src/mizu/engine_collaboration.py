@@ -91,9 +91,7 @@ def observe_child(parent: Context, result: dict, *, job_id=None):
         body["summary"] = result["answer"]
     if job_id is not None:
         body["job_id"] = job_id
-    # As for top-level observations, delivery is not execution authority.
-    with contextlib.suppress(Exception):
-        parent.project.kernel_queues.append(parent.role.child_queue, body, "host")
+    parent.project.observe_run(parent.config, parent.role, "child_queue", body)
 
 
 class EngineCollaborationMixin:

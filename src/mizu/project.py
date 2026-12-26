@@ -142,6 +142,19 @@ class Project(ProjectSettings):
         """Release process-local project handles before dropping this owner."""
         self.ledger.close()
 
+    def observe_run(self, config, role, field, body):
+        """Best effort only; a matching name alone does not authorize readers."""
+        with contextlib.suppress(Exception):
+            name = getattr(role, field)
+            if not name or role.name not in self.roles:
+                return
+            for source in (self.config, config):
+                if getattr(source.roles[role.name], field) != name:
+                    return
+            store = self.kernel_queues
+            if store.queues[name] == self.config.queues[name] == config.queues[name]:
+                store.append(name, body, "host")
+
     def prepare_queues(self, role_name, config=None, *, role=None):
         prepare = self._queue_preparers.get(role_name)
         if prepare is not None:

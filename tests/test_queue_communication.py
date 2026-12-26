@@ -71,8 +71,11 @@ class UnitObservationTests(Fixture):
                 load(self.file)
         self.file.write_text(enabled)
         config = load(self.file)
-        self.replace_project(config)
         engine = Engine(config, driver=ScriptDriver())
+        # The project declared this queue but never selected it as a route.
+        engine.run(self.project, "worker")
+        self.assertFalse(self.project.kernel_queues.pending("timeline", "role:worker")["messages"])
+        self.replace_project(config)
         results = [engine.run(self.project, "worker") for _ in range(2)]
         self.assertFalse(queue_facts.due(self.project, "worker"))
 

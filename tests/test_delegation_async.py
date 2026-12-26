@@ -131,6 +131,19 @@ class AsyncDelegationTests(Fixture):
 
         self.assertEqual(self.run_parent(work)['status'], 'completed')
 
+    def test_child_summary_never_crosses_a_queue_reader_mismatch(self):
+        self.enable_child_results()
+        route = dataclasses.replace(self.config.queues['results'], read=('role:reviewer',))
+        self.replace_project(dataclasses.replace(self.config, queues={**self.config.queues, 'results': route}))
+
+        def work(ctx, *_):
+            if ctx.role.name == 'worker':
+                reply = ctx.handle('child', {'mode': 'delegate', 'roles': ['helper'], 'request': self.task})
+                self.assertEqual(reply['answer'], 'Child sealed')
+
+        self.run_parent(work)
+        self.assertFalse(self.project.kernel_queues.pending('results', 'role:reviewer')['messages'])
+
     def test_async_mode_without_parent_delegate_join_is_denied_before_reservation(self):
         roles = dict(self.config.roles)
         worker = roles['worker']
