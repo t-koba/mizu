@@ -12,7 +12,7 @@ from mizu import storage, storage_runs
 from mizu_development import reviews
 from mizu.config import load
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import read_json, write_json
+from mizu.fs import canonical, digest, read_json, write_json
 from mizu.protocol import DEFINITIONS, tool_definitions
 from mizu_development.publication import Publication
 from mizu.runtime import Engine
@@ -74,11 +74,22 @@ class ReviewVerdictTests(PublishFixture):
     def publication_state(self):
         return reviews.publication_state(self.context())
 
-    def test_review_receipt_records_the_reviewer_as_author(self):
+    def test_review_receipt_requires_the_reviewer_as_author(self):
         result = self.review()
         receipt = self.project.snapshots.get(result["snapshot"])
         self.assertEqual(receipt["author"], "reviewer")
-        self.assertEqual(receipt["review"]["role"], "reviewer")
+        # Even a content-addressed receipt with matching cursor and run file
+        # cannot count when its author contradicts the typed verdict.
+        receipt.pop("id")
+        receipt["author"] = "worker"
+        other = digest(canonical(receipt))
+        root = self.project.root
+        write_json(root / "snapshots" / f"{other}.json", dict(receipt, id=other))
+        cursor = root / "observed/reviewer.json"
+        write_json(cursor, dict(read_json(cursor), review_receipt=other))
+        write_json(root / "runs" / result["run"] / "review.json",
+                   {"snapshot": other, "review": receipt["review"]})
+        self.denied()
 
     def test_verdict_wakes_the_trusted_author_of_the_reviewed_snapshot(self):
         captured = self.project.snapshots.capture_files(self.project.workspace)

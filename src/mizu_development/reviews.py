@@ -73,9 +73,12 @@ def record(context, finished):
     review = finished.get("review")
     if review is None or finished.get("bound"):
         return None, None
-    review_policy.check(review)
     source = context.snapshot
     captured = {key: source[key] for key in ("files", "code_digest", "skipped", "bytes")}
+    captured["review"] = review_policy.check(review)
+    if (review["role"] != context.role.name or review["run"] != context.run_dir.name
+            or review["reviewed_snapshot"] != source["id"]):
+        raise Denied("Review does not bind this run and input snapshot")
     effects = config.recorded_finish_effects(finished)
     receipt = context.project.snapshots.create(
         captured, goal=context.goal, state=finished.get("state", ""),
@@ -83,7 +86,7 @@ def record(context, finished):
         wake_at=(time.time() + finished["wait_seconds"]
                  if (effects["waiting"] and finished.get("wait_seconds")) else None),
         wake_generation=context.wake_generation,
-        next_step=finished.get("next_step"), parent=source["id"], review=review,
+        next_step=finished.get("next_step"), parent=source["id"],
         author=context.role.name,
         finish_effects=effects)
     write_json(context.run_dir / "review.json",
@@ -130,7 +133,7 @@ def cursor_review(project, expected_role: str, cursor, source):
     review, receipt_id = evidence
     receipt = project.snapshots.get(receipt_id)
     if (receipt.get("id") != receipt_id or receipt.get("review") != review
-            or receipt.get("parent") != review["reviewed_snapshot"]
+            or receipt.get("author") != expected_role or receipt.get("parent") != review["reviewed_snapshot"]
             or cursor["code_digest"] != code_digest or receipt.get("run") != review["run"]
             or receipt.get("code_digest") != code_digest):
         raise Denied("Review does not bind this code digest")
