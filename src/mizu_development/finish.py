@@ -23,7 +23,7 @@ from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
-                       bare_wait_policy, handoff_step, manages_work, progress_self_admits,
+                       bare_wait_policy, handoff_step, manages_work, parking_role, progress_self_admits,
                        validate_progress, validate_ready_inventory)
 
 
@@ -236,7 +236,8 @@ def resolve_parking(context, finished) -> int:
     if context.role.workspace == "write":
         _publisher_facts(context, finished)
     if (finished["finish_effects"]["waiting"] and wait > limits.default_wait_seconds
-            and manages_work(context.role) and not check and not finished.get("ack_events")):
+            and not check and not finished.get("ack_events")
+            and manages_work(parking_role(context.config, context.role))):
         from mizu.run_health import finish_only_activity
         if finish_only_activity(context.activity_summary()):
             return limits.default_wait_seconds
@@ -308,14 +309,15 @@ def _bare_wait_work_denial(context, policy):
 
 def _record_parking_facts(context, finished):
     """Use the seal inventory for parking decisions without another work scan."""
-    policy = bare_wait_policy(context.role)
+    owner = parking_role(context.config, context.role)
+    policy = bare_wait_policy(owner)
     if policy is not None and "wait_seconds" not in finished and "wait_for_check" not in finished:
         from . import reviews
         denial = _bare_wait_work_denial(context, policy) or reviews.bare_wait_denial(context)
         if denial:
             raise Denied(denial)
     finished["wait_liveness"] = open_pages._writer_wait_liveness(
-        context.project, context.role, releases=finished.get("release_checks", ()))
+        context.project, owner, releases=finished.get("release_checks", ()))
 
 
 def idle_with_open_work(snapshot: dict) -> dict:

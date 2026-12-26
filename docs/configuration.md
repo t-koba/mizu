@@ -2170,6 +2170,8 @@ capability set; the original command is not reauthorized. See
 [retained-evidence reads](operations.md#retained-evidence-reads) for locators,
 paging, byte bounds, trust and failure behavior.
 
+Parking policy follows the configured role even in a finish-only follow-up or
+recovery turn. This does not restore tools withheld for that turn.
 A writable role with `work_items_transition` cannot finish with a bare `wait`
 (no `wait_seconds` or `wait_for_check`) when its bounded role-ready inventory
 is unknown or incomplete. For any role with `work_items_transition`, regardless

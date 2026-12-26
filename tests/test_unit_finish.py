@@ -48,7 +48,8 @@ class UnitFinishTests(Fixture):
                 ctx = self.context(name)
                 caps = ("finish", "work_items_transition") if manages else ("finish",)
                 ctx.role = dataclasses.replace(ctx.role, capabilities=caps)
-                contract = _writer_continuation_contract(ctx.role.finish_outcomes, self.config, ctx.role)
+                ctx.config = dataclasses.replace(self.config, roles={**self.config.roles, name: ctx.role})
+                contract = _writer_continuation_contract(ctx.role.finish_outcomes, ctx.config, ctx.role)
                 self.assertEqual("finish-only wait" in contract, manages)
                 ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
                                 "summary": "Nothing new", "state": "Idle"})

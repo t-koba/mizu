@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from mizu_development import reviews, vcs_protocol, work_protocol
-from mizu_development.progress import carries_handoff, manages_work
+from mizu_development.progress import carries_handoff, manages_work, parking_role
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      CHILD_REQUESTS, outcome_effects)
@@ -47,7 +47,7 @@ def _wait_deadline_fact(config, role, *, field: bool) -> str:
     text = f"{prefix} a wake deadline of at most {maximum} seconds when explicitly supplied. "
     if role is None or "check_job" in role.capabilities:
         text += f"A check wait defaults to {default} seconds. "
-    if role is None or manages_work(role):
+    if role is None or manages_work(parking_role(config, role)):
         text += f"A finish-only wait without acknowledgements or a check is capped at {default} seconds. "
     return text + "A bare wait parks for a wake and never parks on a default delay."
 
@@ -201,7 +201,7 @@ def finish_definition(outcomes: tuple[str, ...], *,
            "other subscribers are unaffected. " if checks else "")
         + "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
         "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
-        + (work_protocol.parking_contract(role) if can_wait else "")
+        + (work_protocol.parking_contract(parking_role(config, role)) if can_wait else "")
         + work_protocol.FINISH_WAIT_TEXT
         + "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."

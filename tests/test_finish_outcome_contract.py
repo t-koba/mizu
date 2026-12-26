@@ -66,7 +66,7 @@ class FinishOutcomeContractTests(Fixture):
                      'continuation = ["wait"]\n'
                      'idle = ["wait"]\n'
                      'waiting = ["continue"]\n'))
-        writer = replace(role, workspace="write")
+        writer = replace(role, workspace="write", capabilities=(*role.capabilities, "check_job"))
         text = _writer_continuation_contract(writer.finish_outcomes, self.config, writer)
         self.assert_resolved(text, self.config, writer)
         self.assertIn(DONE_WAKE_FACT, text)

@@ -83,6 +83,13 @@ def handoff_step(owner, record) -> str | None:
     return validate_next_step(record["next_step"]) if "next_step" in record else None
 
 
+def parking_role(config, role):
+    """Turn-local tool narrowing cannot remove the unit's parking duties."""
+    if config is None or role is None:
+        return role
+    return config.roles.get(role.name, role)
+
+
 def manages_work(role) -> bool:
     """Ready-work reactions and their parking bound follow transition authority."""
     return role is not None and "work_items_transition" in role.capabilities

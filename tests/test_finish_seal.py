@@ -216,15 +216,18 @@ class FinishSealTests(Fixture):
                         context.handle("read", {"path": "app.py"})
                     with self_case.assertRaises(Denied):
                         context.handle("_engine_tool", {"name": "native", "invocation_id": "sdk-native"})
+                    with self_case.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse"):
+                        context.handle("finish", {k: v for k, v in FINISH.items() if k != "wait_seconds"})
                     context.handle("finish", FINISH)
                 context.handle("_request_done", {"sequence": 1})
                 return {"requests": context.request_count}
 
         self_case = self
+        self.project.work_items.create(actor="worker", idempotency_key="ready", title="Ready")
         ctx = self.context()
         driver = FollowupDriver()
         Engine(self.config)._execute(ctx, driver, "Do the work")
-        self.assertIsNotNone(ctx.finished)
+        self.assertEqual(ctx.finished.get("wait_seconds"), FINISH["wait_seconds"])
         self.assertEqual(len(driver.calls), 2)
         self.assertIn("For the rest of this work unit only: do not repeat the work", driver.calls[1])
         self.assertNotIn("work unit has not started", driver.calls[1])
