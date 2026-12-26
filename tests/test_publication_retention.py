@@ -17,9 +17,9 @@ import mizu.fs
 from support import ci_binding, CitationFixture, bind_delivery, set_project_target, with_vcs_wait_driver
 from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
-from mizu import acceptance, publication_retention
-from mizu_development import ci_requests, ci_waits
-from mizu.config import CiRequestEvidence, PublicationEvidence, load
+from mizu import acceptance
+from mizu_development import ci_requests, ci_waits, publication_retention
+from mizu.config import EvidenceBounds, load
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
@@ -75,7 +75,7 @@ def _hard_stop_at_receipt_write(config_file, number):
         Publication.record_external(
             root, branch=BRANCH, published_sha=f"{number:040x}",
             code_digest=f"{number + 1000:064x}", approval=APPROVAL,
-            projection=PROJECTION, policy=PublicationEvidence(record_limit=3))
+            projection=PROJECTION, policy=EvidenceBounds(record_limit=3))
 
 
 class RetentionFixture(CitationFixture):
@@ -89,7 +89,7 @@ class RetentionFixture(CitationFixture):
         self.root = self.project.root
         self.directory = self.root / "evidence" / "publications"
         self.index_path = self.root / "evidence" / KEY_INDEX_DIR / KEY_INDEX_FILE
-        self.policy = PublicationEvidence(record_limit=3)
+        self.policy = EvidenceBounds(record_limit=3)
         self.clock = [0]
         patcher = patch("mizu.publication.now", side_effect=self._stamp)
         patcher.start()
@@ -150,7 +150,7 @@ class CollectionTests(RetentionFixture):
         second = queues.append("work", {"kind": "wait", "body": json.dumps({"publication_id": overlay})}, "host")
         for _ in range(12):
             queues.append("work", {"kind": "item", "body": "plain text"}, "host")
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         publish(3)
         product = Publication(self.root, "e" * 40, "f" * 64, BRANCH, "push",
                               projection=PROJECTION, queues=self.config.queues)
@@ -180,7 +180,7 @@ class CollectionTests(RetentionFixture):
         index.unlink()  # legacy store: no negative facts until a complete scan
         publish(3)
         self.assertEqual(self.ids(), {_publication_id(2), _publication_id(3)})
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         with mizu.fs.lock(self.root / "locks/queues.lock"):
             publish(4)
         intent = self.root / "queues/intent.json"
@@ -190,7 +190,7 @@ class CollectionTests(RetentionFixture):
         intent.unlink()
         publish(6)
         self.assertEqual(self.ids(), {_publication_id(6)})
-        self.policy = PublicationEvidence(record_limit=3)
+        self.policy = EvidenceBounds(record_limit=3)
         publish(7)
         self.assertEqual(self.ids(), {_publication_id(7)})
 
@@ -215,7 +215,7 @@ class CollectionTests(RetentionFixture):
             queues.append("work", item, "host")
         self.record(3, queues=queues.queues)  # four retained bodies exceed the rebuild budget
         self.assertEqual(len(self.ids()), 3)
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         self.record(4, queues=queues.queues)
         self.assertEqual(self.ids(), {first, _publication_id(4)})
 
@@ -488,7 +488,7 @@ class CollectionTests(RetentionFixture):
     def test_queue_message_damage_pins_history_candidates_without_old_history(self):
         # Queue authority: real retained message damage pins history-named
         # receipts instead of retiring them; no legacy file history exists.
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         exact = self.record(1)
         item = self.block("queue-damage", {
             "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
@@ -511,7 +511,7 @@ class CollectionTests(RetentionFixture):
             message_path.write_bytes(raw)
 
     def test_ended_ci_wait_keeps_its_receipt_while_unrelated_receipts_retire(self):
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         exact = self.record(1)
         item = self.block("ended-ci-wait", {
             "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
@@ -530,7 +530,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(claimed["status"], "doing")
 
     def test_missing_exact_wait_receipt_is_readable_and_can_be_replaced(self):
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         exact = self.record(1)
         item = self.block("missing-ci-wait", {
             "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
@@ -562,7 +562,7 @@ class CollectionTests(RetentionFixture):
                              "publication_id": exact["publication_id"], "checks": ["unit"]})
 
     def test_missing_proposal_receipt_is_readable_and_can_be_replaced(self):
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         exact = self.record(1)
 
         def normalize(store, value, *, stored=False):
@@ -590,7 +590,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(store.get(item["id"]), opened)
 
     def test_unbound_supersession_receipt_stays_replayable_after_history_rollover(self):
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         snapshots = self.project.snapshots
         snapshots.history_index = 8
         baseline = snapshots.get()
@@ -629,7 +629,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(store.get(seed["id"]), opened)
 
     def test_unreferenced_receipt_retires_below_the_record_bound_on_an_ordinary_write(self):
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         first = self.record(1)
         second = self.record(2)
         index = self.index()
@@ -641,7 +641,7 @@ class CollectionTests(RetentionFixture):
         self.assertNotIn(first["publication_id"], self.ids())
 
     def test_publication_continues_above_one_scan_budget_with_live_pins(self):
-        self.policy = PublicationEvidence(record_limit=2)
+        self.policy = EvidenceBounds(record_limit=2)
         pinned = []
         for number in (1, 2):
             receipt = self.record(number)
@@ -712,7 +712,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(Publication.read_receipt(self.root, receipt["publication_id"]), receipt)
 
     def test_pending_ci_and_publication_waits_pin_their_receipts(self):
-        self.policy = PublicationEvidence(record_limit=5)
+        self.policy = EvidenceBounds(record_limit=5)
         pinned = self.record(1)
         self.block("ci-wait", {"kind": "ci", "publication_id": pinned["publication_id"],
                                "checks": ["unit"]})
@@ -755,7 +755,7 @@ class CollectionTests(RetentionFixture):
         self.assertNotIn(other["publication_id"], self.ids())
 
     def test_proposal_merged_wait_pins_its_exact_receipt(self):
-        self.policy = PublicationEvidence(record_limit=5)
+        self.policy = EvidenceBounds(record_limit=5)
         pinned = self.record(1)
 
         def normalize(store, value, *, stored=False):
@@ -800,7 +800,9 @@ class CollectionTests(RetentionFixture):
 
     def test_newest_per_branch_and_incoming_are_retained(self):
         older = self.record(1, branch="one")
-        middle = self.record(2, branch="two")
+        # All receipts remain branch heads: there is no possible victim.
+        with patch.object(CiRequests, "pins_publication", side_effect=AssertionError("CI scan")):
+            middle = self.record(2, branch="two")
         incoming = self.record(3, branch="one")
         fourth = self.record(4, branch="three")
         self.assertEqual(self.ids(), {middle["publication_id"], incoming["publication_id"],
@@ -817,7 +819,7 @@ class CollectionTests(RetentionFixture):
         # branch_parent assertion while only the newest full receipt remains.
         self.assertEqual(self.ids(), {third["publication_id"]})
         pages, omitted = Publication.branch_pages(
-            self.root, PublicationEvidence(record_limit=10))
+            self.root, EvidenceBounds(record_limit=10))
         self.assertFalse(omitted)
         page = pages[BRANCH]
         head = next(page)
@@ -832,7 +834,7 @@ class CollectionTests(RetentionFixture):
 
     def test_ci_registration_cannot_race_receipt_retirement(self):
         import mizu.publication as module
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         original_capacity = module.KEY_INDEX_BYTES
         module.KEY_INDEX_BYTES = 1369
         try:
@@ -919,7 +921,7 @@ class CollectionTests(RetentionFixture):
 
     def test_forward_chain_continues_past_the_old_key_index_capacity(self):
         import mizu.publication as module
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         original = module.KEY_INDEX_BYTES
         # The former 1,369-byte bound held only two linked full receipts.
         module.KEY_INDEX_BYTES = 1369
@@ -936,7 +938,7 @@ class CollectionTests(RetentionFixture):
         archive, = (self.index_path.parent / "branches").glob("*.jsonl")
         self.assertNotIn(b"\r", archive.read_bytes())
         pages, _ = Publication.branch_pages(
-            self.root, PublicationEvidence(name_processing_limit=100, record_limit=100))
+            self.root, EvidenceBounds(name_processing_limit=100, record_limit=100))
         page = pages[BRANCH]
         head = next(page)
         older, truncated = next(page)
@@ -948,7 +950,7 @@ class CollectionTests(RetentionFixture):
             self.assertEqual(newer["branch_parent"], older_record["publication_id"])
 
     def test_live_reference_pins_full_receipt_on_a_retired_line(self):
-        self.policy = PublicationEvidence(record_limit=10)
+        self.policy = EvidenceBounds(record_limit=10)
         first = self.record(1)
         self.block("line-pin", {"kind": "ci", "publication_id": first["publication_id"],
                                 "checks": ["unit"]})
@@ -980,7 +982,7 @@ class CollectionTests(RetentionFixture):
             Publication.read_receipt(self.root, second["publication_id"])["branch_parent"],
             first["publication_id"])
         pages, _ = Publication.branch_pages(
-            self.root, PublicationEvidence(record_limit=10))
+            self.root, EvidenceBounds(record_limit=10))
         page = pages[BRANCH]
         head = next(page)
         rows = [head, *next(page)[0]]
@@ -1027,7 +1029,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(self.ids(), {second["publication_id"]})
 
     def test_missing_archive_rebuilds_from_live_full_receipts(self):
-        with patch("mizu.publication_retention.collect", return_value=None):
+        with patch("mizu_development.publication_retention.collect", return_value=None):
             first = self.record(1)
             second = self.record(2, branch_parent=first["publication_id"])
         directory = self.root / "evidence" / KEY_INDEX_DIR / "branches"
@@ -1036,7 +1038,7 @@ class CollectionTests(RetentionFixture):
         third = self.record(3, branch_parent=second["publication_id"])
         self.assertEqual(self.ids(), {third["publication_id"]})
         pages, _ = Publication.branch_pages(
-            self.root, PublicationEvidence(record_limit=10))
+            self.root, EvidenceBounds(record_limit=10))
         page = pages[BRANCH]
         head = next(page)
         rows = [head, *next(page)[0]]
@@ -1049,7 +1051,7 @@ class CollectionTests(RetentionFixture):
 
 class FailureTests(RetentionFixture):
     def test_uncertain_reference_discovery_pins_every_candidate_and_still_commits(self):
-        self.policy = PublicationEvidence(record_limit=1)
+        self.policy = EvidenceBounds(record_limit=1)
         records = [self.record(number) for number in range(1, 4)]
         # Ordinary writes retire each unreferenced predecessor.
         self.assertEqual(self.ids(), {records[-1]["publication_id"]})
@@ -1160,7 +1162,7 @@ class FailureTests(RetentionFixture):
         self.assertEqual({row["request_id"] for row in rows}, set())
 
     def test_malformed_and_over_bound_witnesses_are_never_overwritten_or_claimed(self):
-        store = CiRequests(self.root, policy=CiRequestEvidence(record_limit=2))
+        store = CiRequests(self.root, policy=EvidenceBounds(record_limit=2))
         target = "a" * 64
         proof = store._seek_path(target)
         witness = store._seek_pending_path()
@@ -1171,7 +1173,7 @@ class FailureTests(RetentionFixture):
             canonical({"version": 1, "pending": [target, target]}),
             canonical({"version": 1, "pending": [target] * 3}),
         ]
-        big_store = CiRequests(self.root, policy=CiRequestEvidence(record_limit=2000))
+        big_store = CiRequests(self.root, policy=EvidenceBounds(record_limit=2000))
         over_bound = canonical({"version": 1,
                                 "pending": [f"{number:064x}" for number in range(1000)]})
         self.assertGreater(len(over_bound), ci_requests.SEEK_BYTES)
@@ -1314,7 +1316,7 @@ class FailureTests(RetentionFixture):
         names = [f"{number:064x}.external.json" for number in range(4)]
         with patch("mizu.publication.os.listdir", return_value=names):
             with self.assertRaisesRegex(Denied, "publication_evidence.name_processing_limit"):
-                self.record(2, policy=PublicationEvidence(name_processing_limit=3))
+                self.record(2, policy=EvidenceBounds(name_processing_limit=3))
         self.assertEqual(len(self.ids()), 1)  # no receipt committed by the refusal
 
     def test_corrupt_candidate_is_pinned_and_keyed_lookup_fails_closed(self):
@@ -1334,11 +1336,11 @@ class FailureTests(RetentionFixture):
         with patch("mizu.publication.os.listdir", return_value=["x", "y", "z"]):
             with self.assertRaisesRegex(Denied, "publication_evidence.name_processing_limit"):
                 Publication._build_key_index(
-                    store, PublicationEvidence(name_processing_limit=2, record_limit=3))
+                    store, EvidenceBounds(name_processing_limit=2, record_limit=3))
         names = [f"{i:064x}.external.json" for i in range(2)]
         with patch("mizu.publication.os.listdir", return_value=names):
             rebuilt = Publication._build_key_index(
-                store, PublicationEvidence(name_processing_limit=10, record_limit=1))
+                store, EvidenceBounds(name_processing_limit=10, record_limit=1))
         # The narrow record budget is a scan budget: directory names are
         # already bounded by name_processing_limit, and missing receipt bytes
         # mark the rebuild incomplete rather than refusing it.
@@ -1494,7 +1496,7 @@ class ConfiguredPolicyTests(RetentionFixture):
                              + "\n[publication_evidence]\nrecord_limit = 2\n",
                              encoding="utf-8")
         config = load(self.file)
-        self.assertEqual(config.publication_evidence, PublicationEvidence(record_limit=2))
+        self.assertEqual(config.publication_evidence, EvidenceBounds(record_limit=2))
         argv = ["--config", str(self.file), "publication", "record", "sample",
                 "--branch", BRANCH, "--published-sha", f"{20:040x}",
                 "--code-digest", f"{1020:064x}", "--approval", APPROVAL,
@@ -1522,7 +1524,7 @@ class SequentialTests(RetentionFixture):
         # 2000-record loop repeated the same state and cost minutes in CI.
         # The bound is a per-scan budget, never a lifetime rule.
         bound = 64
-        self.policy = PublicationEvidence(record_limit=bound)
+        self.policy = EvidenceBounds(record_limit=bound)
         snapshot = self.project.snapshots.get()
         first = None
         for index in range(3 * bound + 2):

@@ -1238,17 +1238,18 @@ def dispatch_evidence_policy(raw: dict) -> DispatchEvidence:
 
 
 @dataclasses.dataclass(frozen=True)
-class CiRequestEvidence:
+class EvidenceBounds:
     name_processing_limit: int = 10000
     record_limit: int = 1000
 
 
-def ci_request_evidence_policy(raw: dict) -> CiRequestEvidence:
-    fields = dataclasses.fields(CiRequestEvidence)
-    keys(raw, {field.name for field in fields}, "ci_requests")
-    return CiRequestEvidence(**{
+def evidence_bounds(data: dict, section: str) -> EvidenceBounds:
+    raw = data.get(section, {})
+    fields = dataclasses.fields(EvidenceBounds)
+    keys(raw, {field.name for field in fields}, section)
+    return EvidenceBounds(**{
         field.name: number(
-            raw.get(field.name, field.default), f"ci_requests.{field.name}",
+            raw.get(field.name, field.default), f"{section}.{field.name}",
             1, MAX_USAGE_POLICY_COUNT)
         for field in fields
     })
@@ -1297,23 +1298,6 @@ def project_import_policy(raw: dict) -> ProjectImport:
     return ProjectImport(**{
         field.name: number(raw.get(field.name, field.default),
                            f"project_import.{field.name}", 1, TOML_INTEGER_MAX)
-        for field in fields
-    })
-
-
-@dataclasses.dataclass(frozen=True)
-class PublicationEvidence:
-    name_processing_limit: int = 10000
-    record_limit: int = 1000
-
-
-def publication_evidence_policy(raw: dict) -> PublicationEvidence:
-    fields = dataclasses.fields(PublicationEvidence)
-    keys(raw, {field.name for field in fields}, "publication_evidence")
-    return PublicationEvidence(**{
-        field.name: number(
-            raw.get(field.name, field.default), f"publication_evidence.{field.name}",
-            1, MAX_USAGE_POLICY_COUNT)
         for field in fields
     })
 
@@ -1469,10 +1453,10 @@ class Config:
     drivers: Mapping = dataclasses.field(default_factory=dict)
     usage: Usage = dataclasses.field(default_factory=Usage)
     dispatch_evidence: DispatchEvidence = dataclasses.field(default_factory=DispatchEvidence)
-    ci_requests: CiRequestEvidence = dataclasses.field(default_factory=CiRequestEvidence)
+    ci_requests: EvidenceBounds = dataclasses.field(default_factory=EvidenceBounds)
     publication: review_policy.PublicationPolicy = dataclasses.field(default_factory=review_policy.PublicationPolicy)
     project_import: ProjectImport = dataclasses.field(default_factory=ProjectImport)
-    publication_evidence: PublicationEvidence = dataclasses.field(default_factory=PublicationEvidence)
+    publication_evidence: EvidenceBounds = dataclasses.field(default_factory=EvidenceBounds)
     scheduler_evidence: SchedulerEvidence = dataclasses.field(default_factory=SchedulerEvidence)
     services: ServiceSettings = dataclasses.field(default_factory=ServiceSettings)
     editor: Editor = dataclasses.field(default_factory=Editor)
@@ -2184,10 +2168,10 @@ def load(file: Path) -> Config:
                   drivers=drivers,
                   usage=usage_policy(data.get("usage", {})),
                   dispatch_evidence=dispatch_evidence_policy(data.get("dispatch_evidence", {})),
-                  ci_requests=ci_request_evidence_policy(data.get("ci_requests", {})),
+                  ci_requests=evidence_bounds(data, "ci_requests"),
                   publication=publication,
                   project_import=project_import_policy(data.get("project_import", {})),
-                  publication_evidence=publication_evidence_policy(data.get("publication_evidence", {})),
+                  publication_evidence=evidence_bounds(data, "publication_evidence"),
                   scheduler_evidence=scheduler_evidence_policy(data.get("scheduler_evidence", {})),
                   services=service_settings(data.get("services", {})),
                   editor=editor,

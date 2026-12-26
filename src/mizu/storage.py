@@ -1282,7 +1282,7 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             skipped_references.add(root / "shared-records" / "host")
     except (Denied, LimitExceeded, OSError, ValueError):
         skipped_references.add(root / "shared-records" / "host")
-    from .publication_retention import snapshot_roots
+    from mizu_development.publication_retention import snapshot_roots
     try:
         receipt_ids, receipt_proof_ids = snapshot_roots(
             project, manifests, publication_waits, publication_resolutions)

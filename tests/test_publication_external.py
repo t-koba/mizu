@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from support import Fixture, set_project_target, with_vcs_wait_driver
 from mizu import publication
 from mizu.cli import execute, parser
-from mizu.config import PublicationEvidence
+from mizu.config import EvidenceBounds
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, mkdir
 from mizu.publication import Publication
@@ -59,7 +59,7 @@ class ExternalPublicationTests(Fixture):
         Writer-side retirement has its own tests; listing needs a stable
         multi-receipt inventory without depending on retirement policy.
         """
-        with patch("mizu.publication_retention.collect", return_value=None):
+        with patch("mizu_development.publication_retention.collect", return_value=None):
             yield
 
     def test_recording_creates_evidence_file_and_read_receipt_returns_it(self):
@@ -269,7 +269,7 @@ class ExternalPublicationTests(Fixture):
                        if publication.RECEIPT_FILE.fullmatch(path.name))
         prefix = {name.split(".")[0] for name in names[:3]}
         self.assertEqual(len(prefix), 3)
-        narrow = PublicationEvidence(name_processing_limit=3, record_limit=3)
+        narrow = EvidenceBounds(name_processing_limit=3, record_limit=3)
         page = Publication.list_receipts(self.root, limit=1, policy=narrow)
         self.assertEqual(page["total"], 5)
         self.assertFalse(page["scan_stopped"])
@@ -374,10 +374,10 @@ class ExternalPublicationTests(Fixture):
         (directory / "!not-a-receipt").touch()
         names = sorted(path.name for path in directory.iterdir())
         for policy, expected_ids in (
-            (PublicationEvidence(name_processing_limit=1), set()),
-            (PublicationEvidence(name_processing_limit=3),
+            (EvidenceBounds(name_processing_limit=1), set()),
+            (EvidenceBounds(name_processing_limit=3),
              {name.split(".")[0] for name in names[1:3]}),
-            (PublicationEvidence(record_limit=1), {names[1].split(".")[0]}),
+            (EvidenceBounds(record_limit=1), {names[1].split(".")[0]}),
         ):
             with self.subTest(policy=policy):
                 with patch("mizu.publication.os.listdir", return_value=list(reversed(names))):
@@ -401,7 +401,7 @@ class ExternalPublicationTests(Fixture):
                     self.file.write_text(original)
                 self.assertEqual(cli, direct)
         complete = Publication.list_receipts(self.root,
-            policy=PublicationEvidence(name_processing_limit=len(names), record_limit=len(records)))
+            policy=EvidenceBounds(name_processing_limit=len(names), record_limit=len(records)))
         self.assertEqual(complete["total"], len(records))
         self.assertFalse(complete["scan_stopped"])
 
@@ -412,7 +412,7 @@ class ExternalPublicationTests(Fixture):
         # Bump the directory stamp so this narrow reader must use its scan;
         # with a fresh index the reader would instead get a bounded index page.
         (self.root / "evidence" / "publications" / "!reader-change").touch()
-        page = Publication.list_receipts(self.root, policy=PublicationEvidence(record_limit=1))
+        page = Publication.list_receipts(self.root, policy=EvidenceBounds(record_limit=1))
         # The scan stopped at its bound, so the count is a lower bound and the
         # page never claims that no receipt exists.
         self.assertTrue(page["scan_stopped"])
@@ -428,7 +428,7 @@ class ExternalPublicationTests(Fixture):
             records = [self.record(published_sha="%040x" % index,
                                    code_digest="%064x" % index)
                        for index in range(3)]
-        policy = PublicationEvidence(name_processing_limit=1, record_limit=1)
+        policy = EvidenceBounds(name_processing_limit=1, record_limit=1)
         path = (self.root / "evidence" / publication.KEY_INDEX_DIR
                 / publication.KEY_INDEX_FILE)
         original = path.read_bytes()
@@ -1429,7 +1429,7 @@ class ReceiptValidationReuseTests(Fixture):
         super().setUp()
         self.root = self.project.root
         self.directory = self.root / "evidence" / "publications"
-        self.policy = PublicationEvidence()
+        self.policy = EvidenceBounds()
         publication._VALIDATED_RECEIPTS.clear()
 
     @property
@@ -1734,7 +1734,7 @@ class ReceiptWriteCapacityTests(Fixture):
         self.directory = self.root / "evidence" / "publications"
         self.index_path = (self.root / "evidence" / publication.KEY_INDEX_DIR
                            / publication.KEY_INDEX_FILE)
-        self.narrow = dataclasses.replace(PublicationEvidence(), record_limit=1)
+        self.narrow = dataclasses.replace(EvidenceBounds(), record_limit=1)
 
     def record(self, **overrides):
         arguments = {"branch": BRANCH, "published_sha": SHA, "code_digest": DIGEST,
@@ -1766,8 +1766,8 @@ class ReceiptWriteCapacityTests(Fixture):
     def test_narrow_record_budget_does_not_refuse_a_second_external_receipt(self):
         # Keep retention separate from the writer/index capacity contract:
         # reference-based GC may legitimately retire an older unreferenced ID.
-        with patch.object(publication, "PublicationEvidence", return_value=self.narrow), \
-                patch("mizu.publication_retention.collect", return_value=None):
+        with patch.object(publication, "EvidenceBounds", return_value=self.narrow), \
+                patch("mizu_development.publication_retention.collect", return_value=None):
             first = self.record()
             second = self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST)
             # The narrow record budget limits scans, not keyed index reads.
@@ -1790,7 +1790,7 @@ class ReceiptWriteCapacityTests(Fixture):
                               projection=public_source_identity({}))
         intent, _ = product.prepare(APPROVAL, "run-ref")
         product.mark_dispatch()
-        with patch.object(publication, "PublicationEvidence", return_value=self.narrow):
+        with patch.object(publication, "EvidenceBounds", return_value=self.narrow):
             first = self.record()
             completed = product.complete(intent, "1" * 40)
             self.assertEqual(
@@ -1815,5 +1815,5 @@ class ReceiptWriteCapacityTests(Fixture):
         self.assertEqual(current["entries"], json.loads(original)["entries"])
         self.assertEqual(current["keys"], json.loads(original)["keys"])
         self.assertEqual(
-            Publication.receipt_for_key(self.root, BRANCH, DIGEST, policy=PublicationEvidence()),
+            Publication.receipt_for_key(self.root, BRANCH, DIGEST, policy=EvidenceBounds()),
             first["publication_id"])

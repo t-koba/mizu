@@ -7,14 +7,14 @@ from mizu.config import (DOCTOR_TIMEOUT_MAX_SECONDS, MAX_CHECK_RECOVERY_INTERVAL
                          MAX_DISPATCH_EVIDENCE_BYTES, MAX_DISPATCH_EVIDENCE_COUNT,
                          MAX_SYSTEMD_VERIFY_TIMEOUT_SECONDS, MAX_USAGE_POLICY_COUNT,
                          MAX_USAGE_RUNS_SCANNED, MIN_CHECK_RECOVERY_INTERVAL_SECONDS,
-                         MIN_DISPATCH_EVIDENCE_BYTES, TOML_INTEGER_MAX, CiRequestEvidence,
-                         DispatchEvidence, Doctor, ProjectImport, PublicationEvidence,
+                         MIN_DISPATCH_EVIDENCE_BYTES, TOML_INTEGER_MAX, EvidenceBounds,
+                         DispatchEvidence, Doctor, ProjectImport,
                          SchedulerEvidence, ServiceSettings, Usage, load)
 from mizu.errors import ConfigError
 
 
 _POLICIES = (
-    ("ci_requests", CiRequestEvidence,
+    ("ci_requests", EvidenceBounds,
      {"name_processing_limit": 10000, "record_limit": 1000},
      {"name_processing_limit": (1, MAX_USAGE_POLICY_COUNT),
       "record_limit": (1, MAX_USAGE_POLICY_COUNT)}),
@@ -36,7 +36,7 @@ _POLICIES = (
       "local_timeout_seconds": 15},
      {name: (1, TOML_INTEGER_MAX) for name in (
          "status_timeout_seconds", "clone_timeout_seconds", "local_timeout_seconds")}),
-    ("publication_evidence", PublicationEvidence,
+    ("publication_evidence", EvidenceBounds,
      {"name_processing_limit": 10000, "record_limit": 1000},
      {"name_processing_limit": (1, MAX_USAGE_POLICY_COUNT),
       "record_limit": (1, MAX_USAGE_POLICY_COUNT)}),

@@ -34,10 +34,10 @@ from contextlib import ExitStack
 import tomllib
 from pathlib import Path
 
-from .config import CiRequestEvidence
-from .errors import Busy, ConfigError, Denied, LimitExceeded
-from mizu_development import lifecycle, lineage
-from .fs import canonical, digest, lock, safe_read, sync_dir
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
+from mizu.fs import canonical, digest, lock, safe_read, sync_dir
+
+from . import lifecycle, lineage
 
 #: Any of these means a reference could not be established: pin, never delete.
 UNCERTAIN = (Denied, LimitExceeded, OSError, ValueError, TypeError,
@@ -69,9 +69,9 @@ def snapshot_roots(project, manifests, waits, resolutions):
     Ambiguity forbids polling, not retention. Missing or invalid evidence must
     prevent GC instead of hiding a root. Inventory and proofs use existing bounds.
     """
-    from mizu_development import ci_ancestry
-    from .publication import ReceiptKeyObservation
-    from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
+    from . import ci_ancestry
+    from mizu.publication import ReceiptKeyObservation
+    from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
     observation = ReceiptKeyObservation(project.root, project.config.publication_evidence,
                                         all_receipts=True)
     roots, proof_reads, checkers, stretches = set(), set(), {}, {}
@@ -112,14 +112,6 @@ def _snapshot_digests(snapshots, policy):
         raise Uncertain from exc
 
 
-def _ci_store(project_root: Path, policy):
-    """Bounded CI request view for discovery and retirement."""
-    from mizu_development.ci_requests import CiRequests
-    return CiRequests(project_root, policy=CiRequestEvidence(
-        name_processing_limit=policy.name_processing_limit,
-        record_limit=policy.record_limit))
-
-
 def _work_item_refs(items, policy, candidates):
     """Collect replay pins and live ancestry anchors in one validated pass.
 
@@ -155,11 +147,10 @@ def _candidates(store, entries, incoming):
     An unreadable, oversized, changed or invalid receipt is pinned: it may
     hold a reference this collector cannot see, so it is never a victim.
     """
-    from . import publication as module
+    from mizu import publication as module
     Publication = module.Publication
     project_root = Path(store.root).parent.parent
-    incoming_key = ((incoming["record"]["publication_id"], incoming["kind"])
-                    if incoming is not None else None)
+    incoming_key = incoming["record"]["publication_id"], incoming["kind"]
     candidates = []
     for entry in entries:
         publication_id = entry["publication_id"]
@@ -203,7 +194,7 @@ def _candidates(store, entries, incoming):
 
 
 def _may_follow(snapshots, checkers, anchor, sid):
-    from .snapshot import SnapshotNotDescendant
+    from mizu.snapshot import SnapshotNotDescendant
     if sid == anchor:
         return True
     if anchor not in checkers:
@@ -215,23 +206,14 @@ def _may_follow(snapshots, checkers, anchor, sid):
         return False
 
 
-def _references(store, policy, candidates, ci):
+def _references(store, policy, candidates, ci, pinned):
     """Return IDs that must be retained, or raise ``Uncertain``."""
-    from .publication import _check_snapshot_binding, _snapshot_store
-    from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
+    from mizu.publication import _check_snapshot_binding, _snapshot_store
+    from .work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
     project_root = Path(store.root).parent.parent
-    pinned = {candidate["id"] for candidate in candidates if candidate["incoming"]}
     pinned.update(candidate["id"] for candidate in candidates if not candidate["valid"])
-    # Newest per branch uses the recorded instant when present, otherwise
-    # order zero, with the publication ID breaking equal instants.
-    newest = {}
-    for candidate in candidates:
-        entry = candidate["entry"]
-        key = (entry["order"], candidate["id"])
-        current = newest.get(entry["branch"])
-        if current is None or key > current:
-            newest[entry["branch"]] = key
-    pinned.update(value[1] for value in newest.values())
+    if all(candidate["id"] in pinned for candidate in candidates):
+        return pinned
     # ``branch_parent`` is preserved as a compact archive witness, so a
     # retired ancestor's full receipt payload is not pinned by its children.
     # Exact live references and every branch's newest receipt remain pinned
@@ -240,6 +222,8 @@ def _references(store, policy, candidates, ci):
     digests = _snapshot_digests(snapshots, policy)
     pinned.update(candidate["id"] for candidate in candidates
                   if candidate["entry"]["code_digest"] in digests)
+    if all(candidate["id"] in pinned for candidate in candidates):
+        return pinned
     # The incoming receipt is already pinned and its proof is created only
     # after discovery (before exposure under the same locks); a brand-new ID
     # cannot have CI requests yet, so its missing proof must not pin others.
@@ -253,6 +237,8 @@ def _references(store, policy, candidates, ci):
                       publication_evidence=policy)
     historical, live_anchors = _work_item_refs(items, policy, history_candidates)
     pinned.update(historical)
+    if history_candidates <= historical:
+        return pinned
     wait_keys, anchors, checkers = set(), {}, {}
     for branch, code_digest, sid in live_anchors:
         wait_keys.add((branch, code_digest))
@@ -263,7 +249,7 @@ def _references(store, policy, candidates, ci):
             continue
         branch, sid = record["branch"], record["snapshot_id"]
         key = (branch, record["code_digest"])
-        if key in wait_keys:
+        if key in wait_keys or (branch not in anchors and candidate["id"] in pinned):
             continue
         try:
             _check_snapshot_binding(snapshots, record)
@@ -315,17 +301,30 @@ def collect(store, policy, index, entries, keys, incoming):
     seek retirement; acceptance and declared queue references are rechecked
     under their locks.
     """
+    from .ci_requests import CiRequests
     root = Path(store.root).parent.parent
-    ci = _ci_store(root, policy)
+    ci = CiRequests(root, policy=policy)
     # A prior write may have committed a receipt's retirement but failed to
     # unlink its seek proof. Retry that bounded witness before discovery.
     try:
         ci.retry_retire_pending()
     except (Busy, *UNCERTAIN):
         pass
-    from . import publication as module
-    from . import acceptance
-    from .kernel.queues import QueueStore
+    # Every branch's newest (recorded instant, ID) and the incoming receipt
+    # survive unconditionally. No reference scans if nothing else is live.
+    newest = {}
+    for entry in entries:
+        branch = entry["branch"]
+        key = (entry["order"], entry["publication_id"])
+        if branch not in newest or key > newest[branch]:
+            newest[branch] = key
+    pinned = {identity for _, identity in newest.values()}
+    pinned.add(incoming["record"]["publication_id"])
+    if all(entry["publication_id"] in pinned for entry in entries):
+        return None
+    from mizu import publication as module
+    from mizu import acceptance
+    from mizu.kernel.queues import QueueStore
     # Serialize CI request registration with reference discovery and unlink.
     # A request that already owns the lock is observed and pinned; one that
     # arrives later sees the durable retirement witness and is refused.
@@ -334,7 +333,7 @@ def collect(store, policy, index, entries, keys, incoming):
             locks.enter_context(lock(ci.lock, blocking=False))
             observed_stamp = module._directory_stamp(store.root)
             candidates = _candidates(store, entries, incoming)
-            pinned = _references(store, policy, candidates, ci)
+            pinned = _references(store, policy, candidates, ci, pinned)
             if all(candidate["id"] in pinned for candidate in candidates):
                 return None
             locks.enter_context(lock(root / "locks/acceptance.lock", blocking=False))
@@ -355,7 +354,7 @@ def collect(store, policy, index, entries, keys, incoming):
 
 
 def _retire(store, policy, index, entries, keys, candidates, pinned, observed_stamp, ci):
-    from . import publication as module
+    from mizu import publication as module
     victims = sorted(
         (candidate for candidate in candidates
          if candidate["valid"] and not candidate["incoming"]

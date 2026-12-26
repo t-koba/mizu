@@ -54,7 +54,7 @@ from pathlib import Path
 from . import process
 from mizu_development import lineage as lineage_module
 from mizu_development.vcs import SHA, check_branch
-from .config import PublicationEvidence
+from .config import EvidenceBounds
 from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
 from .fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,
@@ -1012,7 +1012,7 @@ class Publication:
                         lineage=None, lineage_target=None, queues=(),
                         snapshot_id: str | None = None, snapshots=None,
                         branch_parent=_UNSET,
-                        policy: PublicationEvidence | None = None) -> dict:
+                        policy: EvidenceBounds | None = None) -> dict:
         """Record one operator-run publication as a durable receipt.
 
         The publisher pushes outside the product, then records what it
@@ -1051,7 +1051,7 @@ class Publication:
         one (including a differing lineage) is refused. Failure: ``Denied``
         for invalid input or a conflicting receipt.
         """
-        policy = policy if policy is not None else PublicationEvidence()
+        policy = policy if policy is not None else EvidenceBounds()
         check_branch(branch)
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied("Invalid published SHA for external publication")
@@ -1688,7 +1688,7 @@ class Publication:
             plan = None  # Re-exposure must replace the archived row, not duplicate it.
         else:
             plan = histories, heads, row
-        from .publication_retention import collect, without_receipts
+        from mizu_development.publication_retention import collect, without_receipts
         collected = collect(store, policy, index, entries, keys,
                             {"record": record, "kind": kind, "raw": raw})
         if collected is not None:
@@ -1755,7 +1755,7 @@ class Publication:
 
     @classmethod
     def complete_lines(cls, project_root: Path, repository: Path, *,
-                       policy: PublicationEvidence | None = None,
+                       policy: EvidenceBounds | None = None,
                        apply: bool = False, contains=None) -> dict:
         """Assert each retained receipt's place on its branch line, once.
 
@@ -1774,7 +1774,7 @@ class Publication:
         an interruption is safe: receipts already carrying a field are kept.
         Failure: ``Denied``.
         """
-        policy = policy if policy is not None else PublicationEvidence()
+        policy = policy if policy is not None else EvidenceBounds()
         contains = contains or repository_contains(Path(repository))
         root = Path(project_root)
         if not apply:
@@ -2002,7 +2002,7 @@ class Publication:
 
     @classmethod
     def _scan_receipts(cls, project_root, names, *, strict: bool,
-                       policy: PublicationEvidence) -> tuple[list[tuple[tuple[int, str], dict]], bool]:
+                       policy: EvidenceBounds) -> tuple[list[tuple[tuple[int, str], dict]], bool]:
         """Validate one bounded directory scan into ordering keys plus summaries.
 
         The name-processing and record bounds, duplicate-ID refusal, strict
@@ -2247,7 +2247,7 @@ class Publication:
     def list_receipts(cls, project_root: Path, *, code_digest: str | None = None,
                       branch: str | None = None, published_sha: str | None = None,
                       limit: int = LIST_PAGE_LIMIT, cursor: str | None = None, strict: bool = False,
-                      policy: PublicationEvidence | None = None) -> dict:
+                      policy: EvidenceBounds | None = None) -> dict:
         """List the recorded publication receipts of one project, newest first.
 
         Schema: one bounded page, ``{"publications": [...], "total": int,
@@ -2286,7 +2286,7 @@ class Publication:
         Strict consumers refuse any unreadable candidate rather than
         treating skipped corrupt evidence as proof of uniqueness.
         """
-        policy = policy if policy is not None else PublicationEvidence()
+        policy = policy if policy is not None else EvidenceBounds()
         cursor_key = _listing_cursor_key(cursor)
         if type(limit) is not int or not 1 <= limit <= LIST_PAGE_LIMIT:
             raise Denied("Invalid publication listing limit")
@@ -2331,7 +2331,7 @@ class Publication:
 
     @classmethod
     def key_observation(cls, project_root: Path, *,
-                        policy: PublicationEvidence | None = None) -> ReceiptKeyObservation:
+                        policy: EvidenceBounds | None = None) -> ReceiptKeyObservation:
         """Create a lazy, call-local observation of the writer-owned key index.
 
         No I/O happens here. The first answer loads the index, compares the
@@ -2342,11 +2342,11 @@ class Publication:
         coherent observation builds a fresh one.
         """
         return ReceiptKeyObservation(
-            project_root, policy if policy is not None else PublicationEvidence())
+            project_root, policy if policy is not None else EvidenceBounds())
 
     @classmethod
     def receipt_for_key(cls, project_root: Path, branch: str, code_digest: str, *,
-                        policy: PublicationEvidence,
+                        policy: EvidenceBounds,
                         observation: ReceiptKeyObservation | None = None) -> str | None:
         """Resolve the one receipt bound to a branch and whole-capture digest.
 
@@ -2365,7 +2365,7 @@ class Publication:
         validation reuse.
         A stale, incomplete or corrupt inventory is not proof of absence.
         """
-        policy = policy if policy is not None else PublicationEvidence()
+        policy = policy if policy is not None else EvidenceBounds()
         check_branch(branch)
         if not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest):
             raise Denied("Invalid code digest for publication listing")
@@ -2380,7 +2380,7 @@ class Publication:
     def complete(self, intent: dict, published_sha: str, observation=None, *,
                  lineage_target=None, snapshot_id: str | None = None, snapshots=None,
                  branch_parent=_UNSET,
-                 policy: PublicationEvidence | None = None) -> dict:
+                 policy: EvidenceBounds | None = None) -> dict:
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied(f"Invalid published SHA: {self.id}")
         receipt = {**intent, "published_sha": published_sha}
@@ -2402,7 +2402,7 @@ class Publication:
                     raise Denied("Invalid publication snapshot store")
                 _check_snapshot_binding(snapshots, receipt)
             cls._write_with_key_index(self, receipt, "receipt",
-                                     policy if policy is not None else PublicationEvidence(),
+                                     policy if policy is not None else EvidenceBounds(),
                                      before_stamp)
         return receipt
 

@@ -15,7 +15,7 @@ from mizu import acceptance, delivery_settlement
 from mizu_development import vcs
 from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_requests, ci_waits, work_wait_results
-from mizu.config import PublicationEvidence
+from mizu.config import EvidenceBounds
 from mizu.kernel import Driver
 from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
@@ -1937,18 +1937,18 @@ class PublicationCiWaitTests(CiWaitFixture):
         wait = item["wait"]
         # Keyed lookup reads a writer-owned index, not a bounded scan, so a
         # small name-processing budget no longer weakens its evidence.
-        narrow_names = PublicationEvidence(name_processing_limit=1)
+        narrow_names = EvidenceBounds(name_processing_limit=1)
         config = dataclasses.replace(self.config, publication_evidence=narrow_names)
         store = Project(config, "sample").work_items
         self.assertEqual(store.publication_evidence, narrow_names)
         self.assertEqual(ci_waits._resolved(store, wait)["sha"], SHA)
         # Keyed lookup reads one bounded index artifact, so a record budget
         # below the indexed receipt count no longer denies resolution either.
-        narrow_records = PublicationEvidence(record_limit=1)
+        narrow_records = EvidenceBounds(record_limit=1)
         config = dataclasses.replace(self.config, publication_evidence=narrow_records)
         store = Project(config, "sample").work_items
         self.assertEqual(ci_waits._resolved(store, wait)["sha"], SHA)
-        policy = PublicationEvidence(name_processing_limit=10001, record_limit=1001)
+        policy = EvidenceBounds(name_processing_limit=10001, record_limit=1001)
         store = Project(dataclasses.replace(self.config, publication_evidence=policy), "sample").work_items
         with patch.object(Publication, "receipt_for_key",
                           wraps=Publication.receipt_for_key) as lookup:
@@ -1958,7 +1958,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         # Standalone construction retains safe, independent defaults.
         from mizu_development.work_queue_store import QueueWorkStore
         standalone = QueueWorkStore(self.project)
-        self.assertEqual(standalone.publication_evidence, PublicationEvidence())
+        self.assertEqual(standalone.publication_evidence, EvidenceBounds())
         self.assertEqual(ci_waits._resolved(standalone, wait)["sha"], SHA)
 
     def test_mismatched_receipts_unknown_or_ambiguous_scans_never_query_status(self):
@@ -3637,14 +3637,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def test_lowering_limit_keeps_truthful_state_on_all_surfaces(self):
         import dataclasses
         from mizu_development.ci_requests import CiRequests
-        from mizu.config import CiRequestEvidence
         pub, sha = self.publication.id, SHA
         first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
         second, m2 = self._marker_for(pub, sha, ("lint",))
         request_store = CiRequests(self.project.root, self.config.ci_requests)
         request_store.mark_dispatch(first, m1)
         request_store.mark_dispatch(second, m2)
-        tight_policy = CiRequestEvidence(record_limit=1)
+        tight_policy = EvidenceBounds(record_limit=1)
         state = work_rows.request_state(self.store, pub, sha, tight_policy)
         self.assertEqual(state["state"], "unresolved")
         self.assertEqual(set(state["request_ids"]), {first, second})
@@ -3666,9 +3665,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_incomplete_active_index_initialization_does_not_block_exact_wait(self):
         from mizu_development.ci_requests import CiRequests
-        from mizu.config import CiRequestEvidence
 
-        policy = CiRequestEvidence(record_limit=1)
+        policy = EvidenceBounds(record_limit=1)
         other_sha = "f" * 40
         other = Publication(self.project.root, "d" * 40, "e" * 64, "other",
                             "push", projection=public_source_identity({}))

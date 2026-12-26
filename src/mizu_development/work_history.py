@@ -26,7 +26,7 @@ from mizu_development import (completion, creation, history_fields,
                               lifecycle, waits, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from mizu.smoke_refs import validate_refs
-from mizu.config import PublicationEvidence
+from mizu.config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock,
                  can_reuse_lock, shared_lock)
@@ -256,7 +256,7 @@ class WorkItems:
                  effective_verification_projection=None, writer_roles_lookup=None,
                  wait_settings=dict,
                  ci_wait_settings=None, ci_request_settings=None, ci_request_roles=None, roles=None,
-                 publication_evidence: PublicationEvidence | None = None,
+                 publication_evidence: EvidenceBounds | None = None,
                  completion_evidence: completion.CompletionEvidence | None = None):
         self.root, self.snapshots = root, snapshots
         self.writer_roles_lookup = writer_roles_lookup
@@ -270,7 +270,7 @@ class WorkItems:
         #: Declared publisher record kinds (publication results of CI waits).
         self.record_kinds = record_kinds or {}
         self.publication_evidence = (publication_evidence if publication_evidence is not None
-                                     else PublicationEvidence())
+                                     else EvidenceBounds())
         self.completion_evidence = (completion_evidence if completion_evidence is not None
                                     else completion.CompletionEvidence())
         self.effective_verification_projection = effective_verification_projection

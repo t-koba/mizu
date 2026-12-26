@@ -684,7 +684,7 @@ def status_diagnostics(store, role, publication, data, *, policy=None):
     shared receipts, but never write, acknowledge, transition or call the adapter.
     Omitted items/rows
     are explicit; unsafe or unreadable evidence refuses the projection.
-    The caller supplies the configured ``CiRequestEvidence`` policy for the
+    The caller supplies the configured ``EvidenceBounds`` policy for the
     exact request-state fact; missing policy returns ``unknown``. The lookup
     stays read-only and fail closed.
     """

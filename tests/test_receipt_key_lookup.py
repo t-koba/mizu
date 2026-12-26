@@ -8,7 +8,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu import publication
 from mizu_development import ci_waits
-from mizu.config import PublicationEvidence
+from mizu.config import EvidenceBounds
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
@@ -27,10 +27,10 @@ class ReceiptKeyLookupTests(Fixture):
         super().setUp()
         self.root = self.project.root
         self.directory = self.root / "evidence" / "publications"
-        self.policy = PublicationEvidence()
+        self.policy = EvidenceBounds()
         # This class tests keyed lookup on a stable inventory; retirement has
         # its own suite and would collect older same-branch receipts here.
-        collector = patch("mizu.publication_retention.collect", return_value=None)
+        collector = patch("mizu_development.publication_retention.collect", return_value=None)
         collector.start()
         self.addCleanup(collector.stop)
 
@@ -113,7 +113,7 @@ class ReceiptKeyLookupTests(Fixture):
         for value, schema in [(old, 3), *(
                 ({"schema": schema}, schema) for schema in (2, 4, 5, 7))]:
             self.index_path.write_bytes(canonical(value))
-            with self.subTest(index=value), patch("mizu.publication_retention.collect",
+            with self.subTest(index=value), patch("mizu_development.publication_retention.collect",
                     side_effect=AssertionError("collection started")):
                 for operation in operations:
                     with self.assertRaisesRegex(
@@ -124,7 +124,7 @@ class ReceiptKeyLookupTests(Fixture):
 
         for value in ({"schema": 5.0}, {}):
             self.index_path.write_bytes(canonical(value))
-            with self.subTest(index=value), patch("mizu.publication_retention.collect",
+            with self.subTest(index=value), patch("mizu_development.publication_retention.collect",
                     side_effect=AssertionError("collection started")):
                 for operation in operations:
                     with self.assertRaisesRegex(Denied, "Invalid publication key index"):
@@ -132,7 +132,7 @@ class ReceiptKeyLookupTests(Fixture):
                 self.assertEqual(self.index(), value)
 
         self.index_path.unlink()
-        with patch("mizu.publication_retention.collect",
+        with patch("mizu_development.publication_retention.collect",
                    side_effect=AssertionError("collection started")):
             for operation in operations:
                 with self.assertRaisesRegex(
@@ -328,9 +328,9 @@ class ReceiptKeyLookupTests(Fixture):
         matching = self.record()
         self.record(code_digest=OTHER_DIGEST)
         # A narrow record budget bounds discovery scans, not keyed index reads.
-        self.assertEqual(self.lookup(policy=PublicationEvidence(record_limit=1)),
+        self.assertEqual(self.lookup(policy=EvidenceBounds(record_limit=1)),
                          matching["publication_id"])
-        relaxed = PublicationEvidence(name_processing_limit=100, record_limit=100)
+        relaxed = EvidenceBounds(name_processing_limit=100, record_limit=100)
         self.assertEqual(self.lookup(policy=relaxed), matching["publication_id"])
         outsider = self.directory / ("0" * 64 + ".external.json")
         outsider.write_bytes(canonical({}))
@@ -414,7 +414,7 @@ class ReceiptKeyLookupTests(Fixture):
                                         policy=self.policy, observation=observation)
         with self.assertRaises(Denied):
             Publication.receipt_for_key(self.root, BRANCH, DIGEST,
-                                        policy=PublicationEvidence(record_limit=1),
+                                        policy=EvidenceBounds(record_limit=1),
                                         observation=observation)
 
     def test_same_name_change_fails_closed_for_every_key_in_a_fresh_batch(self):

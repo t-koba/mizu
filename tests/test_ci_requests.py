@@ -17,7 +17,7 @@ from support import ci_binding, Fixture, ScriptDriver
 from mizu_development import ci_requests
 from mizu_development.ci_requests import (ACTIVITY, CI_DIAGNOSTIC_RECORD_BYTES, RECORD_BYTES,
                               CiRequests, _unresolved_summary, member_id, request_id)
-from mizu.config import CiRequestEvidence, PublicationEvidence
+from mizu.config import EvidenceBounds
 from mizu.kernel import Driver, invoke as kernel_invoke
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import (canonical, digest, lock as kernel_lock, mkdir,
@@ -563,7 +563,7 @@ class CiRequestTests(PublicationFixture):
         pub = self.receipt["publication_id"]
         with patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             with patch.object(ctx, "config", dataclasses.replace(
-                    ctx.config, ci_requests=CiRequestEvidence(record_limit=1))):
+                    ctx.config, ci_requests=EvidenceBounds(record_limit=1))):
                 with self.assertRaisesRegex(Denied, "record limit"):
                     self.request(ctx, ["ci", "lint"])
             with patch.object(ci_requests, "SEEK_BYTES", store._seek_path(pub).stat().st_size):
@@ -764,7 +764,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(self.request_records(), before)
         payload = {"outcome": "not_dispatched", "request_id": third,
                    "attempt": 3, "reason_code": "provider_rejected"}
-        tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
+        tight = CiRequests(self.project.root, EvidenceBounds(record_limit=1))
         tight.require_all_prior_not_dispatched(publication, SHA, "ci", 3)
         result = self.request(self.context(payload), attempt=3)
         self.assertEqual(result["outcome"], "not_dispatched")
@@ -1196,7 +1196,7 @@ class CiRequestTests(PublicationFixture):
         proof.write_bytes(saved)
         # Recovery would spend; only committed replay is read-only.
         tight = self.context({})
-        tight.config = dataclasses.replace(tight.config, ci_requests=CiRequestEvidence(record_limit=1))
+        tight.config = dataclasses.replace(tight.config, ci_requests=EvidenceBounds(record_limit=1))
         with patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             with self.assertRaisesRegex(Denied, "record limit"):
                 self.request(tight, workflows)
@@ -1869,7 +1869,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(index["entries"], [
             {"request_id": first, "date": "2026-10-20"},
             {"request_id": second, "date": "2026-10-21"}])
-        store = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
+        store = CiRequests(self.project.root, EvidenceBounds(record_limit=1))
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             with patch.object(store, "_seek_read", wraps=store._seek_read) as read:
                 pages = store.matching_many({
@@ -1880,7 +1880,7 @@ class CiRequestTests(PublicationFixture):
                                      "latest": {"items": [second], "incomplete": False}})
 
     def test_seek_matching_at_default_cap_with_older_unrelated_markers(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
+        store = CiRequests(self.project.root, EvidenceBounds())
         self.assertEqual(store.policy.record_limit, 1000)
         mkdir(store.root)
         other = "f" * 64
@@ -1916,7 +1916,7 @@ class CiRequestTests(PublicationFixture):
                 projection=public_source_identity({}))
 
     def test_first_dispatch_is_found_from_its_index_without_a_scan(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
+        store = CiRequests(self.project.root, EvidenceBounds())
         self.write_activity()
         receipt = self.fresh_receipt()
         publication = receipt["publication_id"]
@@ -2643,7 +2643,7 @@ class CiRequestTests(PublicationFixture):
             worker.start()
             try:
                 publication.complete(intent, SHA,
-                                     policy=PublicationEvidence(
+                                     policy=EvidenceBounds(
                                          name_processing_limit=100, record_limit=100))
             finally:
                 window_done.set()  # Release the writer if the worker stalled.
@@ -2912,7 +2912,7 @@ class ExactRequestStateTests(PublicationFixture):
         self.assertEqual(state["state"], "unknown")
 
     def test_lower_limit_restricts_retirement_growth_not_cleanup(self):
-        tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
+        tight = CiRequests(self.project.root, EvidenceBounds(record_limit=1))
         with patch.object(CiRequests, "_unlink_unowned_locked", side_effect=OSError):
             self.store._seek_retire("a" * 64)
             tight._seek_retire("b" * 64)

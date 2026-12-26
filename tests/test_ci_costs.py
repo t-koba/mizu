@@ -19,7 +19,7 @@ ci_costs_driver = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ci_costs_driver)
 observed_costs = ci_costs_driver.observed_costs
 from mizu_development.ci_requests import CiRequests, member_id, request_id
-from mizu.config import CiRequestEvidence
+from mizu.config import EvidenceBounds
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import lock, read_json
@@ -379,7 +379,7 @@ class CostReadTests(Fixture):
                 unrelated.touch()
             else:
                 unrelated.unlink(missing_ok=True)
-            policy = CiRequestEvidence(name_processing_limit=names, record_limit=records)
+            policy = EvidenceBounds(name_processing_limit=names, record_limit=records)
             self.ctx.config = dataclasses.replace(self.config, ci_requests=policy)
             for op in ("ci_requests", "ci_costs"):
                 with self.subTest(policy=policy, op=op), patch(
@@ -392,12 +392,12 @@ class CostReadTests(Fixture):
                     self.assertEqual([row["request_id"] for row in rows], identities[:total])
                     self.assertEqual([row["state"] for row in rows], ["resolved"] * total)
         # Direct consumers still get the original defaults, independent of runtime policy.
-        self.assertEqual(self.store.policy, CiRequestEvidence())
+        self.assertEqual(self.store.policy, EvidenceBounds())
         self.assertEqual(self.store.daily()["total"], 3)
 
     def test_configured_offset_range_keeps_fixed_page_caps(self):
         for record_limit in (1, 1001):
-            store = CiRequests(self.project.root, CiRequestEvidence(record_limit=record_limit))
+            store = CiRequests(self.project.root, EvidenceBounds(record_limit=record_limit))
             with self.subTest(record_limit=record_limit):
                 self.assertEqual(store.page(offset=record_limit - 1)["items"], [])
                 with self.assertRaises(Denied):

@@ -24,7 +24,7 @@ from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
 
-from mizu.config import CiRequestEvidence
+from mizu.config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded, MizuError
 from mizu.fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_MAX
@@ -102,11 +102,11 @@ def member_id(singleton: str, batch: str) -> str:
 class CiRequests:
     """The project's durable CI request records."""
 
-    def __init__(self, root: Path, policy: CiRequestEvidence | None = None):
+    def __init__(self, root: Path, policy: EvidenceBounds | None = None):
         self.project_root = Path(root)
         self.root = self.project_root / "evidence" / "ci-requests"
         self.lock = self.project_root / "locks" / "ci-requests.lock"
-        self.policy = policy if policy is not None else CiRequestEvidence()
+        self.policy = policy if policy is not None else EvidenceBounds()
 
     def _path(self, identity: str, kind: str) -> Path:
         return self.root / f"{identity}.{kind}.json"

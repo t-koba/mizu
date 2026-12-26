@@ -454,7 +454,7 @@ class PublishGapTests(Fixture):
         # Retiring a receipt removes only the live index entry; the idle
         # branch archive keeps its retired summary and is not rewritten.
         other_mid = hist_stat("other")
-        with patch("mizu.publication_retention.collect",
+        with patch("mizu_development.publication_retention.collect",
                    return_value={other_first["publication_id"]}):
             self.publish("e", 5, branch="main")
         self.assertEqual(hist_stat("other"), other_mid)

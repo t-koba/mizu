@@ -161,6 +161,9 @@ Wait grammar, registration, validation and readiness (transferred):
   Restartable exact-receipt ancestry proof checkpoints and their retention walks
   likewise live in `mizu_development.ci_ancestry`; stored proof schemas and
   bindings are unchanged, while the kernel retains generic snapshot storage.
+  `mizu_development.publication_retention` owns reference discovery and
+  receipt retirement under the publication writer's lock. Publication and CI
+  scans use one `EvidenceBounds` contract with independently configured limits.
   The configured CI acceptance-equivalence contract, provider-proof validation,
   exact publication binding and operator ingestion/reuse policy live in
   `mizu_development.ci_acceptance`; generic acceptance storage and check-cache

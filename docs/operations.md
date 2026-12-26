@@ -1320,7 +1320,7 @@ incomplete, pending reservation, or not safely establishable; never
 identities, newest first. `truncated` marks identities omitted by the display
 count or row-size bound; `unknown` signals incomplete evidence. The fact is
 derived on each response from validated local `CiRequests` records only using
-the configured `CiRequestEvidence` policy: bounded reservation and
+the configured `EvidenceBounds` policy: bounded reservation and
 seek-retirement journal reads, one seek-index read (64 KiB), an exact
 retirement check (8 KiB) for a missing seek, and bounded
 dispatch/outcome record reads per indexed entry. Missing policy also reports

@@ -823,7 +823,7 @@ the work-order generation is computed, so request-state changes are semantic
 input changes. Row-size enforcement preserves the `state` field: existing
 textual previews are shortened first, then request identities are omitted with
 `truncated=true` if needed. The shared helper derives the fact read-only from
-validated local `CiRequests` records using the configured `CiRequestEvidence`
+validated local `CiRequests` records using the configured `EvidenceBounds`
 policy, with no `daily()` scan, adapter call, dispatch, lock, write, index work,
 or remote inference. A pending or invalid reservation journal, invalid
 seek-retirement journal, or retirement naming this receipt never reports
@@ -879,7 +879,7 @@ returns a receipt (`id`, `rev`, `status`, `actor`, `holder`, `updated_at`,
 full revision, including scope, pins and verification. The receipt adds
 `ci_request_state` on receipt-pinned
 `kind=ci` waits. The fact is derived read-only in tool orchestration with the
-configured `CiRequestEvidence` policy for each response, never persisted; the
+configured `EvidenceBounds` policy for each response, never persisted; the
 direct store record is unchanged. A pending or invalid reservation journal,
 invalid seek-retirement journal, or retirement naming this receipt never
 reports `not_requested`; any uncertainty reports `unknown` even alongside
