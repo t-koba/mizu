@@ -3,8 +3,7 @@
 Owns every work-specific finish observation with the progress codec:
 the ready-work existence fact, the ready-set and event-cursor signatures, the bounded
 finish inventory and the parked author notice count. Only the current schemas
-are written and read: schema 12 observer cursors and schema 8 writer seals,
-with distinct opening and finish observations.
+are written and read, with distinct opening and finish observations.
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ from mizu.config import recorded_finish_effects, role_progress_signals
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
 from mizu.wake_evidence import (OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cursor,
-                                _wake_generation_digest)
+                                _wake_generation_digest, observed)
 
 from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
@@ -136,6 +135,11 @@ class WakeBase:
     @cached_property
     def cursor(self):
         return _role_cursor(self.project, self.role.name)
+
+    @cached_property
+    def code_observed(self):
+        return observed(self.project, self.role.name, self.cursor, self.snapshot,
+                        require_receipt="review_verdict" in self.role.capabilities)
 
     @property
     def record(self):

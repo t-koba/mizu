@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
-from mizu_development import reviews, work_wait_results
+from mizu_development import work_wait_results
 from mizu_development.scheduling import DispatchFacts, evaluate_dispatch
 from .errors import Denied
 from mizu_development.finish import WakeBase
@@ -44,7 +44,7 @@ class EngineDispatchMixin:
             raise Denied("Wake-rule-only dispatch requires an event trigger and configured wake rules")
         snapshot = project.snapshots.get()
         base = WakeBase(project, role, snapshot)
-        code_unchanged = role.on_change and reviews.observed(project, role, base.cursor, snapshot)
+        code_unchanged = role.on_change and base.code_observed
         if prepare:
             project.prepare_queues(role_name, self.config, role=role)
         queues = queue_facts.opening(project, role_name)
@@ -90,8 +90,7 @@ class EngineDispatchMixin:
         if consumer_wake:
             rule_events.add(consumer_wake)
         wake_rule_due = bool(role.wake_rules and _wake_rule_due(
-            base, time.time(), event_kinds=rule_events,
-            observed=code_unchanged if role.on_change else None))
+            base, time.time(), event_kinds=rule_events))
         facts = DispatchFacts(
             event_trigger=bool(event_trigger), continuation=continuation,
             on_change=role.on_change, code_unchanged=code_unchanged,

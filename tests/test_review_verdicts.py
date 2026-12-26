@@ -723,7 +723,8 @@ class ReviewVerdictTests(PublishFixture):
                       {**original, "review": {**original["review"], "role": "worker"}}):
             write_json(path, value)
             self.denied()
-        path.write_bytes(b"x" * (reviews.RECORD_BYTES + 1))
+        from mizu.wake_evidence import OBSERVED_CURSOR_MAX_BYTES
+        path.write_bytes(b"x" * (OBSERVED_CURSOR_MAX_BYTES + 1))
         self.denied()
         path.unlink()
         self.denied()

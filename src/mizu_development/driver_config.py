@@ -63,6 +63,9 @@ class DriverSettings:
             return vcs
         return None
 
+    # Historical claims must remain verifiable even after a grant is removed.
+    cursor_evidence = staticmethod(review_policy.cursor_evidence)
+
     def observation_queues(self):
         return (self.vcs["observation_queue"], self.vcs["ci_wake_queue"])
 

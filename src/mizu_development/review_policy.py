@@ -4,9 +4,11 @@ import re
 from typing import NamedTuple
 
 from mizu.errors import ConfigError, Denied
-from mizu.fs import ID, is_digest
+from mizu.fs import ID, is_digest, loads_finite, safe_read
 from mizu.wake_evidence import is_current_observed_cursor
 
+#: Maximum bytes in the immutable run receipt.
+RECORD_BYTES = 4096
 RUN = re.compile(r"[0-9a-f]{32}\Z")
 VERDICTS = ("approve", "changes_requested")
 
@@ -37,6 +39,20 @@ class CursorEvidence(NamedTuple):
     @property
     def run(self):
         return self.review["run"]
+
+    def verify(self, project, code_digest):
+        review, receipt_id = self
+        receipt = project.snapshots.get(receipt_id)
+        if (receipt.get("id") != receipt_id or receipt.get("review") != review
+                or receipt.get("author") != review["role"] or receipt.get("parent") != review["reviewed_snapshot"]
+                or receipt.get("run") != review["run"]
+                or receipt.get("code_digest") != code_digest):
+            raise Denied("Review does not bind this code digest")
+        saved = loads_finite(safe_read(
+            project.root, f"runs/{review['run']}/review.json", RECORD_BYTES))
+        if saved != {"snapshot": receipt_id, "review": review}:
+            raise Denied("Review run binding differs")
+        return receipt, review, saved
 
 
 def cursor_evidence(cursor: dict, holder: str) -> CursorEvidence | None:

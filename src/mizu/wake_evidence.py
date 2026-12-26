@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .errors import Busy, Denied, LimitExceeded
-from .fs import digest, read_json
+from .fs import digest, is_digest, read_json
 
 
 #: Bound for versioned role cursors: snapshot/code, wake generation, and (for
@@ -16,6 +16,31 @@ def is_current_observed_cursor(value) -> bool:
     return (isinstance(value, dict)
             and type(value.get("schema")) is int
             and value["schema"] == OBSERVED_CURSOR_SCHEMA)
+
+
+def validated_observation(project, holder, cursor, source):
+    """Validate a code binding, allowing same-code successors.
+
+    The deployment parses claims into retention roots (snapshots and run).
+    Only verification against those records can return a receipt. Absence
+    returns None; malformed or unverified claims must raise, not downgrade
+    to a plain observation.
+    """
+    if (not isinstance(holder, str) or not holder or not is_current_observed_cursor(cursor)
+            or not is_digest(cursor.get("snapshot")) or not is_digest(cursor.get("code_digest"))
+            or not isinstance(source, dict) or not is_digest(source.get("id"))
+            or cursor["code_digest"] != source.get("code_digest")):
+        raise Denied("Invalid observation or code digest")
+    evidence = project.config.cursor_evidence(cursor, holder)
+    return None if evidence is None else evidence.verify(project, cursor["code_digest"])
+
+
+def observed(project, holder, cursor, source, *, require_receipt=False) -> bool:
+    try:
+        receipt = validated_observation(project, holder, cursor, source)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, Busy, Denied, LimitExceeded):
+        return False
+    return receipt is not None or not require_receipt
 
 
 def _normalized_wake_generation(value) -> str:

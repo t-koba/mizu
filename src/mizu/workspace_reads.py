@@ -5,9 +5,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mizu_development import reviews as _reviews
 from .errors import Busy, Denied, LimitExceeded
-from .wake_evidence import _role_cursor
+from .wake_evidence import _role_cursor, observed
 from .fs import (DIGEST, READ_PAGE_CHARS, digest, page, safe_read)
 
 MAX_READ_IDENTITIES = 1024
@@ -36,7 +35,7 @@ def observed_diff_base(context: Context) -> str | None:
         source = context.project.snapshots.get(snapshot_id)
     except (OSError, ValueError, Busy, Denied, LimitExceeded):
         return None
-    if _reviews.observed(context.project, context.role, cursor, source, for_diff=True):
+    if observed(context.project, context.role.name, cursor, source):
         return snapshot_id
     return None
 

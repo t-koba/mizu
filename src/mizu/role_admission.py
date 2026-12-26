@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development import reviews, work_wait_results
+from mizu_development import work_wait_results
 from mizu_development.scheduling import evaluate_daemon
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -57,7 +57,7 @@ def _role_events_due(project: Project, role_name: str, *, config=None, waits_che
 
 
 def _wake_rule_due(base: WakeBase, current_time: float, *,
-                   event_kinds=(), observed=None, deadlines=None) -> bool:
+                   event_kinds=(), deadlines=None) -> bool:
     """Whether one of the role's configured wake rules fires (never raises).
 
     Pending counts and the oldest pending age come from the same queue
@@ -69,22 +69,19 @@ def _wake_rule_due(base: WakeBase, current_time: float, *,
     """
     from .wake_rules import next_delay
     rules = base.role.wake_rules
-    facts = _rule_facts(base, rules, current_time, event_kinds, observed, deadlines)
+    facts = _rule_facts(base, rules, current_time, event_kinds, deadlines)
     remaining = next_delay(rules, facts)
     if remaining and deadlines is not None:
         deadlines.append(current_time + remaining)
     return remaining == 0
 
 
-def _rule_facts(base, rules, current_time, event_kinds, observed=None, deadlines=None):
+def _rule_facts(base, rules, current_time, event_kinds, deadlines=None):
     from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts
     project, role = base.project, base.role
     name = role.name
-    if any(rule.event == "code" for rule in rules):
-        if observed is None:
-            observed = reviews.observed(project, role, base.cursor, base.snapshot)
-        if not observed:
-            event_kinds = {*event_kinds, "code"}
+    if any(rule.event == "code" for rule in rules) and not base.code_observed:
+        event_kinds = {*event_kinds, "code"}
     pending_map, oldest_map = {}, {}
     for queue in sorted({rule.queue for rule in rules if rule.queue is not None}):
         try:

@@ -8,8 +8,8 @@ class RoleAdmissionOwnerTests(unittest.TestCase):
         unversioned = {"snapshot": snapshot["id"], "code_digest": snapshot["code_digest"]}
         current = {"schema": 1, **unversioned}
         from types import SimpleNamespace
-        from mizu_development import reviews
-        role = SimpleNamespace(capabilities=())
-        self.assertFalse(reviews.observed(None, role, unversioned, snapshot))
-        self.assertFalse(reviews.observed(None, role, {"schema": 1, "snapshot": snapshot["id"]}, snapshot))
-        self.assertTrue(reviews.observed(None, role, current, snapshot))
+        from mizu.wake_evidence import observed
+        project = SimpleNamespace(config=SimpleNamespace(cursor_evidence=lambda *_: None))
+        self.assertFalse(observed(project, "reader", unversioned, snapshot))
+        self.assertFalse(observed(project, "reader", {"schema": 1, "snapshot": snapshot["id"]}, snapshot))
+        self.assertTrue(observed(project, "reader", current, snapshot))

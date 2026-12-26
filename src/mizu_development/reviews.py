@@ -11,14 +11,10 @@ from __future__ import annotations
 from mizu import config
 from mizu_development import author_notices
 from mizu.errors import Busy, Denied, LimitExceeded
-from mizu.wake_evidence import is_current_observed_cursor
-from mizu.fs import DIGEST, loads_finite, safe_read, write_json
+from mizu.wake_evidence import OBSERVED_CURSOR_MAX_BYTES, validated_observation
+from mizu.fs import loads_finite, safe_read, write_json
 from mizu_development.publication import Publication
 from . import review_policy
-
-#: Safety envelope for the small immutable receipt and existing observed cursor.
-RECORD_BYTES = 4096
-
 
 def authorized(role) -> bool:
     return "review_verdict" in role.capabilities and review_policy.eligible(role.workspace, role.capabilities)
@@ -108,51 +104,10 @@ def cursor_review(project, expected_role: str, cursor, source):
     complete when its immutable snapshot and create-only run receipt both
     validate. A no-verdict observed attempt is not a review.
     """
-    if not isinstance(expected_role, str) or not expected_role:
-        raise Denied("Invalid review holder")
-    if not is_current_observed_cursor(cursor) or not isinstance(source, dict):
-        raise Denied("Invalid review cursor")
-    source_id, code_digest = source.get("id"), source.get("code_digest")
-    if (not isinstance(source_id, str) or not DIGEST.fullmatch(source_id)
-            or not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest)):
-        raise Denied("Invalid review source")
-    evidence = review_policy.cursor_evidence(cursor, expected_role)
-    if not evidence:
+    receipt = validated_observation(project, expected_role, cursor, source)
+    if receipt is None:
         raise Denied("Missing review evidence")
-    review, receipt_id = evidence
-    receipt = project.snapshots.get(receipt_id)
-    if (receipt.get("id") != receipt_id or receipt.get("review") != review
-            or receipt.get("author") != expected_role or receipt.get("parent") != review["reviewed_snapshot"]
-            or cursor["code_digest"] != code_digest or receipt.get("run") != review["run"]
-            or receipt.get("code_digest") != code_digest):
-        raise Denied("Review does not bind this code digest")
-    saved = loads_finite(safe_read(
-        project.root, f"runs/{review['run']}/review.json", RECORD_BYTES))
-    if saved != {"snapshot": receipt_id, "review": review}:
-        raise Denied("Review run binding differs")
-    return receipt, review, saved
-
-
-def observed(project, role, cursor, source, *, for_diff=False) -> bool:
-    """Validate a code observation, including any claimed review receipt.
-
-    An attempt without a verdict can still be a diff base. It cannot
-    suppress on-change dispatch for a role charged with reviewing code.
-    """
-    if not is_current_observed_cursor(cursor):
-        return False
-    if "review" in cursor or "review_receipt" in cursor:
-        try:
-            cursor_review(project, role.name, cursor, source)
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Busy, Denied, LimitExceeded):
-            return False
-        return True
-    if not for_diff and "review_verdict" in role.capabilities:
-        return False
-    snapshot, code = cursor.get("snapshot"), cursor.get("code_digest")
-    return (isinstance(snapshot, str) and bool(DIGEST.fullmatch(snapshot))
-            and isinstance(code, str) and bool(DIGEST.fullmatch(code))
-            and code == source.get("code_digest"))
+    return receipt
 
 
 def _current_reviews(context):
@@ -166,7 +121,7 @@ def _current_reviews(context):
             continue
         try:
             cursor = loads_finite(safe_read(
-                context.project.root, f"observed/{holder}.json", RECORD_BYTES))
+                context.project.root, f"observed/{holder}.json", OBSERVED_CURSOR_MAX_BYTES))
             _, review, saved = cursor_review(
                 context.project, holder, cursor, context.snapshot)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError, Busy, Denied, LimitExceeded):
