@@ -714,7 +714,11 @@ note are delivered together as the optional `previous_state` section only while
 a persistent session resumes the conversation that published them: the session
 cursor records the producing snapshot and its generation separately from the
 snapshot the unit observed, so a read-only observer's seal clears the prose
-binding. An unpublished review receipt identifies the verdict in the run result,
+binding. A resume reads the cursor and checks its generation once for the
+note, prior grant and row hints. If delta rendering fails, the full view reuses
+the same captured facts (including review, proof and check projections) without
+delta-only hints. A capture failure does not retry against newer inputs.
+An unpublished review receipt identifies the verdict in the run result,
 not a new session baseline: the session still observed the reviewed input.
 A rotation, a removed session directory or a fresh/ephemeral opening
 also drops all prior prose while the structured snapshot pins and bounded

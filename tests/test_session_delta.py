@@ -150,17 +150,16 @@ class SessionDeltaTests(Fixture):
                     self.assertEqual(read_json(path)['id'], 'test-session')
                 self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
 
-    def test_delta_does_not_swallow_work_item_store_errors(self):
+    def test_delta_does_not_retry_failed_capture_as_full(self):
         from mizu.runtime import session_prompt
         ctx = self.context("worker")
         save_worker_session(self, {"tokens": 0})
-        from mizu_development import open_pages
         # A transient capture failure must propagate, not trigger a second
         # observation that might succeed against a different generation.
-        with patch.object(open_pages, "opening_pages",
-                          side_effect=[Denied("work-item page failed closed"), {"items": []}]):
-            with self.assertRaisesRegex(Denied, "work-item page failed closed"):
-                session_prompt(ctx, ctx.role, ctx.run_dir)
+        for source in ("mizu_development.open_pages.opening_pages", "mizu.check_jobs.prompt_projection"):
+            with self.subTest(source=source), patch(source, side_effect=[Denied("capture refused"), {}]):
+                with self.assertRaisesRegex(Denied, "capture refused"):
+                    session_prompt(ctx, ctx.role, ctx.run_dir)
 
     def test_resumed_session_receives_bounded_delta(self):
         first = Capture()

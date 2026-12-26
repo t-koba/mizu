@@ -6,11 +6,8 @@ plus their tightly coupled bounded projection helpers and role-configured
 opening text. Snapshot proof and its diagnostic are projected together
 for both prompt variants.
 
-Cached-CI facts are prompt enrichment from a host-authored declared queue
-event; generic queue delivery owns admission. Fixed ``ci_head_state`` facts
-come from the declared observation driver in `mizu_development.ci_opening`,
-and opt-in ``ci_summary`` aggregates are projected by the ``ci_summary``
-observation driver the same way. Session selection and its rotation/recovery/fallback
+Development policy supplies its opening fields and delivery selection.
+Session selection and its rotation/recovery/fallback
 policy (:func:`session_prompt`) now also live here, re-exported by ``runtime``.
 Session selection uses the ready-work presence probe in
 ``mizu_development.open_pages``.
@@ -25,7 +22,6 @@ from mizu_development import open_pages, work_rows
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
-from mizu_development import reviews
 from mizu_development import ci_opening
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
@@ -170,9 +166,8 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
 
 def _prior_grant(last, saved, directory):
     """Bind the schema-checked prompt cursor to one observed session generation."""
-    from .engine_config import session_generation
     try:
-        if not last or last["generation"] != session_generation(directory):
+        if not last:
             return None
         identity = _grant_session(saved, last["generation"], directory.name)
         prior = last["broker_grant"]
@@ -191,13 +186,12 @@ def _prior_grant(last, saved, directory):
         return None
 
 
-def session_grant_transition(context: Context, prior) -> dict:
+def session_grant_transition(context: Context, prior, current) -> dict:
     """Explain only an evidenced broker-grant change on this same session."""
     try:
         if prior is None:
             return {}
         tools, bound, wrapped = prior["tools"], prior["bound"], prior["wrap_up"]
-        current = _prompt_tool_surface(context)["tools"]
         if (context.bound_hit is not None or context.wrap_up_attempted
                 or (bound == "drain" and context.project.control().get("draining"))):
             return {}
@@ -333,7 +327,7 @@ def _continuation_step(context: Context) -> str | None:
         return None
 
 
-def _previous_state(context: Context) -> dict | None:
+def _previous_state(context: Context, cursor) -> dict | None:
     """The prior finish summary and note only while this dispatch resumes its conversation.
 
     Schema: a bounded object of available summary and state strings,
@@ -346,18 +340,7 @@ def _previous_state(context: Context) -> dict | None:
     non-persistent dispatches deliver None. Failure: unreadable or malformed
     state fails closed to None.
     """
-    directory = getattr(context, "previous_state_session_dir", None)
-    if directory is None or getattr(context, "ephemeral", False):
-        return None
-    try:
-        from .engine_config import read_prompt_state, session_generation
-        cursor = read_prompt_state(Path(directory))
-        if (not isinstance(cursor, dict)
-                or cursor.get("note_snapshot") != context.snapshot.get("id")
-                or type(cursor.get("generation")) is not int
-                or cursor["generation"] != session_generation(directory)):
-            return None
-    except (ConfigError, Denied, LimitExceeded, OSError, TypeError, ValueError):
+    if not cursor or cursor["note_snapshot"] != context.snapshot["id"]:
         return None
     snapshot = context.snapshot
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("summary"), str):
@@ -384,7 +367,7 @@ def _event_sections(context, opening):
 
 
 def prompt_for(context: Context) -> str:
-    return _render(context, ci_opening.opening(context))
+    return _render(context, _capture(context))
 
 
 def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
@@ -394,34 +377,18 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     Only validated same-session evidence may identify unchanged detail rows
     or a change of broker grants. The charter stays in system instructions.
     """
-    return _render(context, ci_opening.opening(context), delta=True,
+    return _render(context, _capture(context), delta=True,
                    grant_transition=grant_transition, prior_rows=prior_rows)
 
 
-def _render(context, captured, *, delta=False, grant_transition=None, prior_rows=None):
-    """Use one section contract for both forms; keep run identity and clock last.
-
-    Queue bodies and operator previews are budgeted separately before the
-    final driver cap. Only serialized bodies can earn delivery credit. Work
-    inventory errors propagate rather than masquerading as an empty page.
-    """
-    caps = set(context.role.capabilities)
-    sections, fields, opening = captured
-    work = opening[work_rows.OPEN_PAGE] if work_rows.OPEN_PAGE in sections else {"items": []}
-    checks = (check_jobs.prompt_projection(context) if "check_jobs" in sections
-              else {"check_jobs": [], "shared_checks": []})
-    work, checks = _row_detail_projection(context, work, checks, prior_rows)
-    if delta:
-        snapshot_fields = {"snapshot_delta": {key: context.snapshot[key] for key in ("id", "code_digest")}}
-    else:
-        history = context.project.snapshots.history(context.snapshot["id"], context.config.limits.prompt_snapshots)
-        snapshot_fields = {"recent_snapshots": [
-            {key: row[key] for key in ("id", "created_at", "outcome", "code_digest")} for row in history]}
+def _capture(context, *, requester=False, cursor=None):
+    """Read common facts once. A failed capture is not a rendering failure."""
+    sections, fields, opening = ci_opening.opening(context, requester=requester)
+    caps = context.role.capabilities
     payload = {
         "unit": context.role.unit_opening,
         "unit_tool_surface": _prompt_tool_surface(context),
         "goal_digest": context.goal_digest,
-        **(grant_transition or {}),
         "admission": context.admission,
         "continuation_step": _continuation_step(context),
         "published_snapshot": _published_snapshot(context),
@@ -429,21 +396,19 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     if source := getattr(context, "continuation_source_snapshot", None):
         payload["continuation_source_snapshot"] = source
     if "previous_state" in sections:
-        payload["previous_state"] = _previous_state(context)
-    payload.update(snapshot_fields)
+        payload["previous_state"] = _previous_state(context, cursor)
     payload.update(workspace="/workspace", workspace_mode=context.role.workspace)
-    payload.update(reviews.prompt(context))
     if "queues" in sections:
         payload.update(queues=list(getattr(context, "queues", [])),
                        operator_messages=_operator_messages_projection(context))
     if work_rows.OPEN_PAGE in sections:
-        payload[work_rows.OPEN_PAGE] = work
+        payload[work_rows.OPEN_PAGE] = opening[work_rows.OPEN_PAGE]
     payload.update(_event_sections(context, opening))
     payload.update(_wait_delivery(context))
     if "ready_work" in sections:
         payload["ready_work"] = opening["ready_work"]
     if "check_jobs" in sections:
-        payload.update(checks)
+        payload.update(check_jobs.prompt_projection(context))
     if "acceptance" in sections:
         payload["acceptance_commands"] = list(context.project.verify) if "verify" in caps else []
     if "research" in sections:
@@ -452,8 +417,27 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     payload.update(fields)
     if "report" in sections:
         payload["previous_report"] = _previous_report(context.project) if "report" in caps else None
-    payload["run"] = _prompt_run_identity(context)
-    payload.update(_prompt_clock(context))
+    return payload, {"run": _prompt_run_identity(context), **_prompt_clock(context)}
+
+
+def _render(context, captured, *, delta=False, grant_transition=None, prior_rows=None):
+    """Render a copy so a full fallback drops all delta-only claims."""
+    facts, tail = captured
+    payload = {**facts, **(grant_transition or {})}
+    work, checks = _row_detail_projection(
+        context, facts.get(work_rows.OPEN_PAGE, {"items": []}),
+        {"check_jobs": facts.get("check_jobs", [])}, prior_rows)
+    if work_rows.OPEN_PAGE in facts:
+        payload[work_rows.OPEN_PAGE] = work
+    if "check_jobs" in facts:
+        payload.update(checks)
+    if delta:
+        payload["snapshot_delta"] = {key: context.snapshot[key] for key in ("id", "code_digest")}
+    else:
+        history = context.project.snapshots.history(context.snapshot["id"], context.config.limits.prompt_snapshots)
+        payload["recent_snapshots"] = [
+            {key: row[key] for key in ("id", "created_at", "outcome", "code_digest")} for row in history]
+    payload.update(tail)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -492,13 +476,13 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     missing record otherwise takes the full prompt.
     """
     from .engine_config import (effective, read_prompt_state, rotate_session,
-                                rotation_due, session_record)
+                                rotation_due, session_generation, session_record)
     context.opening_baseline = None
     if getattr(context, "ephemeral", False):
         return prompt_for(context), "full", "", None, None
 
     def full(key="", rotation=None, directory=None):
-        return _render(context, ci_opening.opening(context, requester=True)), "full", key, rotation, directory
+        return _render(context, _capture(context, requester=True)), "full", key, rotation, directory
 
     try:
         settings = effective(context.config, role, role.profile)
@@ -543,18 +527,17 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     if saved is None:
         return full(key, directory=session_dir)
 
-    context.previous_state_session_dir = session_dir
     try:
         last = read_prompt_state(session_dir)
+        if last and last["generation"] != session_generation(session_dir):
+            last = None
+    except (ConfigError, Denied, LimitExceeded, OSError, TypeError, ValueError):
+        last = None
+    captured = _capture(context, requester=True, cursor=last)
+    try:
         grant = _prior_grant(last, saved, session_dir)
         prior_rows = session_row_details(context, last, grant)
-        transition = session_grant_transition(context, grant)
-    except Exception:
-        return full(key, directory=session_dir)
-    # Observing a driver writes queue evidence. A display fallback must not
-    # repeat the observation or switch to a different poll generation.
-    captured = ci_opening.opening(context, requester=True)
-    try:
+        transition = session_grant_transition(context, grant, captured[0]["unit_tool_surface"]["tools"])
         prompt = _render(context, captured, delta=True, grant_transition=transition, prior_rows=prior_rows)
         if grant is not None:
             context.opening_baseline = last.get("opening")

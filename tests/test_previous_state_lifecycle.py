@@ -148,10 +148,9 @@ class PreviousStateLifecycleTests(Fixture):
         self.assertEqual(writer_cursor["note_snapshot"], writer_snapshot["id"])
         self.assertEqual(observer_cursor["snapshot"], writer_snapshot["id"])
         self.assertIsNone(observer_cursor["note_snapshot"])
-        observer.previous_state_session_dir = observer_path.parent
-        self.assertIsNone(_previous_state(observer))
+        self.assertIsNone(_previous_state(observer, observer_cursor))
         observer.snapshot = {**writer_snapshot, "state": self.NOTE}
-        self.assertIsNone(_previous_state(observer))
+        self.assertIsNone(_previous_state(observer, observer_cursor))
 
     def test_scheduled_opening_does_not_replay_a_finish_handoff(self):
         step = "Add the regression test."
