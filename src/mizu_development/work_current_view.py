@@ -102,59 +102,34 @@ def _terminal_rows(work):
                 if entry[2] in lifecycle.TERMINALS}
 
 
-def terminal_keys(work):
-    """(item ID, status, update order, stored name) per terminal item.
+def terminal_page(work, select):
+    """Select against one proved set or restart the entire page on replay."""
+    def stored():
+        for name in _terminal_names(work, view):
+            item_id, status, updated, seq = _terminal_key(name)
+            if seq > view["position"] or item_id in view["items"]:
+                raise Unfoldable("terminal view position")
+            yield item_id, status, updated, name
 
-    The stored name set is proved by its digest, and each name carries the
-    fields a page filters and orders by, so no record is opened. The name is
-    also the handle a record read passes back, so opening one record never
-    lists the set again. A view that cannot serve falls back to the
-    validating replay.
-    """
+    def read(name):
+        entry = _read_terminal(work, name)
+        if entry is None:
+            raise Unfoldable("terminal view entry missing")
+        return json.loads(entry[_RECORD])
+
     try:
         view = _current(work)
-        keys = []
-        for name in _terminal_names(work, view):
-            item_id, status, updated, _ = _terminal_key(name)
-            keys.append((item_id, status, updated, name))
-        return keys
-    except (KeyError, TypeError, ValueError, Unfoldable):
-        entries = _entries(work, {entry[0]: entry for _, entry in work.ledger_entries()})
-        keys = []
-        for item_id, entry in entries.items():
-            item = json.loads(entry[_RECORD])
-            if item["status"] in lifecycle.TERMINALS:
-                keys.append((item_id, item["status"],
-                             work_rows.timestamp_order(item["updated_at"]),
-                             _terminal_name(entry)))
-        return keys
+        return select(stored(), read)
+    except Unfoldable:
+        pass
 
+    def replay():
+        for _, row in work.ledger_entries():
+            if row[2] in lifecycle.TERMINALS:
+                item = json.loads(row[11])
+                yield row[0], row[2], work_rows.timestamp_order(item["updated_at"]), item
 
-def terminal_record(work, item_id, name=None):
-    """One terminal item's stored record text, opened only when asked for.
-
-    ``name`` is the handle ``terminal_keys`` returned for the item; without
-    one the stored set is listed once.
-    """
-    view = _current(work)
-    names = None
-    if name is not None:
-        try:
-            names = [name] if _terminal_key(name)[0] == item_id else []
-        except Unfoldable:
-            names = None
-    entry = _stored_terminal(work, view, item_id, names)
-    if entry is None:
-        entry = _stored_terminal(work, _rebuild(work, work.change_head()), item_id)
-    if entry is not None:
-        return entry[_RECORD]
-    # The stored side is a cache: a record it cannot serve is answered from
-    # the replay, never raised out of a read. The replay row is the index
-    # shape, whose 11th field is the record text and 3rd the status.
-    replayed = {row[0]: row for _, row in work.ledger_entries()}.get(item_id)
-    if replayed is None or replayed[2] not in lifecycle.TERMINALS:
-        raise Denied(f"Work item {item_id} is not terminal")
-    return replayed[11]
+    return select(replay(), lambda item: item)
 
 
 def known(work, item_id):

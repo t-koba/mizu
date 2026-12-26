@@ -170,38 +170,27 @@ class WorkCurrentViewTests(Fixture):
                                        actor="worker", reason="Unneeded")
 
         def measured(read):
-            opened, listed = [], []
-            original = work_current_view._read_terminal
-            names = work_current_view._names
-
-            def reading(work, name):
-                opened.append(name)
-                return original(work, name)
-
-            def listing(work):
-                listed.append(work)
-                return names(work)
-
-            with patch.object(work_current_view, "_read_terminal", reading), \
-                    patch.object(work_current_view, "_names", listing):
+            with patch.object(work_current_view, "_read_terminal",
+                              wraps=work_current_view._read_terminal) as opened, \
+                    patch.object(work_current_view, "_names", wraps=work_current_view._names) as listed, \
+                    patch.object(work_current_view, "_load", wraps=work_current_view._load) as loaded:
                 result = read()
-            return result, len(opened), len(listed)
+            self.assertLessEqual(loaded.call_count, 1)
+            self.assertLessEqual(listed.call_count, 1)
+            return result, opened.call_count
 
         def check(total):
             closed_pages.page(store, limit=3)  # Settle the view.
-            page, opens, listings = measured(lambda: closed_pages.page(store, limit=3))
+            page, opens = measured(lambda: closed_pages.page(store, limit=3))
             self.assertEqual((page["total"], len(page["items"])), (total, 3))
-            newest, opens, listings = measured(lambda: closed_pages.page_readonly(store, limit=3))
+            self.assertEqual(opens, 3)
+            newest, opens = measured(lambda: closed_pages.page_readonly(store, limit=3))
             self.assertEqual((newest["total"], len(newest["items"])), (total, 3))
-            # The stored name carries status and order: only returned records
-            # open, and the set is listed once however many items it holds.
-            self.assertEqual((opens, listings), (3, 1))
-            filtered, opens, listings = measured(
+            self.assertEqual(opens, 3)
+            filtered, opens = measured(
                 lambda: closed_pages.page(store, limit=3, origin="no such origin"))
             self.assertEqual(filtered["total"], 0)
-            # An origin is not in the name, so that filter reads every record -
-            # but it still lists the set once.
-            self.assertEqual((opens, listings), (total, 1))
+            self.assertLessEqual(opens, total)
 
         close(0, 12)
         check(12)

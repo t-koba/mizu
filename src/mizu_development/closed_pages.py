@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import bisect
-import json
 
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 
-from . import lifecycle, work_bounds, work_rows
+from . import lifecycle, work_bounds, work_current_view, work_rows
 from .creation import ITEM_ID
 
 
@@ -49,25 +48,15 @@ def page_readonly(store, *, limit=10, include_items=False):
     """
     if type(limit) is not int or not 0 <= limit <= work_bounds.MAX_PAGE_ROWS:
         raise Denied("Closed work-item page limit must be an integer in [0, 100]")
-    newest = []
-    total = 0
-    for item_id, _, updated_key, handle in store.terminal_keys(locked=False):
-        total += 1
-        if limit == 0:
-            continue
-        bisect.insort(newest, ((-updated_key, int(item_id[3:], 16)), item_id, handle))
-        del newest[limit:]
-    records = [json.loads(store.terminal_record(item_id, handle))
-               for _, item_id, handle in newest]
-    selected = [(work_rows.closed_row(record), record) for record in records]
-    rows = [entry[0][1] for entry in selected]
+    total, _, records = _select(store, limit, newest=True)
+    rows = [work_rows.closed_row(record)[1] for record in records]
     overflow_count = max(0, total - len(rows))
     result = {"items": rows, "total": total,
               "overflow_count": overflow_count, "truncated": overflow_count > 0}
     if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Closed work-item page exceeds byte bound")
     if include_items:
-        return result, [entry[1] for entry in selected]
+        return result, records
     return result
 
 
@@ -98,31 +87,10 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
     if after_key is not None and before_key is not None and after_key > before_key:
         raise Denied("Closed work-item time range is inverted")
 
-    total = eligible = 0
-    kept: list = []
-    for item_id, item_status, updated_key, handle in store.terminal_keys(locked=False):
-        if status is not None and item_status != status:
-            continue
-        if origin is not None and json.loads(
-                store.terminal_record(item_id, handle)).get("origin") != origin:
-            continue
-        if after_key is not None and updated_key < after_key:
-            continue
-        if before_key is not None and updated_key > before_key:
-            continue
-        total += 1
-        if key is not None and not (
-                item_status > key[0]
-                or (item_status == key[0] and (updated_key < key[1]
-                    or (updated_key == key[1] and item_id > key[2])))):
-            continue
-        eligible += 1
-        kept.append((item_status, -updated_key, item_id, handle))
-        kept.sort()
-        del kept[limit:]
+    total, eligible, records = _select(store, limit, key=key, status=status, origin=origin,
+                                       after=after_key, before=before_key)
     more = eligible > limit
-    selected = [work_rows.closed_row(json.loads(store.terminal_record(item_id, handle)))[1]
-                for _, _, item_id, handle in kept]
+    selected = [work_rows.closed_row(record)[1] for record in records]
     result = {"items": selected, "total": total, "cursor": cursor,
               "next_cursor": cursor_token(selected[-1]) if more and selected else None,
               "overflow_count": max(0, eligible - len(selected)),
@@ -130,3 +98,34 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
     if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Closed work-item page exceeds byte bound")
     return result
+
+
+def _select(store, limit, *, newest=False, key=None, status=None, origin=None,
+            after=None, before=None):
+    cursor = (key[0], -key[1], key[2]) if key else None
+
+    def select(keys, read):
+        total = eligible = 0
+        kept = []
+        for item_id, state, updated, handle in keys:
+            if status is not None and state != status:
+                continue
+            if after is not None and updated < after or before is not None and updated > before:
+                continue
+            record = None
+            if origin is not None:
+                record = read(handle)
+                if record.get("origin") != origin:
+                    continue
+            total += 1
+            order = ("" if newest else state, -updated, item_id)
+            if cursor is not None and order <= cursor:
+                continue
+            eligible += 1
+            if limit and (len(kept) < limit or order < kept[-1][0]):
+                bisect.insort(kept, (order, handle, record))
+                del kept[limit:]
+        return total, eligible, [record if record is not None else read(handle)
+                                 for _, handle, record in kept]
+
+    return work_current_view.terminal_page(store, select)

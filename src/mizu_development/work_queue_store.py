@@ -78,19 +78,6 @@ class QueueWorkStore(WorkItems):
         # nothing. Rows keep the tuple shape the paging code decodes.
         yield from work_current_view.active(self).values()
 
-    def terminal_keys(self, *, locked=False):
-        """Stream (id, status, update order, handle) of terminal items.
-
-        The handle is the stored name ``terminal_record`` opens by, so a page
-        that reads its returned rows never lists the terminal set again.
-        """
-        yield from work_current_view.terminal_keys(self)
-
-    def terminal_record(self, item_id, handle=None):
-        """One terminal item's record text, opened from its own stored file."""
-        return work_current_view.terminal_record(self, item_id, handle)
-
-
     def change_positions(self, after=None):
         """Latest history sequence per item and the fence, from the derived view."""
         return work_current_view.positions(self, after)
