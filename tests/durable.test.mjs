@@ -228,7 +228,8 @@ test('Python writer tool catalog registers and dispatches nested evidence offlin
     harness = await Harness.open(storage, { models, registry }, context);
     const root = await harness.root(context, { agent: { model: { provider: 'test-only', modelId: 'model' },
       tools, instructions: 'Record evidence then finish.' } });
-    const transition = { id: 'wi-' + 'a'.repeat(32), expected_rev: 1, status: 'done', evidence: {
+    const transition = { id: 'wi_' + 'a'.repeat(32), expected_rev: 1, status: 'done',
+      also: [{ id: 'wi_' + 'b'.repeat(32), expected_rev: 2 }], evidence: {
       statement: 'Offline dispatch proof', checks: [{ name: 'schema', passed: true,
         detail: { counts: [1, 2], nullable: null, fraction: 1.5 } }], metadata: { arbitrary: 'preserved' },
     } };

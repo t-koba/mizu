@@ -109,21 +109,15 @@ ITEM_TOOLS = {
                              "origin": text(MAX_CURSOR_CHARS),
                              "closed_after": text(64),
                              "closed_before": text(64)})),
-    "work_items_create": ("Create self-directed or split-off work." + TAKE_TEXT +
-                          " Supply a stable idempotency_key scoped to your role; after "
-                          "cancellation or uncertainty, retry the exact request. "
-                          "Optional description and scope are part of retry identity, including "
-                          "their presence and exact text. Scope is optional descriptive text; "
-                          "revisions inherit it until changed. "
-                          "Use a by-ID read for full descriptions; compact rows carry previews. "
-                          "origin is an opaque reference to what the work came from, such as a "
-                          "message id or a parent work-item id; it is stored as given. Optional "
-                          "smoke_refs pins smoke evidence while the item is nonterminal. "
-                          "source_refs are exact run:receipt addresses; while live they retain only the "
-                          "cited fetch receipt, not unrelated producer-run evidence, and grant no read access. "
-                          "A first write returns created:true; an exact retry returns the original "
-                          "seed with created:false even if the item has since transitioned. "
-                          "Conflicting retries are refused. The host supplies the actor.",
+    "work_items_create": ("Create self-directed or split-off work, open by default. "
+                          "Use a stable role-scoped idempotency_key. Retry exactly, including optional "
+                          "description and scope; conflicts are refused. The host binds the actor. "
+                          "First write returns created:true; retries return the original seed with "
+                          "created:false even after transitions. Scope is inherited until changed. "
+                          "Read by ID for full descriptions. origin stores a reference such as a message "
+                          "or parent item ID verbatim. While nonterminal, smoke_refs pins smoke evidence "
+                          "and source_refs pins only exact run:receipt fetch receipts, not other run "
+                          "evidence. Pins grant no read access." + TAKE_TEXT,
                           obj({"idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
                                "take": {"type": "boolean"},
@@ -199,7 +193,7 @@ ITEM_TOOLS = {
                               "responder's live due direct reply counts. Queue wakes apply; the wait "
                               "consumes no messages and changes no status. Reopen with a reason if the "
                               "target is gone."
-                              + TRANSITION_REOPEN_TEXT + BATCH_TEXT,
+                              + BATCH_TEXT + TRANSITION_REOPEN_TEXT,
                                obj({**TARGET,
                                     "also": dict(array(obj({**TARGET, "snapshot_id": SNAPSHOT},
                                                            tuple(TARGET)), 15), minItems=1),
