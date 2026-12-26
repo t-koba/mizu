@@ -591,20 +591,20 @@ class EngineContinuationTests(ContinuationFixture):
                     self.assertEqual(read_json(active), {"run": original["successor"]})
         self.assertEqual(self.engine.driver.calls, [])
 
-    def test_recovery_rechecks_terminal_record_shapes_before_writing(self):
+    def test_recovery_refuses_changed_terminal_records_before_writing(self):
         original, _, directory = self.seeded_start()
         terminal = c._terminal
-        for name in ("result.json", "error.json"):
+        for name in ("result.json", "error.json", "child.json"):
             with self.subTest(name=name):
                 path = directory / name
                 def corrupt_after_read(*args):
                     result = terminal(*args)
-                    path.write_bytes(b"null")
+                    path.write_bytes(b"{}")
                     return result
                 with patch.object(c, "_terminal", side_effect=corrupt_after_read):
                     with self.assertRaises(Denied):
                         self.engine.run(self.project, "worker")
-                self.assertEqual(path.read_bytes(), b"null")
+                self.assertEqual(path.read_bytes(), b"{}")
                 other = "error.json" if name == "result.json" else "result.json"
                 self.assertFalse((directory / other).exists())
                 self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])

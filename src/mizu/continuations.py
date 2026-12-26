@@ -119,12 +119,12 @@ def publication_metadata(store, pointer, snapshot, yielded_by):
             _, started = _started(store, parent)
         else:
             started = read_json(store.root / "runs" / source / "started.json", None, max_bytes=RUN_BYTES)
-        if (not isinstance(started, dict) or started.get("run") != source
+        if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != source
                 or started.get("role") != role or started.get("snapshot") != snapshot["parent"]):
             raise Denied("Continuation requires an exact started writer")
         directory = store.root / "runs" / source
-        _, result = _optional_terminal_record(directory / "result.json")
-        if (_optional_terminal_record(directory / "error.json")[0]
+        result, error = _writer_records(directory)
+        if (error is not None
                 or (result is not None and (result.get("status") != "prepared"
                     or result.get("run") != source or result.get("role") != role
                     or result.get("snapshot") != snapshot["id"]
@@ -169,7 +169,7 @@ def _started(store, row):
             raise Denied("Invalid continuation run directory")
     started = read_json(directory / "started.json", None, max_bytes=RUN_BYTES)
     if started is not None:
-        if (not isinstance(started, dict) or started.get("run") != row["successor"]
+        if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != row["successor"]
                 or started.get("role") != row["role"]
                 or started.get("continuation") != identity(row)
                 or not _matches(DIGEST, started.get("snapshot"))
@@ -208,24 +208,29 @@ def _result_snapshot(store, result, started, row):
         raise Denied("Continuation output seal binding mismatch")
 
 
-def _optional_terminal_record(path):
-    """Read bounded optional evidence; only absence may return no object."""
+def _writer_records(directory):
+    """Only absence may stand for missing evidence; children cannot publish."""
     missing = object()
-    try:
-        record = read_json(path, missing, max_bytes=RUN_BYTES)
-    except ValueError as exc:
-        raise Denied("Invalid continuation terminal record: " + path.name) from exc
-    if record is missing:
-        return False, None
-    if not isinstance(record, dict):
-        raise Denied("Invalid continuation terminal record: " + path.name)
-    return True, record
+
+    def optional(name):
+        try:
+            record = read_json(directory / name, missing, max_bytes=RUN_BYTES)
+        except ValueError as exc:
+            raise Denied("Invalid continuation terminal record: " + name) from exc
+        if record is missing:
+            return None
+        if not isinstance(record, dict) or "parent_run" in record:
+            raise Denied("Invalid continuation terminal record: " + name)
+        return record
+
+    if optional("child.json") is not None:
+        raise Denied("Child evidence conflicts with writer continuation")
+    return optional("result.json"), optional("error.json")
 
 
-def _terminal(store, directory, row, started):
-    result_present, result = _optional_terminal_record(directory / "result.json")
-    error_present, error = _optional_terminal_record(directory / "error.json")
-    if result_present:
+def _terminal(store, records, row, started):
+    result, error = records
+    if result is not None:
         if (result.get("run") != row["successor"]
                 or result.get("role") != row["role"]):
             raise Denied("Continuation result binding mismatch")
@@ -233,13 +238,13 @@ def _terminal(store, directory, row, started):
             raise Denied("Continuation result identity mismatch")
         if result.get("status") == "prepared":
             _result_snapshot(store, result, started, row)
-            if error_present:
+            if error is not None:
                 _validate_lifecycle(row, started, None, error)
             return None
         if result.get("status") not in ("completed", "waiting", "bounded", "interrupted"):
             raise Denied("Invalid continuation result state")
         _result_snapshot(store, result, started, row)
-    if not result_present and not error_present:
+    if result is None and error is None:
         return None
     _validate_lifecycle(row, started, result, error)
     return result
@@ -286,28 +291,22 @@ def recover(store, row):
     if started is None:
         _unstarted_directory(directory)
         return None
-    result = _terminal(store, directory, row, started)
+    records = _writer_records(directory)
+    result = _terminal(store, records, row, started)
     if result is None:
-        _, previous = _optional_terminal_record(directory / "result.json")
-        error_present, error = _optional_terminal_record(directory / "error.json")
-        if error_present:
-            # Preserve any runtime error envelope exactly; result.json is the
-            # lifecycle index used by readers and must contain every error field.
-            result = {**(previous or {}), **error,
-                      "snapshot": (previous.get("snapshot") if previous is not None
-                                   and previous.get("snapshot") is not None else started["snapshot"]),
-                      "continuation": identity(row)}
-        else:
-            result = {**(previous or {}),
-                      "run": row["successor"], "role": row["role"],
-                      "status": "interrupted", "finished_at": now(),
-                      "snapshot": (previous.get("snapshot") if previous is not None
-                                   and previous.get("snapshot") is not None else started["snapshot"]),
-                      "continuation": identity(row),
-                      "error": "Continuation started without a terminal result; execution not replayed"}
+        previous, error = records
+        # Preserve the exact validated prepared seal and any runtime error.
+        interruption = error if error is not None else {
+            "run": row["successor"], "role": row["role"],
+            "status": "interrupted", "finished_at": now(),
+            "error": "Continuation started without a terminal result; execution not replayed"}
+        result = {**(previous or {}), **interruption, "continuation": identity(row),
+                  "snapshot": previous["snapshot"] if previous is not None else started["snapshot"]}
         _result_snapshot(store, result, started, row)
         _validate_lifecycle(row, started, result, error)
-        write_json(directory / "result.json", result)
+        if canonical(records) != canonical(_writer_records(directory)):
+            raise Denied("Continuation evidence changed during recovery")
+        write_json(directory / "result.json", result, exclusive=previous is None)
     active = store.root / "active" / (row["role"] + ".json")
     active_record = read_json(active, {}, max_bytes=RUN_BYTES)
     if isinstance(active_record, dict) and active_record.get("run") == row["successor"]:
@@ -323,7 +322,7 @@ def start(store, row, started):
     if previous is not None:
         raise Denied("Continuation already started")
     _unstarted_directory(directory)
-    if (not isinstance(started, dict) or started.get("run") != row["successor"]
+    if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != row["successor"]
             or started.get("role") != row["role"]
             or started.get("snapshot") != row["current_snapshot"]
             or not _aware_time(started.get("started_at"))):
@@ -343,7 +342,7 @@ def settle(store, row):
     later rows of that role remain.
     """
     directory, started = _started(store, row)
-    if started is None or _terminal(store, directory, row, started) is None:
+    if started is None or _terminal(store, _writer_records(directory), row, started) is None:
         return False
     with lock(store.root / "locks" / "publication.lock"):
         pointer = pointer_at(store.root)

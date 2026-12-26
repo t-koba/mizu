@@ -1566,6 +1566,9 @@ drain/deadline wrap-up and model arguments never create intents.
    is not terminal and does not authorize re-publication. Input snapshot and
    exact continuation binding are validated before reconciliation. Mismatched,
    malformed, unsafe or unreadable evidence fails closed, retaining the row.
+   Writer evidence excludes child starts and `child.json`. Recovery rechecks
+   result and error contents before writing an interruption and uses exclusive
+   creation when no result existed.
    Active pointers matching the recovered ID are cleared; no provider state
    is invented or resumed by recovery.
 8. For committed root rows, only a durable matching start plus terminal
