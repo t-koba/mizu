@@ -43,9 +43,8 @@ from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
 from .context_join_tools import ContextJoinToolsMixin
-from mizu_development import work_tools as installed_tools
+from mizu_development import installed_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
-from mizu_development import vcs_read_tool, vcs_request_tool, vcs_mutations, vcs_upstream_poll
 from .engine_admission import EngineAdmissionMixin
 from .engine_dispatch import EngineDispatchMixin
 from .engine_delegation import (EngineDelegationMixin, CONSULT_FORBIDDEN,
@@ -103,7 +102,7 @@ MAX_READ_IDENTITIES = workspace_reads.MAX_READ_IDENTITIES
 #: Reads of existing state are useful observation, not harness-observable progress.
 OBSERVATIONAL_OPS = frozenset({
     "files", "read", "diff", "research_read", "input_history_list",
-    "input_history_read", "vcs_read",
+    "input_history_read",
     "command_evidence_read", "experiment_evidence_read",
     "queue_read", "queue_query", "message_read", "message_refs",
     "result_read", "report_read",
@@ -229,7 +228,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self._activity_max_requests = 0
         self._activity_reaped_requests = 0
         self.request_failure_pending = False
-        self.driver_activity = vcs_request_tool.RunActivity()
+        self.driver_activity = installed_tools.RunActivity()
         self.transport_idle_deadline = started + config.limits.model_request_seconds
         # Never hold mutex in transport polling: handle holds it while joining.
         self.joins_idle = threading.Event()
@@ -591,12 +590,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "message_read": ContextKernelToolsMixin._op_message_read,
         "message_refs": ContextKernelToolsMixin._op_message_refs,
         "queue_remove": ContextKernelToolsMixin._op_queue_remove,
-        "sync": vcs_upstream_poll.sync,
-        "vcs_request": vcs_request_tool.request,
-        "vcs_read": vcs_read_tool.read,
-        "vcs_publish": vcs_mutations.publish,
-        "vcs_retire": vcs_mutations.retire,
-        "vcs_dispose": vcs_mutations.dispose,
         "materialize": ContextRoleToolsMixin._op_materialize,
         "driver_call": _driver_tools.op_driver_call,
         "consult": ContextJoinToolsMixin._op_consult, "delegate": ContextJoinToolsMixin._op_delegate,

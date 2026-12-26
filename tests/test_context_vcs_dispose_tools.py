@@ -49,7 +49,7 @@ class ContextVcsDisposeDispatchTests(Fixture):
 
     def test_no_workspace_is_denied_before_evidence_or_adapter(self):
         context = self.context("worker")
-        context.role = dataclasses.replace(context.role, workspace="none")
+        context.role = dataclasses.replace(context.role, workspace="none", capabilities=("vcs_dispose",))
         with patch.object(context, "_mutation_evidence") as evidence, \
                 patch(f"{OWNER}.vcs_proposals.close_if_adopted_via") as conditional, \
                 patch(f"{OWNER}.vcs_proposals.dispose_via") as dispose_via:

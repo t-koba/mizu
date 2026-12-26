@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from mizu.errors import Denied
 from mizu.runtime import Context
 
-from mizu_development import work_protocol, work_tools
+from mizu_development import installed_tools, vcs_protocol, work_protocol, work_tools
 
 OWNER = "mizu.context_grant_read_tools"
 
@@ -19,8 +19,8 @@ def _context():
 
 class ContextGrantReadToolsTests(unittest.TestCase):
     def test_dispatch_handlers(self):
-        self.assertEqual(work_tools.HANDLERS.keys(), work_protocol.TOOLS.keys())
-        for key, handler in work_tools.HANDLERS.items():
+        self.assertEqual(installed_tools.HANDLERS.keys(), work_protocol.TOOLS.keys() | vcs_protocol.TOOLS.keys())
+        for key, handler in installed_tools.HANDLERS.items():
             self.assertIs(Context._DISPATCH[key], handler)
 
     def test_each_handler_refuses_without_its_grant(self):

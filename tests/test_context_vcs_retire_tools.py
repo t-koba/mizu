@@ -30,7 +30,7 @@ class ContextVcsRetireDispatchTests(Fixture):
 
     def test_no_workspace_is_denied_before_any_adapter_dispatch(self):
         ctx = self.context("worker")
-        ctx.role = dataclasses.replace(ctx.role, workspace="none")
+        ctx.role = dataclasses.replace(ctx.role, workspace="none", capabilities=("vcs_retire",))
         with patch(f"{OWNER}.vcs_responses.live_proposal_refs") as refs, \
                 patch(f"{OWNER}.vcs_branches.retire_via") as retire_via:
             with self.assertRaises(Denied) as refused:

@@ -184,8 +184,8 @@ Wait grammar, registration, validation and readiness (transferred):
   The [work tool contracts](configuration.md#work-tool-contracts) can
   narrow those shapes without changing the history queue declaration.
 
-- The host merges `mizu_development.work_tools.HANDLERS` into its dispatch
-  table for work items, ready reads and work orders. These handlers check
+- The host merges `mizu_development.installed_tools.HANDLERS` into its dispatch
+  table for work items, ready reads, work orders and VCS operations. These handlers check
   grants and validate the installed schema even on direct calls. The same
   policy classifies reads and exact creation retries as non-progress.
   Reopening also checks the role's

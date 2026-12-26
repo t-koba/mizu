@@ -1,5 +1,6 @@
 """VCS publish grants, dispatch and evidence."""
 import contextlib
+import dataclasses
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -37,11 +38,17 @@ def _fake_context():
 
 
 class ContextVcsPublishDispatchTests(Fixture):
-    def test_read_only_role_is_denied_by_the_existing_dispatch_handler(self):
+    def test_dispatch_requires_grant_schema_and_writable_tree(self):
         context = self.context("searcher")
         self.assertEqual(context.role.workspace, "read")
+        args = {"op": "push", "branch": "main"}
+        with self.assertRaisesRegex(Denied, "no capability: vcs_publish"):
+            context.dispatch("vcs_publish", args)
+        context.role = dataclasses.replace(context.role, capabilities=("vcs_publish",))
+        with self.assertRaisesRegex(Denied, "Invalid fields"):
+            context.dispatch("vcs_publish", {**args, "extra": True})
         with self.assertRaises(Denied) as refused:
-            context.dispatch("vcs_publish", {"op": "push", "branch": "main"})
+            context.dispatch("vcs_publish", args)
         self.assertEqual(str(refused.exception), "Publication requires a writable workspace")
 
 

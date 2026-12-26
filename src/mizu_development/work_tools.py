@@ -150,21 +150,3 @@ def order(context, args: dict) -> dict:
     write_json(context.run_dir / evidence, out, exclusive=True)
     return {"rev": out["rev"], "generation": out["generation"],
             "evidence": evidence}
-
-
-def is_observational(operation: str, result) -> bool:
-    """Reads and exact creation retries do not advance work."""
-    return (operation in ("ready_work_read", "work_order_read", "work_items_read")
-            or (operation == "work_items_create" and isinstance(result, dict)
-                and result.get("created") is False))
-
-
-HANDLERS = {
-    "ready_work_read": ready,
-    "work_order_read": order_read,
-    "work_items_read": read,
-    "work_items_create": create,
-    "work_items_transition": transition,
-    "work_items_reopen": reopen,
-    "work_order": order,
-}
