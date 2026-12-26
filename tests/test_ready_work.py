@@ -672,6 +672,7 @@ class ReadySetChangeTests(Fixture):
         self.assertEqual(cursor['progress']['ready_work_event_signature'], before_event)
         snapshot = self.project.snapshots.get()
         probe_project = Project(self.config, 'sample', read_only=True)
+        self.addCleanup(probe_project.close)
         store = probe_project.work_items
         with (patch.object(store._ledger, 'read') as read,
               patch.object(work_items_module.WorkItems, '_decode') as decode):
@@ -687,6 +688,7 @@ class ReadySetChangeTests(Fixture):
         engine.driver = ScriptDriver()
         self.assertEqual(engine.run(self.project, 'reviewer', event_trigger=True)['status'], 'completed')
         restarted = Project(self.config, 'sample')
+        self.addCleanup(restarted.close)
         current_cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
         self.assertEqual(current_cursor['progress']['ready_work_event_signature'],
                          open_pages.ready_work_event_signature(
@@ -750,6 +752,7 @@ class ReadySetChangeTests(Fixture):
         self.config.roles[name] = role
         omitted = dataclasses.replace(self.config, queue_consumers={})
         unsubscribed = Project(omitted, 'sample')
+        self.addCleanup(unsubscribed.close)
         self.item('undelivered')
         # An opening without the subscription cannot settle its first wake.
         result = Engine(omitted, driver=ScriptDriver()).run(unsubscribed, name)
