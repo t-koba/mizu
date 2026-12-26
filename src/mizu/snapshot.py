@@ -421,7 +421,7 @@ class Snapshots:
         if progress is not None:
             record["progress"] = progress
         if review is not None:
-            from mizu_development.reviews import check
+            from mizu_development.review_policy import check
             record["review"] = check(review)
         if next_step is not None:
             record["next_step"] = validate_next_step(next_step)

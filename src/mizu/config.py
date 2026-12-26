@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mizu_development.completion import (CompletionEvidence, CompletionPolicy, CompletionRule,
                                          MAX_EVIDENCE_BYTES, RULE_FIELDS, rule_error, valid_policy_id)
+from mizu_development import review_policy
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
@@ -1305,32 +1306,6 @@ def ci_request_evidence_policy(raw: dict) -> CiRequestEvidence:
     })
 
 
-@dataclasses.dataclass(frozen=True)
-class PublicationPolicy:
-    source_commit_timeout_seconds: int = 5
-    reviewers: tuple[str, ...] = ()
-    required_approvals: int = 0
-
-
-def publication_policy(raw: dict) -> PublicationPolicy:
-    keys(raw, {"source_commit_timeout_seconds", "reviewers",
-               "required_approvals"}, "publication")
-    reviewers = strings(raw.get("reviewers", []), "publication.reviewers")
-    if any(not name for name in reviewers) or len(set(reviewers)) != len(reviewers):
-        raise ConfigError("publication.reviewers must contain nonempty, distinct role names")
-    required = raw.get("required_approvals", 0)
-    if type(required) is not int:
-        raise ConfigError("publication.required_approvals must be an integer")
-    if not reviewers and required != 0:
-        raise ConfigError("publication.required_approvals requires publication.reviewers")
-    if reviewers and not 1 <= required <= len(reviewers):
-        raise ConfigError("publication.required_approvals must be between 1 and the number of reviewers")
-    return PublicationPolicy(source_commit_timeout_seconds=number(
-        raw.get("source_commit_timeout_seconds", PublicationPolicy.source_commit_timeout_seconds),
-        "publication.source_commit_timeout_seconds", 1, TOML_INTEGER_MAX),
-        reviewers=reviewers, required_approvals=required)
-
-
 def _kernel_queues(raw):
     from .kernel import parse_queues
     from mizu_development.work_history import HISTORY_QUEUE, _history_decl
@@ -1565,7 +1540,7 @@ class Config:
     usage: Usage = dataclasses.field(default_factory=Usage)
     dispatch_evidence: DispatchEvidence = dataclasses.field(default_factory=DispatchEvidence)
     ci_requests: CiRequestEvidence = dataclasses.field(default_factory=CiRequestEvidence)
-    publication: PublicationPolicy = dataclasses.field(default_factory=PublicationPolicy)
+    publication: review_policy.PublicationPolicy = dataclasses.field(default_factory=review_policy.PublicationPolicy)
     project_import: ProjectImport = dataclasses.field(default_factory=ProjectImport)
     publication_evidence: PublicationEvidence = dataclasses.field(default_factory=PublicationEvidence)
     scheduler_evidence: SchedulerEvidence = dataclasses.field(default_factory=SchedulerEvidence)
@@ -1642,16 +1617,6 @@ class Config:
 
     def options(self, profile: str) -> dict:
         return self._raw_profile(profile)["options"]
-
-
-def _validate_review_capabilities(name, workspace, capabilities):
-    if "review_verdict" not in capabilities:
-        return
-    from mizu_development.reviews import eligible
-    if not eligible(workspace, capabilities):
-        raise ConfigError(
-            f"Role {name}: review_verdict requires an independent read-only role "
-            "with finish and without delegate or vcs_publish")
 
 
 def _reaction_rule_config(value: Any) -> tuple[dict, ...]:
@@ -2056,7 +2021,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         raise ConfigError("engine_tools must contain at most 128 unique bounded names")
     if set(engine_tools) & {"bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Computer", "Glob", "Grep"}:
         raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
-    _validate_review_capabilities(name, workspace, caps)
+    review_policy.validate_capabilities(name, workspace, caps)
     if "finish" not in caps:
         raise ConfigError(f"Role {name} requires the finish capability")
     if "verify" in caps and workspace != "write":
@@ -2199,17 +2164,6 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        ready_work_bare_wait=ready_work_bare_wait,
                        allowed_wait_kinds=allowed_wait_kinds,
                        **evidence_sources)
-
-
-def _review_policy(data: dict, roles: dict) -> PublicationPolicy:
-    """Selection never grants a role the authority to review."""
-    review_policy = publication_policy(data.get("publication", {}))
-    for name in review_policy.reviewers:
-        role = roles.get(name)
-        if role is None or "review_verdict" not in role.capabilities:
-            raise ConfigError("publication.reviewers must name existing roles granted review_verdict")
-    return review_policy
-
 
 
 def _validate_effects(config: Config, roles: dict) -> None:
@@ -2393,7 +2347,7 @@ def load(file: Path) -> Config:
             raise ConfigError(f"delegate_role is not a configured role: {delegate_role}")
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
-    review_policy = _review_policy(data, roles)
+    publication = review_policy.parse(data.get("publication", {}), roles)
     from mizu_development import consumers, work_protocol
     queues = _kernel_queues(data.get("queues", {}))
     from .kernel.queues import allows as _queue_allows
@@ -2442,7 +2396,7 @@ def load(file: Path) -> Config:
                   usage=usage_policy(data.get("usage", {})),
                   dispatch_evidence=dispatch_evidence_policy(data.get("dispatch_evidence", {})),
                   ci_requests=ci_request_evidence_policy(data.get("ci_requests", {})),
-                  publication=review_policy,
+                  publication=publication,
                   project_import=project_import_policy(data.get("project_import", {})),
                   publication_evidence=publication_evidence_policy(data.get("publication_evidence", {})),
                   scheduler_evidence=scheduler_evidence_policy(data.get("scheduler_evidence", {})),

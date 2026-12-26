@@ -63,7 +63,11 @@ class HeldFactWriteTests(Fixture):
         self.assertEqual([row["generation"] for row in state["facts"]],
                          list(range(2, routing.MAX_FACTS + 2)))
 
-    def test_no_author_system_snapshot_is_ignored(self):
+    def test_unbound_reviews_do_not_wake_authors(self):
+        reviewed = source()
+        invalid = receipt(reviewed)
+        invalid["review"]["run"] = "not-a-run"
+        self.assertIsNone(routing.emit(self.project, reviewed, invalid))
         for author in (None, "../escape"):
             reviewed = source(author=author)
             self.assertIsNone(routing.emit(self.project, reviewed, receipt(reviewed)))

@@ -8,41 +8,21 @@ changed digest does. Neither prose nor queue messages are approval evidence.
 """
 from __future__ import annotations
 
-import re
 import time
 
 from mizu import config, held_fact_events
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.wake_evidence import is_current_observed_cursor
-from mizu.fs import DIGEST, ID, loads_finite, safe_read, write_json
+from mizu.fs import DIGEST, loads_finite, safe_read, write_json
 from mizu.publication import Publication
+from . import review_policy
 
-RUN = re.compile(r"[0-9a-f]{32}\Z")
-VERDICTS = frozenset({"approve", "changes_requested"})
 #: Safety envelope for the small immutable receipt and existing observed cursor.
 RECORD_BYTES = 4096
 
 
-def eligible(workspace, capabilities) -> bool:
-    return (workspace == "read" and "finish" in capabilities
-            and "delegate" not in capabilities and "vcs_publish" not in capabilities)
-
-
 def authorized(role) -> bool:
-    return "review_verdict" in role.capabilities and eligible(role.workspace, role.capabilities)
-
-
-def check(review) -> dict:
-    if (not isinstance(review, dict)
-            or set(review) != {"verdict", "reviewed_snapshot", "role", "run"}
-            or not isinstance(review.get("verdict"), str)
-            or review["verdict"] not in VERDICTS
-            or not isinstance(review.get("reviewed_snapshot"), str)
-            or not DIGEST.fullmatch(review["reviewed_snapshot"])
-            or not isinstance(review.get("run"), str) or not RUN.fullmatch(review["run"])
-            or not isinstance(review.get("role"), str) or not ID.fullmatch(review["role"])):
-        raise Denied("Invalid typed review receipt")
-    return review
+    return "review_verdict" in role.capabilities and review_policy.eligible(role.workspace, role.capabilities)
 
 
 def context_authorized(context) -> bool:
@@ -58,8 +38,8 @@ def prompt(context) -> dict:
 def finish(context, verdict):
     if not context_authorized(context):
         raise Denied("Review verdict requires the configured independent reviewer")
-    return check({"verdict": verdict, "reviewed_snapshot": context.snapshot["id"],
-                  "role": context.role.name, "run": context.run_dir.name})
+    return review_policy.check({"verdict": verdict, "reviewed_snapshot": context.snapshot["id"],
+                                "role": context.role.name, "run": context.run_dir.name})
 
 
 def record(context, finished):
@@ -73,7 +53,7 @@ def record(context, finished):
     review = finished.get("review")
     if review is None or finished.get("bound"):
         return None
-    check(review)
+    review_policy.check(review)
     source = context.snapshot
     captured = {key: source[key] for key in ("files", "code_digest", "skipped", "bytes")}
     effects = config.recorded_finish_effects(finished)
@@ -123,7 +103,7 @@ def cursor_review(project, expected_role: str, cursor, source):
     if not isinstance(receipt_id, str) or not DIGEST.fullmatch(receipt_id):
         raise Denied("Invalid review receipt reference")
     receipt = project.snapshots.get(receipt_id)
-    review = check(receipt.get("review"))
+    review = review_policy.check(receipt.get("review"))
     reviewed = review["reviewed_snapshot"]
     if (receipt.get("id") != receipt_id or cursor.get("review") != review
             or cursor.get("snapshot") != reviewed or receipt.get("parent") != reviewed

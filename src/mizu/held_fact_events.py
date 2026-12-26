@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import re
 
+from mizu_development import review_policy
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, mkdir, now, read_json, sync_dir, write_json
 from .smoke_refs import record_lock
@@ -37,7 +38,6 @@ MAX_FACTS = 8
 MAX_FACT_BYTES = 8192
 MAX_ACK_BYTES = 8192
 MAX_TEXT_CHARS = 128
-VERDICTS = frozenset({"approve", "changes_requested"})
 #: Explicit fact kinds for the later snapshot facts; review verdicts have none.
 CI_CONCLUSIONS = frozenset({"ci_succeeded", "ci_failed"})
 FACT_KINDS = frozenset({"published", "ci_passed", *CI_CONCLUSIONS})
@@ -79,8 +79,9 @@ def _validate_generation(value):
         raise Denied("Malformed held-fact generation")
 
 
-def _validate_shared(row, author):
-    """Validate the identity and delivery state common to both row shapes."""
+def _validate_row(row, author):
+    if not isinstance(row, dict) or set(row) not in (_ROW_KEYS, _FACT_KEYS):
+        raise Denied("Malformed held-fact row")
     generation = row["generation"]
     _validate_generation(generation)
     if (row["source"] != SOURCE or row["role"] != author
@@ -89,25 +90,9 @@ def _validate_shared(row, author):
             or not isinstance(row["at"], str) or len(row["at"]) > MAX_TEXT_CHARS
             or len(canonical(row)) > MAX_FACT_BYTES):
         raise Denied("Malformed held-fact row")
-    return generation
-
-
-def _validate_review_row(row, author):
-    generation = _validate_shared(row, author)
-    if (not isinstance(row["verdict"], str) or row["verdict"] not in VERDICTS
-            or not isinstance(row["reviewer"], str)
-            or not isinstance(row["reviewed_snapshot"], str)
-            or DIGEST.fullmatch(row["reviewed_snapshot"]) is None):
-        raise Denied("Malformed held-fact row")
-    try:
-        identifier(row["reviewer"])
-    except Denied as exc:
-        raise Denied("Malformed held-fact reviewer") from exc
-    return generation
-
-
-def _validate_fact_row(row, author):
-    generation = _validate_shared(row, author)
+    if "verdict" in row:
+        review_policy.check_verdict(row["verdict"], row["reviewer"], row["reviewed_snapshot"])
+        return generation
     if (not isinstance(row["kind"], str) or row["kind"] not in FACT_KINDS
             or not isinstance(row["detail"], str)):
         raise Denied("Malformed held-fact fact row")
@@ -133,15 +118,7 @@ def _validate_facts(value, author):
     _validate_generation(value["generation"])
     previous = -1
     for row in value["facts"]:
-        if not isinstance(row, dict):
-            raise Denied("Malformed held-fact row")
-        keys = set(row)
-        if keys == _ROW_KEYS:
-            generation = _validate_review_row(row, author)
-        elif keys == _FACT_KEYS:
-            generation = _validate_fact_row(row, author)
-        else:
-            raise Denied("Malformed held-fact row")
+        generation = _validate_row(row, author)
         if generation <= previous:
             raise Denied("Malformed held-fact row")
         previous = generation
@@ -219,21 +196,14 @@ def emit(project, source, receipt):
         if author is None:
             return None
         author = identifier(author)
-        review = receipt.get("review")
-        if (not isinstance(review, dict) or set(review) != {"verdict", "reviewed_snapshot",
-                                                           "role", "run"}
-                or review["verdict"] not in VERDICTS
-                or review["reviewed_snapshot"] != source.get("id")
-                or not isinstance(source.get("id"), str)
-                or not DIGEST.fullmatch(source["id"])
-                or not isinstance(receipt.get("id"), str)
-                or not DIGEST.fullmatch(receipt["id"])):
+        review = review_policy.check(receipt.get("review"))
+        if (review["reviewed_snapshot"] != source.get("id")
+                or not isinstance(receipt.get("id"), str) or not DIGEST.fullmatch(receipt["id"])):
             return None
-        reviewer = identifier(review["role"])
 
         def build(generation):
             return {"event": _identity(author, generation), "source": SOURCE, "role": author,
-                    "reviewer": reviewer, "reviewed_snapshot": source["id"],
+                    "reviewer": review["role"], "reviewed_snapshot": source["id"],
                     "verdict": review["verdict"], "at": now(), "generation": generation,
                     "evidence": _evidence(author)}
 
@@ -468,34 +438,12 @@ def delivery(observer, page):
 def _validated_payload(observer, event):
     if not isinstance(event, dict):
         raise Denied("Invalid held-fact acknowledgement event")
-    keys = set(event)
-    if keys == _TOKEN_KEYS:
-        shape = _ROW_KEYS
-    elif keys == _FACT_TOKEN_KEYS:
-        shape = _FACT_KEYS
-    else:
+    if set(event) not in (_TOKEN_KEYS, _FACT_TOKEN_KEYS):
         raise Denied("Invalid held-fact acknowledgement event")
     payload = {key: value for key, value in event.items() if key != "ack_token"}
     if event["ack_token"] != _token(observer, payload):
         raise Denied("Held-fact acknowledgement binding changed")
-    author = payload.get("role")
-    try:
-        identifier(author)
-    except Denied as exc:
-        raise Denied("Invalid held-fact acknowledgement event") from exc
-    generation = payload.get("generation")
-    _validate_generation(generation)
-    _validate_shared(payload, author)
-    if shape is _ROW_KEYS:
-        if (not isinstance(payload.get("verdict"), str)
-                or payload["verdict"] not in VERDICTS
-                or not isinstance(payload.get("reviewer"), str)
-                or len(payload["reviewer"]) > MAX_TEXT_CHARS
-                or not isinstance(payload.get("reviewed_snapshot"), str)
-                or DIGEST.fullmatch(payload["reviewed_snapshot"]) is None):
-            raise Denied("Invalid held-fact acknowledgement event")
-    else:
-        _validate_fact_row(payload, author)
+    _validate_row(payload, identifier(payload["role"]))
     return payload
 
 

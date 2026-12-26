@@ -1,0 +1,70 @@
+"""Development publication configuration and typed review contract."""
+import dataclasses
+import re
+
+from mizu.errors import ConfigError, Denied
+from mizu.fs import ID, is_digest
+
+RUN = re.compile(r"[0-9a-f]{32}\Z")
+VERDICTS = ("approve", "changes_requested")
+
+
+def check_verdict(verdict, reviewer, snapshot):
+    if (not isinstance(verdict, str) or verdict not in VERDICTS or not is_digest(snapshot)
+            or not isinstance(reviewer, str) or not ID.fullmatch(reviewer)):
+        raise Denied("Invalid typed review verdict")
+
+
+def check(review) -> dict:
+    if (not isinstance(review, dict)
+            or set(review) != {"verdict", "reviewed_snapshot", "role", "run"}
+            or not isinstance(review["run"], str) or not RUN.fullmatch(review["run"])):
+        raise Denied("Invalid typed review receipt")
+    check_verdict(review["verdict"], review["role"], review["reviewed_snapshot"])
+    return review
+
+
+def eligible(workspace, capabilities) -> bool:
+    return (workspace == "read" and "finish" in capabilities
+            and "delegate" not in capabilities and "vcs_publish" not in capabilities)
+
+
+def validate_capabilities(name, workspace, capabilities):
+    if "review_verdict" not in capabilities:
+        return
+    if not eligible(workspace, capabilities):
+        raise ConfigError(
+            f"Role {name}: review_verdict requires an independent read-only role "
+            "with finish and without delegate or vcs_publish")
+
+
+@dataclasses.dataclass(frozen=True)
+class PublicationPolicy:
+    source_commit_timeout_seconds: int = 5
+    reviewers: tuple[str, ...] = ()
+    required_approvals: int = 0
+
+
+def parse(raw: dict, roles: dict) -> PublicationPolicy:
+    from mizu.config import TOML_INTEGER_MAX, keys, number, strings
+
+    keys(raw, {"source_commit_timeout_seconds", "reviewers",
+               "required_approvals"}, "publication")
+    reviewers = strings(raw.get("reviewers", []), "publication.reviewers")
+    if any(not name for name in reviewers) or len(set(reviewers)) != len(reviewers):
+        raise ConfigError("publication.reviewers must contain nonempty, distinct role names")
+    required = raw.get("required_approvals", 0)
+    if type(required) is not int:
+        raise ConfigError("publication.required_approvals must be an integer")
+    if not reviewers and required != 0:
+        raise ConfigError("publication.required_approvals requires publication.reviewers")
+    if reviewers and not 1 <= required <= len(reviewers):
+        raise ConfigError("publication.required_approvals must be between 1 and the number of reviewers")
+    for name in reviewers:
+        role = roles.get(name)
+        if role is None or "review_verdict" not in role.capabilities:
+            raise ConfigError("publication.reviewers must name existing roles granted review_verdict")
+    return PublicationPolicy(source_commit_timeout_seconds=number(
+        raw.get("source_commit_timeout_seconds", PublicationPolicy.source_commit_timeout_seconds),
+        "publication.source_commit_timeout_seconds", 1, TOML_INTEGER_MAX),
+        reviewers=reviewers, required_approvals=required)

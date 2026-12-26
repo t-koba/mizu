@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from mizu_development import reviews, vcs_protocol, work_protocol
+from mizu_development import review_policy, reviews, vcs_protocol, work_protocol
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -247,7 +247,7 @@ def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
     properties = {
         "outcome": {"type": "string", "enum": list(outcomes)},
         "summary": text(12000), "state": text(32000),
-        **({"review_verdict": {"type": "string", "enum": ["approve", "changes_requested"]}}
+        **({"review_verdict": {"type": "string", "enum": list(review_policy.VERDICTS)}}
            if review_verdict else {}),
         "wait_for_check": {**text(64), "description": (
             "Selects a check job owned by this unit; requires check_job.")},

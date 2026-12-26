@@ -3,7 +3,8 @@ import dataclasses
 import json
 
 from support import Fixture
-from mizu.config import PublicationPolicy, TOML_INTEGER_MAX, load
+from mizu.config import TOML_INTEGER_MAX, load
+from mizu_development.review_policy import PublicationPolicy
 from mizu.errors import ConfigError
 
 

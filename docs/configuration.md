@@ -3106,7 +3106,9 @@ A successful top-level typed review creates one **unpublished immutable review s
 with `review = {verdict, reviewed_snapshot, role, run}` and parent equal to the
 input snapshot, plus create-only `runs/<run>/review.json` containing
 `{snapshot: <review snapshot>, review: <same fact>}`. The snapshot preserves the
-reader's wake/lifecycle metadata. The persisted `observed/<role>.json` cursor
+reader's wake/lifecycle metadata. An author wake requires a well-formed typed
+review, including a 32-character lowercase hexadecimal run ID. A wake is not
+approval evidence. The persisted `observed/<role>.json` cursor
 uses schema 1: it stores `schema`, `snapshot`, `code_digest`, `finished_at`,
 `wake_generation_digest`, `state_digest`, `outcome`, `finish_effects` and
 `progress`; a typed review adds the paired `review_receipt` and `review` fields.
