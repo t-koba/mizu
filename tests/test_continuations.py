@@ -554,6 +554,7 @@ class PreparedReconciliationTests(ContinuationFixture):
             ("wrong result role", started, {**result, "role": "reporter"}, error),
             ("wrong output", started, {**result, "snapshot": started["snapshot"]}, error),
             ("missing output", started, {k: v for k, v in result.items() if k != "snapshot"}, error),
+            ("wrong task", started, {**result, "finish": {**result["finish"], "next_step": "Other task"}}, error),
             ("wrong finish", started, {**result, "finish": {"outcome": "wait"}}, error),
             ("missing effects", started, {**result, "finish": {
                 k: v for k, v in result["finish"].items() if k != "finish_effects"}}, error),
@@ -842,11 +843,12 @@ class EngineContinuationTests(ContinuationFixture):
         output = self.store.create(self.store.capture_files(self.project.workspace),
             goal=self.store.get(snapshot["id"])["goal"], state="state",
             run=original["successor"], outcome="wait", summary="already finished",
-            parent=snapshot["id"])
+            author="worker", parent=snapshot["id"])
         self.store.publish(output)
         result = {"run": original["successor"], "role": "worker", "status": "completed",
                   "snapshot": output["id"], "finished_at": now(),
-                  "finish": {"outcome": "wait", "summary": "already finished", "state": "state"}}
+                  "finish": {"outcome": "wait", "summary": "already finished", "state": "state",
+                             "finish_effects": output["finish_effects"]}}
         write_json(directory / "result.json", result)
         before = (directory / "started.json").read_bytes(), (directory / "result.json").read_bytes()
         write_json(self.project.root / "active/worker.json", {"run": original["successor"]})
@@ -863,11 +865,12 @@ class EngineContinuationTests(ContinuationFixture):
         original, snapshot, directory = self.seeded_start()
         output = self.store.create(self.store.capture_files(self.project.workspace),
             goal=snapshot["goal"], state="state", run=original["successor"],
-            outcome="wait", summary="already finished", parent=snapshot["id"])
+            outcome="wait", summary="already finished", author="worker", parent=snapshot["id"])
         self.store.publish(output)
         result = {"run": original["successor"], "role": "worker", "status": "completed",
                   "snapshot": output["id"], "finished_at": now(),
-                  "finish": {"outcome": "wait", "summary": "already finished", "state": "state"}}
+                  "finish": {"outcome": "wait", "summary": "already finished", "state": "state",
+                             "finish_effects": output["finish_effects"]}}
         _, later = self.seal(outcome="wait")
         self.store.publish(later)
         active = self.project.root / "active/worker.json"
@@ -946,10 +949,11 @@ class EngineContinuationTests(ContinuationFixture):
         output = self.store.create(self.store.capture_files(self.project.workspace),
             goal=self.store.get(snapshot["id"])["goal"], state="state",
             run=original["successor"], outcome="continue", summary="prepared",
-            parent=snapshot["id"])
+            author="worker", parent=snapshot["id"])
         write_json(directory / "result.json", {"run": original["successor"], "role": "worker",
             "status": "prepared", "snapshot": output["id"], "finished_at": now(),
-            "finish": {"outcome": "continue", "summary": "prepared", "state": "state"}})
+            "finish": {"outcome": "continue", "summary": "prepared", "state": "state",
+                       "finish_effects": output["finish_effects"]}})
         head = self.store.get()["id"]
         self.assertEqual(self.engine.run(self.project, "worker")["status"], "interrupted")
         self.assertEqual(self.store.get()["id"], head)
@@ -1109,7 +1113,8 @@ class ChainedContinuationTests(ContinuationFixture):
                   "finished_at": "2020-01-01T00:00:01+00:00",
                   "snapshot": seal["id"],
                   "continuation": c.identity(parent)}
-        result["finish"] = {"outcome": "continue", "summary": "next yield", "state": "state"}
+        result["finish"] = {"outcome": "continue", "summary": "next yield", "state": "state",
+                            "finish_effects": seal["finish_effects"]}
         write_json(self.store.root / "runs" / parent["successor"] / "result.json", result)
         return result
 

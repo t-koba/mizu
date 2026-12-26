@@ -8,8 +8,8 @@ from __future__ import annotations
 import re
 
 from . import continuations
-from mizu_development.progress import continues
-from .config import BOUND_OUTCOME, is_outcome_name, recorded_finish_effects
+from mizu_development.progress import continues, matches_seal
+from .config import BOUND_OUTCOME, is_outcome_name
 from .errors import Denied
 from .fs import DIGEST, ID, lock, publish_pointer, read_json, sync_dir, write_json
 
@@ -63,14 +63,11 @@ def _target(store, row):
                        max_bytes=continuations.RUN_BYTES)
     if (not isinstance(started, dict) or started.get('run') != row['run']
             or started.get('role') != row['role'] or started.get('snapshot') != row['base']
-            or not isinstance(finish, dict) or not is_outcome_name(finish.get('outcome'))
+            or not matches_seal(target, finish)
             or ('bound' in finish and (finish['outcome'] != BOUND_OUTCOME
                                       or not is_outcome_name(finish['bound'])))
             or target.get('author') != row['role']
-            or target.get('run') != row['run'] or target.get('parent') != row['base']
-            or any(target.get(k) != finish.get(k) for k in ('outcome', 'summary', 'state'))):
-        raise Denied('Safe-point seal binding mismatch')
-    if recorded_finish_effects(finish) != target['finish_effects']:
+            or target.get('run') != row['run'] or target.get('parent') != row['base']):
         raise Denied('Safe-point seal binding mismatch')
     return target, 'bound' in finish
 

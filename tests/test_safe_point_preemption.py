@@ -317,6 +317,14 @@ class SafePointPreemptionTests(Fixture):
                 Engine(config).run(project, 'worker')
         marker = safe_point.read(project.snapshots)
         self.assertEqual(marker['snapshot'], project.snapshots.get()['id'])
+        from mizu.fs import read_json, write_json
+        intent = project.root / 'runs' / marker['run'] / 'finish-intent.json'
+        original = read_json(intent)
+        write_json(intent, {**original, 'next_step': 'Different task'})
+        with self.assertRaisesRegex(Denied, 'seal binding mismatch'):
+            real_guard(project.snapshots, 'worker')
+        self.assertEqual(safe_point.read(project.snapshots), marker)
+        write_json(intent, original)
         worker = dataclasses.replace(config.roles['worker'], finish_outcomes=('wait',),
                                      outcome_effects={'continuation': ()})
         config = dataclasses.replace(config, roles={**config.roles, 'worker': worker})

@@ -12,8 +12,7 @@ import time
 from datetime import datetime
 
 from .errors import Denied, Busy, MizuError
-from .config import recorded_finish_effects
-from mizu_development.progress import continues
+from mizu_development.progress import continues, matches_seal
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
 
 MAX_PENDING = 64
@@ -146,16 +145,8 @@ def _failed_source_seal(store, row):
         return None
     finish = result.get("finish")
     seal = store.get(row["snapshot"])
-    if (not isinstance(finish, dict)
-            or not isinstance(finish.get("summary"), str) or not isinstance(finish.get("state"), str)
-            or seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal)
-            or finish.get("outcome") != seal.get("outcome")
-            or seal.get("parent") != started["snapshot"]):
-        return None
-    try:
-        if recorded_finish_effects(finish) != seal["finish_effects"]:
-            return None
-    except Denied:
+    if (seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal)
+            or seal.get("parent") != started["snapshot"] or not matches_seal(seal, finish)):
         return None
     return error
 
@@ -375,11 +366,11 @@ def _result_snapshot(store, result, started, row):
         return
     snapshot = store.get(snapshot_id)
     if (snapshot.get("run") != row["successor"]
+            or snapshot.get("author") != row["role"]
             or snapshot.get("parent") != started["snapshot"]):
         raise Denied("Continuation output snapshot binding mismatch")
-    finish = result.get("finish")
-    if isinstance(finish, dict) and snapshot.get("outcome") != finish.get("outcome"):
-        raise Denied("Continuation output outcome mismatch")
+    if not matches_seal(snapshot, result.get("finish")):
+        raise Denied("Continuation output seal binding mismatch")
 
 
 def _optional_terminal_record(path):

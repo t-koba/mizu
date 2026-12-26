@@ -42,6 +42,21 @@ class ObsoleteProgressRecord(Denied):
     """A retired progress schema or field requires external rewrite."""
 
 
+def matches_seal(snapshot, finish) -> bool:
+    """Bind run evidence to the immutable finish, independent of today's policy."""
+    if not isinstance(finish, dict):
+        return False
+    try:
+        effects = recorded_finish_effects(finish)
+    except Denied:
+        return False
+    return (effects == snapshot["finish_effects"]
+            and all(isinstance(finish.get(key), str) and finish[key] == snapshot[key]
+                    for key in ("summary", "state", "outcome"))
+            and ("next_step" in finish) == ("next_step" in snapshot)
+            and finish.get("next_step") == snapshot.get("next_step"))
+
+
 def continues(config, role, record):
     """A continuation belongs to its sealing writer, not the workspace."""
     owner = config.roles.get(role)

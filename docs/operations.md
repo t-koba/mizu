@@ -1971,7 +1971,9 @@ publication failure leaves that fence and all workspace files intact; the
 original run's terminal evidence is retained. If stop, authority, or a deadline
 wins before the claim succeeds, the host removes only that unsealed marker and
 keeps the existing path. Ordinary failures outside this optional handoff do not
-create the fence.
+create the fence. Recovery compares the recorded finish with its snapshot,
+including summary, state, outcome, pinned effects and the exact `next_step`
+(or its absence). A mismatch cannot clear the fence or settle a successor.
 
 Every later writer still takes ordinary FIFO admission. Before any dispatch or
 workspace use, an unresolved fence rejects a different writing role. The original
