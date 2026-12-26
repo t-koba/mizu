@@ -8,23 +8,34 @@
 
 Before starting this version on existing data (including restored backups),
 drain units and resolve any pending run quarantine with the producing version.
-Stop all writers and take a backup. In each project's `runs/<run>/`, rename
+Stop all writers and take a backup. Work on an offline copy. In each
+project’s `runs/<run>/`, rename
 `consultation.json` or `delegation.json` to `child.json` without changing the
 bytes. Require a regular single-link file in a real run directory, matching
 `run`, `parent_run`, `role` and `snapshot` in `started.json`. Stop on unsafe
 paths, conflicting envelopes or an existing destination; never overwrite.
-Leave interrupted runs' error envelopes and current records intact.
+Leave `error.json` and current records intact.
 
-On the offline copy also convert each parent’s `consultations/*.json` and
-`delegations/*.json` into `children/<id>.json` (fresh unique ID per file).
-Apply the same path checks, including real source and destination directories.
-Keep `snapshot`; set `request` from `question` or `task` respectively. Use
-`answers` in original order for consultations and a one-element list containing
-the delegation record for delegations. Project each entry to `run`, `role`,
-`profile`, `status` and `bound` where present. Require a run ID and verify each
-link against the child start (parent, run, snapshot and role); never infer a
-missing status or create links from prose. Keep original payloads in the
-protected backup. Stop on malformed, missing or conflicting evidence.
+Convert each parent’s `consultations/*.json` and `delegations/*.json` to
+`children/<id>.json` (fresh unique ID per file). Apply the same path checks,
+including real source and destination directories. Keep `snapshot`; set
+`request` from `question` or `task` respectively. Build `answers` from the
+ordered consultation entries or the single delegation record:
+
+- Require each `run` to be a local run ID. Match the parent directory ID,
+  run, snapshot, role and profile against the child's `started.json` and
+  sole `child.json` or `error.json`. Check any duplicated status, bound,
+  answer or error against that envelope. Consultation entries lack status:
+  copy `run`, `role`, `profile`, `status` and any `bound` from the matched
+  child envelope. Do not copy answer or error text into the link.
+- A consultation can fail during profile selection before writing a start.
+  For an error entry without a start, require a matching `error.json`
+  including the exact error text and `interrupted` or `bounded` status.
+  Preserve the link and leave the start absent. The whole connected run
+  group remains ineligible for expiry; this is not proof of execution.
+- Stop on any other missing, malformed or conflicting evidence. Never
+  synthesize a start or infer a status from prose. Keep original payloads
+  in the protected backup.
 
 Write files atomically with owner-only access. Compare per-parent record
 counts, snapshot IDs and ordered child lists against the originals before
