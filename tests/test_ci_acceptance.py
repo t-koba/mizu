@@ -258,7 +258,7 @@ class CIAcceptanceTests(Fixture):
                        'scope': scope, 'publication_id': self.selectors['publication_id'],
                        'passed': True, 'evidence': {**self.response, 'attempt': 0}}
         with self.assertRaises(Denied):
-            ci_acceptance.validate(bad_attempt)
+            acceptance._retain(self.project.root, bad_attempt, imported=True)
         mutations = [
             ('green only', lambda e: e.clear()),
             ('wrong sha', lambda e: e.update(sha='d' * 40)),
@@ -467,7 +467,7 @@ class CIAcceptanceTests(Fixture):
         ci = receipt['scope']['ci']
         policy = {**ci['policy'], 'acceptance_scope': digest(canonical(self.local))}
         with self.assertRaisesRegex(Denied, 'CI policy acceptance scope mismatch'):
-            acceptance._scope({**self.local, 'ci': {**ci, 'policy': policy}})
+            ci_acceptance.validate_scope({**self.local, 'ci': {**ci, 'policy': policy}})
         self.assertEqual(acceptance.effective(self.project, self.snapshot)['receipt_id'], receipt_id)
         cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.project.config) / 'target'
         cache.mkdir(parents=True)

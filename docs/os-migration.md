@@ -166,8 +166,10 @@ Wait grammar, registration, validation and readiness (transferred):
   scans use one `EvidenceBounds` contract with independently configured limits.
   The configured CI acceptance-equivalence contract, provider-proof validation,
   exact publication binding and operator ingestion/reuse policy live in
-  `mizu_development.ci_acceptance`; generic acceptance storage and check-cache
-  locking remain host mechanisms.
+  `mizu_development.ci_acceptance`. The host validates each receipt against
+  its storage partition, not a producer selected by the receipt itself.
+  It hashes and writes the same bounded canonical bytes and checks imported
+  publication bindings under the acceptance lock before installation.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol` and
   `mizu_development.vcs_protocol` definitions in wire order, including work-order tools, inherited read

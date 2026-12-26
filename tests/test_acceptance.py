@@ -402,25 +402,16 @@ class AcceptanceTests(Fixture):
         with self.assertRaises(acceptance.InvalidProducer):
             acceptance._producer_read(self.project, 'a' * 64, 'job')
 
-    def test_receipt_with_nan_scope_fails_closed(self):
-        value = {'schema': 1, 'code_digest': 'a' * 64, 'scope': {'x': float('nan')},
-                 'producer': {}, 'passed': True, 'commands': []}
-        with self.assertRaises(Denied):
-            acceptance._validate(value, 'b' * 64)
-
-    def test_receipt_with_surrogate_scope_fails_closed(self):
-        value = {'schema': 1, 'code_digest': 'a' * 64, 'scope': {'x': '\ud800'},
-                 'producer': {}, 'passed': True, 'commands': []}
-        with self.assertRaises(Denied):
-            acceptance._validate(value, 'b' * 64)
-
     def test_invalid_objects_indexes_and_dangling_references_fail_closed(self):
         ctx, job, proof = self.produce()
         path = self.object_path(proof['receipt_id'])
         raw = path.read_bytes()
         index = next((self.project.root / 'evidence/acceptance/index').glob('*/*.json'))
         index_raw = index.read_bytes()
-        for invalid in (b'not json', b'{}', raw.replace(b'"passed":true', b'"passed":false'), b'x' * (acceptance.MAX_BYTES + 1)):
+        for invalid in (b'not json', b'{}',
+                        raw.replace(b'"scope":{', b'"scope":{"x":NaN,'),
+                        raw.replace(b'"scope":{', b'"scope":{"x":"\\ud800",'),
+                        raw.replace(b'"passed":true', b'"passed":false'), b'x' * (acceptance.MAX_BYTES + 1)):
             with self.subTest(invalid=len(invalid)):
                 path.write_bytes(invalid)
                 with self.assertRaises((Denied, LimitExceeded)):
@@ -546,7 +537,7 @@ class AcceptanceTests(Fixture):
             # Exact scope is indexed separately; changing the selector cannot
             # resolve the original proof, even if its short preview is equal.
             changed = {**bound, key: value}
-            self.assertNotEqual(acceptance._scope(changed), acceptance._scope(bound))
+            self.assertNotEqual(acceptance.local_scope(changed), acceptance.local_scope(bound))
 
     def test_first_index_never_changes_and_exact_ids_survive_new_success(self):
         ctx, first, proof = self.produce()
@@ -1403,7 +1394,7 @@ class AcceptanceTests(Fixture):
         bound = acceptance.scope(self.project)
         for bad in (None, 'invalid', 2):
             with self.subTest(bad=bad), self.assertRaises(Denied):
-                acceptance._scope({**bound, 'cache_input': bad})
+                acceptance.local_scope({**bound, 'cache_input': bad})
 
     def test_nonempty_input_policy_uses_start_input_not_postrun_cache(self):
         cache = self.configure_cache()

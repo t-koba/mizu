@@ -9,6 +9,8 @@ from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest, is_digest
 from .vcs import SHA
 
+RECEIPT_SCHEMA = 2
+
 
 def _text(value):
     try:
@@ -60,7 +62,9 @@ def configured(settings, commands):
 
 def validate_scope(value):
     """A CI proof extends the exact local scope, never cache provenance."""
-    from mizu.acceptance import local_scope
+    from mizu.acceptance import local_scope, scope_digest
+    if not isinstance(value, dict) or 'ci' not in value:
+        raise Denied('Missing CI acceptance scope')
     ci = value['ci']
     if (not isinstance(ci, dict) or set(ci) != {'policy', 'adapter', 'snapshot_id'}
             or not is_digest(ci['adapter']) or not is_digest(ci['snapshot_id'])):
@@ -69,6 +73,7 @@ def validate_scope(value):
     local = {k: v for k, v in value.items() if k != 'ci'}
     if 'cache_input' in local or spec['acceptance_scope'] != local_scope(local):
         raise Denied('CI policy acceptance scope mismatch')
+    scope_digest(value)
 
 
 def bound(project, snapshot, local):
@@ -80,7 +85,7 @@ def bound(project, snapshot, local):
     # untouched, but does not veto a complete receipt for this exact scope.
     if snapshot.get('skipped') or not is_digest(snapshot.get('id')):
         return None
-    from mizu.acceptance import local_scope
+    from mizu.acceptance import local_scope, scope_digest
     # Validate provenance before excluding it; cache safety is still required.
     identity = local_scope(local)
     if 'cache_input' in local:
@@ -88,26 +93,20 @@ def bound(project, snapshot, local):
         identity = digest(canonical(local))
     if value['acceptance_scope'] != identity:
         return None
-    return {**local, 'ci': {'policy': value, 'adapter': digest(canonical(project.config.vcs)),
-                            'snapshot_id': snapshot['id']}}
+    scope = {**local, 'ci': {'policy': value, 'adapter': digest(canonical(project.config.vcs)),
+                             'snapshot_id': snapshot['id']}}
+    scope_digest(scope)
+    return scope
 
 
-def validate(value):
-    """Validate the immutable schema-2 receipt, including all provider facts."""
-    from mizu.acceptance import MAX_BYTES, _scope
-    try:
-        if len(canonical(value)) > MAX_BYTES:
-            raise Denied('CI acceptance receipt exceeds byte bound')
-    except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
-        raise Denied('Invalid CI acceptance JSON') from exc
+def validate(value, *, mint=False):
+    """Validate provider facts; normalize enumeration order only at ingestion."""
     if (set(value) != {'schema', 'code_digest', 'scope', 'publication_id', 'passed', 'evidence'}
             or value.get('passed') is not True or not is_digest(value.get('code_digest'))
             or not is_digest(value.get('publication_id'))):
         raise Denied('Invalid CI acceptance receipt')
-    _scope(value['scope'])
-    ci = value['scope'].get('ci')
-    if ci is None:
-        raise Denied('Missing CI acceptance scope')
+    validate_scope(value['scope'])
+    ci = value['scope']['ci']
     spec, evidence = ci['policy'], value['evidence']
     if (not isinstance(evidence, dict) or set(evidence) != {
             'schema', 'repository', 'workflow', 'workflow_digest', 'sha', 'code_digest',
@@ -136,7 +135,8 @@ def validate(value):
             raise Denied('CI coverage is not one-to-one successful equivalence')
         seen.add(row['check'])
         ids.add(row['check_id'])
-    return value
+    if mint:
+        evidence['checks'] = sorted(evidence['checks'], key=lambda row: row['check'])
 
 
 def _publication(root, publication_id, code, snapshot_id):
@@ -218,12 +218,9 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
             'sha': publication['published_sha'], 'run': run, 'attempt': attempt})
         if evidence.get('run') != run or evidence.get('attempt') != attempt:
             raise Denied('CI run/attempt selector mismatch')
-        value = {'schema': 2, 'code_digest': snapshot['code_digest'], 'scope': scope,
+        value = {'schema': RECEIPT_SCHEMA, 'code_digest': snapshot['code_digest'], 'scope': scope,
                  'publication_id': publication_id, 'passed': True, 'evidence': evidence}
-        validate(value)
-        # Provider enumeration order is not receipt identity.
-        evidence['checks'] = sorted(evidence['checks'], key=lambda row: row['check'])
-        receipt_id = acceptance._retain(project.root, value)
+        receipt_id = acceptance._retain(project.root, value, imported=True)
         if receipt_id != digest(canonical(value)):
             raise Denied('Concurrent CI acceptance pinned different evidence')
         # Only a newly retained passing receipt wakes the snapshot's author;

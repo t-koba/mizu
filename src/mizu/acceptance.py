@@ -336,14 +336,6 @@ def _cache_pair(value):
     return value['cache_input'], value['cache_input_empty']
 
 
-def _scope(value):
-    if isinstance(value, dict) and 'ci' in value:
-        from mizu_development.ci_acceptance import validate_scope
-        validate_scope(value)
-        return _scope_digest(value)
-    return local_scope(value)
-
-
 def local_scope(value):
     """Local producers cannot claim extensions belonging to other authorities."""
     if (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
@@ -355,10 +347,10 @@ def local_scope(value):
             or any(not isinstance(c, str) or not c or '\x00' in c or '\n' in c for c in value['commands'])):
         raise Denied('Invalid acceptance scope')
     _cache_pair(value)
-    return _scope_digest(value)
+    return scope_digest(value)
 
 
-def _scope_digest(value):
+def scope_digest(value):
     raw = canonical(value)
     if len(raw) > MAX_ACCEPTANCE_SCOPE_BYTES:
         raise Denied('Acceptance scope exceeds receipt bound')
@@ -404,30 +396,38 @@ def validate_result(record, bound, *, producer):
         raise Denied('Invalid acceptance command results')
 
 
-def _validate(value, receipt_id):
-    if isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] == 2:
-        from mizu_development.ci_acceptance import validate
-        validate(value)
-        if digest(canonical(value)) != receipt_id:
-            raise Denied('Invalid acceptance receipt identity')
-        return value
-    if (not isinstance(value, dict) or set(value) != {'schema', 'code_digest', 'scope', 'producer', 'passed', 'commands'}
-            or type(value['schema']) is not int or value['schema'] != 1
-            or not isinstance(value['scope'], dict) or not isinstance(value['producer'], dict)):
-        raise Denied('Invalid acceptance receipt identity')
+def _receipt_bytes(value, *, imported=False, mint=False):
+    """Validate against the producer partition before hashing or persisting."""
+    if imported:
+        from mizu_development.ci_acceptance import RECEIPT_SCHEMA, validate
+    expected = RECEIPT_SCHEMA if imported else 1
+    found = value.get('schema') if isinstance(value, dict) else None
+    if type(found) is not int or found != expected:
+        version = found if type(found) is int else 'invalid'
+        raise Denied(f'Misplaced acceptance object or invalid schema: found {version}, expected {expected}')
     try:
+        if imported:
+            validate(value, mint=mint)
+        else:
+            _validate_local(value)
         raw = canonical(value)
     except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
         raise Denied('Invalid acceptance receipt identity') from exc
-    if len(raw) > MAX_BYTES or digest(raw) != receipt_id:
-        raise Denied('Invalid acceptance receipt identity')
+    if len(raw) > MAX_BYTES:
+        raise Denied('Acceptance receipt exceeds byte bound')
+    return raw
+
+
+def _validate_local(value):
+    if (set(value) != {'schema', 'code_digest', 'scope', 'producer', 'passed', 'commands'}
+            or not isinstance(value['scope'], dict) or not isinstance(value['producer'], dict)):
+        raise Denied('Invalid local acceptance receipt')
     record = {**value, 'snapshot_representable': True, 'unchanged_during_verification': True,
               'dependencies_unchanged': True, 'image': value['scope'].get('image'),
               'run': value['producer'].get('run'), 'job': value['producer'].get('id'),
               **{k: value['scope'][k] for k in ('cache_input', 'cache_input_empty') if k in value['scope']}}
     if normalize(record, value['scope'], producer=value['producer']) != value:
         raise Denied('Invalid acceptance receipt')
-    return value
 
 
 def object_name(root, receipt_id):
@@ -445,22 +445,14 @@ def object_name(root, receipt_id):
 def get(root, receipt_id):
     """Resolve only an exact immutable ID; no scope/index substitution."""
     name = object_name(root, receipt_id)
-    value = _validate(_read(root, name), receipt_id)
-    if (value['schema'] == 2) != name.startswith(_OBJECTS + '/'):
-        raise Denied('Misplaced acceptance object')
-    if value['schema'] == 2:
+    imported = name.startswith(_OBJECTS + '/')
+    value = _read(root, name)
+    if digest(_receipt_bytes(value, imported=imported)) != receipt_id:
+        raise Denied('Invalid acceptance receipt identity')
+    if imported:
         from mizu_development.ci_acceptance import publication_matches
         publication_matches(root, value)
     return value
-
-
-def _proof_scope(bound):
-    """Local cache provenance is immutable, but not completion identity.
-
-    The execution-start classification gives two fixed lookup slots.
-    """
-    identity = _scope(bound)
-    return _slot_digest(bound) if 'cache_input_empty' in bound else identity
 
 
 def _slot_digest(bound):
@@ -472,7 +464,7 @@ def _slot_digest(bound):
 def _slot(code, base, empty):
     """Index name for one execution-start classification.
 
-    Cache content is provenance, not lookup identity (_proof_scope drops it),
+    Cache content is provenance, not lookup identity (_slot_digest drops it),
     so a slot is the non-cache scope plus the classification flag and can be
     named without reading the cache.
     """
@@ -482,7 +474,7 @@ def _slot(code, base, empty):
 def _index(code, bound):
     if not is_digest(code):
         raise Denied('Invalid acceptance source digest')
-    return f'{_BASE}/index/{code}/{_proof_scope(bound)}.json'
+    return f'{_BASE}/index/{code}/{_slot_digest(bound)}.json'
 
 
 def _index_id(root, name):
@@ -496,6 +488,7 @@ def _index_id(root, name):
 
 def lookup(root, code, bound):
     """Read the exact slot for a validated request; only absence returns None."""
+    _cache_pair(bound)  # Never discard malformed provenance when naming the slot.
     name = _index(code, bound)
     return _selected(root, name, code) if _present(root, name) else None
 
@@ -518,19 +511,19 @@ def retain(project, record, bound, *, producer):
     return _retain(project.root, value)
 
 
-def _retain(root, value):
-    receipt_id = digest(canonical(value))
-    _validate(value, receipt_id)
+def _retain(root, value, *, imported=False):
+    raw = _receipt_bytes(value, imported=imported, mint=True)
+    receipt_id = digest(raw)
     with lock(root / 'locks/acceptance.lock'):
         if _present(root, object_name(root, receipt_id)):
             get(root, receipt_id)
         else:
-            if value['schema'] == 2:
+            if imported:
                 # Receipt retirement holds this same lock through unlink.
                 from mizu_development.ci_acceptance import publication_matches
                 publication_matches(root, value)
-            directory = _directory(root, _OBJECTS if value['schema'] == 2 else _LOCAL)
-            atomic_write(directory / f'{receipt_id}.json', canonical(value), exclusive=True)
+            directory = _directory(root, _OBJECTS if imported else _LOCAL)
+            atomic_write(directory / f'{receipt_id}.json', raw, exclusive=True)
         return _select(root, receipt_id, value)
 
 
