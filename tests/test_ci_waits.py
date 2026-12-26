@@ -830,7 +830,7 @@ class CiWaitTests(CiWaitFixture):
             for pin in pins:
                 self.assertTrue(record.is_file())
                 token, = [entry.ack_token for entry in pin.wait_manifests["ci"]]
-                finished = {"outcome": "wait", "summary": "Acknowledge delivered CI result",
+                finished = {"outcome": "continue", "summary": "Acknowledge delivered CI result",
                             "state": "Now: CI result acknowledged.\nNext: Continue work.",
                             "next_step": "Continue the remaining work",
                             "ack_events": [token]}
