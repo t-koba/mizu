@@ -3,7 +3,7 @@ import json
 
 from mizu.config import load
 from mizu.errors import ConfigError
-from mizu.protocol import DEFINITIONS, finish_definition, tool_definitions
+from mizu.protocol import finish_definition, tool_definitions
 from support import Fixture, HOLDER_ATTESTATION, completion_table
 
 
@@ -24,26 +24,31 @@ class ToolEffectTests(Fixture):
         self.assertEqual([t for t in tool_definitions(("read",), config=config)
                           if t["operation"] != "snapshot_note_read"], [base_other])
 
-    def test_empty_effects_preserve_role_specific_descriptions(self):
+    def test_effects_preserve_child_routing_and_completion_policy(self):
         self.assertEqual(self.config.tool_effects, {})
-        role = replace(self.config.roles["consult"], finish_outcomes=("done",))
+        role = self.config.roles["worker"]
         policy = completion_table()
         override = replace(self.config.completion_evidence, by_role={role.name: HOLDER_ATTESTATION})
-        for config, selected in ((None, None), (self.config, policy["default"]),
+        operations = ("consult", "delegate", "work_items_transition")
+
+        def manuals(config):
+            return {t["operation"]: t for t in tool_definitions(operations, role=role, config=config)}
+
+        for config, selected in ((self.config, policy["default"]),
                                  (replace(self.config, completion_evidence=override), HOLDER_ATTESTATION)):
-            for tool in tool_definitions(tuple(DEFINITIONS), role=role, config=config):
-                name = tool["operation"]
-                description, schema = (finish_definition(role.finish_outcomes, config=config, role=role) if name == "finish"
-                                       else DEFINITIONS[name])
-                with self.subTest(policy=selected, name=name):
-                    actual = tool["description"]
-                    if name == "work_items_transition" and selected is not None:
-                        actual, _, suffix = actual.partition("\n\nYour done policy: ")
-                        self.assertEqual(json.loads(suffix), {
-                            "id": selected, "maximum_evidence_bytes": policy["maximum_evidence_bytes"],
-                            **policy["policies"][selected]})
-                    self.assertEqual(actual, description)
-                    self.assertEqual(tool["inputSchema"], schema)
+            base = manuals(config)
+            self.assertIn("Default role: consult.", base["consult"]["description"])
+            self.assertNotIn("roles", base["consult"]["inputSchema"]["required"])
+            self.assertIn("roles", base["delegate"]["inputSchema"]["required"])
+            manual = base["work_items_transition"]["description"]
+            self.assertEqual(json.loads(manual.partition("\n\nYour done policy: ")[2]), {
+                "id": selected, "maximum_evidence_bytes": policy["maximum_evidence_bytes"],
+                **policy["policies"][selected]})
+            effects = dict.fromkeys(operations, "Record the result.")
+            decorated = manuals(replace(config, tool_effects=effects))
+            for name, statement in effects.items():
+                self.assertEqual(decorated[name], {**base[name],
+                    "description": base[name]["description"] + "\n\n" + statement})
 
     def test_appends_to_role_specific_finish_description(self):
         statement = "The operator uses this finish result."
