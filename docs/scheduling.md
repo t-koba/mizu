@@ -1587,7 +1587,9 @@ drain/deadline wrap-up and model arguments never create intents.
    a failed or cancelled admission retains the same intent. No publication
    lock is held while waiting. After admission it re-reads the pending entry
    and current published snapshot without rewriting either, then yields a
-   descriptor under the execution exclusions. That descriptor names the
+   descriptor under the execution exclusions. Pending-unit binding checks the
+   source run and author; development policy takes the task from that source
+   seal, not from a later publication. The descriptor names the
    **then-current** tree and the stable successor identity, not the old yield
    tree. An ordinary wake that discovers a new
    intent after queueing skips without allocating a random successor. Racing
@@ -1598,7 +1600,9 @@ drain/deadline wrap-up and model arguments never create intents.
    turning ordinary `continue` into an unconditional wake.
 6. Before executing, Engine verifies that the workspace is the then-current
    published tree (dirty or uncapturable input refuses without discarding it).
-   It creates the deterministic successor directory and durably writes its
+   The start requires both the same committed root and the same admitted
+   head ID, even across publications with identical code. Engine creates
+   the deterministic successor directory and durably writes its
    `started.json` **before** its active pointer or any model call. The start
    carries `run`, `role`, current input `snapshot` and `continuation` containing
    exactly `role`, `source_run`, source `snapshot`, and `successor`. Acceptance

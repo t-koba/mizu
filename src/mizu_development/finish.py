@@ -98,6 +98,16 @@ def committed_handoff(project, role):
     return ready(project.snapshots, role.name) if role.workspace == "write" else None
 
 
+def bind_handoff(project, role, expected):
+    """Interpret only the source seal of an admitted, still-current root."""
+    from mizu.pending_units import bind
+    bound = bind(project.snapshots, expected, role.name)
+    if bound is None:
+        return None
+    row, seal = bound
+    return {**row, "next_step": handoff_step(role, seal)}
+
+
 def writer_next_task(project, snapshot, role):
     """Only the author's pinned effect and typed step count, never progress or prose."""
     if "next_step" not in snapshot:

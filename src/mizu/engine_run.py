@@ -36,7 +36,7 @@ from .fs import canonical, digest, lock, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
-from mizu_development.finish import committed_handoff, writer_progress
+from mizu_development.finish import bind_handoff, committed_handoff, writer_progress
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context, Project
@@ -407,7 +407,7 @@ class EngineRunMixin:
                                        enqueue=enqueue_busy, observation_sink=record_admission,
                                        identity_sink=bind_admission)
         if intent is not None:
-            continuation = continuations.bind(project.snapshots, intent, role)
+            continuation = bind_handoff(project, role, intent)
             if continuation is None:
                 return None, admission_elapsed, None, {"skipped": "stale-continuation"}
             return continuation, admission_elapsed, recovery, None

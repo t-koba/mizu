@@ -12,7 +12,7 @@ from .errors import Denied
 from .pending_units import PendingUnits, identity
 from .snapshot import pointer_at
 from .run_records import RUN_BYTES, RUN_ID, require_unit_start, valid_envelopes, writer_records, writer_start
-from mizu_development.progress import authorize_handoff, handoff_step, matches_seal
+from mizu_development.progress import authorize_handoff, matches_seal
 from .fs import DIGEST, ID, canonical, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 
@@ -45,23 +45,6 @@ def publication_metadata(store, pending, snapshot, yielded_by):
             raise Denied("Continuation requires an exact prepared source")
         authorize_handoff(store.config.roles.get(role), snapshot, records["result.json"]["finish"])
     return pending.metadata()
-
-
-def bind(store, expected, role):
-    """Under execution exclusions, bind a committed root to the current tree."""
-    with lock(store.root / "locks" / "publication.lock"):
-        pointer = pointer_at(store.root)
-        row = PendingUnits(pointer).roots.get(role.name)
-        if row != identity(expected):
-            return None
-        seal = store.get(row["snapshot"])
-        if seal.get("run") != row["source_run"]:
-            raise Denied("Continuation seal binding mismatch")
-        step = handoff_step(role, seal)
-        current = store._history_at(pointer)[-1]
-        if current != seal["id"]:
-            store.get(current)  # Also validate the later manifest before recovery.
-        return {**row, "current_snapshot": current, "next_step": step}
 
 
 def _started(store, row):
@@ -115,13 +98,14 @@ def _unstarted_directory(directory):
 
 
 def _root_start(store, row):
-    pending = PendingUnits(pointer_at(store.root))
+    pointer = pointer_at(store.root)
+    pending = PendingUnits(pointer)
     if pending.roots.get(row["role"]) != identity(row):
         raise Denied("Continuation requires the committed root")
     directory, started = _started(store, row)
     if started is None and row["successor"] in pending.sources:
         raise Denied("Published continuation child without its parent's start")
-    return directory, started
+    return directory, started, pointer["snapshot"]
 
 
 def recover(store, row):
@@ -132,7 +116,7 @@ def recover(store, row):
     records interruption without attempting publication or provider replay.
     The registry remains pinned if any evidence write or settlement fails.
     """
-    directory, started = _root_start(store, row)
+    directory, started, _ = _root_start(store, row)
     if started is None:
         _unstarted_directory(directory)
         return None
@@ -162,11 +146,13 @@ def recover(store, row):
 
 def require_unstarted(store, row, started):
     """Validate the single-use input before admission creates its start."""
-    directory, previous = _root_start(store, row)
+    directory, previous, head = _root_start(store, row)
     if previous is not None:
         raise Denied("Continuation already started")
+    if row["current_snapshot"] != head:
+        raise Denied("Continuation admission no longer names the published head")
     _unstarted_directory(directory)
-    require_unit_start(started, row["successor"], row["role"], row["current_snapshot"])
+    require_unit_start(started, row["successor"], row["role"], head)
     return directory
 
 

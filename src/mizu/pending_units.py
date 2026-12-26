@@ -4,7 +4,7 @@ No scheduling or execution policy. The pointer owner commits edits atomically
 with the source publication or after proving terminal execution of a root.
 """
 from .errors import Busy, Denied
-from .fs import DIGEST, ID, canonical, digest
+from .fs import DIGEST, ID, canonical, digest, lock
 from .run_records import RUN_ID
 
 MAX_PENDING = 64
@@ -27,6 +27,23 @@ def ready(store, role):
     """Read the root intent only; a linked child is never independently ready."""
     from .snapshot import pointer_at
     return PendingUnits(pointer_at(store.root)).roots.get(role)
+
+
+def bind(store, expected, role):
+    """Under execution exclusions, bind a committed root to the current tree."""
+    from .snapshot import pointer_at
+    with lock(store.root / "locks" / "publication.lock"):
+        pointer = pointer_at(store.root)
+        row = PendingUnits(pointer).roots.get(role)
+        if row != identity(expected):
+            return None
+        seal = store.get(row["snapshot"])
+        if seal.get("run") != row["source_run"] or seal.get("author") != role:
+            raise Denied("Continuation seal binding mismatch")
+        current = store._history_at(pointer)[-1]
+        if current != seal["id"]:
+            store.get(current)  # Also validate the later manifest before recovery.
+        return {**row, "current_snapshot": current}, seal
 
 
 class PendingUnits:

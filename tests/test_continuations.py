@@ -124,6 +124,8 @@ class ContinuationTests(ContinuationFixture):
 
     def test_later_publications_preserve_proof_beyond_history_window(self):
         original, snapshot = self.committed()
+        with self.admitted(self.engine, self.project) as earlier:
+            self.assertEqual(earlier["current_snapshot"], snapshot["id"])
         self.store.history_index = 1
         for _ in range(3):
             _, later = self.seal(outcome="wait")
@@ -133,6 +135,11 @@ class ContinuationTests(ContinuationFixture):
         with self.admitted(self.engine, self.project) as reserved:
             self.assertEqual(reserved["successor"], original["successor"])
             self.assertEqual(reserved["current_snapshot"], later["id"])
+            # Same root and code, but the old admission no longer names the head.
+            with self.assertRaises(Denied):
+                engine_admission.start_unit(self.store, earlier, {
+                    "run": earlier["successor"], "role": "worker",
+                    "snapshot": earlier["current_snapshot"], "started_at": now()})
         self.assertEqual(audit(self.project)["snapshots"]["live"], 2)
 
     def test_cas_loser_never_commits_intent(self):
