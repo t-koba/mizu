@@ -3,9 +3,9 @@
 Registration requires an exact publication receipt and a host-recorded complete
 enumeration observation in the configured queue; stored waits keep only their
 receipt-pinned endpoints. A complete poll retains immutable per-revision
-source evidence for every current matching wait. The worker producer validates
+source evidence for every current matching wait. The queue producer validates
 that host evidence against exact native history before writing its result
-queue; configured non-worker holders retain their direct SharedRecords delivery.
+queue; configured direct holders retain their direct SharedRecords delivery.
 Observations and acknowledgements never transition a work item.
 """
 from __future__ import annotations
@@ -185,12 +185,13 @@ def _envelope(item):
 def observe(project, rows):
     """Retain merge facts per current wait from a complete host enumeration.
 
-    The worker producer uses this immutable source only inside the host and
+    The queue producer uses this immutable source only inside the host and
     appends a separate result to ``work_wait_results``. Other holders also use
     the source through their configured SharedRecords delivery route.
     """
     if not isinstance(rows, list) or len(rows) > vcs_responses.MAX_PROPOSALS:
         raise Denied("Invalid complete proposal enumeration")
+    from .work_wait_results import has_durable_result, queue_role
     by_id = {row["id"]: row for row in rows}
     if len(by_id) != len(rows):
         raise Denied("Duplicate VCS proposal id")
@@ -206,8 +207,7 @@ def observe(project, rows):
                     and all(row[key] == wait[key] for key in ("head", "base"))):
                 normalize(store, wait, stored=True)
                 envelope = _envelope(item)
-                if item["holder"] == "worker":
-                    from mizu_development.work_wait_results import has_durable_result
+                if item["holder"] == queue_role(store.queues):
                     if has_durable_result(project, item, envelope["payload"]):
                         continue
                 shared.put(envelope, writer="host.vcs")
@@ -216,8 +216,8 @@ def observe(project, rows):
 def evidence(store, item):
     """Read exact host-retained merge evidence before recipient filtering.
 
-    Only a complete-enumeration poll writes this envelope. The worker producer
-    reads it internally; non-worker holders use its separate delivery route.
+    Only a complete-enumeration poll writes this envelope. The queue producer
+    reads it internally; direct holders use its separate delivery route.
     Callers hold the item lock, and acknowledgement never proves a merge.
     """
     observed = merge_record(store, item)
@@ -240,26 +240,28 @@ def merge_record(store, item):
     return shared.get(record_id)
 
 
-def retire_worker_source(store, item):
-    """Retire one worker-only source after result append or exact supersession.
+def retire_queue_source(store, item):
+    """Retire one queue-only source after result append or exact supersession.
 
     The caller owns ``records.lock`` and has established that this immutable
-    wait revision no longer needs its source. Non-worker deliveries retain the
+    wait revision no longer needs its source. Direct deliveries retain the
     shared envelope and receipt under their existing acknowledgement contract.
     """
-    if (item.get("holder") != "worker" or item.get("status") not in lifecycle.HOLDING
+    from .work_wait_results import queue_role
+    role = queue_role(store.queues)
+    if (not role or item.get("holder") != role or item.get("status") not in lifecycle.HOLDING
             or (item.get("wait") or {}).get("kind") != KIND):
         return False
     shared = shared_store(store)
     record_id = _record_id(item)
     if shared._read(shared.record_name(record_id), RECORD_BYTES) is None:
-        if shared._read(shared._receipt_name("worker", record_id), RECEIPT_BYTES) is not None:
+        if shared._read(shared._receipt_name(role, record_id), RECEIPT_BYTES) is not None:
             raise Denied("Proposal receipt has no record")
         return False
     envelope, computed = shared.get(record_id)
     if envelope != _envelope(item):
         raise Denied("Proposal source differs from its exact wait")
-    shared._retire(record_id, writer="host.vcs", role="worker", expected_digest=computed)
+    shared._retire(record_id, writer="host.vcs", role=role, expected_digest=computed)
     return True
 
 
@@ -287,11 +289,12 @@ def _events(shared, role, selected, *, persist):
 
 
 def delivery(store, role, *, limit=10):
-    """Freeze configured non-worker deliveries; no model-supplied manifest."""
+    """Freeze configured direct deliveries; no model-supplied manifest."""
     identifier(role)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise Denied("Invalid proposal wait delivery limit")
-    if role == "worker":
+    from .work_wait_results import queue_role
+    if role == queue_role(store.queues):
         return [], ()
     with lock(store.root / "locks" / "records.lock"):
         shared, selected = _candidates(store, role, limit=limit)

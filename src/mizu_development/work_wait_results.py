@@ -14,7 +14,7 @@ from mizu_development import ci_delivery, ci_waits, proposal_waits
 from mizu.shared_records import complete_selected, validate_selected
 from mizu.errors import Denied, MizuError
 
-from mizu.fs import canonical, digest, loads_finite, now, shared_lock
+from mizu.fs import ID, canonical, digest, loads_finite, now, shared_lock
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
@@ -24,8 +24,6 @@ from .vcs import SHA
 
 QUEUE = "work_wait_results"
 ACK_QUEUE = "work_wait_result_acks"
-_ROLE = "worker"
-_HOLDER = f"role:{_ROLE}"
 MAX_DETAIL = 131072
 _RESULT_KINDS = {"ci": ("ci", "ci_cancelled"),
                  "publication_ci": ("publication_recorded", "publication_outcome", "ci"),
@@ -43,18 +41,37 @@ _ACK_FIELDS = {"source_queue", "source_id", "source_digest", "source_refs_digest
 _MESSAGE_FIELDS = {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "body"}
 
 
+def _role(principal):
+    if not isinstance(principal, str) or not principal.startswith("role:") or not ID.fullmatch(principal[5:]):
+        raise ValueError("wait result requires an exact holder principal")
+    return principal[5:]
+
+
+def queue_role(queues):
+    """One durable result stream has one recipient; all others use direct delivery."""
+    queue = queues.get(QUEUE)
+    if queue is None:
+        return None
+    if len(queue.wake) != 1:
+        raise ValueError("wait results require one wake role")
+    return _role(queue.wake[0])
+
+
 def validate_queues(queues, roles, *, explicit):
-    """Default work tools can register the same worker waits as customized ones."""
+    """Require a complete route whenever the deployment can register waits."""
     from mizu.errors import ConfigError
     from mizu.kernel.queues import allows
 
-    if not explicit and _ROLE not in roles and QUEUE not in queues and ACK_QUEUE not in queues:
+    if (not explicit and QUEUE not in queues and ACK_QUEUE not in queues
+            and not any("work_items_transition" in role.get("capabilities", ()) for role in roles.values())):
         return
     results, acks = queues.get(QUEUE), queues.get(ACK_QUEUE)
-    # The kernel checks host access and the acknowledgement wire schema
-    # for every ack_queue pair. Require the dedicated, durable result route.
+    try:
+        role = queue_role(queues)
+    except ValueError as exc:
+        raise ConfigError(f"work_wait_results: {exc}") from exc
     if (not results or not acks or results.ack_queue != ACK_QUEUE or not results.until_ack
-            or not allows(results.read, _HOLDER) or not allows(results.wake, _HOLDER)
+            or role not in roles or {p for p in results.read if p.startswith("role:")} != set(results.wake)
             or any(q.write != ("host",) or q.generic_write or q.replace or not q.removal_binding
                    or q.retain_days or q.retain_last is not None or not allows(q.remove, "host")
                    for q in (results, acks))
@@ -84,7 +101,7 @@ def shared_events(store, role, *, limit):
     The queue holder wakes on messages, never on a second copy of source
     evidence. Other holders share one current-item scan under records.lock.
     """
-    if role == _ROLE:
+    if role == queue_role(store.queues):
         return []
 
     with shared_lock(store.root / "locks" / "records.lock"):
@@ -103,7 +120,7 @@ SHARED = {ci_delivery.FAMILY: ci_waits, "proposal": proposal_waits}
 def freeze_shared(store, role, *, limit):
     """Direct sources have separate limits; the queue holder uses message receipts."""
     events, manifests = [], {}
-    if role != _ROLE:
+    if role != queue_role(store.queues):
         for family, source in SHARED.items():
             page, entries = source.delivery(store, role, limit=limit)
             events.extend(page)
@@ -144,7 +161,7 @@ def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
             or event.get("id") != history_id(item, ordinal)
             or record.get("id") != item or rev != ordinal
             or type(rev) is not int or record.get("status") not in ("blocked", "doing")
-            or holder != _HOLDER or record.get("holder") != _ROLE
+            or record.get("holder") != _role(holder)
             or not isinstance(wait, dict) or wait.get("kind") not in _RESULT_KINDS):
         raise ValueError("invalid native work-history wait binding")
     return ({"work_item": item, "wait_event": event["id"], "wait_rev": rev,
@@ -326,8 +343,8 @@ def query_current_candidates(queue_query: Callable[[dict], dict],
     return pairs
 
 
-def _ack_expected(candidate: object) -> tuple[str, str, str, str]:
-    """Return (body digest, refs digest, token, id) for one live result candidate."""
+def _ack_expected(candidate: object) -> dict:
+    """Derive the exact acknowledgement body from one live result candidate."""
     if (not isinstance(candidate, dict) or candidate.get("queue") != QUEUE
             or not isinstance(candidate.get("id"), str) or not _ID.fullmatch(candidate["id"])
             or not isinstance(candidate.get("body"), dict)
@@ -338,38 +355,9 @@ def _ack_expected(candidate: object) -> tuple[str, str, str, str]:
         refs_digest = digest(canonical(candidate["refs"]))
     except (TypeError, ValueError, RecursionError):
         raise ValueError("invalid wait result candidate for acknowledgement query") from None
-    token = Source(QUEUE, candidate["id"], body_digest, refs_digest, ACK_QUEUE).token(_ROLE)
-    return body_digest, refs_digest, token, token[:32]
-
-
-def _validate_ack_row(row: dict, candidate: dict, body_digest: str, refs_digest: str,
-                      token: str, ack_id: str) -> dict:
-    """Check one live acknowledgement query row against the exact candidate."""
-    body, refs = row["body"], row["refs"]
-    _timestamp(row["at"])
-    if row["deliver_at"] is not None:
-        raise ValueError("wait result acknowledgement must be immediate")
-    if (row["author"] != "host" or not isinstance(body, dict) or set(body) != _ACK_FIELDS
-            or body["source_queue"] != QUEUE or body["principal"] != _HOLDER):
-        raise ValueError("invalid wait result acknowledgement fields")
-    if (not isinstance(body["source_id"], str) or not _ID.fullmatch(body["source_id"])
-            or body["source_id"] != candidate["id"] or refs != [candidate["id"]]):
-        raise ValueError("wait result acknowledgement query row is outside the exact result scope")
-    if (not isinstance(body["source_digest"], str) or not _DIGEST.fullmatch(body["source_digest"])
-            or not isinstance(body["source_refs_digest"], str)
-            or not _DIGEST.fullmatch(body["source_refs_digest"])
-            or not isinstance(body["ack_token"], str) or not _DIGEST.fullmatch(body["ack_token"])
-            or body["source_digest"] != body_digest or body["source_refs_digest"] != refs_digest):
-        raise ValueError("wait result acknowledgement digest does not match the exact result")
-    binding = Source(QUEUE, body["source_id"], body["source_digest"],
-                     body["source_refs_digest"], ACK_QUEUE)
-    expected = binding.token(_ROLE)
-    if body["ack_token"] != expected or body["ack_token"] != token:
-        raise ValueError("wait result acknowledgement token does not match")
-    if row["id"] != expected[:32] or row["id"] != ack_id:
-        raise ValueError("wait result acknowledgement id does not match")
-    return {"queue": ACK_QUEUE, "seq": row["seq"], "id": row["id"],
-            "author": row["author"], "body": body, "refs": refs}
+    source = Source(QUEUE, candidate["id"], body_digest, refs_digest, ACK_QUEUE)
+    holder = candidate["body"].get("holder")
+    return source.body(holder, source.token(_role(holder)))
 
 
 def query_ack_receipt(queue_query: Callable[[dict], dict], candidate: dict) -> dict | None:
@@ -385,14 +373,14 @@ def query_ack_receipt(queue_query: Callable[[dict], dict], candidate: dict) -> d
     ``source_queue`` ``work_wait_results``, ``source_id`` equal to the candidate
     id, ``refs`` exactly ``[candidate id]``, source and refs digests against the
     exact candidate body and refs, the computed
-    ``mizu.message_acks.Source(..., ACK_QUEUE).token('worker')``, row id equal
-    to ``token[:32]`` and principal ``role:worker``. More than one live row
+    ``mizu.message_acks.Source(..., ACK_QUEUE).token(role)``, row id equal
+    to ``token[:32]`` and the bound holder principal. More than one live row
     for the same candidate is refused. This performs no deliveries, writes,
     removals or acknowledgements; ``None`` is only the absence of a live
     receipt in this view, never proof of historical non-acknowledgement.
     No partial result is returned.
     """
-    body_digest, refs_digest, token, ack_id = _ack_expected(candidate)
+    expected = _ack_expected(candidate)
     candidate_id = candidate["id"]
     rows = _query_indexed_rows(
         queue_query, ACK_QUEUE, "body.source_id", candidate_id, _ACK_QUERY_FIELDS,
@@ -402,24 +390,16 @@ def query_ack_receipt(queue_query: Callable[[dict], dict], candidate: dict) -> d
         message = row["message"]
         if row["removed"] is not False:
             raise ValueError("removed wait result acknowledgement query row")
-        if (row["author"] != "host"
-                or not isinstance(message, dict) or set(message) != {"body", "refs"}
-                or not isinstance(message["body"], dict)
-                or not isinstance(message["refs"], list)):
-            raise ValueError("malformed wait result acknowledgement query row")
-        if message["body"].get("source_id") != candidate_id:
-            raise ValueError("wait result acknowledgement query row is outside the exact result scope")
+        _timestamp(row["at"])
+        if (row["author"] != "host" or row["deliver_at"] is not None
+                or row["id"] != expected["ack_token"][:32]
+                or message != {"body": expected, "refs": [candidate_id]}):
+            raise ValueError("wait result acknowledgement does not match the exact result")
         ack_rows.append({"queue": ACK_QUEUE, "seq": row["seq"], "id": row["id"],
-                         "author": row["author"], "at": row["at"],
-                         "deliver_at": row["deliver_at"], **message})
-
-    if not ack_rows:
-        return None
-    validated = [_validate_ack_row(row, candidate, body_digest, refs_digest, token, ack_id)
-                 for row in ack_rows]
-    if len(validated) != 1:
+                         "author": row["author"], "at": row["at"], **message})
+    if len(ack_rows) > 1:
         raise ValueError("duplicate live wait result acknowledgement")
-    return validated[0]
+    return ack_rows[0] if ack_rows else None
 
 
 def read_current_results(queue_query: Callable[[dict], dict], message_read: Callable[[str], dict | None],
@@ -447,7 +427,7 @@ def read_current_results(queue_query: Callable[[dict], dict], message_read: Call
             _timestamp(delivery["deliver_at"])
         token = delivery["ack_token"]
         expected = Source(QUEUE, delivery["id"], digest(canonical(delivery["body"])),
-                          digest(canonical(delivery["refs"])), ACK_QUEUE).token(_ROLE)
+                          digest(canonical(delivery["refs"])), ACK_QUEUE).token(_role(holder))
         if token != expected:
             raise ValueError("wait result delivery has no exact ack_token")
         results.append((delivery, detail))
@@ -543,7 +523,7 @@ def validate_resolution_result(row: dict, wait_event: dict, *, holder: str, wait
 
 def _source(observation: dict, binding: dict, wait: dict) -> dict:
     payload = observation
-    subject = {"work_item": binding["work_item"], "rev": binding["wait_rev"], "holder": _ROLE}
+    subject = {"work_item": binding["work_item"], "rev": binding["wait_rev"], "holder": _role(binding["holder"])}
     kind = payload["kind"]
     proposal = kind == "proposal_merged"
     trust = {"publication_recorded": "publication-record",
@@ -552,7 +532,7 @@ def _source(observation: dict, binding: dict, wait: dict) -> dict:
             or payload.get("trust") != trust):
         raise ValueError("observation differs from work wait subject or source trust")
     if kind == "ci_cancelled":
-        item = {"id": subject["work_item"], "rev": subject["rev"], "holder": _ROLE, "wait": wait}
+        item = {"id": subject["work_item"], "rev": subject["rev"], "holder": subject["holder"], "wait": wait}
         rows = vcs_responses.parse_status_checks({"checks": payload.get("checks")})
         if len(rows) != 1 or ci_waits.cancellation_notice(item, rows[0]) != payload:
             raise ValueError("cancellation notice does not bind an exact cancelled check")
@@ -709,20 +689,24 @@ def _append_observation(store: QueueStore, wait_event: dict, observation: dict, 
 
 
 def has_durable_result(project, item: dict, observation: dict) -> bool:
-    """Return whether the exact current worker observation already has a result.
+    """Return whether the exact current queue observation already has a result.
 
-    Used by proposal polling before it rewrites worker-only source evidence.
+    Used by proposal polling before it rewrites queue-only source evidence.
     Both live results and retained acknowledgement tombstones prove durability;
     a conflicting result fails closed instead of suppressing the source.
     """
     if not isinstance(observation, dict) or observation.get("kind") != "proposal_merged":
         raise ValueError("durable proposal result requires its exact merge observation")
+    role = queue_role(project.kernel_queues.queues)
+    if not role or item.get("holder") != role:
+        raise ValueError("wait is not routed to the result queue")
+    holder = f"role:{role}"
     event = _native_history_event(project, item["id"], item)
-    result = _result_args(_binding("proposal_merged", event, _HOLDER), observation)
+    result = _result_args(_binding("proposal_merged", event, holder), observation)
     row = _read_exact(project.kernel_queues, QUEUE, result["id"], missing_ok=True)
     if row is None:
         return False
-    _verify_stored_result(row, result, observation, event, _HOLDER)
+    _verify_stored_result(row, result, observation, event, holder)
     return True
 
 
@@ -751,6 +735,8 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
     from mizu.fs import record_lock
 
     work_store = project.work_items
+    role = queue_role(project.kernel_queues.queues)
+    holder = f"role:{role}"
     item_id, revision = item.get("id"), item.get("rev")
     if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
         raise ValueError("wait result has no exact work-item id")
@@ -765,10 +751,10 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                 raise ValueError("wait revision is not present in validated work history")
             record = matches[0]
             event = _native_history_event(project, item_id, record)
-            binding, _ = _wait_binding(event, _HOLDER)
+            binding, _ = _wait_binding(event, holder)
             current = work_store._head_record(item_id, verify_snapshots=True)
             if (current.get("rev") != revision or current.get("status") not in ("blocked", "doing")
-                    or current.get("holder") != _ROLE or current.get("wait") is None
+                    or current.get("holder") != role or current.get("wait") is None
                     or digest(canonical(current["wait"])) != binding["wait_digest"]):
                 return rows
             for observation in observations:
@@ -776,11 +762,11 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                     if observation["kind"] == "ci_cancelled" and ci_waits._read(work_store, current) is not None:
                         continue  # Terminal evidence won the race before append.
                     row, appended = _append_observation(
-                        project.kernel_queues, event, observation, holder=_HOLDER,
+                        project.kernel_queues, event, observation, holder=holder,
                         receipt_lookup=receipt_lookup, clock=clock)
                     if (observation.get("kind") == "proposal_merged" and isinstance(row, dict)
                             and row.get("queue") == QUEUE):
-                        proposal_waits.retire_worker_source(work_store, item)
+                        proposal_waits.retire_queue_source(work_store, item)
                 except (MizuError, OSError, ValueError, TypeError, RecursionError):
                     if on_error is not None:
                         on_error()
@@ -815,9 +801,10 @@ def _direct_wait_items(store):
                   key=lambda item: (item["updated_at"], item["id"]))
 
 
-def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_error, items=None):
-    if role != _ROLE:
-        raise ValueError("receipt-backed queue results are currently routed to the worker")
+def _mirror_direct_waits(project, *, limit, receipt_lookup, clock, on_error, items=None):
+    role = queue_role(project.kernel_queues.queues)
+    if role is None:
+        return []
     store = project.work_items
     if items is None:
         try:
@@ -847,7 +834,7 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
 
     rows = []
     for item in items:
-        if item.get("holder") != _ROLE:
+        if item.get("holder") != role:
             continue
         wait_kind = (item.get("wait") or {}).get("kind")
         builders = []
@@ -889,7 +876,7 @@ def _mirror_direct_waits(project, *, role, limit, receipt_lookup, clock, on_erro
     return rows
 
 
-def mirror_page(project, *, cursor=None, role: str = _ROLE, limit: int = 10,
+def mirror_page(project, *, cursor=None, limit: int = 10,
                 clock: Callable[[], str] = now,
                 on_error: Callable[[], None] | None = None) -> dict:
     """Produce from one bounded current-wait page and return its resume point.
@@ -901,6 +888,8 @@ def mirror_page(project, *, cursor=None, role: str = _ROLE, limit: int = 10,
     """
     from . import work_current_view
 
+    if queue_role(project.kernel_queues.queues) is None:
+        return {"rows": [], "next_cursor": None, "ready": True, "done": True}
     page = work_current_view.receipt_wait_page(project.work_items, cursor=cursor, limit=limit)
     if not page["ready"]:
         return {"rows": [], "next_cursor": page["next_cursor"], "ready": False, "done": False}
@@ -915,7 +904,7 @@ def mirror_page(project, *, cursor=None, role: str = _ROLE, limit: int = 10,
                 and digest(canonical(wait)) == indexed["wait_digest"]):
             items.append(item)
     receipt_lookup = partial(Publication.read_receipt, project.root)
-    rows = _mirror_direct_waits(project, role=role, limit=limit,
+    rows = _mirror_direct_waits(project, limit=limit,
                                 receipt_lookup=receipt_lookup, clock=clock,
                                 on_error=on_error, items=items)
     # If the append budget filled, revisit this page next tick: a wait can have
@@ -954,7 +943,7 @@ def input_generation(project) -> str | None:
                  (root / "waits", True),
                  (root / "evidence" / "publications", True),
                  (root / "evidence" / KEY_INDEX_DIR / KEY_INDEX_FILE, False))
-        stamp = [work.change_head()]
+        stamp = [queue_role(work.queues), work.change_head()]
         stamp.extend(_source_path_stamp(path, directory=directory)
                      for path, directory in paths)
         return digest(canonical(stamp))
@@ -962,24 +951,22 @@ def input_generation(project) -> str | None:
         return None
 
 
-def mirror_pending(project, *, role: str = _ROLE, limit: int = 10, clock: Callable[[], str] = now,
+def mirror_pending(project, *, limit: int = 10, clock: Callable[[], str] = now,
                    on_error: Callable[[], None] | None = None) -> list[dict]:
-    """Produce worker wait results directly from native history and host evidence.
+    """Produce queued wait results directly from native history and host evidence.
 
     The current work-history index only locates candidates. Each append replays
     the exact history row, rechecks that the revision/wait is still current,
     then validates its CI/publication receipt or complete proposal observation.
     Retained cancellation and merge observations are host evidence, not
-    SharedRecords deliveries to the worker.
+    SharedRecords deliveries to the queue holder.
     """
-    if role != _ROLE:
-        raise ValueError("receipt-backed queue results are currently routed to the worker")
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("invalid receipt-backed queue result limit")
     if on_error is not None and not callable(on_error):
         raise ValueError("mirror error reporter must be callable")
     receipt_lookup = partial(Publication.read_receipt, project.root)
-    return _mirror_direct_waits(project, role=role, limit=limit,
+    return _mirror_direct_waits(project, limit=limit,
                                 receipt_lookup=receipt_lookup, clock=clock, on_error=on_error)
 
 
@@ -990,15 +977,16 @@ def replay_wait_event(project, result: dict) -> dict:
             or not isinstance(result.get("body"), dict)):
         raise ValueError("expected a live host wait result")
     body = result["body"]
-    if (body.get("holder") != _HOLDER or result.get("refs") != [body.get("wait_event")]
+    holder = body.get("holder")
+    if (_role(holder) != queue_role(project.kernel_queues.queues) or result.get("refs") != [body.get("wait_event")]
             or not isinstance(body.get("work_item"), str) or not _ITEM.fullmatch(body["work_item"])):
-        raise ValueError("result has no exact worker wait binding")
+        raise ValueError("result has no exact queue holder wait binding")
     records = list(project.work_items.history(body["work_item"]))
     matches = [record for record in records if record.get("rev") == body.get("wait_rev")]
     if len(matches) != 1:
         raise ValueError("result wait revision is not established by retained work history")
     event = _native_history_event(project, body["work_item"], matches[0])
-    validate_result(result, event, holder=_HOLDER)
+    validate_result(result, event, holder=holder)
     return event
 
 
@@ -1006,6 +994,8 @@ def settle_ack(project, store: QueueStore, source: Source, role: str, token: str
     """Ordinary selections need only the append; wait results also retire evidence."""
     if source.queue != QUEUE:
         return source.append(store, role, token)
+    if role != queue_role(store.queues):
+        raise Denied("Only the result queue holder can acknowledge a wait")
     if project is None:
         raise Denied("Work wait result acknowledgement replay needs the project")
     try:
@@ -1042,16 +1032,20 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
     """
     if not isinstance(ack_id, str) or not _ID.fullmatch(ack_id) or not callable(wait_event_lookup):
         raise ValueError("expected an exact acknowledgement id and replay lookup")
+    role = queue_role(store.queues)
+    if role is None:
+        raise ValueError("wait results have no queue route")
+    holder = f"role:{role}"
     ack = _read_exact(store, ACK_QUEUE, ack_id, missing_ok=True)
     if ack is None:
         return None
     if "removed" in ack:
         if not isinstance(source, Source) or source.queue != QUEUE or source.ack_queue != ACK_QUEUE:
             raise ValueError("removed acknowledgement needs its frozen result binding")
-        token = source.token(_ROLE)
+        token = source.token(role)
         if ack_id != token[:32]:
             raise ValueError("acknowledgement id differs from frozen result binding")
-        expected_body = source.body(_HOLDER, token)
+        expected_body = source.body(holder, token)
         expected = {"author": "host", "body_digest": digest(canonical(expected_body)),
                     "refs_digest": digest(canonical([source.id])), "deliver_at": None}
         if _tombstone(ack) != expected:
@@ -1065,7 +1059,7 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
     _host_message(ack)
     body = ack["body"]
     if (ack["deliver_at"] is not None or not isinstance(body, dict) or set(body) != _ACK_FIELDS
-            or body["source_queue"] != QUEUE or body["principal"] != _HOLDER):
+            or body["source_queue"] != QUEUE or body["principal"] != holder):
         raise ValueError("invalid wait result acknowledgement fields")
     source_id = body["source_id"]
     if (not isinstance(source_id, str) or not _ID.fullmatch(source_id) or ack["refs"] != [source_id]
@@ -1073,7 +1067,7 @@ def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[
                    for key in ("source_digest", "source_refs_digest", "ack_token"))):
         raise ValueError("invalid wait result acknowledgement references or digests")
     binding = Source(QUEUE, source_id, body["source_digest"], body["source_refs_digest"], ACK_QUEUE)
-    token = binding.token(_ROLE)
+    token = binding.token(role)
     if body["ack_token"] != token or ack_id != token[:32] or (source is not None and source != binding):
         raise ValueError("wait result acknowledgement id, token or frozen source does not match")
 

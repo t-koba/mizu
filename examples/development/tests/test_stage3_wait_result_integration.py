@@ -86,14 +86,21 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         return {**row, "record": record}
 
     def test_poll_producer_delivers_only_until_ack_through_the_declared_queue(self):
-        item = self.block("poll-mirror")
+        # Route by declaration, independently of the writer's name or workspace.
+        principal = "role:reviewer"
+        queues = dict(self.config.queues)
+        queues[QUEUE] = replace(queues[QUEUE], wake=(principal,), read=(principal, "host", "operator"))
+        self.config = replace(self.config, queues=queues)
+        self.project = Project(self.config, "sample")
+        self.store, self.queues = self.project.work_items, self.project.kernel_queues
+        item = self.block("poll-mirror", actor="reviewer")
         polled, _ = self.poll()
         self.assertTrue(polled["ok"], polled)
 
         rows = mirror_pending(self.project, limit=10, clock=lambda: STAMP)
         row, = rows
         event = replay_wait_event(self.project, row)
-        detail = validate_result(row, event, holder=WORKER)
+        detail = validate_result(row, event, holder=principal)
         self.assertEqual(detail["work_item"], item["id"])
         from mizu import cli
         args = cli.parser().parse_args(["work-items", "sample", "--wait-results", item["id"]])
@@ -101,20 +108,20 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertEqual(view["wait_event"], row["refs"][0])
         self.assertEqual([candidate["id"] for candidate in view["candidates"]], [row["id"]])
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
-        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 1)  # exact retry, no duplicate
+        self.assertEqual(self.queues.pending(QUEUE, principal)["count"], 1)  # exact retry, no duplicate
         shared = ci_waits.shared_store(self.store)
         source_id = ci_waits._delivery_id(item["id"], item["rev"])
         self.assertIsNone(shared._read(shared.record_name(source_id), ci_waits.RECORD_BYTES))
-        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 1)
+        self.assertEqual(self.queues.pending(QUEUE, principal)["count"], 1)
 
-        delivery = self.ctx.dispatch("message_read", {"id": row["id"]})
+        delivery = self._context("reviewer", ("queues",)).dispatch("message_read", {"id": row["id"]})
         token = delivery["ack_token"]
         self.assertTrue(token)
-        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 1)  # no ack: retry the result
+        self.assertEqual(self.queues.pending(QUEUE, principal)["count"], 1)  # no ack: retry the result
         source = Source(QUEUE, row["id"], digest(canonical(row["body"])),
                         digest(canonical(row["refs"])), ACK_QUEUE)
-        self.assertTrue(source.append(self.queues, "worker", token))
-        self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 0)
+        self.assertTrue(source.append(self.queues, "reviewer", token))
+        self.assertEqual(self.queues.pending(QUEUE, principal)["count"], 0)
         view = observe_project_wait_results(self.project, item["id"])
         self.assertEqual(view["candidates"][0]["acknowledgement"]["status"], "live_receipt")
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
@@ -577,7 +584,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         item = self.block(wait={"kind": "proposal_merged", "publication_id": self.receipt["publication_id"],
                                 "proposal_id": row["id"]})
         poll_proposals(self.config, self.project, self.state, now=1030, interval=15, reader=reader)
-        retire = proposal_waits.retire_worker_source
+        retire = proposal_waits.retire_queue_source
         attempts = 0
 
         def fail_once(store, candidate):
@@ -587,7 +594,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                 raise OSError("injected source cleanup failure")
             return retire(store, candidate)
 
-        with patch.object(proposal_waits, "retire_worker_source", side_effect=fail_once):
+        with patch.object(proposal_waits, "retire_queue_source", side_effect=fail_once):
             with self.assertRaises(OSError):
                 self.store.transition(item["id"], expected_rev=item["rev"], status="open",
                                       actor="worker", reason="proposal wait superseded")

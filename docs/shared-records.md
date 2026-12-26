@@ -1,5 +1,8 @@
 # Shared records and receipt-backed wait results
 
+Here “worker” means the single role selected by `work_wait_results.wake`,
+not a required role name or a workspace grant.
+
 `SharedRecords` is a bounded immutable host-record store with exact per-role
 receipts. It keeps validated CI and proposal observations and declared host
 publisher outcomes as source evidence. For native work-item waits, it is not the

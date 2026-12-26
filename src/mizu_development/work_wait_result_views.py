@@ -7,7 +7,7 @@ from mizu.errors import Denied
 from mizu_development.work_records import ITEM_ID
 from mizu.kernel.queue_query import query_queue
 
-from .work_wait_results import _native_history_event, query_ack_receipt, query_current_candidates
+from .work_wait_results import _native_history_event, queue_role, query_ack_receipt, query_current_candidates
 
 _SUPPORTED = frozenset({"ci", "publication_ci", "proposal_merged"})
 
@@ -96,8 +96,9 @@ def observe_project_wait_results(project, waiter_id: str) -> dict:
             raise Denied("wait-results waiter thread absent")
         if item.get("status") not in ("blocked", "doing"):
             raise Denied("wait-results waiter is not a held blocked/doing wait")
-        if item.get("holder") != "worker":
-            raise Denied("wait-results waiter has no held worker holder")
+        role = queue_role(project.kernel_queues.queues)
+        if not role or item.get("holder") != role:
+            raise Denied("wait-results waiter is not held by the queue recipient")
         wait = item.get("wait")
         if not isinstance(wait, dict) or wait.get("kind") not in _SUPPORTED:
             raise Denied("wait-results waiter requires an exact ci/publication_ci/proposal_merged wait")
@@ -114,4 +115,4 @@ def observe_project_wait_results(project, waiter_id: str) -> dict:
         except Exception:
             raise _QueueQueryFailure from None
 
-    return _observe_candidates(_safe_queue_query(queue_query), wait_row, wait, "role:worker")
+    return _observe_candidates(_safe_queue_query(queue_query), wait_row, wait, f"role:{role}")

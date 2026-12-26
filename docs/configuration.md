@@ -598,7 +598,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `selection_max_interval_seconds` | Positive TOML signed-64-bit integer (1–9,223,372,036,854,775,807), default `31536000`. Operator policy ceiling for selector/classifier `retry_seconds`, on-error `seconds`/`probe_seconds`, and `reselection_interval_seconds` (whose `0` still disables reselection). Raising or lowering the cap does not change any timer value or default; configuration above it is refused. Saved selection/contribution intervals remain readable after lowering it; computed deadlines must still fit the existing finite Unix timestamp format through year 9999 or fail closed before persistence. See [model selection](model-selection.md). |
 | `probe_executable_bytes` | Positive TOML signed-64-bit integer, default `268435456` (256 MiB). Host I/O policy for the largest local executable recovery probes will hash to bind target identity; an over-limit file fails closed before reading. Hashing uses a fixed 64 KiB streaming buffer, so this is a total-size budget, not an allocation size. Raise or lower it for the installed executable and host; the previous 256 MiB refusal behavior is the default. |
 | `queue_observations` | Contended execution-admission observations retained in `started.json` (0–100; default 8). This is an upper bound: runtime also trims the sample to the retained-evidence read cap (64 KiB, or lower `file_bytes`), and every observation not retained increments `omitted` instead of growing the record. Zero retains only the omitted count and disables choice-set detail capture (observations never acquire extra resource or slot locks). Run-local evidence only; no scheduling, admission or history effect |
-| `wait_events_limit` | Maximum CI and proposal wait results selected per producer (1–100; default 10, with no shared total). The worker's declared `work_wait_results` mirror applies it per source per poll tick, including direct publication notices; other configured holders use it per dispatch. Worker results remain pending until exact `finish.ack_events` settlement. The 100-row ceiling is fixed mechanism |
+| `wait_events_limit` | Maximum CI and proposal wait results selected per producer (1–100; default 10, with no shared total). The declared `work_wait_results` mirror applies it per source per poll tick, including direct publication notices; other configured holders use it per dispatch. Queued results remain pending until exact `finish.ack_events` settlement. The 100-row ceiling is fixed mechanism |
 | `session_max_tokens` | Cumulative session tokens at which a resumed persistent session restarts with a fresh session key (0 disables; 0–1,073,741,824; default 0). The published snapshot and composed policy reload on the next unit; Pi accumulates per-run usage into the session record, Codex/Claude reuse their saved cumulative totals, unknown shapes count 0 (age still rotates) |
 | `session_max_cost_usd` | Estimated session cost (USD) at which a resumed persistent session restarts (0 disables; 0–1,000,000; default 0). Cost is the native provider estimate where reported (ADR-005); sessions without cost evidence never rotate on this bound |
 | `session_max_age_seconds` | Restart a persistent conversation at this age (0 disables; 0–31,536,000s; default 0). Mizu records `created_at` as finite non-negative epoch seconds on first save or ID change. Same-ID saves preserve it. Unreadable or malformed records block resume and replacement; reset explicitly with `mizu session reset PROJECT --role ROLE`. |
@@ -2566,15 +2566,20 @@ advertised descriptions, not tool availability, input schemas, or behavior.
 
 `[work_tools]` binds the development tools to the exact immutable history
 queue. Omission keeps the shipped tool defaults, including wait registration.
-With `work_history`, a `worker` role, either result queue declaration or an
+With `work_history`, a role granted `work_items_transition`, either result queue declaration or an
 explicit `[work_tools]` table requires the host-produced `work_wait_results`
 queue and host acknowledgement queue with the shipped exact result fields,
-`wait_event` indexes, worker read/wake access, `until_ack = true`, and
+`wait_event` indexes, exactly one named role for both read and wake, `until_ack = true`, and
 removal binding and no replacement. The result schema must accept every
 result kind, 35-character work IDs, revisions 1–256 and the full 131072-byte
 detail without requiring additional fields. These contracts cover CI, publication-notice,
 publisher-outcome and proposal wait delivery; removing or weakening them fails
-configuration loading. To customize generated config, keep its `source` and
+configuration loading. The result queue's wake role (`worker` in the example)
+receives queued results for its own waits; other holders use direct delivery.
+Host and operator reads are separate. Changing this route is an offline migration:
+first drain both roles' waits, deliveries and pending settlements under the old
+configuration; never reassign live results or replay old receipts as another role.
+To customize generated config, keep its `source` and
 add subtables, for example:
 
 ```toml
@@ -3817,7 +3822,7 @@ name, the pinned SHA, `state="cancelled"` and valid `completed_at` in a
 complete response. One notice per waiter revision coalesces subsequent
 cancellations. The notice names the receipt,
 branch, SHA and one external-untrusted check (including run if present).
-The worker receives it on `work_wait_results` (include `ci_cancelled` in the
+The configured queue recipient receives it on `work_wait_results` (include `ci_cancelled` in the
 queue's required `kind` values); other holders receive it in `wait_events`.
 Terminal evidence or waiter replacement suppresses new notices. An already
 queued notice remains pending until explicitly acknowledged. `ack_events`

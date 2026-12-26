@@ -95,7 +95,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `mizu_development/work_history.py` | Durable `queues/work_history` replay and reader validation, ledger-indexed reads and bounded by-ID history (writes owned by `mizu_development/work_queue_store.py`) | Work-item scheduling and policy |
 | `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` evidence, direct publication notices and bounded terminal-CI source observations | CI polling or publication itself (status observation uses `vcs_responses`) |
 | `mizu_development/proposal_waits.py` | Exact `proposal_merged` wait evidence and bounded host source observations from complete merge inventories | Proposal polling (host) or deciding what a merge means |
-| `mizu_development/work_wait_results.py` | Validates direct receipt-backed publication notices and SharedRecords-backed CI, publisher-outcome and proposal observations against exact native work history, writes the until-ack result queue, and validates worker acknowledgements | Polling provider status, assigning work, or changing item state |
+| `mizu_development/work_wait_results.py` | Validates direct receipt-backed publication notices and SharedRecords-backed CI, publisher-outcome and proposal observations against exact native work history, writes the until-ack result queue, and validates holder acknowledgements | Polling provider status, assigning work, or changing item state |
 | `mizu_development/work_changes.py` | Bounded coalesced change-feed page over the item index, with cursor, envelope and byte limits | Which records changed, or when a consumer should poll |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
 | `mizu_development/work_order.py` | Writer's bounded CAS plan on the declared queue, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
@@ -120,7 +120,7 @@ JSON is the machine format; Markdown is the human policy/report format.
 proposal and publisher observations. The development runtime mirrors eligible
 receipt-backed wait results into the declared `work_wait_results` queue,
 including direct publication notices; the
-worker acknowledges those queue messages through the exact `finish.ack_events`
+configured recipient acknowledges those queue messages through the exact `finish.ack_events`
 settlement path. Questions (with answers in the same threads), notices, proposals,
 work and receipt-backed wait results are declared queues; their routing, wake
 rules and meaning are configuration and role policy, not a runtime authority

@@ -355,7 +355,7 @@ class QueueWorkStore(WorkItems):
             elif kind == proposal_waits.KIND:
                 # Surface cleanup failure: the retained history names this
                 # exact source for retry on the next CAS attempt.
-                proposal_waits.retire_worker_source(self, item)
+                proposal_waits.retire_queue_source(self, item)
 
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")

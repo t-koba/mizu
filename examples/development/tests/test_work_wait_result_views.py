@@ -273,7 +273,7 @@ class WaiterTests(_Case):
         self.waiting(WAITER, ci_wait())
         original = self.record
         self.set_record({**original, "holder": "reviewer"})
-        with self.assertRaisesRegex(Denied, "held worker holder"):
+        with self.assertRaisesRegex(Denied, "held by the queue recipient"):
             self.view()
         self.set_record(original)
         out = self.view()
