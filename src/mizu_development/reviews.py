@@ -38,13 +38,14 @@ def prompt(context) -> dict:
             "publication_state": publication_state(context)}
 
 
-def finish_contract(config, role):
+def finish_contract(config, role, *, can_wait):
     """The unbound reference manual includes every field; bound tools need a grant."""
     if role is not None and (config is None or not authorized(role)):
         return "", {}
-    return (" With review_verdict, seal approve or changes_requested for this run's input snapshot; the host binds "
-            "review identity and snapshot. Only configured reviewers' verdicts count for publication. "
-            "A summary cannot approve.",
+    wait = can_wait and (role is None or "check_job" in role.capabilities)
+    return (" With review_verdict, seal approve or changes_requested for this input snapshot. "
+            "Only configured reviewers count for publication. A summary cannot approve."
+            + (" Do not combine a verdict with wait_for_check." if wait else ""),
             {"review_verdict": {"type": "string", "enum": list(review_policy.VERDICTS)}})
 
 
@@ -53,6 +54,8 @@ def finish(context, args):
         return {}
     if not context_authorized(context):
         raise Denied("Review verdict requires the configured independent reviewer")
+    if "wait_for_check" in args:
+        raise Denied("Omit review_verdict with wait_for_check; review after the check resumes the role")
     review = review_policy.check({"verdict": args["review_verdict"], "reviewed_snapshot": context.snapshot["id"],
                                   "role": context.role.name, "run": context.run_dir.name})
     return {"review": review} if context.bound_hit is None else {}

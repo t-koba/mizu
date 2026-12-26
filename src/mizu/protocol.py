@@ -229,9 +229,9 @@ EVIDENCE_READ_FIELDS = {"run": text(32), "evidence_id": text(32),
 def finish_definition(outcomes: tuple[str, ...], *,
                       config: Config | None = None, role: Role | None = None) -> tuple[str, dict]:
     """Build the same seal contract for advertisement and dispatch."""
-    extra_text, extra_fields = reviews.finish_contract(config, role)
     waiting = outcome_effects(config, role).waiting
     can_wait = any(outcome in waiting for outcome in outcomes)
+    extra_text, extra_fields = reviews.finish_contract(config, role, can_wait=can_wait)
     description = (
         "End this work unit and release its model slot and workspace lock. A successful seal ends tool access.\n\n"
         + _writer_continuation_contract(outcomes, config, role)

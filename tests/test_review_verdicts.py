@@ -652,6 +652,17 @@ class ReviewVerdictTests(PublishFixture):
                 state = json.loads(builder(ctx, *args))["publication_state"]
                 self.assertEqual(state, {"cause": "review_not_configured", "verdict": None,
                                          "reviewer": None})
+    def test_check_wait_leaves_the_verdict_for_the_resumed_reviewer(self):
+        self.config, _ = with_caps(self, "reviewer", ["check_job", "experiment"])
+        self.project.config = self.config
+        ctx = self.context("reviewer")
+        job = ctx.handle("check_job", {"action": "start", "script": "true"})
+        wait = {"outcome": "wait", "summary": "Checking", "wait_for_check": job["id"]}
+        with self.assertRaisesRegex(Denied, "wait_for_check"):
+            ctx.handle("finish", {**wait, "review_verdict": "approve"})
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+        self.assertTrue(ctx.handle("finish", wait)["sealed"])
+
     def test_bounded_runs_cannot_install_approval(self):
         def work(ctx, *_):
             ctx.bound_hit = "requests"

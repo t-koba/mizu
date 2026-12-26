@@ -3098,6 +3098,8 @@ The unit prompt exposes host-supplied `review_authority = {authorized, reviewed_
 from trusted unit context; these are not finish arguments. Findings and summary/state text never grant approval. Missing,
 legacy prose, malformed or unauthorized verdicts never approve. Invalid finish
 arguments are denied before sealing and can be corrected in the same unit.
+A `wait_for_check` finish suspends observation without committing a cursor,
+so it cannot include `review_verdict`. Give the verdict when the role resumes.
 Bounded runs cannot approve. Consultations/delegations return advice only and
 cannot issue typed publication verdicts, even when asked to use the reviewer role.
 
