@@ -25,6 +25,26 @@ from .snapshot_manifest import decoded_path_limit, file_member_limit, read_manif
 from mizu_development.vcs import reserved_path
 
 
+POINTER_BYTES = 64 * 1024
+
+
+def pointer_at(root, *, optional=False):
+    """One bounded publication generation. Only initialization permits absence."""
+    missing = object()
+    pointer = read_json(root / "current.json", missing, max_bytes=POINTER_BYTES)
+    if pointer is missing:
+        if optional:
+            return None
+        raise Denied("No published snapshot")
+    if (not isinstance(pointer, dict) or not isinstance(pointer.get("history"), str)
+            or not DIGEST.fullmatch(pointer["history"])):
+        raise Denied("Publication pointer requires a history generation")
+    snapshot_id = pointer.get("snapshot")
+    if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
+        raise Denied("Invalid snapshot ID")
+    return pointer
+
+
 def _validate_record_fields(record: dict) -> None:
     if "parent" not in record:
         raise Denied("Missing parent snapshot ID")
@@ -324,14 +344,12 @@ class Snapshots:
         return total
 
     def _history_ids(self) -> list[str]:
-        pointer = read_json(self.root / "current.json")
+        return self._history_at(pointer_at(self.root, optional=True))
+
+    def _history_at(self, pointer) -> list[str]:
         if pointer is None:
             return []
-        if not isinstance(pointer, dict):
-            raise Denied("Invalid publication pointer")
-        generation = pointer.get("history")
-        if not isinstance(generation, str) or not DIGEST.fullmatch(generation):
-            raise Denied("Publication pointer requires a history generation")
+        generation = pointer["history"]
         history = read_json(self.root / "histories" / (generation + ".json"))
         if digest(canonical(history)) != generation:
             raise Denied("History integrity failure")
@@ -427,10 +445,11 @@ class Snapshots:
         first, then records.lock through its immutable work-item append.
         """
         with lock(self.root / "locks" / "publication.lock"):
-            from .continuations import pointer_at, publication_metadata
-            pointer = pointer_at(self.root)
+            from .continuations import entries, publication_metadata
+            pointer = pointer_at(self.root, optional=True)
+            rows = entries(pointer or {})
             record = self.get(snapshot["id"])
-            history = self._history_ids()
+            history = self._history_at(pointer)
             current = history[-1] if history else None
             if current == record["id"]:
                 return
@@ -438,7 +457,7 @@ class Snapshots:
                 raise SnapshotConflict("Snapshot parent is no longer current")
             if record["parent"] is not None:
                 self.get(record["parent"])
-            metadata = publication_metadata(self, pointer, record, yielded_by)
+            metadata = publication_metadata(self, rows, record, yielded_by)
             # This pointer is the commit point. The manifest and history exist
             # before they can be visible; keep the existing durability order.
             if record["id"] not in history:
@@ -615,17 +634,7 @@ class Snapshots:
         only; callers needing record contents still use :meth:`get` or
         :meth:`binding` for full integrity validation.
         """
-        from .continuations import POINTER_BYTES
-        pointer = read_json(self.root / "current.json", max_bytes=POINTER_BYTES)
-        if pointer is None:
-            raise Denied("No published snapshot")
-        if (not isinstance(pointer, dict) or not isinstance(pointer.get("history"), str)
-                or not DIGEST.fullmatch(pointer["history"])):
-            raise Denied("Publication pointer requires a history generation")
-        snapshot_id = pointer.get("snapshot")
-        if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
-            raise Denied("Invalid snapshot ID")
-        return snapshot_id
+        return pointer_at(self.root)["snapshot"]
 
     def get(self, snapshot_id: str | None = None) -> dict:
         if snapshot_id is None:

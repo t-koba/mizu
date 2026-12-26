@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from .snapshot import pointer_at
 from . import continuations
 from mizu_development.progress import matches_seal, requires_successor
 from .errors import Denied
@@ -47,11 +48,10 @@ def pending_hint(store):
         return True
 
 
-def _current(store, pointer):
-    current = store.get()
-    if pointer.get('snapshot') != current['id'] or store._history_ids()[-1] != current['id']:
-        raise Denied('Ambiguous safe-point publication evidence')
-    return current
+def _current(store):
+    pointer = pointer_at(store.root)
+    current = store.get(store._history_at(pointer)[-1])
+    return current, continuations.entries(pointer)
 
 
 def _target(store, row):
@@ -65,11 +65,9 @@ def _target(store, row):
     return requires_successor(finish)
 
 
-def _inspect(store, row, pointer):
-    current = _current(store, pointer)
+def _inspect(store, row, current, rows):
     for run in {row['source_run'], row['run']}:
         continuations.require_writer_start(store, run, row['role'], row['base'])
-    rows = continuations.entries(pointer)
     if row['snapshot'] == current['id']:
         required = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
@@ -101,7 +99,7 @@ def guard(store, role):
         row = read(store)
         if row is None:
             return None
-        if _inspect(store, row, continuations.pointer_at(store.root)):
+        if _inspect(store, row, *_current(store)):
             (store.root / NAME).unlink()
             sync_dir(store.root)
             return None
@@ -118,7 +116,8 @@ def begin(context, profile):
         row = dict(version=1, role=context.role.name, profile=profile,
                    source_run=context.run_dir.name, run=context.run_dir.name,
                    base=context.snapshot['id'], snapshot=None)
-        if _current(store, continuations.pointer_at(store.root))['id'] != row['base']:
+        current, _ = _current(store)
+        if current['id'] != row['base']:
             raise Denied('Safe-point input is no longer current')
         write_json(store.root / NAME, row, exclusive=True)
 
@@ -146,11 +145,10 @@ def recover(store, row, run):
     with lock(store.root / 'locks/publication.lock'):
         if read(store) != row:
             raise Denied('Safe-point fence changed before recovery')
-        pointer = continuations.pointer_at(store.root)
-        if _inspect(store, row, pointer):
+        current, rows = _current(store)
+        if _inspect(store, row, current, rows):
             raise Denied('Safe-point seal already published; retry admission')
-        rows = continuations.entries(pointer)
-        # An interrupted continuation successor must first be reconciled by
+            # An interrupted continuation successor must first be reconciled by
         # its existing exactly-once admission owner, never bypassed here.
         if any(r['role'] == row['role'] for r in rows):
             raise Denied('Pending continuation must settle before safe-point recovery')

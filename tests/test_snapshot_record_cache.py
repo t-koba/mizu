@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from mizu import platform as _platform
 from mizu.config import outcome_effects
-from mizu.continuations import POINTER_BYTES
+from mizu.snapshot import POINTER_BYTES
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.snapshot import SnapshotNotDescendant, Snapshots

@@ -11,12 +11,12 @@ import time
 from datetime import datetime
 
 from .errors import Denied, Busy
+from .snapshot import pointer_at
 from mizu_development.progress import continues, matches_seal, requires_successor
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
 
 MAX_PENDING = 64
 MAX_PER_ROLE = 2  # One executing root plus its immediate, not-yet-eligible child.
-POINTER_BYTES = 64 * 1024
 RUN_BYTES = 1024 * 1024
 _RUN = re.compile(r"[0-9a-f]{32}\Z")
 _FIELDS = {"role", "source_run", "snapshot", "successor"}
@@ -83,13 +83,6 @@ def entries(pointer):
     return sorted(result, key=lambda row: row["source_run"] in children)
 
 
-def pointer_at(root):
-    """Bounded, link-safe read; the publication lock serializes mutations."""
-    pointer = read_json(root / "current.json", {}, max_bytes=POINTER_BYTES)
-    entries(pointer)
-    return pointer
-
-
 def _metadata(rows):
     return {"continuations": {"version": 2, "entries": rows}} if rows else {}
 
@@ -105,14 +98,13 @@ def require_writer_start(store, run, role, base, predecessor=None):
         raise Denied("Publication requires an exact started writer")
 
 
-def publication_metadata(store, pointer, snapshot, yielded_by):
+def publication_metadata(store, rows, snapshot, yielded_by):
     """Under publication.lock, commit a successor only with its new source seal.
 
     The caller owns execution exclusions. Snapshot publication checks the
     parent CAS; the host yield identity must match the stored seal and start.
     Until pointer replacement the workspace fence alone owns recovery.
     """
-    rows = entries(pointer)
     if yielded_by is not None:
         role, source = yielded_by
         if (not _matches(ID, role) or not _matches(_RUN, source)
@@ -149,13 +141,14 @@ def ready(store, role):
 def bind(store, expected, role):
     """Under execution exclusions, bind a committed root to the current tree."""
     with lock(store.root / "locks" / "publication.lock"):
-        row = ready(store, role.name)
+        pointer = pointer_at(store.root)
+        row = next((r for r in entries(pointer) if r["role"] == role.name), None)
         if row != identity(expected):
             return None
         seal = store.get(row["snapshot"])
         if seal.get("run") != row["source_run"] or not continues(role, seal):
             raise Denied("Continuation seal binding mismatch")
-        current = store._history_ids()[-1]
+        current = store._history_at(pointer)[-1]
         if current != seal["id"]:
             store.get(current)  # Also validate the later manifest before recovery.
         return {**row, "current_snapshot": current, "next_step": seal.get("next_step")}
@@ -359,6 +352,7 @@ def settle(store, row):
         root = next(r for r in rows if r["role"] == row["role"])
         if current != root:
             raise Denied("Continuation settlement binding mismatch")
+        store._history_at(pointer)  # Never promote a child on a torn publication.
         pointer.pop("continuations")
         pointer.update(_metadata([r for r in rows if r != current]))
         publish_pointer(store.root, pointer, name="current.json")

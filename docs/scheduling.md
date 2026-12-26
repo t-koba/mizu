@@ -1603,6 +1603,9 @@ or settleable while its parent remains. Recovery reconciles the parent first,
 without provider replay. Only validated parent terminal evidence permits atomic
 parent retirement; that same pointer replacement exposes the child as the new
 root.
+Before retiring a root, settlement verifies that the history generation named
+by the same bounded pointer ends at its published snapshot. A mismatch leaves
+the root in place and its child ineligible.
 Settlement matches the full identity, not merely the role: replaying settlement
 of an already-retired parent cannot consume its child or later same-role rows.
 Once the child is the executing root, it may publish its own child;
