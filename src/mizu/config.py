@@ -40,8 +40,6 @@ ASYNC_GRANTS = CHILD_READS | {"edit"}
 DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
     "exec", "experiment", "verify", "driver_tools", "research", "report", "materialize",
     "check_job", "consult"}
-CONSULT_FORBIDDEN = CAPABILITIES - CONSULT_GRANTS
-DELEGATE_FORBIDDEN = CAPABILITIES - DELEGATE_GRANTS
 
 ENGINES = ("pi", "pi-durable", "codex", "claude")
 #: Binary MiB unit for configured limits converted to byte counts.
@@ -2030,21 +2028,10 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        **evidence_sources)
 
 
-def check_consult_role(role_name: str, role: Role) -> None:
-    if role.workspace != "read":
-        raise ConfigError(f"Consultation role {role_name} must be read-only")
-    if extra := set(role.capabilities) - CONSULT_GRANTS:
-        raise ConfigError(f"Consultation role {role_name} cannot hold {sorted(extra)}")
-
-
-def check_delegate_role(role_name: str, role: Role) -> None:
-    if extra := set(role.capabilities) - DELEGATE_GRANTS:
-        raise ConfigError(f"Delegation role {role_name} cannot hold {sorted(extra)}")
-
-
 @dataclasses.dataclass(frozen=True)
 class ChildMode:
     grant: str
+    target_grants: frozenset[str]
     live: bool
     asynchronous: bool = False
 
@@ -2068,20 +2055,22 @@ class ChildMode:
         if self.asynchronous and "delegate_join" not in caller.capabilities:
             raise Denied("Async delegation requires the delegate_join capability")
 
+    def check_authority(self, role: Role) -> None:
+        if not self.live and role.workspace != "read":
+            raise ConfigError(f"Isolated child {role.name} must be read-only")
+        extra = set(role.capabilities) - self.target_grants
+        if self.asynchronous and (extra or role.engine_tools or role.persistent_exec):
+            raise Denied("Async delegation child requires a file-only role without native tools")
+        if extra:
+            raise ConfigError(f"{self.grant} target {role.name} cannot hold {sorted(extra)}")
+
     def checked(self, roles, name: str) -> Role:
         if name not in roles:
             raise ConfigError(f"{self.grant} target is not a configured role: {name}")
         role = roles[name]
         if role.name != name or self.grant not in role.child_modes:
             raise ConfigError(f"Role {name} is not a {self.grant} target")
-        if self.live:
-            check_delegate_role(name, role)
-        else:
-            check_consult_role(name, role)
-        # Check configured authority before stripping non-transferable grants.
-        if self.asynchronous and (set(role.capabilities) - ASYNC_GRANTS - {"check_job"}
-                                  or role.engine_tools or role.persistent_exec):
-            raise Denied("Async delegation child requires a file-only role without native tools")
+        self.check_authority(role)
         return role
 
     def default(self, config: Config | None, caller: Role) -> str | None:
@@ -2096,15 +2085,19 @@ class ChildMode:
         if self.live and name == caller.name:
             raise Denied("A role cannot delegate to itself")
         role = self.checked(config.roles, name)
+        workspace = caller.workspace if self.live else role.workspace
+        withheld = {"check_job", "consult"}
+        if workspace != "write":
+            withheld.update({"edit", "verify"}, driver_config.CHILD_ACTIONS)
         return dataclasses.replace(
-            role, workspace=caller.workspace if self.live else role.workspace,
-            finish_outcomes=(), capabilities=tuple(
-                c for c in dict.fromkeys((*role.capabilities, "finish")) if c not in ("check_job", "consult")))
+            role, workspace=workspace, finish_outcomes=(), capabilities=tuple(
+                c for c in dict.fromkeys((*role.capabilities, "finish")) if c not in withheld))
 
 
-ISOLATED_CHILD = ChildMode("consult", live=False)
-LIVE_CHILD = ChildMode("delegate", live=True)
-ASYNC_CHILD = ChildMode(LIVE_CHILD.grant, live=True, asynchronous=True)
+ISOLATED_CHILD = ChildMode("consult", CONSULT_GRANTS, live=False)
+LIVE_CHILD = ChildMode("delegate", DELEGATE_GRANTS, live=True)
+# A top-level check grant can be configured but never passes to a child.
+ASYNC_CHILD = dataclasses.replace(LIVE_CHILD, target_grants=ASYNC_GRANTS | {"check_job"}, asynchronous=True)
 CHILD_REQUESTS = {mode.grant: mode for mode in (ISOLATED_CHILD, LIVE_CHILD)}
 
 

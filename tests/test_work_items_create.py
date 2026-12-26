@@ -5,13 +5,12 @@ import dataclasses
 from unittest.mock import patch
 
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger, history_message_path
-from mizu.errors import ConfigError, Denied
+from mizu.errors import Denied
 from mizu_development.work_history import MAX_EVENT_BYTES
 from mizu_development.work_queue_store import QueueWorkStore
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu_development.creation import MAX_ORIGIN_CHARS, create_id
-from mizu.config import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
 from mizu.runtime import WRAP_UP_OPS
 from mizu.storage import audit, backup, restore
 from mizu_development import closed_pages, open_pages
@@ -197,7 +196,7 @@ class DirectWorkItemTests(Fixture):
             with self.assertRaises(Denied):
                 call()
 
-    def test_runtime_schema_grant_actor_and_child_exclusions(self):
+    def test_runtime_schema_grant_actor(self):
         from mizu.config import CAPABILITIES
         operation = "work_items_create"
         args = {"idempotency_key": "runtime-key", "title": "Runtime work"}
@@ -222,12 +221,6 @@ class DirectWorkItemTests(Fixture):
         ctx.role = dataclasses.replace(ctx.role, capabilities=tuple(c for c in ctx.role.capabilities if c != operation))
         with self.assertRaisesRegex(Denied, "no capability"):
             ctx.handle(operation, args)
-        self.assertIn(operation, CONSULT_FORBIDDEN)
-        self.assertIn(operation, DELEGATE_FORBIDDEN)
-        for check, name in ((check_consult_role, "consult"), (check_delegate_role, "searcher")):
-            role = dataclasses.replace(self.config.roles[name], capabilities=("files", "read", "finish", operation))
-            with self.assertRaises(ConfigError):
-                check(name, role)
 
     def test_source_refs_are_bounded_seed_data_and_releasable(self):
         address = "a" * 32 + ":" + "b" * 64

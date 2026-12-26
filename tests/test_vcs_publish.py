@@ -19,7 +19,6 @@ from mizu.project import git_env
 from mizu_development.publication import Publication, source_commit
 from mizu.distribution import public_source_identity
 from mizu.process import Result
-from mizu.config import check_consult_role
 from mizu.runtime import Context, Engine
 
 
@@ -221,15 +220,6 @@ class VcsPublishTests(PublishFixture):
                        self.project, bad, run, snap, run / "input")
         with self.assertRaisesRegex(Denied, "[Ww]ritable"):
             ctx2.handle("vcs_publish", {"op": "push", "branch": "main"})
-
-    def test_consult_cannot_hold_publish(self):
-        base = self.config.roles["consult"]
-        bad = dataclasses.replace(base, capabilities=("files", "read", "finish", "vcs_publish"))
-        with self.assertRaises(ConfigError):
-            check_consult_role("consult", bad)
-        # vcs_read stays allowed on consult (read-only).
-        ok = dataclasses.replace(base, capabilities=("files", "read", "finish", "vcs_read"))
-        check_consult_role("consult", ok)
 
 
 if __name__ == "__main__":

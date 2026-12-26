@@ -7,8 +7,7 @@ from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
 from mizu_development import vcs
-from mizu.errors import ConfigError, Denied
-from mizu.config import check_consult_role
+from mizu.errors import Denied
 from mizu.runtime import Engine
 from mizu_development.vcs_upstream_poll import refresh_upstream
 
@@ -129,12 +128,6 @@ class VcsSyncTests(Fixture):
         self.assertEqual(out["refs"], {"main": SHA_B})
         self.assertEqual(vcs.read_ref(self.project.root, "main"), SHA_B)
 
-    def test_consult_role_cannot_hold_sync(self):
-        import dataclasses
-        base = self.config.roles["consult"]
-        bad = dataclasses.replace(base, capabilities=("files", "read", "finish", "sync"))
-        with self.assertRaises(ConfigError):
-            check_consult_role("consult", bad)
 
     def test_conflict_flow_e2e_with_fake_engine(self):
         # Upstream publishes main; the writer syncs, resolves the

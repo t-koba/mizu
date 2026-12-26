@@ -37,7 +37,7 @@ class WorkOrderTests(Fixture):
         self.project.snapshots.publish(snap)
         return snap
 
-    def test_capability_is_writer_only_and_children_cannot_hold_it(self):
+    def test_capability_is_writer_only(self):
         from mizu.config import CAPABILITIES
         self.assertIn("work_order", CAPABILITIES)
         caps = self.config.roles["worker"].capabilities
@@ -49,15 +49,6 @@ class WorkOrderTests(Fixture):
         self.assertIn("mizu_work_order_read", names)
         for name in ("searcher", "reviewer", "reporter", "consult"):
             self.assertNotIn("work_order", self.config.roles[name].capabilities)
-        from mizu.config import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
-        self.assertIn("work_order", CONSULT_FORBIDDEN)
-        self.assertIn("work_order", DELEGATE_FORBIDDEN)
-        with self.assertRaises(Exception):
-            check_delegate_role("bad", dataclasses.replace(
-                self.config.roles["searcher"], capabilities=("work_order", "finish")))
-        with self.assertRaises(Exception):
-            check_consult_role("bad", dataclasses.replace(
-                self.config.roles["consult"], capabilities=("work_order", "finish")))
 
     def test_absent_current_review_due_unavailable_in_prompts_and_status(self):
         from mizu.unit_prompts import prompt_for, prompt_delta_for

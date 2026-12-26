@@ -7,29 +7,22 @@ from mizu.budget import Budget
 from mizu.config import load
 from mizu.errors import Busy, Cancelled, ConfigError, Denied, LimitExceeded, ProtocolError
 from mizu.fs import canonical, digest, lock, mkdir, read_json
-from support import corrupt_history_record, history_ordinals, history_record
+from support import history_ordinals
 from support import history_write_json as write_json
 from mizu.project import Project, initialize
 from mizu.scoped_pause import is_paused, read_pauses
 from mizu.protocol import tool_definitions
-from mizu.config import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
 from mizu.runtime import Engine, should_run
 
 
 class SnapshotTests(Fixture):
-    def test_review_authority_is_not_a_tool_or_child_grant(self):
+    def test_review_authority_is_not_a_tool(self):
         from mizu.protocol import operation_allowed
-        self.assertIn("review_verdict", CONSULT_FORBIDDEN)
-        self.assertIn("review_verdict", DELEGATE_FORBIDDEN)
         role = dataclasses.replace(self.config.roles["consult"],
                                   capabilities=("finish", "review_verdict"))
         self.assertEqual([tool["name"] for tool in tool_definitions(role.capabilities)],
                          ["mizu_finish", "mizu_snapshot_note_read"])
         self.assertFalse(operation_allowed("review_verdict", role.capabilities))
-        with self.assertRaises(ConfigError):
-            check_consult_role(role.name, role)
-        with self.assertRaises(ConfigError):
-            check_delegate_role(role.name, role)
 
     def test_published_snapshot_survives_worktree_edit(self):
         snap = self.project.snapshots.get()
@@ -224,8 +217,7 @@ class ContextTests(Fixture):
         ctx = self.context("worker")
         for operation in ("work_items_legacy_read", "work_items_reconcile"):
             with self.subTest(operation=operation):
-                for registry in (CAPABILITIES, DEFINITIONS, OBSERVATIONAL_OPS, WRAP_UP_OPS,
-                                 CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN):
+                for registry in (CAPABILITIES, DEFINITIONS, OBSERVATIONAL_OPS, WRAP_UP_OPS):
                     self.assertNotIn(operation, registry)
                 for role in self.config.roles.values():
                     self.assertNotIn(operation, role.capabilities)
@@ -271,7 +263,7 @@ class ContextTests(Fixture):
         self.assertEqual(history_ordinals(self.project, item["id"]), [1, 2])
         self.assertEqual(self.project.work_items.get(item["id"])["rev"], 2)
 
-    def test_work_items_transition_denial_and_consult_delegate_exclusion(self):
+    def test_work_items_transition_denial(self):
         item = self._accepted_work_item()
         ctx = self.context("worker")
         ctx.role = dataclasses.replace(
@@ -281,25 +273,6 @@ class ContextTests(Fixture):
             ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": 1,
                                                   "status": "doing"})
         self.assertNotIn(2, history_ordinals(self.project, item["id"]))
-        self.assertIn("work_items_transition", CONSULT_FORBIDDEN)
-        self.assertIn("work_items_transition", DELEGATE_FORBIDDEN)
-        consult = self.config.roles["consult"]
-        with self.assertRaises(ConfigError):
-            check_consult_role("consult", dataclasses.replace(
-                consult, capabilities=(*consult.capabilities, "work_items_transition")))
-        delegate = self.config.roles["searcher"]
-        with self.assertRaises(ConfigError):
-            check_delegate_role("helper", dataclasses.replace(
-                delegate, capabilities=(*delegate.capabilities, "work_items_transition")))
-        for capability in ("queues",):
-            self.assertIn(capability, CONSULT_FORBIDDEN)
-            self.assertIn(capability, DELEGATE_FORBIDDEN)
-            with self.assertRaises(ConfigError):
-                check_consult_role("consult", dataclasses.replace(
-                    consult, capabilities=(*consult.capabilities, capability)))
-            with self.assertRaises(ConfigError):
-                check_delegate_role("helper", dataclasses.replace(
-                    delegate, capabilities=(*delegate.capabilities, capability)))
 
     def test_work_items_transition_preserves_store_wait_and_completion_checks(self):
         item = self._accepted_work_item()

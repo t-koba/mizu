@@ -12,7 +12,6 @@ from mizu.admission import role_exclusion
 from mizu.drivers import admit_invocation
 from mizu.fs import held, lock, read_json, write_json
 from mizu.protocol import tool_definitions
-from mizu.config import check_delegate_role
 from mizu.runtime import Engine
 
 
@@ -378,20 +377,31 @@ class DelegateTests(Fixture):
         self.assertIn("1 requests and 4 wrap-up tools left", seen["notice"])
         self.assertNotIn("3 requests and 5 wrap-up tools left", seen["notice"])
 
-    def test_forbidden_grants_are_refused(self):
-        from mizu.config import DELEGATE_FORBIDDEN
-        base = self.config.roles["searcher"]
-        from mizu.config import check_consult_role
-        action = dataclasses.replace(self.config.roles["consult"], capabilities=("finish", "driver_tools"))
-        check_delegate_role("helper", action)
-        with self.assertRaises(ConfigError):
-            check_consult_role("consult", action)
-        for cap in sorted(DELEGATE_FORBIDDEN):
-            role = dataclasses.replace(base, capabilities=("files", cap))
-            with self.assertRaises(ConfigError, msg=cap):
-                check_delegate_role("helper", role)
-        check_delegate_role("helper", dataclasses.replace(base, capabilities=("files", "read")))
-        check_delegate_role("helper", dataclasses.replace(base, capabilities=("files", "read", "finish")))
+    def test_child_authority_is_limited_by_mode_and_borrowed_workspace(self):
+        from mizu.config import ISOLATED_CHILD, LIVE_CHILD
+        config = _configured(self)
+        helper = config.roles["helper"]
+        reads = ("files", "read", "research_read", "vcs_read")
+        for mode in (ISOLATED_CHILD, LIVE_CHILD):
+            mode.check_authority(dataclasses.replace(helper, capabilities=reads))
+            for grant in ("review_verdict", "work_items_create", "work_items_transition", "work_items_reopen",
+                          "work_order", "queues", "vcs_publish", "vcs_dispose", "vcs_retire", "vcs_request",
+                          "delegate", "delegate_join", "unclassified"):
+                with self.assertRaises(ConfigError, msg=grant):
+                    mode.check_authority(dataclasses.replace(helper, capabilities=(*reads, grant)))
+        for grant in ("research", "driver_tools", "materialize", "sync", "edit", "verify", "exec", "check_job"):
+            with self.assertRaises(ConfigError, msg=grant):
+                ISOLATED_CHILD.check_authority(dataclasses.replace(helper, capabilities=(*reads, grant)))
+        configured = dataclasses.replace(helper, workspace="write", capabilities=(
+            *reads, "driver_tools", "sync", "edit", "verify", "check_job", "consult"))
+        config = dataclasses.replace(config, roles={**config.roles, "helper": configured})
+        for workspace in ("read", "none", "write"):
+            caller = dataclasses.replace(config.roles["worker"], workspace=workspace)
+            child = LIVE_CHILD.target(config, caller, "helper")
+            expected = {*reads, "driver_tools", "finish"}
+            if workspace == "write":
+                expected.update(("sync", "edit", "verify"))
+            self.assertEqual(set(child.capabilities), expected)
 
     def test_self_unknown_and_missing_role(self):
         config = _configured(self)

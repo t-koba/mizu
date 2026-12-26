@@ -12,7 +12,6 @@ from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir
 from mizu.process import Result
-from mizu.config import check_consult_role
 from mizu.runtime import Context
 
 SHA_A = "a" * 40
@@ -282,12 +281,6 @@ class VcsDisposeRoleTests(Fixture):
                                       "retire_grant = false\ndispose_grant = true", 1))
         with self.assertRaisesRegex(ConfigError, "Unknown keys"):
             load(stale)
-
-    def test_consult_cannot_hold_dispose(self):
-        base = self.config.roles["consult"]
-        bad = dataclasses.replace(base, capabilities=("files", "read", "finish", "vcs_dispose"))
-        with self.assertRaises(ConfigError):
-            check_consult_role("consult", bad)
 
 
 if __name__ == "__main__":

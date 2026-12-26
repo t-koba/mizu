@@ -12,7 +12,6 @@ from mizu_development import vcs_responses
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir, write_json
-from mizu.config import check_consult_role
 from mizu.runtime import Context
 from mizu_development.vcs_proposal_poll import poll_proposals
 
@@ -293,12 +292,6 @@ class RetireOpTests(Fixture):
         with self.assertRaisesRegex(Denied, "protected"):
             ctx.handle("vcs_retire", {"branch": "main", "expected_sha": SHA_A})
         self.assertEqual(list((ctx.run_dir / "vcs-retire").glob("*.json")), [])
-
-    def test_consult_roles_cannot_retire(self):
-        with self.assertRaises(ConfigError):
-            check_consult_role("reviewer", type("R", (), {
-                "workspace": "read",
-                "capabilities": ("files", "read", "vcs_retire", "finish")})())
 
 
 class RetireConfigTests(Fixture):

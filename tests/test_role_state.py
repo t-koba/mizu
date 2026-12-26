@@ -428,16 +428,6 @@ class ResearchToolTests(Fixture):
         with self.assertRaises(Denied):
             ctx.handle("research", {"state": "{}", "expected_generation": 0})
 
-    def test_consult_forbids_replace_but_allows_read(self):
-        from types import SimpleNamespace as _Role
-        from mizu.config import check_consult_role
-        from mizu.errors import ConfigError
-        with self.assertRaises(ConfigError):
-            check_consult_role("c", _Role(workspace="read",
-                                          capabilities=("finish", "research")))
-        check_consult_role("c", _Role(workspace="read",
-                                      capabilities=("finish", "research_read")))
-
 
 class ResearchPromptTests(Fixture):
     def capped_context(self, extra):

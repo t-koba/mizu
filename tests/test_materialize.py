@@ -2,7 +2,6 @@
 import json
 import sys
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -137,12 +136,6 @@ class MaterializeAdapterTests(Fixture):
         with self.assertRaises(Denied):
             ctx.handle("materialize", {"spec": "need test cache"})
 
-    def test_consult_cannot_hold_materialize(self):
-        from mizu.config import check_consult_role
-        from mizu.config import Role
-        role = Role("consult", "primary", (Path("x"),), "read", ("files", "read", "finish", "materialize"))
-        with self.assertRaises(ConfigError):
-            check_consult_role("consult", role)
 
     def test_config_output_allowed_is_not_a_mizu_key(self):
         # Output authorization lives in the host adapter (ops.toml), never here.
