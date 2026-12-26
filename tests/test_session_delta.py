@@ -155,12 +155,12 @@ class SessionDeltaTests(Fixture):
         ctx = self.context("worker")
         save_worker_session(self, {"tokens": 0})
         from mizu_development import open_pages
+        # A transient capture failure must propagate, not trigger a second
+        # observation that might succeed against a different generation.
         with patch.object(open_pages, "page",
-                          side_effect=Denied("work-item page failed closed")) as page_open:
+                          side_effect=[Denied("work-item page failed closed"), {"items": []}]):
             with self.assertRaisesRegex(Denied, "work-item page failed closed"):
                 session_prompt(ctx, ctx.role, ctx.run_dir)
-            # The initial opening capture and generic full fallback fail closed.
-            self.assertEqual(page_open.call_count, 2)
 
     def test_resumed_session_receives_bounded_delta(self):
         first = Capture()
