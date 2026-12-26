@@ -81,6 +81,25 @@ class EventEvidenceTests(Fixture):
                 ctx.config, limits=dataclasses.replace(ctx.config.limits, event_stream_bytes=budget))
         return Channel(ctx, argv, dict(os.environ), str(ctx.run_dir), label)
 
+    def test_partial_reader_start_reaps_and_tracks_the_driver(self):
+        ctx = self.context()
+        start = threading.Thread.start
+        attempts = iter((True, False))
+
+        def fail_second(thread):
+            if not next(attempts):
+                raise RuntimeError('reader unavailable')
+            start(thread)
+
+        argv = [sys.executable, '-c', 'import sys; sys.stdin.read()']
+        with patch.object(threading.Thread, 'start', fail_second), \
+                self.assertRaisesRegex(RuntimeError, 'reader unavailable'):
+            Channel(ctx, argv, dict(os.environ), str(ctx.run_dir), 'partial')
+        channel, = ctx._driver_channels
+        self.assertTrue(channel.quiescent)
+        process = channel.process
+        self.assertTrue(all(stream.closed for stream in (process.stdin, process.stdout, process.stderr)))
+
     def _drain(self, channel, *, swallow=True):
         received = 0
         try:

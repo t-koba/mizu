@@ -85,8 +85,6 @@ class CodexDriver:
         # Authentication is operator-owned; this pointer never enters model evidence.
         source = auth_source()
         link = home/'auth.json'
-        if source.is_file() and not link.exists():
-            os.symlink(source, link)
         # A capability can be a gate (e.g. "queues") that tool_definitions
         # expands into several concrete tools. Derive the enabled/required tool
         # names from that same expansion so they never name a non-existent tool.
@@ -94,7 +92,11 @@ class CodexDriver:
         system_text = system_context_text(context.role, context.goal)
         tool_names = [tool['name'] for tool in tools]
         with Bridge(context.handle, tools,
-                    timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+                    timeout=self.config.limits.model_request_seconds,
+                    on_close=context.cancel_operations) as bridge, contextlib.ExitStack() as cleanup:
+            if source.is_file() and not link.exists():
+                os.symlink(source, link)
+            cleanup.callback(link.unlink, missing_ok=True)
             if "input_history" in context.role.capabilities:
                 from . import input_history
                 input_history.capture_contexts(context, [(system_text, "system"), (tools, "tools")],
@@ -158,6 +160,7 @@ class CodexDriver:
             spawned = time.monotonic()
             channel = Channel(context, [*self.config.command('codex'), 'app-server', '--listen', 'stdio://'],
                               environment(extra=native_env), cwd, 'codex')
+            cleanup.callback(channel.close)
 
             def server_request(event):
                 method, request_id = event.get('method'), event['id']
@@ -287,11 +290,6 @@ class CodexDriver:
                 context.model_evidence['usage_observations'] = [
                     {'provider': None, 'model': None, 'usage': value}
                     for value in context.model_evidence['usage']]
-                try:
-                    channel.close()
-                finally:
-                    with contextlib.suppress(OSError):
-                        link.unlink()
         if channel.quiescent:
             context.complete_driver_checkpoint('codex', 'turn')
         if getattr(context, 'recovery_probe', False):

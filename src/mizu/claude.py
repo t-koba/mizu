@@ -204,7 +204,8 @@ class ClaudeDriver:
         tools = tool_definitions(context.driver_capabilities, role=context.role, config=self.config)
         system_text = system_context_text(context.role, context.goal)
         with Bridge(context.handle, tools,
-                    timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+                    timeout=self.config.limits.model_request_seconds,
+                    on_close=context.cancel_operations) as bridge, contextlib.ExitStack() as cleanup:
             if "input_history" in context.role.capabilities:
                 from . import input_history
                 input_history.capture_contexts(context, [(system_text, "system"), (tools, "tools")],
@@ -243,6 +244,7 @@ class ClaudeDriver:
             spawned = time.monotonic()
             channel = Channel(context, [*self.config.command('claude'), str(ROOT/'adapters/claude/launcher.py'), str(file)],
                               environment(extra={'MIZU_BRIDGE_CONFIG': str(bridge.config_file)}), cwd, 'claude')
+            cleanup.callback(channel.close)
             result = None
             try:
                 # The runtime handshake uses this host's per-engine bound,
@@ -284,7 +286,6 @@ class ClaudeDriver:
             finally:
                 with contextlib.suppress(Exception):
                     channel.send({'type': 'interrupt'})
-                channel.close()
                 context.model_evidence['requests'] = context.request_count
         if channel.quiescent:
             context.complete_driver_checkpoint('claude', 'query')

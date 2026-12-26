@@ -189,7 +189,8 @@ class PiDriver:
                                   "usage_observations": []}
         tools = tool_definitions(context.role.capabilities, role=context.role, config=self.config)
         with Bridge(reselection.handle, tools,
-                    timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+                    timeout=self.config.limits.model_request_seconds,
+                    on_close=context.cancel_operations) as bridge, contextlib.ExitStack() as cleanup:
             if "input_history" in context.role.capabilities:
                 from . import input_history
                 input_history.capture_context(context, request_prefix(effective_config, tools),
@@ -199,6 +200,7 @@ class PiDriver:
             bound = startup_bound(self.config, 'pi')
             spawned = time.monotonic()
             channel = Channel(context, self.argv(context.role, context.run_dir, profile, context.goal_digest), env, cwd, "pi")
+            cleanup.callback(channel.close)
             steer = CheckSteer(context, channel, getattr(context, 'check_steer_seen', ()))
             try:
                 # The runtime handshake uses this host's per-engine bound;
@@ -296,7 +298,6 @@ class PiDriver:
                                                                   for seq, value in context.runtime_usage.items()])
                 with contextlib.suppress(Exception):
                     channel.send({"type": "abort"})
-                channel.close()
         if getattr(context, 'recovery_probe', False):
             context.model_evidence['settled'] = True
         return {**context.model_evidence, "seconds": round(time.monotonic()-started, 3)}

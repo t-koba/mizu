@@ -41,8 +41,6 @@ def stream_budget(context) -> int:
 class Channel:
     def __init__(self, context, argv, env, cwd, label):
         self.context, self.label = context, label
-        self.process = platform.spawn(argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, **platform.popen_kwargs())
         self.records = queue.Queue(maxsize=128)
         self.stop = threading.Event()
         self.stream_budget = stream_budget(context)
@@ -51,12 +49,20 @@ class Channel:
         self.truncated = False
         self.readers = []
         poll_interval = platform.current_pipe_poll_interval()
-        for stream, events in ((self.process.stdout, True), (self.process.stderr, False)):
-            platform.prepare_pipe(stream)
-            thread = threading.Thread(target=self._read, args=(stream, events, poll_interval), daemon=True)
-            self.readers.append(thread)
-            thread.start()
-        context._driver_channels.append(self)
+        self.process = platform.spawn(argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, **platform.popen_kwargs())
+        # A partially initialized channel still owns a process. Include it
+        # in handback proofs even if reader startup or cleanup fails.
+        try:
+            context._driver_channels.append(self)
+            for stream, events in ((self.process.stdout, True), (self.process.stderr, False)):
+                platform.prepare_pipe(stream)
+                thread = threading.Thread(target=self._read, args=(stream, events, poll_interval), daemon=True)
+                self.readers.append(thread)
+                thread.start()
+        except BaseException:
+            self.close()
+            raise
 
     def _put(self, item):
         while not self.stop.is_set():
@@ -174,7 +180,8 @@ class Channel:
             self.process.wait(timeout=1)
         terminate(self.process, grace=1)
         for thread in self.readers:
-            thread.join(timeout=.5)
+            if thread.ident is not None:  # startup can fail before the reader runs
+                thread.join(timeout=.5)
         for stream in (self.process.stdout, self.process.stderr):
             stream.close()
         from .engine_config import stop_engine_containers

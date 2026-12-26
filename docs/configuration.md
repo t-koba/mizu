@@ -2269,6 +2269,9 @@ runner, fan-out or second concurrent child; external runner handback paths remai
 The ledger records failed child execution even when the error itself was
 successfully delivered. Conversely, failure to deliver an already sealed answer
 interrupts the result, not the execution. Neither outcome proves quiescence.
+Even if pipe setup or reader startup fails, the host tracks the spawned driver
+and attempts teardown. An unconfirmed exit or live reader keeps the workspace
+reserved.
 
 A lost owner never relaunches the child: its edits are non-idempotent file
 patches without per-edit durable deduplication, so a successor cannot know
