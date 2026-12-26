@@ -7,17 +7,15 @@ from __future__ import annotations
 
 import stat
 import time
-from datetime import datetime
 
 from .errors import Denied, Busy
 from .snapshot import pointer_at
-from .run_records import RUN_ID, valid_envelopes
+from .run_records import RUN_BYTES, RUN_ID, require_unit_start, valid_envelopes, writer_start
 from mizu_development.progress import handoff_step, matches_seal, requires_successor
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 MAX_PENDING = 64
 MAX_PER_ROLE = 2  # One executing root plus its immediate, not-yet-eligible child.
-RUN_BYTES = 1024 * 1024
 _FIELDS = {"role", "source_run", "snapshot", "successor"}
 
 
@@ -86,18 +84,6 @@ def _metadata(rows):
     return {"continuations": {"version": 2, "entries": rows}} if rows else {}
 
 
-def require_writer_start(store, run, role, base, predecessor=None):
-    """A child start cannot prove ownership of a writer seal or fence."""
-    if predecessor is not None:
-        _, started = _started(store, predecessor)
-    else:
-        started = read_json(store.root / "runs" / run / "started.json", None, max_bytes=RUN_BYTES)
-    if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != run
-            or started.get("role") != role or started.get("snapshot") != base):
-        raise Denied("Publication requires an exact started writer")
-    return started
-
-
 def publication_metadata(store, rows, snapshot, yielded_by):
     """Under publication.lock, commit a successor only with its new source seal.
 
@@ -117,8 +103,9 @@ def publication_metadata(store, rows, snapshot, yielded_by):
         chain = [row for row in rows if row["role"] == role]
         if chain and (len(chain) >= MAX_PER_ROLE or chain[0]["successor"] != source):
             raise Busy("Writer already has a pending continuation")
-        started = require_writer_start(store, source, role, snapshot["parent"], chain[0] if chain else None)
-        directory = store.root / "runs" / source
+        directory, started = writer_start(store, source, role, snapshot["parent"])
+        if chain and started.get("continuation") != identity(chain[0]):
+            raise Denied("Continuation start binding mismatch")
         result, error = _writer_records(directory)
         if (error is not None
                 or (result is not None and (
@@ -161,29 +148,12 @@ def identity(row):
 
 
 def _started(store, row):
-    directory = store.root / "runs" / row["successor"]
-    if directory.exists() or directory.is_symlink():
-        if not stat.S_ISDIR(directory.lstat().st_mode):
-            raise Denied("Invalid continuation run directory")
-    started = read_json(directory / "started.json", None, max_bytes=RUN_BYTES)
+    directory, started = writer_start(store, row["successor"], row["role"], optional=True)
     if started is not None:
-        if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != row["successor"]
-                or started.get("role") != row["role"]
-                or started.get("continuation") != identity(row)
-                or not _matches(DIGEST, started.get("snapshot"))
-                or not _aware_time(started.get("started_at"))):
+        if started.get("continuation") != identity(row):
             raise Denied("Continuation start binding mismatch")
         store.get(started["snapshot"])
     return directory, started
-
-
-def _aware_time(value):
-    if not isinstance(value, str) or len(value) > 32:
-        return False
-    try:
-        return datetime.fromisoformat(value).tzinfo is not None
-    except ValueError:
-        return False
 
 
 def _result_snapshot(store, result, started, row):
@@ -318,11 +288,7 @@ def require_unstarted(store, row, started):
     if previous is not None:
         raise Denied("Continuation already started")
     _unstarted_directory(directory)
-    if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != row["successor"]
-            or started.get("role") != row["role"]
-            or started.get("snapshot") != row["current_snapshot"]
-            or not _aware_time(started.get("started_at"))):
-        raise Denied("Continuation input binding mismatch")
+    require_unit_start(started, row["successor"], row["role"], row["current_snapshot"])
     return directory
 
 

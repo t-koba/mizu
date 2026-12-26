@@ -57,13 +57,6 @@ class ContinuationFixture(Fixture):
 
 class ContinuationTests(ContinuationFixture):
 
-    def test_aware_timestamp_text_is_bounded_before_parsing(self):
-        accepted = "2020-01-01T00:00:00.123456+00:00"
-        oversized = "2020-01-01T00:00:00.1234567+00:00"
-        self.assertEqual((len(accepted), len(oversized)), (32, 33))
-        self.assertTrue(c._aware_time(accepted))
-        self.assertFalse(c._aware_time(oversized))
-
     def test_unpublished_or_plain_published_seal_cannot_be_scheduled(self):
         source, snapshot = self.seal()
         self.assertIsNone(c.ready(self.store, "worker"))
@@ -186,15 +179,15 @@ class ContinuationTests(ContinuationFixture):
         with self.assertRaises(Denied):
             self.store.publish(snapshot, yielded_by=("worker", uuid.uuid4().hex))
         started = self.store.root / "runs" / source / "started.json"
-        write_json(started, {"run": source, "role": "reporter", "snapshot": snapshot["parent"]})
-        with self.assertRaises(Denied):
-            self.publish_yield(source, snapshot)
-        write_json(started, {"run": source, "role": "worker", "snapshot": snapshot["id"]})
-        with self.assertRaises(Denied):
-            self.publish_yield(source, snapshot)
+        original = read_json(started)
+        for change in ({"role": "reporter"}, {"snapshot": snapshot["id"]},
+                       {"started_at": "invalid"}, {"started_at": "2020-01-01T00:00:00.1234567+00:00"}):
+            write_json(started, {**original, **change})
+            with self.subTest(change=change), self.assertRaises(Denied):
+                self.publish_yield(source, snapshot)
         other_source, other_snapshot = self.seal(role="reviewer")
         write_json(self.store.root / "runs" / other_source / "started.json", {
-            "run": other_source, "role": "worker", "snapshot": other_snapshot["parent"]})
+            "run": other_source, "role": "worker", "snapshot": other_snapshot["parent"], "started_at": now()})
         with self.assertRaises(Denied):
             self.publish_yield(other_source, other_snapshot)
         self.assertIsNone(c.ready(self.store, "worker"))
@@ -1002,7 +995,7 @@ class ChainedContinuationTests(ContinuationFixture):
         seal = self.next_seal(original)
         with self.admitted(self.engine, self.project) as parent:
             pass
-        with self.assertRaisesRegex(Denied, "exact started writer"):
+        with self.assertRaisesRegex(Denied, "Invalid unit start"):
             self.publish_yield(parent["successor"], seal)
         write_json(self.store.root / "runs" / parent["successor"] / "started.json", {
             "run": parent["successor"], "role": "worker", "snapshot": parent["current_snapshot"],

@@ -5,8 +5,7 @@ The marker is local coordination data, not a model-controlled tool surface.
 """
 from __future__ import annotations
 
-import re
-
+from .run_records import RUN_BYTES, RUN_ID, writer_start
 from .snapshot import pointer_at
 from . import continuations
 from mizu_development.progress import matches_seal, requires_successor
@@ -14,7 +13,6 @@ from .errors import Denied
 from .fs import DIGEST, ID, lock, read_json, sync_dir, write_json
 
 NAME = 'safe-point.json'
-_RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'version', 'role', 'profile', 'source_run', 'run', 'base', 'snapshot'}
 
 
@@ -26,8 +24,8 @@ def read(store):
     if (not isinstance(row, dict) or set(row) != _FIELDS
             or type(row['version']) is not int or row['version'] != 1
             or any(not isinstance(row[k], str) or not pattern.fullmatch(row[k])
-                   for k, pattern in (('role', ID), ('profile', ID), ('source_run', _RUN),
-                                      ('run', _RUN), ('base', DIGEST)))
+                   for k, pattern in (('role', ID), ('profile', ID), ('source_run', RUN_ID),
+                                      ('run', RUN_ID), ('base', DIGEST)))
             or (row['snapshot'] is not None and (not isinstance(row['snapshot'], str)
                                                  or not DIGEST.fullmatch(row['snapshot'])))):
         raise Denied('Malformed safe-point workspace fence')
@@ -57,7 +55,7 @@ def _current(store):
 def _target(store, row):
     target = store.get(row['snapshot'])
     finish = read_json(store.root / 'runs' / row['run'] / 'finish-intent.json', None,
-                       max_bytes=continuations.RUN_BYTES)
+                       max_bytes=RUN_BYTES)
     if (not matches_seal(target, finish)
             or target.get('author') != row['role']
             or target.get('run') != row['run'] or target.get('parent') != row['base']):
@@ -67,7 +65,7 @@ def _target(store, row):
 
 def _inspect(store, row, current, rows):
     for run in {row['source_run'], row['run']}:
-        continuations.require_writer_start(store, run, row['role'], row['base'])
+        writer_start(store, run, row['role'], row['base'])
     if row['snapshot'] == current['id']:
         required = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
@@ -160,7 +158,7 @@ def target(store, run, snapshot):
         row = read(store)
         if row is None or row['run'] != run or row['snapshot'] is not None:
             raise Denied('Safe-point publication lost its workspace fence')
-        continuations.require_writer_start(store, run, row['role'], row['base'])
+        writer_start(store, run, row['role'], row['base'])
         candidate = {**row, 'snapshot': snapshot}
         _target(store, candidate)
         write_json(store.root / NAME, candidate)

@@ -1,11 +1,14 @@
 """Lifecycle evidence shared by admission, recovery and retention."""
 import datetime as dt
 import re
+import stat
+import time
 
 from .config import is_outcome_name
 from .errors import Denied
-from .fs import DIGEST, identifier
+from .fs import DIGEST, identifier, read_json
 
+RUN_BYTES = 1024 * 1024
 RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 # Per-run envelopes carrying activity and usage. Presence alone is not
 # terminal proof (e.g. a prepared result still needs publication).
@@ -27,20 +30,56 @@ def run_id(value):
     return value
 
 
+def _start_time(run, started, clock):
+    if (not isinstance(started, dict) or started.get("run") != run_id(run)
+            or not isinstance(started.get("snapshot"), str)
+            or not DIGEST.fullmatch(started["snapshot"])):
+        raise Denied("Invalid run start")
+    identifier(started["role"])
+    value = started["started_at"]
+    if not isinstance(value, str) or len(value) > 32:
+        raise Denied("Invalid start timestamp")
+    start = stamp(value)
+    if start > clock:
+        raise Denied("Run start is in the future")
+    return start
+
+
+def require_unit_start(started, run, role, snapshot=None):
+    """Only a valid top-level start can establish workspace ownership."""
+    try:
+        _start_time(run, started, time.time())
+    except (ValueError, KeyError, TypeError, Denied, OverflowError) as exc:
+        raise Denied("Invalid unit start") from exc
+    if ("parent_run" in started or started["role"] != role
+            or (snapshot is not None and started["snapshot"] != snapshot)):
+        raise Denied("Unit start binding mismatch")
+
+
+def writer_start(store, run, role, base=None, *, optional=False):
+    directory = store.root / "runs" / run_id(run)
+    try:
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise Denied("Invalid writer run directory")
+    except FileNotFoundError:
+        if optional:
+            return directory, None
+        raise Denied("Invalid unit start") from None
+    missing = object()
+    started = read_json(directory / "started.json", missing, max_bytes=RUN_BYTES)
+    if optional and started is missing:
+        return directory, None
+    require_unit_start(started, run, role, base)
+    return directory, started
+
+
 def valid_envelopes(run, started, records, clock, *, prepared=False):
     """Accept terminal evidence only, or a lone prepared result when requested.
 
     This proves run lifecycle, not publication or settlement of delivery effects.
     """
     try:
-        if (not started or started.get("run") != run or not RUN_ID.fullmatch(run)
-                or not isinstance(started.get("snapshot"), str)
-                or not DIGEST.fullmatch(started["snapshot"])):
-            return False
-        identifier(started["role"])
-        start = stamp(started["started_at"])
-        if start > clock:
-            return False
+        start = _start_time(run, started, clock)
         child = "parent_run" in started
         if child and run_id(started["parent_run"]) == run:
             return False

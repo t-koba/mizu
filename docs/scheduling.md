@@ -1539,7 +1539,9 @@ drain/deadline wrap-up and model arguments never create intents.
    Development handoff policy checks selectability only at commitment: later
    changes to outcome names or effects do not reinterpret the seal. Admission
    still requires its author to be an authorized writer.
-   Its `started.json` must name the writer and current input snapshot; the
+   Publication and safe-point recovery require the same top-level `started.json`
+   as committed execution: exact run, writer and input snapshot, with a
+   timezone-aware start (at most 32 characters) no later than validation. The
    new snapshot must name that source run and current parent. Re-publishing the
    current snapshot cannot add a successor. Mismatched starts, terminal results
    and source errors are refused. Recovery checks the same obligation from
