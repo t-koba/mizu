@@ -56,9 +56,10 @@ class WorkItemTests(Fixture):
         return snapshot
 
     def status_readers(self):
-        return (self.store.page_open, lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
+        return (self.store.page_open, lambda: open_pages.page(self.store, cursor=None, limit=25),
                 lambda: open_pages.page_ready(self.store),
-                self.blocked_liveness, lambda: open_pages.page_order(self.store))
+                self.blocked_liveness, lambda: open_pages.opening_pages(
+                    self.store, limit=25, role_name="worker", review=True, include_open=True))
 
     def blocked_liveness(self):
         return open_pages.blocked_liveness(self.store)
@@ -72,17 +73,17 @@ class WorkItemTests(Fixture):
 
     def test_readonly_rebuild_detects_changed_revision_message(self):
         self.change("doing")
-        open_pages.page(self.store, limit=100, cursor=None, readonly=True)
+        open_pages.page(self.store, limit=100, cursor=None)
         corrupt_history_record(self.project, self.item_id, 2, raw="{")
         # The stored view trusts folded history; a rebuild is the validating
         # audit and never serves the corrupted chain.
         with self.assertRaises(Denied):
-            open_pages.page(self.store, limit=100, cursor=None, readonly=True)
+            open_pages.page(self.store, limit=100, cursor=None)
 
     def test_readonly_page_invalidates_projection_on_new_revision(self):
-        open_pages.page(self.store, limit=100, cursor=None, readonly=True)
+        open_pages.page(self.store, limit=100, cursor=None)
         changed = self.change("doing")
-        page = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
+        page = open_pages.page(self.store, limit=100, cursor=None)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", changed["rev"]))
 
@@ -120,7 +121,7 @@ class WorkItemTests(Fixture):
         fresh = QueueWorkStore(self.project)
         with patch.object(fresh.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
             with self.assertRaisesRegex(Denied, "snapshot unavailable"):
-                open_pages.page(fresh, limit=100, cursor=None, readonly=True)
+                open_pages.page(fresh, limit=100, cursor=None)
             get.assert_called_once_with(current_snapshot["id"])
 
         with patch.object(self.store.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
@@ -156,13 +157,13 @@ class WorkItemTests(Fixture):
         mismatch = {**binding, "delivery": {**binding["delivery"], "code_digest": "0" * 64}}
         corrupt_history_record(self.project, self.item_id, 3, record=mismatch)
         with self.assertRaisesRegex(Denied, "Delivery does not match its immutable snapshot"):
-            open_pages.page(self.store, cursor=None, limit=100, readonly=True)
+            open_pages.page(self.store, cursor=None, limit=100)
         corrupt_history_record(self.project, self.item_id, 3, record=binding)
         # The newest transition is checked too, not just the binding revision.
         latest = self.change("doing", expected_rev=3, scope="Revised", reason="Recheck newest")
         corrupt_history_record(self.project, self.item_id, 4, record={**latest, "rev": 3})
         with self.assertRaises(Denied):
-            open_pages.page(self.store, cursor=None, limit=100, readonly=True)
+            open_pages.page(self.store, cursor=None, limit=100)
 
     def test_history_message_has_expected_queue_envelope(self):
         from mizu_development.work_history import HISTORY_QUEUE, history_id
@@ -666,7 +667,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(first["updated_at"], "2031-01-01T00:00:00+00:00")
         self.assertEqual(second["updated_at"], "2031-01-02T00:00:00+00:00")
         fresh = QueueWorkStore(self.project)
-        page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
+        page = open_pages.page(fresh, limit=100, cursor=None)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 3))
         self.assertEqual(row["doing_since"], first["updated_at"])
@@ -679,7 +680,7 @@ class WorkItemTests(Fixture):
                               wait={"kind": "code_change"})
         expected = self.store.get(self.item_id)
         fresh = QueueWorkStore(self.project)
-        page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
+        page = open_pages.page(fresh, limit=100, cursor=None)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("blocked", 3))
         self.assertEqual(row["wait"], expected["wait"])
@@ -689,10 +690,10 @@ class WorkItemTests(Fixture):
 
     def test_view_invalidated_by_new_transition(self):
         self.change("doing")
-        first = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
+        first = open_pages.page(self.store, limit=100, cursor=None)
         self.assertEqual(next(row for row in first["items"] if row["id"] == self.item_id)["status"], "doing")
         self.store.transition(self.item_id, expected_rev=2, status="open", actor="worker", reason="pause")
-        second = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
+        second = open_pages.page(self.store, limit=100, cursor=None)
         row = next(row for row in second["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("open", 3))
 
@@ -700,7 +701,7 @@ class WorkItemTests(Fixture):
         self.change("doing")
         (self.project.root / "work-view.json").unlink(missing_ok=True)
         fresh = QueueWorkStore(self.project)
-        page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
+        page = open_pages.page(fresh, limit=100, cursor=None)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 2))
         self.assertEqual(fresh.get(self.item_id)["status"], "doing")

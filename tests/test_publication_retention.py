@@ -777,7 +777,7 @@ class CollectionTests(RetentionFixture):
         # The stored wait still replays: its exact receipt was never collected.
         self.assertIsNotNone(
             waits.stored(self.project.work_items,
-                open_pages.page(self.project.work_items, limit=1, cursor=None, readonly=True)["items"][0]["wait"]))
+                open_pages.page(self.project.work_items, limit=1, cursor=None)["items"][0]["wait"]))
 
     def test_invalid_target_cannot_release_promotion_receipts(self):
         target = _target()

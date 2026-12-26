@@ -63,7 +63,7 @@ class QueueWorkStore(WorkItems):
             self._rows = (head, work_current_view.rows(self))
         return self._rows[1]
 
-    def _active_rows(self, *, locked):
+    def _active_rows(self):
         # The history is append-only and every record immutable, so a
         # read-only replay already sees one consistent state: the lock buys
         # nothing. Rows keep the tuple shape the paging code decodes.
@@ -214,11 +214,11 @@ class QueueWorkStore(WorkItems):
 
         hints = {}
         try:
-            for entry in self._active_rows(locked=False):
-                item = self._project(entry)[0]
-                if (item["status"] not in ("blocked", "doing")
-                        or not waits.visible_to_role(item, role_name)
-                        or (item.get("wait") or {}).get("kind") not in ci_waits.KINDS):
+            for entry in self._active_rows():
+                if entry[8] not in ci_waits.KINDS or entry[2] not in ("blocked", "doing"):
+                    continue
+                item, _ = self._decode(entry[11], entry[9], entry[10])
+                if not waits.visible_to_role(item, role_name):
                     continue
                 reason = ci_waits.unreachable(self, item)
                 if reason is not None:
@@ -230,7 +230,7 @@ class QueueWorkStore(WorkItems):
 
     def page_open(self, *, cursor=None, limit=25):
         """Bounded live page of open items; the replay is already consistent."""
-        return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
+        return open_pages.page(self, cursor=cursor, limit=limit)
 
     # The write surface. The store owns serialization, the exact revision CAS
     # and the immutable history append; reads delegate to the history reader.

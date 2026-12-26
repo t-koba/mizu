@@ -92,98 +92,86 @@ class ReadySelection:
                 "coverage_complete": self.unknown_blocked == 0}
 
 
-def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
-    """Filter before paging in open-item order. The signature covers the full
-    eligible set and wait evidence, even when only one row is requested.
-    Unknown blocked waits make coverage incomplete without hiding known rows.
-    """
+class _Page:
+    """One bounded heap per selection, independent of the active inventory size."""
+
+    def __init__(self, limit, cursor=None, selection=None):
+        work_bounds.validate_page_limit(limit)
+        self.limit, self.cursor, self.key = limit, cursor, cursor_key(cursor)
+        self.selection = selection
+        self.project = work_rows.open_row if selection is None else selection.project
+        self.selected = []
+        self.total = self.eligible = 0
+
+    def add(self, item, view):
+        projected = self.project(item, view)
+        if projected is None:
+            return
+        self.total += 1
+        sort_key, row = projected
+        if self.key is not None and sort_key <= self.key:
+            return
+        self.eligible += 1
+        candidate = (_ReverseKey(sort_key), sort_key, row)
+        if len(self.selected) < self.limit:
+            heapq.heappush(self.selected, candidate)
+        elif sort_key < self.selected[0][1]:
+            heapq.heapreplace(self.selected, candidate)
+
+    def result(self):
+        rows = [entry[2] for entry in sorted(self.selected, key=lambda value: value[1])]
+        overflow = self.eligible - len(rows)
+        result = {"items": rows, "total": self.total, "cursor": self.cursor,
+                  "overflow_count": overflow, "truncated": overflow > 0}
+        if self.selection is not None:
+            result = self.selection.finish(result)
+        if "cursor" in result:
+            result["next_cursor"] = cursor_token(rows[-1]) if overflow and rows else None
+        if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
+            raise LimitExceeded("Work-item page exceeds byte bound")
+        return result
+
+
+def page(store, *, cursor, limit, selection=None):
+    selected = _Page(limit, cursor, selection)
+    for entry in store._active_rows():
+        item, _, view = store._project(entry)
+        selected.add(item, view)
+    return selected.result()
+
+
+def opening_pages(store, *, limit, role_name, review, include_open, writer_roles=None):
+    """Capture open inventory and role readiness from one locked generation."""
     if role_name is not None:
         identifier(role_name)
-    # Ask the adapter before locking; recheck the hints against current rows.
+    opened = _Page(limit) if review or include_open else None
+    order_sum = 0
+    # Adapter calls precede the lock; liveness rechecks hints against current waits.
     hints = store._ci_unreachable_hints(role_name=role_name)
     with lock(store.root / "locks" / "records.lock"):
         if writer_roles is None and store.writer_roles_lookup is not None:
             writer_roles = store.writer_roles_lookup()
         selection = ReadySelection(store, role_name=role_name, writer_roles=writer_roles,
                                    ci_unreachable=hints)
-        return page(store, cursor=None, limit=limit, readonly=False,
-                    selection=selection)
-
-
-def page_order(store, *, limit=25) -> tuple[dict, str]:
-    """Return the normal open page and an order-only full-inventory fingerprint.
-
-    The same locked scan folds bounded scopes into constant-size, order-independent
-    evidence. No page or ready-set signature is changed, and no bodies or history
-    are retained.
-    """
-    with lock(store.root / "locks" / "records.lock"):
-        return page(store, cursor=None, limit=limit, readonly=False, order_fingerprint=True)
-
-
-def _collect_page(entries, *, limit, project, key=None):
-    """Admit one selection's projected rows into a bounded ordered heap.
-
-    Returns the ordered page rows, the full candidate count and the count
-    eligible after the cursor key, so callers summarize exactly what they
-    scanned without repeating the ordering rules.
-    """
-    selected = []
-    total = eligible = 0
-    for item, view in entries:
-        projected = project(item, view)
-        if projected is None:
-            continue
-        total += 1
-        sort_key, row = projected
-        if key is not None and sort_key <= key:
-            continue
-        eligible += 1
-        candidate = (_ReverseKey(sort_key), sort_key, row)
-        if len(selected) < limit:
-            heapq.heappush(selected, candidate)
-        elif sort_key < selected[0][1]:
-            heapq.heapreplace(selected, candidate)
-    return [entry[2] for entry in sorted(selected, key=lambda value: value[1])], total, eligible
-
-
-def page(store, *, cursor, limit, readonly: bool,
-         selection=None, order_fingerprint: bool = False):
-    """Scan once under the caller's records lock or a read-only view.
-
-    A selection projects rows before heap admission and finishes the
-    full-scan summary. Only envelopes retaining `cursor` use open rows
-    for pagination.
-    """
-    key = cursor_key(cursor)
-    work_bounds.validate_page_limit(limit)
-    active = store._active_rows(locked=not readonly)
-    project = work_rows.open_row if selection is None else selection.project
-    order_sum = 0
-
-    def entries():
-        nonlocal order_sum
-        for entry in active:
-            item, since, view = store._project(entry)
-            if order_fingerprint:
+        ready = _Page(limit, selection=selection)
+        for entry in store._active_rows():
+            item, _, view = store._project(entry)
+            if opened is not None:
+                opened.add(item, view)
+            if review:
                 leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
                 order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
-            yield item, view
+            ready.add(item, view)
+    inventory = (digest(canonical(["work-order-inventory-v1", opened.total, f"{order_sum:064x}"]))
+                 if review else None)
+    return opened.result() if opened is not None else None, inventory, ready.result()
 
-    rows, total, eligible = _collect_page(entries(), limit=limit, project=project, key=key)
-    overflow_count = max(0, eligible - len(rows))
-    more = overflow_count > 0
-    result = {"items": rows, "total": total, "cursor": cursor,
-              "overflow_count": overflow_count, "truncated": more}
-    if selection is not None:
-        result = selection.finish(result)
-    if "cursor" in result:
-        result["next_cursor"] = cursor_token(rows[-1]) if more and rows else None
-    if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
-        raise LimitExceeded("Work-item page exceeds byte bound")
-    if order_fingerprint:
-        return result, digest(canonical(["work-order-inventory-v1", total, f"{order_sum:064x}"]))
-    return result
+
+def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
+    """The ready signature covers all eligible items, even beyond the page."""
+    _, _, ready = opening_pages(store, limit=limit, role_name=role_name, writer_roles=writer_roles,
+                                review=False, include_open=False)
+    return ready
 
 
 def ready_work_event_signature(store, queue_name: str) -> str | None:
@@ -310,7 +298,7 @@ def blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
     work_bounds.validate_page_limit(limit)
     try:
         selection = BlockedSelection(store, writer_roles=writer_roles)
-        return page(store, cursor=None, limit=limit, readonly=True, selection=selection)
+        return page(store, cursor=None, limit=limit, selection=selection)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
         return {"items": [], "total": None, "counts": None, "overflow_count": None,
                 "truncated": None,

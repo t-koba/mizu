@@ -97,17 +97,16 @@ def generation_from_captured(inputs: dict) -> str:
 
 
 def _pages(store, config, role, *, review: bool, sections=()) -> dict:
-    limit = config.limits.work_items_prompt
+    opened, inventory, ready = open_pages.opening_pages(
+        store, limit=config.limits.work_items_prompt, role_name=role.name,
+        review=review, include_open="open_work_items" in sections)
     inputs = {}
-    if review or "open_work_items" in sections:
-        if review:
-            opened, inputs["_order_inventory"] = open_pages.page_order(store, limit=limit)
-        else:
-            opened = store.page_open(limit=limit)
+    if review:
+        inputs["_order_inventory"] = inventory
+    if opened is not None:
         _check_open(opened)
         inputs["open_work_items"] = work_rows.decorate_open(opened, store, config, role.name)
     # Even with both displays disabled, progress needs the ready-set signature.
-    ready = open_pages.page_ready(store, limit=limit, role_name=role.name)
     signature = validate_generation(ready.get("signature") if isinstance(ready, dict) else None,
                         "Invalid ready signature")
     inputs["ready_signature"] = signature

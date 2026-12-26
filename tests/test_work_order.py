@@ -133,11 +133,11 @@ class WorkOrderTests(Fixture):
         self.project.config = self.config
         for key in ("off-a", "off-b"):
             self.project.work_items.create(idempotency_key=key, title=key, actor="worker")
-        page, fingerprint = open_pages.page_order(self.project.work_items, limit=1)
+        page, fingerprint, ready = open_pages.opening_pages(
+            self.project.work_items, limit=1, role_name="worker", review=True, include_open=True)
         self.assertEqual(page, self.project.work_items.page_open(limit=1))
         all_ids = {row["id"] for row in self.project.work_items.page_open(limit=100)["items"]}
         off_page = (all_ids - {page["items"][0]["id"]}).pop()
-        ready = open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")
         ctx = self.context("worker")
         original_prompt = json.loads(prompt_for(ctx))
         shown = original_prompt["work_order"]
@@ -146,10 +146,11 @@ class WorkOrderTests(Fixture):
         self.assertEqual(self.project.work_order_status()["status"], "current")
         self.project.work_items.transition(off_page, expected_rev=1, actor="worker",
                                            status="open", scope="new off-page scope", reason="revise scope")
-        new_page, new_fingerprint = open_pages.page_order(self.project.work_items, limit=1)
+        new_page, new_fingerprint, new_ready = open_pages.opening_pages(
+            self.project.work_items, limit=1, role_name="worker", review=True, include_open=True)
         self.assertEqual(page, new_page)
         self.assertNotEqual(fingerprint, new_fingerprint)
-        self.assertEqual(ready, open_pages.page_ready(self.project.work_items, limit=1, role_name="worker"))
+        self.assertEqual(ready, new_ready)
         # An already-open unit keeps the exact generation and prompt projections.
         frozen_delta = json.loads(prompt_delta_for(ctx))
         self.assertEqual(frozen_delta["work_order"]["status"], "current")
@@ -161,28 +162,18 @@ class WorkOrderTests(Fixture):
         self.assertEqual(json.loads(prompt_delta_for(fresh))["work_order"]["status"], "review_due")
         self.assertEqual(self.project.work_order_status()["status"], "review_due")
 
-    def test_order_page_reads_under_the_records_lock(self):
-        events = []
+    def test_arrival_during_hint_lookup_is_in_both_opening_pages(self):
+        store = self.project.work_items
 
-        class RecordingLock:
-            def __init__(self, path):
-                events.append(("lock", path))
+        def arrive(**kwargs):
+            store.create(idempotency_key="arrival", title="New", actor="worker")
+            return {}
 
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        def page(*args, **kwargs):
-            events.append(("page", kwargs.get("order_fingerprint")))
-            return {}, ""
-
-        with mock.patch.object(open_pages, "lock", RecordingLock), \
-                mock.patch.object(open_pages, "page", page):
-            open_pages.page_order(self.project.work_items, limit=1)
-        self.assertEqual(events, [("lock", self.project.root / "locks" / "records.lock"),
-                                  ("page", True)])
+        with mock.patch.object(store, "_ci_unreachable_hints", side_effect=arrive):
+            opened, _, ready = open_pages.opening_pages(
+                store, limit=1, role_name="worker", review=True, include_open=True)
+        self.assertEqual(ready["total"], 1)
+        self.assertEqual(opened["items"], ready["items"])
 
     def test_truncated_scope_tail_changes_inventory_fingerprint(self):
         from mizu.unit_prompts import prompt_for, prompt_delta_for
@@ -190,22 +181,23 @@ class WorkOrderTests(Fixture):
         prefix = "x" * 1100
         self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
                                            status="open", scope=prefix + " first", reason="scope")
-        page, fingerprint = open_pages.page_order(self.project.work_items, limit=1)
+        page, fingerprint, ready = open_pages.opening_pages(
+            self.project.work_items, limit=1, role_name="worker", review=True, include_open=True)
         self.assertTrue(page["items"][0]["scope_truncated"])
-        ready_signature = open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")["signature"]
         ctx = self.context("worker")
         opening = json.loads(prompt_for(ctx))["work_order"]["opening_generation"]
         ctx.handle("work_order", {"items": [item["id"]], "rationale": "reviewed",
                                   "expected_rev": 0, "expected_generation": opening})
         self.project.work_items.transition(item["id"], expected_rev=2, actor="worker",
                                            status="open", scope=prefix + " second", reason="scope")
-        next_page, next_fingerprint = open_pages.page_order(self.project.work_items, limit=1)
+        next_page, next_fingerprint, next_ready = open_pages.opening_pages(
+            self.project.work_items, limit=1, role_name="worker", review=True, include_open=True)
         self.assertEqual(next_page, self.project.work_items.page_open(limit=1))
         self.assertEqual(page["items"][0]["scope_preview"], next_page["items"][0]["scope_preview"])
         self.assertEqual(list(page), list(next_page))
         self.assertEqual([row["id"] for row in page["items"]], [row["id"] for row in next_page["items"]])
         self.assertNotEqual(fingerprint, next_fingerprint)
-        self.assertEqual(ready_signature, open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")["signature"])
+        self.assertEqual(ready["signature"], next_ready["signature"])
         fresh = self.context("worker")
         self.assertEqual(json.loads(prompt_for(fresh))["work_order"]["status"], "review_due")
         self.assertEqual(json.loads(prompt_delta_for(fresh))["work_order"]["status"], "review_due")

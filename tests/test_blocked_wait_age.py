@@ -98,7 +98,7 @@ class BlockedWaitAgeTests(Fixture):
         with clock(0):
             item = self.block(wait=CODE)
         with clock(-1):
-            row = open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"][0]
+            row = open_pages.page(self.store, cursor=None, limit=25)["items"][0]
             self.assertEqual(row["blocked_age_seconds"], 0)
         with clock(10**9):
             self.assertEqual(self.store.get(item["id"])["status"], "blocked")
@@ -112,7 +112,7 @@ class BlockedWaitAgeTests(Fixture):
         before = {p.relative_to(self.project.root): p.read_bytes()
                   for p in self.project.root.rglob("*") if p.is_file()}
         with clock(10**9), patch("mizu_development.work_history.lock", side_effect=AssertionError("read-only lock")):
-            row = open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"][0]
+            row = open_pages.page(self.store, cursor=None, limit=25)["items"][0]
             self.assertEqual(row["blocked_age_seconds"], 10**9)
             self.assertEqual(row["status"], "blocked")
             self.assertEqual(row["wait"], item["wait"])

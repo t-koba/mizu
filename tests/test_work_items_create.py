@@ -148,7 +148,7 @@ class DirectWorkItemTests(Fixture):
             with self.assertRaises(OSError):
                 self.create()
         forget_ledger(self.project.root)
-        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 0)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25)["total"], 0)
         self.assertEqual(self.store.page_open()["total"], 0)
         self.assertTrue(self.create()["created"])
 

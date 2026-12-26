@@ -481,7 +481,7 @@ class WaitResolutionTests(Fixture):
                   for rev in range(1, item['rev'] + 1)}
         open_pages.page_ready(self.store, role_name='worker')
         self.store.page_open()
-        open_pages.page(self.store, cursor=None, limit=25, readonly=True)
+        open_pages.page(self.store, cursor=None, limit=25)
         prompt_for(self.context())
         self.store.explain(item['id'])
         self.context().handle('work_items_read', {'id': item['id']})
@@ -792,7 +792,7 @@ class WaitResolutionTests(Fixture):
         with patch.object(self.store, 'current_items', side_effect=pending_first), \
                 patch.object(resolutions, 'resolve_locked', wraps=resolutions.resolve_locked) as locked:
             self.reconcile(limit=2)
-            page, _ = open_pages.page_order(self.store, limit=2)
+            page = self.store.page_open(limit=2)
         self.assertEqual(locked.call_count, 1)
         self.assertEqual(self.store.get(item['id'])['status'], 'open')
         self.assertEqual(len(page['items']), 2)
@@ -956,7 +956,7 @@ class WaitResolutionTests(Fixture):
             return locked(store, item_id, expected_rev, actor, selection)
         with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.reconcile(limit=20)
-            page, _ = open_pages.page_order(self.store, limit=20)
+            page = self.store.page_open(limit=20)
         current = self.store.get(item['id'])
         self.assertEqual(current['rev'], item['rev'] + 1)
         self.assertIsNone(current['holder'])
@@ -978,7 +978,7 @@ class WaitResolutionTests(Fixture):
 
         with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.reconcile(limit=20)
-            page, _ = open_pages.page_order(self.store, limit=20)
+            page = self.store.page_open(limit=20)
         self.assertEqual(self.store.get(item['id'])['status'], 'dropped')
         self.assertEqual(page['items'], [])
 

@@ -112,7 +112,7 @@ class RetirementTests(Fixture):
         self.assertEqual([r["rev"] for r in history], list(range(1, 257)))
         self.assertEqual(history[-1], self.last)
         self.assertEqual(self.store.explain(self.item_id, after_rev=256)["history"], [])
-        for page in (self.store.page_open(), open_pages.page(self.store, cursor=None, limit=25, readonly=True), open_pages.page_ready(self.store)):
+        for page in (self.store.page_open(), open_pages.page(self.store, cursor=None, limit=25), open_pages.page_ready(self.store)):
             self.assertNotIn(self.item_id, [r["id"] for r in page["items"]])
         self.assertEqual(closed_pages.page_readonly(self.store, limit=10)["items"][0]["id"], self.item_id)
         self.assertEqual(closed_pages.page_readonly(self.store, limit=10)["total"], 1)
@@ -163,7 +163,7 @@ class RetirementTests(Fixture):
         retired = self.change()
         self.assertIsNone(retired["wait"])
         self.assertIsNone(retired["holder"])
-        self.assertFalse(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"])
+        self.assertFalse(open_pages.page(self.store, cursor=None, limit=25)["items"])
 
     def test_runtime_grant_and_actor_binding(self):
         self.exhaust()
@@ -186,7 +186,7 @@ class RetirementTests(Fixture):
         with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
                 patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
             for read in (lambda: list(self.store._iter_chain(self.item_id)),
-                         lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True), lambda: closed_pages.page_readonly(self.store)):
+                         lambda: open_pages.page(self.store, cursor=None, limit=25), lambda: closed_pages.page_readonly(self.store)):
                 with self.assertRaises(Denied):
                     read()
             self.assertEqual(audit(self.project)["work_item_events_skipped"], 1)

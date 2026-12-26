@@ -157,7 +157,7 @@ class SessionDeltaTests(Fixture):
         from mizu_development import open_pages
         # A transient capture failure must propagate, not trigger a second
         # observation that might succeed against a different generation.
-        with patch.object(open_pages, "page",
+        with patch.object(open_pages, "opening_pages",
                           side_effect=[Denied("work-item page failed closed"), {"items": []}]):
             with self.assertRaisesRegex(Denied, "work-item page failed closed"):
                 session_prompt(ctx, ctx.role, ctx.run_dir)

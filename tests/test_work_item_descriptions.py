@@ -106,7 +106,7 @@ class WorkItemDescriptionTests(Fixture):
                     mutations.append(removed)
                 for tampered in mutations:
                     corrupt_history_record(self.project, item_id, 2, record=tampered)
-                    for read in (lambda: self.store.get(item_id), lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
+                    for read in (lambda: self.store.get(item_id), lambda: open_pages.page(self.store, cursor=None, limit=25),
                                  lambda: self.store.explain(item_id)):
                         with self.assertRaises(Denied):
                             read()
@@ -133,7 +133,7 @@ class WorkItemDescriptionTests(Fixture):
         self.assertEqual(read["item"]["description"], description)
         self.assertEqual(read["history"][0]["description"], description)
         row = self.store.page_open()["items"][0]
-        self.assertEqual(row, open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"][0])
+        self.assertEqual(row, open_pages.page(self.store, cursor=None, limit=25)["items"][0])
         for text in (prompt_for(ctx), prompt_delta_for(ctx)):
             prompt_row = json.loads(text)["open_work_items"]["items"][0]
             expected = {key: value for key, value in row.items()

@@ -149,13 +149,13 @@ class ReadyWorkTests(Fixture):
 
     def test_ready_read_fails_closed_and_explicit_wakes_keep_short_circuit(self):
         snapshot = self.parked("done")
-        with patch.object(open_pages, "page_ready", side_effect=Denied("unsafe")):
+        with patch.object(open_pages, "opening_pages", side_effect=Denied("unsafe")):
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
             with self.assertRaises(Denied):
                 prompt_for(self.context())
             with self.assertRaises(Denied):
                 prompt_delta_for(self.context())
-        with patch.object(open_pages, "page_ready", side_effect=AssertionError("not needed")):
+        with patch.object(open_pages, "opening_pages", side_effect=AssertionError("not needed")):
             self.assertTrue(should_run(self.project, {**snapshot, "goal_digest": "changed"}, role_name="worker"))
             self.project.set_control(wake_generation="explicit")
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))

@@ -146,7 +146,7 @@ class WorkItemScopeTests(Fixture):
         bound = self.change(item_id, 2, snapshot_id=snapshot["id"])
         unexpected = {**bound, "delivery": {**bound["delivery"], "unexpected": True}}
         corrupt_history_record(self.project, item_id, 3, record=unexpected)
-        for read in (lambda: self.store.get(item_id), lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
+        for read in (lambda: self.store.get(item_id), lambda: open_pages.page(self.store, cursor=None, limit=25),
                      lambda: self.store.explain(item_id)):
             with self.assertRaises(Denied):
                 read()
@@ -175,7 +175,7 @@ class WorkItemScopeTests(Fixture):
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
         self.change(item_id, 1, reason="Started")
-        page = open_pages.page(self.store, limit=10, cursor=None, readonly=True)
+        page = open_pages.page(self.store, limit=10, cursor=None)
         row = next(r for r in page["items"] if r["id"] == item_id)
         self.assertEqual(row["scope_preview"], scope)
         self.assertFalse(row["scope_truncated"])

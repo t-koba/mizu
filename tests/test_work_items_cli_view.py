@@ -301,32 +301,32 @@ class WorkItemsCliViewTests(Fixture):
         from mizu_development.open_pages import cursor_token as _open_cursor_token
         cursor_walk, seen_walk, page = None, [], None
         while True:
-            page = open_pages.page(self.store, cursor=cursor_walk, limit=2, readonly=True)
+            page = open_pages.page(self.store, cursor=cursor_walk, limit=2)
             seen_walk.extend(row["id"] for row in page["items"])
             if not page["truncated"]:
                 break
             cursor_walk = page["next_cursor"]
         self.assertEqual(sorted(seen_walk), sorted(ids))
-        past = open_pages.page(self.store, cursor=_open_cursor_token(page["items"][-1]), limit=2, readonly=True)
+        past = open_pages.page(self.store, cursor=_open_cursor_token(page["items"][-1]), limit=2)
         self.assertEqual(past["items"], [])
         self.assertEqual(past["total"], 4)
 
     def test_invalid_limits_fail_closed(self):
         for limit in (0, 101, True, "2"):
             with self.subTest(limit=limit), self.assertRaises(Denied):
-                open_pages.page(self.store, limit=limit, cursor=None, readonly=True)
+                open_pages.page(self.store, limit=limit, cursor=None)
         for limit in (-1, 101, True, "1"):
             with self.subTest(limit=limit), self.assertRaises(Denied):
                 closed_pages.page_readonly(self.store, limit=limit)
         self.assertEqual(closed_pages.page_readonly(self.store, limit=0)["items"], [])
         with self.assertRaises(Denied):
-            open_pages.page(self.store, cursor="bad-cursor", limit=25, readonly=True)
+            open_pages.page(self.store, cursor="bad-cursor", limit=25)
 
     def test_readonly_does_not_acquire_lock(self):
         self.make_open("Locked check")
         import mizu_development.work_history as wi
         with patch.object(wi, "lock", side_effect=AssertionError("lock must not be acquired")):
-            opened = open_pages.page(self.store, cursor=None, limit=25, readonly=True)
+            opened = open_pages.page(self.store, cursor=None, limit=25)
             closed = closed_pages.page_readonly(self.store, limit=10)
         self.assertEqual(opened["total"], 1)
         self.assertEqual(closed["total"], 0)
@@ -339,7 +339,7 @@ class WorkItemsCliViewTests(Fixture):
         except FileNotFoundError:
             pass
         self.assertFalse(lock_path.exists())
-        open_pages.page(self.store, cursor=None, limit=25, readonly=True)
+        open_pages.page(self.store, cursor=None, limit=25)
         closed_pages.page_readonly(self.store, limit=5)
         self.assertFalse(lock_path.exists())
 

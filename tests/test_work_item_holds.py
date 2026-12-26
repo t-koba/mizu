@@ -200,7 +200,7 @@ class WorkItemHoldTests(Fixture):
         signature = open_pages.page_ready(self.store, role_name="worker")["signature"]
         with patch("mizu_development.work_rows.now", return_value="2030-01-02T00:00:00+00:00"):
             self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], signature)
-            views = [self.store.page_open()["items"][0], open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"][0],
+            views = [self.store.page_open()["items"][0], open_pages.page(self.store, cursor=None, limit=25)["items"][0],
                      self.store.explain(item_id)]
             for prompt in (prompt_for, lambda context: prompt_delta_for(context)):
                 opening = json.loads(prompt(context))
