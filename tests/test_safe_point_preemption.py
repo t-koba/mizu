@@ -420,7 +420,7 @@ class SafePointPreemptionTests(Fixture):
         from mizu import safe_point
         config, project = self.configured('seal-continue')
         with patch('mizu.engine_execution.has_live_demand', return_value=True), \
-             patch('mizu.continuations.publication_metadata', side_effect=OSError('commit failed')):
+             patch('mizu.snapshot.publish_pointer', side_effect=OSError('commit failed')):
             with self.assertRaisesRegex(OSError, 'commit failed'):
                 Engine(config).run(project, 'worker')
         self.assertIsNotNone(safe_point.read(project.snapshots)['snapshot'])

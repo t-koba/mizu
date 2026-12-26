@@ -6,7 +6,7 @@ import shutil
 import time
 import uuid
 
-from . import continuations, pending_units, delegation_gates, dispatch_evidence, lock_diagnostics, safe_point
+from . import pending_units, delegation_gates, dispatch_evidence, lock_diagnostics, safe_point
 from .admission import admission, role_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role
@@ -40,7 +40,7 @@ def fresh_directory(project, run_id=None):
 def start_unit(store, intent, started):
     """Create the durable top-level start before activation or model execution."""
     if intent is not None:
-        directory = continuations.require_unstarted(store, intent, started)
+        directory = pending_units.require_unstarted(store, intent, started)
         mkdir(directory)
         started["continuation"] = pending_units.identity(intent)
     else:

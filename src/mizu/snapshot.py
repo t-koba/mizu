@@ -13,7 +13,7 @@ import stat
 import threading
 from pathlib import Path
 
-from mizu_development.progress import validate_next_step, validate_progress
+from mizu_development.progress import authorize_handoff, validate_next_step, validate_progress
 
 from . import platform as _platform
 from .config import outcome_effects, recorded_finish_effects
@@ -445,7 +445,6 @@ class Snapshots:
         first, then records.lock through its immutable work-item append.
         """
         with lock(self.root / "locks" / "publication.lock"):
-            from .continuations import publication_metadata
             from .pending_units import PendingUnits
             pointer = pointer_at(self.root, optional=True)
             pending = PendingUnits(pointer or {})
@@ -458,7 +457,10 @@ class Snapshots:
                 raise SnapshotConflict("Snapshot parent is no longer current")
             if record["parent"] is not None:
                 self.get(record["parent"])
-            metadata = publication_metadata(self, pending, record, yielded_by)
+            if yielded_by is not None:
+                pending, finish = pending.extend(self, record, yielded_by)
+                authorize_handoff(self.config.roles.get(record["author"]), record, finish)
+            metadata = pending.metadata()
             # This pointer is the commit point. The manifest and history exist
             # before they can be visible; keep the existing durability order.
             if record["id"] not in history:

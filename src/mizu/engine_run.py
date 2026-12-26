@@ -17,7 +17,7 @@ import shutil
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, continuations, pending_units, engine_admission, delegation_gates, delivery_settlement,
+from . import (check_jobs, pending_units, engine_admission, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
 from mizu_development import reviews, work_wait_results
@@ -755,7 +755,7 @@ class EngineRunMixin:
             if early is not None:
                 return early
             if continuation is not None:
-                recovered = continuations.recover(project.snapshots, continuation)
+                recovered = pending_units.recover(project.snapshots, continuation)
                 if recovered is not None:
                     return recovered
             recovery_authority = role
@@ -963,7 +963,7 @@ class EngineRunMixin:
             # Failure leaves a pinned row for recovery. Never turn a
             # completed execution into an error over pointer cleanup.
             with contextlib.suppress(MizuError, OSError, ValueError):
-                continuations.settle(project.snapshots, continuation)
+                pending_units.settle(project.snapshots, continuation)
         if context is not None:
             from . import input_history
             # Serialize shutdown with reservation commit/gate refresh.

@@ -1544,8 +1544,10 @@ cache measurement; a choice observation alone cannot attribute a cache benefit.
 role roots; safe-point reconciliation and retention use all source bindings,
 including children not yet eligible to run. Neither view depends on wire order.
 
-`mizu.continuations` provides atomic commit proof and single-use
-Engine admission for an **internal host-owned intent**. Ordinary finishes,
+`mizu.run_records` validates the same writer transaction for publication,
+recovery and retirement. `mizu.pending_units` owns single-use execution
+and pointer edits for an **internal host-owned intent**; the deployment
+interprets its task and authorizes new commitments. Ordinary finishes,
 drain/deadline wrap-up and model arguments never create intents.
 
 1. At a cooperative safe point, while owning the writer's role/workspace

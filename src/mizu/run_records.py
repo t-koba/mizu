@@ -165,3 +165,34 @@ def valid_envelopes(run, started, records, clock, *, prepared=False):
         return bool(envelopes)
     except (ValueError, KeyError, TypeError, Denied, OverflowError):
         return False
+
+
+def writer_terminal(store, started, records, *, publishing=None):
+    """Validate the whole writer transaction, returning only a terminal result.
+
+    Publication requires a lone prepared result for the stored candidate.
+    Recovery also accepts interruptions and never treats preparation as final.
+    """
+    from mizu_development.progress import matches_seal
+    result = records.get("result.json")
+    prepared = result is not None and result.get("status") == "prepared"
+    if publishing is not None and (not prepared or "error.json" in records
+                                   or result.get("snapshot") != publishing["id"]):
+        raise Denied("Publication requires an exact prepared source")
+    if records and not valid_envelopes(started["run"], started, records, time.time(), prepared=prepared):
+        raise Denied("Invalid writer lifecycle evidence")
+    if result is None:
+        return None
+    snapshot_id = result.get("snapshot")
+    if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
+        raise Denied("Invalid writer result snapshot")
+    if snapshot_id == started["snapshot"]:
+        if result.get("finish") is not None:
+            raise Denied("Writer output snapshot is missing")
+    else:
+        snapshot = publishing if publishing is not None else store.get(snapshot_id)
+        if (snapshot.get("run") != started["run"] or snapshot.get("author") != started["role"]
+                or snapshot.get("parent") != started["snapshot"]
+                or not matches_seal(snapshot, result.get("finish"))):
+            raise Denied("Writer output seal binding mismatch")
+    return None if prepared else result

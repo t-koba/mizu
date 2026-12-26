@@ -8,7 +8,7 @@ import uuid
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
-from mizu import continuations as c, engine_admission, snapshot as snapshot_module, storage_runs
+from mizu import pending_units as c, engine_admission, snapshot as snapshot_module, storage_runs
 from mizu.pending_units import MAX_PENDING, PendingUnits, identity, ready, successor
 from mizu.admission import _Queue, role_exclusion
 from mizu.errors import Busy, Denied, InfraExceeded, LimitExceeded, SnapshotConflict
@@ -618,7 +618,7 @@ class EngineContinuationTests(ContinuationFixture):
 
     def test_recovery_refuses_changed_terminal_records_before_writing(self):
         original, _, directory = self.seeded_start()
-        terminal = c._terminal
+        terminal = c.writer_terminal
         for name in ("result.json", "error.json", "child.json"):
             with self.subTest(name=name):
                 path = directory / name
@@ -626,7 +626,7 @@ class EngineContinuationTests(ContinuationFixture):
                     result = terminal(*args)
                     path.write_bytes(b"{}")
                     return result
-                with patch.object(c, "_terminal", side_effect=corrupt_after_read):
+                with patch.object(c, "writer_terminal", side_effect=corrupt_after_read):
                     with self.assertRaises(Denied):
                         self.engine.run(self.project, "worker")
                 self.assertEqual(path.read_bytes(), b"{}")

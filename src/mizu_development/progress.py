@@ -66,10 +66,9 @@ def requires_successor(finish) -> bool:
 
 
 def authorize_handoff(owner, record, finish) -> None:
-    """Only a new commitment needs a selectable, unbounded prepared finish."""
+    """Require a selectable, unbounded finish after writer seal validation."""
     handoff_step(owner, record)
-    if (record["outcome"] not in owner.finish_outcomes or not matches_seal(record, finish)
-            or not requires_successor(finish)):
+    if record["outcome"] not in owner.finish_outcomes or not requires_successor(finish):
         raise Denied("Continuation requires a matching selectable finish")
 
 

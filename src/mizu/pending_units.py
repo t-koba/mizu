@@ -3,9 +3,12 @@
 No scheduling or execution policy. The pointer owner commits edits atomically
 with the source publication or after proving terminal execution of a root.
 """
+import stat
+
 from .errors import Busy, Denied
-from .fs import DIGEST, ID, canonical, digest, lock
-from .run_records import RUN_ID
+from .fs import DIGEST, ID, canonical, digest, lock, now, publish_pointer, read_json, sync_dir, write_json
+from .run_records import RUN_BYTES, RUN_ID, require_unit_start, writer_records, writer_start, writer_terminal
+from .snapshot import pointer_at
 
 MAX_PENDING = 64
 _FIELDS = {"role": ID, "source_run": RUN_ID, "snapshot": DIGEST, "successor": RUN_ID}
@@ -25,13 +28,11 @@ def binding(row):
 
 def ready(store, role):
     """Read the root intent only; a linked child is never independently ready."""
-    from .snapshot import pointer_at
     return PendingUnits(pointer_at(store.root)).roots.get(role)
 
 
 def bind(store, expected, role):
     """Under execution exclusions, bind a committed root to the current tree."""
-    from .snapshot import pointer_at
     with lock(store.root / "locks" / "publication.lock"):
         pointer = pointer_at(store.root)
         row = PendingUnits(pointer).roots.get(role)
@@ -89,15 +90,27 @@ class PendingUnits:
     def metadata(self):
         return _metadata(self.rows)
 
-    def extended(self, role, source, snapshot):
+    def extend(self, store, snapshot, requested):
+        """Prove the proposed source under publication.lock before policy approval."""
+        role, source = requested
+        if (not isinstance(role, str) or not ID.fullmatch(role)
+                or not isinstance(source, str) or not RUN_ID.fullmatch(source)
+                or snapshot.get("run") != source or snapshot.get("author") != role
+                or not snapshot.get("parent")):
+            raise Denied("Continuation source binding mismatch")
         if len(self.sources) >= MAX_PENDING:
             raise Busy("Continuation registry is full")
         root = self.roots.get(role)
         if root and (root["successor"] != source or source in self.sources):
             raise Busy("Writer already has a pending continuation")
-        row = {"role": role, "source_run": source, "snapshot": snapshot,
-               "successor": successor(role, source, snapshot)}
-        return PendingUnits(_metadata([*self.sources.values(), row]))
+        directory, started = writer_start(store, source, role, snapshot["parent"])
+        if started.get("continuation") != root or (root is None and "continuation" in started):
+            raise Denied("Continuation start binding mismatch")
+        records = writer_records(directory)
+        writer_terminal(store, started, records, publishing=snapshot)
+        row = {"role": role, "source_run": source, "snapshot": snapshot["id"],
+               "successor": successor(role, source, snapshot["id"])}
+        return PendingUnits(_metadata([*self.sources.values(), row])), records["result.json"]["finish"]
 
     def retired(self, row):
         """A replay cannot retire a promoted child or a later root."""
@@ -111,3 +124,106 @@ class PendingUnits:
 
 def _metadata(rows):
     return {"continuations": {"version": 2, "entries": rows}} if rows else {}
+
+
+def _started(store, row):
+    directory, started = writer_start(store, row["successor"], row["role"], optional=True)
+    if started is not None:
+        if started.get("continuation") != identity(row):
+            raise Denied("Continuation start binding mismatch")
+        store.get(started["snapshot"])
+    return directory, started
+
+
+def _unstarted_directory(directory):
+    # atomic_write may leave an uncommitted temporary on process death. It is
+    # not a start marker; leave it untouched. Never reuse other unbound files.
+    if directory.exists():
+        for child in directory.iterdir():
+            info = child.lstat()
+            if (not child.name.startswith(".new-") or not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1):
+                raise Denied("Continuation run has files without a durable start")
+
+
+def _root_start(store, row):
+    pointer = pointer_at(store.root)
+    pending = PendingUnits(pointer)
+    if pending.roots.get(row["role"]) != identity(row):
+        raise Denied("Continuation requires the committed root")
+    directory, started = _started(store, row)
+    if started is None and row["successor"] in pending.sources:
+        raise Denied("Published continuation child without its parent's start")
+    return directory, started, pointer["snapshot"]
+
+
+def recover(store, row):
+    """Under execution exclusions, reconcile a start, never dispatch it twice.
+
+    Empty directories left before start may be reused; other unbound files
+    fail closed. A prepared result is not terminal/publication proof. Recovery
+    records interruption without attempting publication or provider replay.
+    The registry remains pinned if any evidence write or settlement fails.
+    """
+    directory, started, _ = _root_start(store, row)
+    if started is None:
+        _unstarted_directory(directory)
+        return None
+    records = writer_records(directory)
+    result = writer_terminal(store, started, records)
+    if result is None:
+        previous, error = records.get("result.json"), records.get("error.json")
+        # Preserve the exact validated prepared seal and any runtime error.
+        interruption = error if error is not None else {
+            "run": row["successor"], "role": row["role"],
+            "status": "interrupted", "finished_at": now(),
+            "error": "Continuation started without a terminal result; execution not replayed"}
+        result = {**(previous or {}), **interruption, "continuation": identity(row),
+                  "snapshot": previous["snapshot"] if previous is not None else started["snapshot"]}
+        writer_terminal(store, started, {**records, "result.json": result})
+        if canonical(records) != canonical(writer_records(directory)):
+            raise Denied("Continuation evidence changed during recovery")
+        write_json(directory / "result.json", result, exclusive=previous is None)
+    active = store.root / "active" / (row["role"] + ".json")
+    active_record = read_json(active, {}, max_bytes=RUN_BYTES)
+    if isinstance(active_record, dict) and active_record.get("run") == row["successor"]:
+        active.unlink()
+        sync_dir(active.parent)
+    settle(store, row)
+    return result
+
+
+def require_unstarted(store, row, started):
+    """Validate the single-use input before admission creates its start."""
+    directory, previous, head = _root_start(store, row)
+    if previous is not None:
+        raise Denied("Continuation already started")
+    if row["current_snapshot"] != head:
+        raise Denied("Continuation admission no longer names the published head")
+    _unstarted_directory(directory)
+    require_unit_start(started, row["successor"], row["role"], head)
+    return directory
+
+
+def settle(store, row):
+    """Retire only an exact durably started terminal admission, idempotently.
+
+    Caller holds execution exclusions. Keep the row throughout execution and
+    until this atomic replacement, including across errors and later seals.
+    Only the root can retire; removing it exposes a committed child in this
+    same write. An absent exact identity is an already-retired no-op, even if
+    later rows of that role remain.
+    """
+    directory, started = _started(store, row)
+    if started is None or writer_terminal(store, started, writer_records(directory)) is None:
+        return False
+    with lock(store.root / "locks" / "publication.lock"):
+        pointer = pointer_at(store.root)
+        metadata = PendingUnits(pointer).retired(row)
+        if metadata is None:
+            return True
+        store._history_at(pointer)  # Never promote a child on a torn publication.
+        pointer.pop("continuations")
+        pointer.update(metadata)
+        publish_pointer(store.root, pointer, name="current.json")
+    return True
