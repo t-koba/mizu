@@ -17,7 +17,6 @@ Session selection uses the ready-work presence probe in
 """
 from __future__ import annotations
 
-import datetime as dt
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -139,12 +138,11 @@ def broker_grant(context: Context) -> dict:
             "bound": context.bound_hit, "wrap_up": context.wrap_up_attempted}
 
 
-def _grant_session(saved, directory):
-    from .engine_config import session_generation
+def _grant_session(saved, generation):
     if not isinstance(saved, dict) or not isinstance(saved.get("id"), str) or not saved["id"]:
         return None
     return digest(canonical({"id": saved["id"], "created_at": saved.get("created_at"),
-                             "generation": session_generation(directory)}))
+                             "generation": generation}))
 
 
 def session_grant_evidence(context: Context, directory) -> dict | None:
@@ -162,7 +160,7 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
                 or session["key"] != directory.name
                 or session["generation"] != session_generation(directory)):
             return None
-        identity = _grant_session(read_session(directory / "session.json"), directory)
+        identity = _grant_session(read_session(directory / "session.json"), session["generation"])
         if identity is not None:
             return {"session": identity, **attempt["broker_grant"]}
     except (AttributeError, ConfigError, KeyError, IndexError, OSError, TypeError, ValueError):
@@ -170,27 +168,15 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
     return None
 
 
-def session_grant_transition(context: Context, last, saved, directory) -> dict:
-    """Explain only an evidenced broker-grant change on this same session.
-
-    Unversioned/malformed/unknown records cannot justify a grant claim. A prior
-    unit's per-run bound explains a wrap-up-only reduction; otherwise the exact
-    changed tool lists are stated without guessing why they changed.
-    """
-    from .engine_config import PROMPT_STATE_SCHEMA
-    from .protocol import DEFINITIONS
+def _prior_grant(last, saved, directory):
+    """Bind the schema-checked prompt cursor to one observed session generation."""
+    from .engine_config import session_generation
     try:
-        if (not isinstance(last, dict) or type(last.get("schema")) is not int
-                or last["schema"] != PROMPT_STATE_SCHEMA
-                or not isinstance(last.get("snapshot"), str)
-                or not DIGEST.fullmatch(last["snapshot"])):
-            return {}
+        if not last or last["generation"] != session_generation(directory):
+            return None
+        identity = _grant_session(saved, last["generation"])
         prior = last["broker_grant"]
-        tools = prior["tools"]
-        current = _prompt_tool_surface(context)["tools"]
-        identity = _grant_session(saved, directory)
-        bound = prior["bound"]
-        wrapped = prior["wrap_up"]
+        tools, bound, wrapped = prior["tools"], prior["bound"], prior["wrap_up"]
         if (identity is None or set(prior) != {"session", "tools", "bound", "wrap_up"}
                 or prior["session"] != identity or type(wrapped) is not bool
                 or bound is not None and bound not in ("drain", "deadline", "requests", "tools")
@@ -198,8 +184,21 @@ def session_grant_transition(context: Context, last, saved, directory) -> dict:
                 or not isinstance(tools, list) or len(tools) > len(DEFINITIONS)
                 or any(not isinstance(tool, str) or not tool.startswith("mizu_")
                        or tool.removeprefix("mizu_") not in DEFINITIONS for tool in tools)
-                or len(set(tools)) != len(tools)
-                or context.bound_hit is not None or context.wrap_up_attempted
+                or len(set(tools)) != len(tools)):
+            return None
+        return prior
+    except (AttributeError, ConfigError, KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def session_grant_transition(context: Context, prior) -> dict:
+    """Explain only an evidenced broker-grant change on this same session."""
+    try:
+        if prior is None:
+            return {}
+        tools, bound, wrapped = prior["tools"], prior["bound"], prior["wrap_up"]
+        current = _prompt_tool_surface(context)["tools"]
+        if (context.bound_hit is not None or context.wrap_up_attempted
                 or (bound == "drain" and context.project.control().get("draining"))):
             return {}
         old_tools, current_tools = set(tools), set(current)
@@ -214,49 +213,17 @@ def session_grant_transition(context: Context, last, saved, directory) -> dict:
         return {}
 
 
-def session_row_details(context: Context, last, saved, directory) -> dict | None:
-    """Validate the entire bounded cursor before omitting any row details.
-
-    Only observed session identity/generation is used, never an inferred
-    adapter compaction signal. Unsupported or unversioned cursors resend full details.
-    """
+def session_row_details(context: Context, last, grant, directory) -> dict | None:
+    """Only reuse bounded row fingerprints under the validated prior grant."""
+    if grant is None:
+        return None
     try:
-        from .engine_config import PROMPT_STATE_SCHEMA, session_generation
-        required = {"schema", "snapshot", "created_at"}
-        allowed = required | {"broker_grant", "row_details", "sections", "generation",
-                              "note_snapshot", "opening"}
-        if (not isinstance(last, dict) or not required <= set(last) or not set(last) <= allowed
-                or type(last["schema"]) is not int or last["schema"] != PROMPT_STATE_SCHEMA
-                or not isinstance(last["snapshot"], str) or not DIGEST.fullmatch(last["snapshot"])
-                or ("note_snapshot" in last and last["note_snapshot"] is not None
-                    and (not isinstance(last["note_snapshot"], str)
-                         or not DIGEST.fullmatch(last["note_snapshot"])))
-                or ("generation" in last and (type(last["generation"]) is not int
-                                              or last["generation"] != session_generation(directory)))
-                or ("sections" in last and not (isinstance(last["sections"], list)
-                                                and all(isinstance(s, str) for s in last["sections"])))):
-            return None
-        created = last["created_at"]
-        if (not isinstance(created, str) or len(created) > 64
-                or dt.datetime.fromisoformat(created).tzinfo is None):
-            return None
         details = last["row_details"]
         rows = details["rows"]
-        grant = last["broker_grant"]
-        from .protocol import DEFINITIONS
-        tools = grant["tools"]
-        if (not isinstance(grant, dict) or set(grant) != {"session", "tools", "bound", "wrap_up"}
-                or not isinstance(tools, list) or len(tools) > len(DEFINITIONS)
-                or any(not isinstance(tool, str) or not tool.startswith("mizu_")
-                       or tool.removeprefix("mizu_") not in DEFINITIONS for tool in tools)
-                or len(set(tools)) != len(tools)
-                or type(grant["wrap_up"]) is not bool
-                or grant["bound"] is not None and grant["bound"] not in ("drain", "deadline", "requests", "tools")
+        if (not isinstance(rows, dict)
                 or set(details) != {"session", "key", "rows"}
                 or details["key"] != directory.name
                 or details["session"] != grant["session"]
-                or details["session"] != _grant_session(saved, directory)
-                or details["session"] is None
                 or set(rows) != {"open_work_items", "check_jobs", "shared_checks"}):
             return None
         for group, bound in (("open_work_items", context.config.limits.work_items_prompt),
@@ -598,8 +565,9 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     context.previous_state_session_dir = session_dir
     try:
         last = read_prompt_state(session_dir)
-        prior_rows = session_row_details(context, last, saved, session_dir)
-        transition = session_grant_transition(context, last, saved, session_dir)
+        grant = _prior_grant(last, saved, session_dir)
+        prior_rows = session_row_details(context, last, grant, session_dir)
+        transition = session_grant_transition(context, grant)
     except Exception:
         return full(key, directory=session_dir)
     # Observing a driver writes queue evidence. A display fallback must not

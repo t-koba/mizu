@@ -1252,7 +1252,9 @@ the complete current bounded row except `age_seconds`, `doing_age_seconds` and
 are limited to the configured work-item page and the existing two 32-check
 pages. A 64 KiB managed cursor envelope accommodates their ID/digest pairs and
 the protocol-bounded grant. Missing, malformed, oversized, key/session-ID/
-creation-time/generation-mismatched cursors never mark details unchanged. Fingerprints are
+creation-time/generation-mismatched cursors never mark details unchanged.
+Grant transitions and row reuse require the same validated prior grant: the
+cursor generation must match the live session, and a wrap-up requires a bound. Fingerprints are
 written only after a settled dispatch whose observed selection proves the
 persistent session/generation, alongside (without replacing) grant evidence.
 The session's `prompt_state.json` cursor is exact schema 1: required

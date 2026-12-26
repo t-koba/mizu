@@ -284,13 +284,15 @@ class SessionRowDetailsTests(Fixture):
         bad_inbox['inbox_generation'] = 'not-a-digest'
         bad_grant = copy.deepcopy(cursor)
         bad_grant['broker_grant']['session'] = '0' * 64
+        impossible = copy.deepcopy(cursor)
+        impossible['broker_grant'].update(wrap_up=True, bound=None)
         bad_sections = copy.deepcopy(cursor)
         bad_sections['sections'] = 'insights'
         unversioned = dict(cursor)
         del unversioned['schema']
         unknown_version = dict(cursor, schema=2)
         for invalid in (None, {}, [], unversioned, unknown_version, {**cursor, 'row_details': []}, bad_digest, over_rows,
-                        bad_key, bad_inbox, bad_grant, bad_sections):
+                        bad_key, bad_inbox, bad_grant, impossible, bad_sections):
             with self.subTest(invalid=invalid):
                 write_json(self.path.parent / 'prompt_state.json', invalid)
                 if invalid is unversioned or invalid is unknown_version:

@@ -295,6 +295,10 @@ class SessionDeltaTests(Fixture):
                 next_ctx = self.context("worker")
                 self.assertNotIn("grant_transition", json.loads(
                     session_prompt(next_ctx, next_ctx.role, next_ctx.run_dir)[0]))
+                write_json(path.parent / "prompt_state.json", dict(cursor, generation=cursor["generation"] + 1))
+                stale = self.context("worker")
+                self.assertNotIn("grant_transition", json.loads(
+                    session_prompt(stale, stale.role, stale.run_dir)[0]))
                 write_json(path.parent / "prompt_state.json", cursor)
 
                 # Same directory/key is not proof of the same conversation.
