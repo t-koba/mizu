@@ -437,12 +437,13 @@ else:
             stop.set()
         from mizu.errors import Cancelled
         result=None
-        engine=Engine(self.config,driver=ScriptDriver(work),stop=stop)
+        config = self.child_caller_config(self.config, "consult")
+        engine=Engine(config,driver=ScriptDriver(work),stop=stop)
         def caller(ctx,*_):
             nonlocal result
             result=engine.consult(ctx,{'request':'review'})
         with self.assertRaises(Cancelled):
-            Engine(self.config,driver=ScriptDriver(caller),stop=stop).run(self.project,'reporter')
+            Engine(config,driver=ScriptDriver(caller),stop=stop).run(self.project,'reporter')
         self.assertIn('error',result['answers'][0])
         run_dir=self.project.root/'runs'/result['answers'][0]['run']
         from mizu.fs import read_json

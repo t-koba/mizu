@@ -126,6 +126,7 @@ class DelegationGateContractTests(Fixture):
             self.config.roles["consult"], profile="", selector="fixture")}
         engine = Engine(dataclasses.replace(self.config, roles=roles))
         self.ctx._slot_lease = True
+        self.ctx.config = engine.config
         self.ctx.consult = engine.consult
         seen = []
 

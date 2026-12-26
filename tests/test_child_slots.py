@@ -30,6 +30,31 @@ class ChildSlotTests(Fixture):
         return ({"role": "consult", "request": "Review this tree"} if operation == "consult"
                 else {"role": "helper", "task": "Inspect this tree"})
 
+    def test_admission_alone_cannot_lend_a_slot_without_grants_or_after_finish(self):
+        config = self.configured()
+        other = Engine(config, driver=ScriptDriver())
+        refused = []
+        worker = config.roles["worker"]
+        config = dataclasses.replace(config, roles={**config.roles, "worker": dataclasses.replace(
+            worker, capabilities=tuple(c for c in worker.capabilities if c != "consult"))})
+
+        def work(ctx, *_):
+            with patch.object(ctx.project.snapshots, "capture_files") as capture:
+                with self.assertRaises(Denied):
+                    engine.consult(ctx, self.args("consult"))
+                with self.assertRaises(Denied):
+                    other.delegate(ctx, self.args("delegate"))
+                capture.assert_not_called()
+            ctx.handle("finish", FINISH)
+            try:
+                engine.delegate(ctx, self.args("delegate"))
+            except Busy:
+                refused.append(ctx.role.name)
+
+        engine = Engine(config, driver=ScriptDriver(work))
+        engine.run(self.project, "worker")
+        self.assertEqual(refused, ["worker"])
+
     def test_existing_run_is_never_child_input_or_cleanup_authority(self):
         def work(ctx, *_):
             self.assertEqual(ctx.role.name, "worker")

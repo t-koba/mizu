@@ -534,7 +534,7 @@ class FinishSealTests(Fixture):
     def test_child_seals_keep_answers_without_claiming_adapter_settlement(self):
         roles = dict(self.config.roles)
         roles["searcher"] = dataclasses.replace(roles["searcher"], capabilities=("files", "read", "finish"))
-        config = dataclasses.replace(self.config, roles=roles)
+        config = self.child_caller_config(dataclasses.replace(self.config, roles=roles), "consult", "delegate")
         before = self.project.snapshots.get()["id"]
         def work(ctx, *_):
             ctx.handle("finish", {"summary": FINISH["summary"]})

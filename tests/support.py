@@ -535,6 +535,12 @@ class Fixture(unittest.TestCase):
         self.addCleanup(input_history.close_context, context)
         return context
 
+    def child_caller_config(self, config, *grants):
+        import dataclasses
+        reporter = config.roles["reporter"]
+        caller = dataclasses.replace(reporter, capabilities=tuple(dict.fromkeys((*reporter.capabilities, *grants))))
+        return dataclasses.replace(config, roles={**config.roles, "reporter": caller})
+
     def admitted_call(self, engine, operation, args):
         """Exercise a child API from an Engine.run caller, never forge a lease.
 
@@ -546,8 +552,10 @@ class Fixture(unittest.TestCase):
         def work(ctx, *_):
             nonlocal response
             response = getattr(engine, operation)(ctx, args)
-        Engine(engine.config, driver=ScriptDriver(work), stop=engine.stop).run(
-            self.project, "reporter")
+        from unittest.mock import patch
+        with patch.object(engine, "config", self.child_caller_config(engine.config, operation)):
+            Engine(engine.config, driver=ScriptDriver(work), stop=engine.stop).run(
+                self.project, "reporter")
         return response
 
 

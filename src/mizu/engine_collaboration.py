@@ -71,8 +71,16 @@ def observe_child(parent: Context, result: dict, *, job_id=None):
 
 
 class EngineCollaborationMixin:
+    def _check_lender(self, parent: Context, operation: str) -> None:
+        from .errors import Busy, Denied
+
+        if not parent._slot_lease or parent.closed or parent.finished is not None:
+            raise Busy(f"{operation} requires a live admitted caller execution slot")
+        if parent.config is not self.config or operation not in parent.role.capabilities:
+            raise Denied(f"Child invocation requires the admitted caller's {operation} grant")
+
     def consult(self, parent: Context, args: dict) -> dict:
-        from .runtime import (Busy, DEFINITIONS, Denied,
+        from .runtime import (DEFINITIONS, Denied,
                               delegation_gates, text_preview, validate, write_json)
 
         # Direct callers must pass the same fence as Context dispatch.
@@ -92,8 +100,7 @@ class EngineCollaborationMixin:
                 raise Denied("Consultation role requires explicit roles or a configured consult_role")
             role_names = [single]
         roles = [self._child_role(name) for name in role_names]
-        if not parent._slot_lease or parent.closed:
-            raise Busy("Consultation requires a live admitted caller execution slot")
+        self._check_lender(parent, "consult")
         reserved = parent._reservation_view is not None
         if reserved:
             # get validates the retained manifest and its content-addressed ID.
@@ -124,14 +131,15 @@ class EngineCollaborationMixin:
         return {**record, "answers": answers}
 
     def delegate(self, parent: Context, args: dict) -> dict:
-        from .runtime import (Busy, Denied, delegation_gates)
+        from .runtime import DEFINITIONS, Denied, delegation_gates, validate
+
+        validate(args, DEFINITIONS["delegate"][1])
 
         role = self._child_role(args.get("role"), lender=parent.role)
         task = args.get("task") or ""
         if not task.strip():
             raise Denied("Delegation needs a self-contained task")
-        if not parent._slot_lease or parent.closed:
-            raise Busy("Delegation requires a live admitted caller execution slot")
+        self._check_lender(parent, "delegate")
         delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
         if args.get("async_mode") is True:
             # Opt-in only, and the caller must be able to join what it starts:
