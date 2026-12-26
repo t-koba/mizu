@@ -258,9 +258,21 @@ class EventWakesGateTests(Fixture):
         changed = self.project.snapshots.create(
             captured, goal=self.project.goal, state="Changed.", run=None, outcome="wait", summary="c")
         self.project.snapshots.publish(changed)
+        from datetime import datetime
+        from mizu.role_admission import should_run, wake_rule_deadline
+        from mizu.fs import read_json
+        cursor = read_json(self.project.root / "observed" / "consult.json")
+        now = datetime.fromisoformat(cursor["finished_at"]).timestamp()
+        self._role("consult", wake_rules=(WakeRule(event="code", in_seconds=900),))
+        self.assertEqual(engine.run(self.project, "consult", event_trigger=True)["skipped"], "no-event")
+        self.assertEqual(wake_rule_deadline(self.project, "consult", now), now + 900)
+        self.assertFalse(should_run(self.project, changed, now, role_name="consult"))
+        self.assertTrue(should_run(self.project, changed, now + 900, role_name="consult"))
+        self._role("consult", wake_rules=(WakeRule(event="code"),))
         result = engine.run(self.project, "consult", event_trigger=True)
         self.assertNotIn("skipped", result)
         self.assertEqual(len(driver.calls), 2)
+        self.assertEqual(engine.run(self.project, "consult", event_trigger=True)["skipped"], "no-event")
 
     def test_rule_only_event_dispatch_ignores_non_rule_events(self):
         from mizu.wake_rules import WakeRule

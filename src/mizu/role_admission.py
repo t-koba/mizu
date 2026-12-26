@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development import work_wait_results
+from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -89,7 +89,7 @@ def _role_events_due(project: Project, role_name=None, *,
                                       first_only=True))
 
 def _wake_rule_due(project: Project, name: str, current_time: float, *,
-                   event_kinds=()) -> bool:
+                   event_kinds=(), snapshot=None, cursor=None, observed=None) -> bool:
     """Whether one of the role's configured wake rules fires (never raises).
 
     Pending counts and the oldest pending age come from the same queue
@@ -103,12 +103,20 @@ def _wake_rule_due(project: Project, name: str, current_time: float, *,
     role = project.config.roles.get(name)
     if role is None or not role.wake_rules:
         return False
+    if cursor is None:
+        cursor = _role_cursor(project, name)
     return evaluate(role.wake_rules, _rule_facts(
-        project, name, role.wake_rules, current_time, event_kinds, _role_cursor(project, name)))
+        project, role, role.wake_rules, current_time, event_kinds, cursor, snapshot, observed))
 
 
-def _rule_facts(project, name, rules, current_time, event_kinds, cursor):
+def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapshot, observed=None):
     from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts
+    name = role.name
+    if any(rule.event == "code" for rule in rules):
+        if observed is None:
+            observed = reviews.observed(project, role, cursor, project.snapshots.get() if snapshot is None else snapshot)
+        if not observed:
+            event_kinds = {*event_kinds, "code"}
     pending_map, oldest_map = {}, {}
     for queue in sorted({rule.queue for rule in rules if rule.queue is not None}):
         try:
@@ -155,12 +163,14 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
     cursor = _role_cursor(project, name)
+    observer = role.workspace != "write"
+    snapshot = project.snapshots.get() if "code" in event_kinds or (
+        "operator" in event_kinds and not observer) else None
     if "operator" in event_kinds:
-        observer = role.workspace != "write"
-        base = cursor if observer else project.snapshots.get()
+        base = cursor if observer else snapshot
         if _operator_woke(project.control(), base, observer=observer):
             events.add("operator")
-    facts = _rule_facts(project, name, rules, current_time, events, cursor)
+    facts = _rule_facts(project, role, rules, current_time, events, cursor, snapshot)
     return min((current_time + remaining for rule in rules
                 if (remaining := delay(rule, facts))), default=None)
 
@@ -290,7 +300,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             if facts.wait_expired:
                 kinds.add("wait")
             value = any(_wake_rule_due(project, name, current_time,
-                                       event_kinds=kinds) for name in names)
+                                       event_kinds=kinds, snapshot=snapshot) for name in names)
         elif needed == "progress_admits":
             if role_name is None:
                 value = effects["continuation"]

@@ -343,8 +343,11 @@ triggers or the recovery/poll triggers below) admits on a pending role-readable
 queue message (including a configured CI cache-change wake), a terminal work
 notice, a due structured wait, a lazy queue-consumer wake
 for a read-only observer role (installed `ready_set` label `ready_work`), an unconsumed role-cursored operator
-wake for a read-only role, or an unobserved code change for an `on_change` role,
-and otherwise exits with `skipped: no-event` before
+wake for a read-only role, an unobserved code change for an unscheduled
+`on_change` role, or a satisfied wake rule. A rule with `event = "code"`
+checks the role’s observation of the published digest even without `on_change`.
+It must also meet its other conditions; it adds no independent change trigger.
+Without an eligible event the probe exits with `skipped: no-event` before
 allocating a run directory or any model use. The code-change event carries
 admission `change` when no more-specific event wins. For `on_change` roles
 whose code snapshot is already observed, `Engine.run` otherwise skips
@@ -361,7 +364,7 @@ changes, next-step handoffs and progress-only continuation; writer probes retain
 subscribed-event gate. A changed code snapshot bypasses the skip for either
 workspace mode. The recorded
 `admission` label is `queue` / `wait` / `operator` /
-`ready_work` / `next_task` / `change` / `schedule`, or `continuation` for an exact internal
+`ready_work` / `wake_rule` / `next_task` / `change` / `schedule`, or `continuation` for an exact internal
 committed/reserved intent. Such an intent bypasses both dispatch skips, not
 control/producer/check holds or fresh admission checks. Without that intent,
 existing event labels take precedence over ready work;

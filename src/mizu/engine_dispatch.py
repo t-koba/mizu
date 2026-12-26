@@ -6,6 +6,7 @@ implementation of these methods.
 """
 from __future__ import annotations
 
+import dataclasses
 import time
 from typing import TYPE_CHECKING
 
@@ -70,16 +71,14 @@ class EngineDispatchMixin:
         # but generic ledger readiness belongs to configured autonomous runs.
         scheduled = bool(role.daemon or role.interval_seconds or role.calendar)
         autonomous = scheduled or bool(role.wake_rules)
-        # Wake rules add an admission source; they do not turn an on-change
-        # role into a scheduled one or suppress its existing code-change route.
-        unscheduled = not scheduled
-        rule_code_event = any(rule.event == "code" for rule in role.wake_rules)
-        code_event_eligible = rule_code_event or (role.on_change and unscheduled)
-        has_code_event = bool(code_event_eligible and not code_unchanged)
+        # An explicit code rule does not grant an unconditional change
+        # route. Only unscheduled on_change roles have that independent wake.
+        has_code_event = role.on_change and not scheduled and not code_unchanged
+        observer = role.workspace != "write"
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.
-        wake_base = snapshot if role.workspace == "write" else cursor
-        operator_woke = _operator_woke(project.control(), wake_base, observer=role.workspace != "write")
+        wake_base = cursor if observer else snapshot
+        operator_woke = _operator_woke(project.control(), wake_base, observer=observer)
         # ``roles.<name>.event_wakes``: a standalone event dispatch sees only the
         # listed wake kinds. Masking the facts here leaves nothing consumed:
         # a skipped attempt acknowledges no event, record or cursor.
@@ -89,7 +88,7 @@ class EngineDispatchMixin:
         operator_woke = operator_woke and wakes("operator")
         has_wait = has_wait and wakes("wait")
         consumer_wake = ""
-        if role.workspace != "write" and (not event_trigger or autonomous):
+        if observer and (not event_trigger or autonomous):
             consumer_wake = project.consumer_wake(role_name, role, cursor, self.config, allowed=wakes)
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
@@ -102,55 +101,29 @@ class EngineDispatchMixin:
             rule_events.add("wait")
         if operator_woke:
             rule_events.add("operator")
-        if has_code_event:
-            rule_events.add("code")
         if consumer_wake:
             rule_events.add(consumer_wake)
         wake_rule_due = bool(role.wake_rules and _wake_rule_due(
-            project, role_name, time.time(), event_kinds=rule_events))
-        if event_trigger:
-            event_gate = _scheduling.evaluate(_scheduling.DispatchFacts(
-                event_trigger=True,
-                continuation=continuation,
-                on_change=bool(role.on_change),
-                code_unchanged=bool(code_unchanged),
-                has_code_event=bool(has_code_event),
-                operator_woke=operator_woke and role.workspace != "write",
-                explicit_wake=operator_woke and role.workspace != "write",
-                has_message=message_wake,
-                consumer_wake=consumer_wake,
-                has_unit_failure=unit_failure_wake,
-                has_wait=has_wait,
-                wake_rule_due=wake_rule_due,
-                wake_rule_only=event_rule_only,
-            ))
-            if event_gate.skipped == "no-event":
-                return {"skip": {"skipped": "no-event", "snapshot": snapshot["id"],
-                        "code_digest": snapshot["code_digest"]}}
-        # Only publishers consume snapshot-wide goal/run-wait input.
-        goal_changed = role.workspace == "write" and digest(project.goal.encode()) != snapshot["goal_digest"]
-        deadline = wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
+            project, role_name, time.time(), event_kinds=rule_events,
+            snapshot=snapshot, cursor=cursor,
+            observed=code_unchanged if role.on_change else None))
+        facts = _scheduling.DispatchFacts(
+            event_trigger=bool(event_trigger), continuation=continuation,
+            on_change=role.on_change, code_unchanged=code_unchanged,
+            has_code_event=has_code_event, has_message=message_wake,
+            consumer_wake=consumer_wake, has_unit_failure=unit_failure_wake,
+            has_wait=has_wait, wake_rule_due=wake_rule_due,
+            wake_rule_only=event_rule_only, operator_woke=operator_woke and observer)
+        if event_trigger and _scheduling.evaluate(facts).skipped == "no-event":
+            return {"skip": {"skipped": "no-event", "snapshot": snapshot["id"],
+                    "code_digest": snapshot["code_digest"]}}
+        goal_changed = not observer and digest(project.goal.encode()) != snapshot["goal_digest"]
+        deadline = None if observer else wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
         prior_wait_expired = deadline is not None and time.time() >= deadline
         next_task, progress_self_admits = self_admission(project, self.config, role_name, wake_base)
-        explicit_wake = operator_woke or (role.workspace == "write" and (
-            goal_changed or prior_wait_expired))
-        _dispatch = _scheduling.evaluate(_scheduling.DispatchFacts(
-            event_trigger=bool(event_trigger),
-            continuation=continuation,
-            on_change=bool(role.on_change),
-            code_unchanged=bool(code_unchanged),
-            has_code_event=bool(has_code_event),
-            explicit_wake=bool(explicit_wake),
-            has_message=message_wake,
-            consumer_wake=consumer_wake,
-            has_unit_failure=unit_failure_wake,
-            has_wait=has_wait,
-            wake_rule_due=wake_rule_due,
-            wake_rule_only=event_rule_only,
-            operator_woke=bool(operator_woke and role.workspace != "write"),
-            progress_self_admits=bool(progress_self_admits),
-            has_next_task=bool(next_task),
-        ))
+        _dispatch = _scheduling.evaluate(dataclasses.replace(
+            facts, explicit_wake=operator_woke or goal_changed or prior_wait_expired,
+            progress_self_admits=bool(progress_self_admits), has_next_task=bool(next_task)))
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}

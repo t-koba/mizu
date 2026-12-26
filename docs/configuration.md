@@ -1402,7 +1402,7 @@ mechanism; periodic triggers simply re-evaluate existing pending state.
 including CI cache-change observations), `wait` (due structured waits and
 owned check-result waits), `operator` (a role-cursored operator wake),
 `ready_work`, `code` (an unobserved published code change for an unscheduled
-`on_change` role), and `unit_failure` (a new unacknowledged durable failure fact).
+`on_change` role or a condition of a code wake rule), and `unit_failure` (a new unacknowledged durable failure fact).
 There is no separate `ci` wake kind: receipt-backed CI waits use `wait`, while
 cached CI change/re-wake events use an ordinary declared queue. Unset admits
 every kind except `unit_failure`, which is opt-in; names must be unique known
