@@ -86,8 +86,10 @@ gets no event units. Continuations, schedules and daemon loops are unaffected.
 
 ## Wake sources versus delivered inputs
 
-`should_run` (`src/mizu/role_admission.py`, re-exported from `mizu.runtime`) is the writer-daemon readiness gate. It
-first rejects unarmed/paused/draining control (and deferred sandbox-check
+`should_run` (`src/mizu/role_admission.py`, re-exported from `mizu.runtime`) is the
+`signals` daemon readiness gate. It requires a single configured project role;
+a role outside the project cannot borrow another role’s waits, queues or
+handoff. It first rejects unarmed/paused/draining control (and deferred sandbox-check
 waits). For an enabled writer, an exact committed internal continuation
 then supplies readiness, subject to the producer veto. See [the registry](#internal-writer-continuation-registry).
 Otherwise it checks changed goal digest and operator wake-generation, then a
@@ -125,7 +127,7 @@ a writer, even after `done`, an unexpired run-level `wait`, or a no-progress
 park. Writers still wake through exact subscribed events, declared wait-resolution queue messages, due reminder messages, goal/operator wakes and declared handoffs. Read-only
 observer roles retain their configured `ready_work` admission. This distinction
 is independent of role/holder filtering before page selection and counting;
-unnamed diagnostic callers retain the aggregate project view.
+unnamed ready-set diagnostics retain the aggregate project view.
 
 The ready-set fingerprint is a fixed 64-hex hash of **all** eligible IDs
 and receipt-route terminal evidence and immutable `wait_resolution` proof

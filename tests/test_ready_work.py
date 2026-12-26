@@ -586,14 +586,6 @@ class ReadySetChangeTests(Fixture):
             self.assertEqual(ctx.ready_work_signature, self.signature('reviewer'))
             self.assertNotEqual(ctx.ready_work_signature, self.signature('worker'))
 
-    def test_unnamed_diagnostic_does_not_invent_a_change_for_empty_or_equal_sets(self):
-        engine = self.engine()
-        engine.run(self.project, 'worker')
-        self.assertFalse(should_run(self.project, self.project.snapshots.get()))
-        self.item('same-aggregate-and-worker-set')
-        self.delivered_ready_base()
-        self.assertFalse(should_run(self.project, self.project.snapshots.get()))
-
     def test_signature_schema_validation_and_projection(self):
         from mizu_development.progress import ObsoleteProgressRecord, progress_projection, validate_progress
         self.engine().run(self.project, 'worker')

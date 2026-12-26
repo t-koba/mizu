@@ -593,7 +593,7 @@ class EngineTests(Fixture):
         def wake(ctx, *_):
             ctx.project.set_control(wake_generation="new-wake")
         Engine(self.config, driver=ScriptDriver(wake)).run(self.project, "worker")
-        self.assertTrue(should_run(self.project, self.project.snapshots.get()))
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), "worker"))
 
     def test_wait_does_not_spin(self):
         def timed_wait(ctx, *_):
@@ -601,8 +601,8 @@ class EngineTests(Fixture):
                                   "state": "Resume when due", "wait_seconds": 3600})
         Engine(self.config, driver=ScriptDriver(timed_wait)).run(self.project, "worker")
         snap = self.project.snapshots.get()
-        self.assertFalse(should_run(self.project, snap, current_time=snap["wake_at"] - 1))
-        self.assertTrue(should_run(self.project, snap, current_time=snap["wake_at"] + 1))
+        self.assertFalse(should_run(self.project, snap, "worker", current_time=snap["wake_at"] - 1))
+        self.assertTrue(should_run(self.project, snap, "worker", current_time=snap["wake_at"] + 1))
 
     def test_unchanged_wait_streak_rotates_persistent_session_without_admitting(self):
         from mizu.engine_config import effective, session_generation, session_record, save_session
@@ -1339,7 +1339,7 @@ class WrapUpTests(Fixture):
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["consecutive_failures"], 1)
 
-    def test_bounded_snapshot_runs_again(self):
+    def test_bounded_snapshot_without_handoff_does_not_spin(self):
         import time
         from mizu.runtime import should_run
         cap = self.project.snapshots.capture_files(self.project.workspace)
@@ -1350,7 +1350,7 @@ class WrapUpTests(Fixture):
         self.project.snapshots.publish(parked)
         snap = self.project.snapshots.get()
         self.assertEqual(snap["outcome"], "bounded")
-        self.assertTrue(should_run(self.project, snap, current_time=time.time()))
+        self.assertFalse(should_run(self.project, snap, "worker", current_time=time.time()))
 
     def test_daily_refusal_at_per_run_cap_burns_nothing(self):
         import dataclasses

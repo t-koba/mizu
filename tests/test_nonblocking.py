@@ -21,7 +21,7 @@ class ParkAndContinueTests(Fixture):
             })
         Engine(self.config, driver=ScriptDriver(stalled)).run(self.project, "worker")
         snap = self.project.snapshots.get()
-        self.assertFalse(should_run(self.project, snap))
+        self.assertFalse(should_run(self.project, snap, "worker"))
         self.assertEqual(self.project.snapshots.get()["outcome"], "blocked")
 
 

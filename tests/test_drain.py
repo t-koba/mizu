@@ -16,9 +16,9 @@ class DrainTests(Fixture):
 
     def test_should_run_quiet_while_draining_and_resume_clears(self):
         snap = self.project.snapshots.get()
-        self.assertTrue(should_run(self.project, snap))
+        self.assertTrue(should_run(self.project, snap, "worker"))
         self.project.set_control(draining=True)
-        self.assertFalse(should_run(self.project, snap))
+        self.assertFalse(should_run(self.project, snap, "worker"))
         # Resume clears the drain and admits work again.
         args = parser().parse_args(["--config", str(self.file), "resume", "sample"])
         execute(args)

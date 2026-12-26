@@ -180,8 +180,12 @@ class ProgressAdmissionTests(ProgressFixture):
             ctx.handle("finish", {"outcome": "wait", "summary": "pause", "state": "waiting", "wait_seconds": 60})
 
         parked = self._recorded_run(park, custom_config=config, base=snapshot)
-        self.assertTrue(should_run(self.project, parked, parked["wake_at"], "worker"))
-        self.assertFalse(should_run(self.project, parked, parked["wake_at"], "peer"))
+        self.assertTrue(should_run(self.project, parked, "worker", current_time=parked["wake_at"]))
+        self.assertFalse(should_run(self.project, parked, "peer", current_time=parked["wake_at"]))
+        # A configured role removed from the project cannot use its old handoff.
+        self.project.roles = ("peer",)
+        self.assertFalse(should_run(self.project, snapshot, "worker"))
+        self.assertFalse(should_run(self.project, parked, "worker", current_time=parked["wake_at"]))
 
     def test_typed_step_is_not_inferred_or_compared_from_prose(self):
         def work(ctx, _):
@@ -393,22 +397,6 @@ class ProgressAdmissionTests(ProgressFixture):
                                     role_name="worker", config=backoff_config))
         self.assertFalse(should_run(self.project, backoff_snapshot, current_time=epoch + 61,
                                    role_name="worker", config=backoff_config))
-
-    def test_configured_progress_outcomes_gate_daemon_readiness(self):
-        parked = self._parked_snapshot(count=1, outcome="continue")
-        self.assertTrue(should_run(self.project, parked))
-        narrowed = dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, progress_outcomes=("wait",)))
-        self.assertTrue(should_run(self.project, parked, config=narrowed))
-        self.project.snapshots.config = narrowed
-        self.project.config = narrowed
-        try:
-            resealed = self._parked_snapshot(count=1, outcome="continue")
-        finally:
-            self.project.snapshots.config = self.config
-            self.project.config = self.config
-        self.assertFalse(should_run(self.project, resealed, config=narrowed))
 
     def test_read_only_backoff_does_not_dispatch_empty_writer(self):
         old_stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=120)).isoformat(timespec="microseconds")

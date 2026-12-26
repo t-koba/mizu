@@ -377,8 +377,8 @@ class SchedulingParityTests(Fixture):
         # The original deployment treats done as terminal, not closed; it
         # has none of the new handoff/deadline labels.
         self.project.config = self.config
-        self.assertFalse(should_run(self.project, snap, deadline - 1, "worker"))
-        self.assertTrue(should_run(self.project, snap, deadline, "worker"))
+        self.assertFalse(should_run(self.project, snap, "worker", current_time=deadline - 1))
+        self.assertTrue(should_run(self.project, snap, "worker", current_time=deadline))
         self.assertTrue(should_run(self.project, handoff, role_name="worker"))
         with patch("mizu.role_admission._role_events_due", return_value=True):
             self.assertTrue(should_run(self.project, live, role_name="worker"))
