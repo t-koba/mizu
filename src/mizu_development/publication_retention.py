@@ -323,7 +323,7 @@ def collect(store, policy, index, entries, keys, incoming):
     if all(entry["publication_id"] in pinned for entry in entries):
         return None
     from mizu import publication as module
-    from mizu import acceptance
+    from . import ci_acceptance
     from mizu.kernel.queues import QueueStore
     # Serialize CI request registration with reference discovery and unlink.
     # A request that already owns the lock is observed and pinned; one that
@@ -338,7 +338,7 @@ def collect(store, policy, index, entries, keys, incoming):
                 return None
             locks.enter_context(lock(root / "locks/acceptance.lock", blocking=False))
             limit = min(policy.record_limit, policy.name_processing_limit)
-            pinned.update(acceptance.publication_pins(root, limit))
+            pinned.update(ci_acceptance.publication_pins(root, limit))
             queues = QueueStore(root, store.queues)
             declared = [q for q in queues.queues.values() if q.receipt_refs]
             if declared:

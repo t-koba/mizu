@@ -556,6 +556,7 @@ class AcceptanceTests(Fixture):
         second = check_jobs.submit(later, fresh=True)
         self.run_job()
         self.assertNotEqual(first['id'], second['id'])
+        acceptance.recover(self.project.root)
         self.assertEqual(index.read_bytes(), raw)
         self.assertEqual(acceptance.audit(self.project.root), 2)
         self.assertEqual(acceptance.get(self.project.root, proof['receipt_id'])['producer']['id'], first['id'])

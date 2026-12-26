@@ -264,7 +264,10 @@ object-before-index ordering, no-follow bounded reads, audit/backup/recovery and
 idempotent replay. Repeating an already indexed exact selector returns the same
 ID without querying the provider; a different publication/run/attempt cannot
 replace it. Interrupted object-before-index writes can be recovered using the
-existing acceptance recovery. Concurrent conflicting retention refuses rather
+existing acceptance recovery. Under the writer lock, recovery checks every
+index against the exact receipt ID and source/scope slot in one pass over
+objects. Only after all bindings validate does it fill missing slots, using
+the lexically first receipt ID per missing slot. Concurrent conflicting retention refuses rather
 than silently returning another request's evidence.
 
 Selection checks policy, adapter, local scope and snapshot ID without provider

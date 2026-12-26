@@ -145,6 +145,13 @@ def _publication(root, publication_id, code, snapshot_id):
     return record
 
 
+def publication_pins(root, limit):
+    """Charge every CI object, indexed or not."""
+    from mizu import acceptance
+    for _, value in acceptance._objects(root, acceptance._OBJECTS, limit):
+        yield value['publication_id']
+
+
 def publication_matches(root, value):
     record = _publication(root, value['publication_id'], value['code_digest'],
                           value['scope']['ci']['snapshot_id'])

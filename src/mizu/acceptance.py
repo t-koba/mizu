@@ -474,16 +474,23 @@ def _index(code, bound):
     return f'{_BASE}/index/{code}/{_proof_scope(bound)}.json'
 
 
-def _selected(root, name, code, bound=None):
+def _index_id(root, name):
     value = _read(root, name)
     if not isinstance(value, dict) or set(value) != {'schema', 'receipt_id'} or type(value['schema']) is not int or value['schema'] != 1:
         raise Denied('Invalid acceptance index')
-    receipt = get(root, value['receipt_id'])
+    if not is_digest(value['receipt_id']):
+        raise Denied('Invalid acceptance receipt ID')
+    return value['receipt_id']
+
+
+def _selected(root, name, code, bound=None):
+    receipt_id = _index_id(root, name)
+    receipt = get(root, receipt_id)
     scope = _proof_scope(receipt['scope'])
     if (receipt['code_digest'] != code or scope != Path(name).stem
             or bound is not None and scope != _proof_scope(bound)):
         raise Denied('Acceptance index scope mismatch')
-    return value['receipt_id'], receipt
+    return receipt_id, receipt
 
 
 def retain(project, record, bound, *, producer):
@@ -511,15 +518,19 @@ def _retain(root, value):
 
 def _select(root, receipt_id, value):
     name = _index(value['code_digest'], value['scope'])
-    _directory(root, str(Path(name).parent))
     # Object is durable before index. A retry repairs this crash window.
-    if (root / name).exists() or (root / name).is_symlink():
+    if _present(root, name):
         selected, _ = _selected(root, name, value['code_digest'], value['scope'])
         # A class index may select another input. Pin this producer's
         # exact provenance, not the selected producer's scope, in its job.
         return receipt_id if 'cache_input_empty' in value['scope'] else selected
-    atomic_write(root / name, canonical({'schema': 1, 'receipt_id': receipt_id}), exclusive=True)
+    _write_index(root, name, receipt_id)
     return receipt_id
+
+
+def _write_index(root, name, receipt_id):
+    _directory(root, str(Path(name).parent))
+    atomic_write(root / name, canonical({'schema': 1, 'receipt_id': receipt_id}), exclusive=True)
 
 
 def retained_projection(project, snapshot):
@@ -632,12 +643,6 @@ def effective(project, snapshot):
     return effective_projection(project, snapshot)[0]
 
 
-def publication_pins(root, limit):
-    """Charge every CI object, indexed or not."""
-    for _, value in _objects(root, _OBJECTS, limit):
-        yield value['publication_id']
-
-
 def _objects(root, relative, limit=None):
     info = _present(root, relative)
     if not info:
@@ -674,19 +679,30 @@ def _audit(root, recovery=None):
     members = {p.name for p in children(_BASE)}
     if members - {'objects', 'local', 'index'}:
         raise Denied('Invalid acceptance store members')
-    count = 0
-    for directory in (_OBJECTS, _LOCAL):
-        for key, value in _objects(root, directory):
-            count += 1
-            if recovery is not None:
-                recovery[key] = value
+    # Join each pointer to its exact source/scope and receipt in one pass.
+    # Keep only slot names and IDs, never the archive of command bodies.
+    selected = {}
     for directory in children(f'{_BASE}/index') if 'index' in members else ():
         if not is_digest(directory.name):
             raise Denied('Invalid acceptance index source')
         for path in children(f'{_BASE}/index/{directory.name}'):
             if not path.name.endswith('.json') or not is_digest(path.stem):
                 raise Denied('Invalid acceptance index name')
-            _selected(root, path.relative_to(root).as_posix(), directory.name)
+            name = path.relative_to(root).as_posix()
+            selected[name] = _index_id(root, name)
+    count = 0
+    for directory in (_OBJECTS, _LOCAL):
+        for key, value in _objects(root, directory):
+            count += 1
+            name = _index(value['code_digest'], value['scope'])
+            if name in selected:
+                if selected[name] == key:
+                    selected[name] = None
+            elif recovery is not None:
+                # Preserve the first ID in lexical order for an unindexed slot.
+                recovery[name] = min(key, recovery.get(name, key))
+    if any(selected.values()):
+        raise Denied('Acceptance index scope mismatch or missing receipt')
     return count
 
 
@@ -699,10 +715,10 @@ def recover(root):
     # Audit and enumerate under the writer's lock: temporary atomic-write
     # files are never mistaken for corrupt receipts by concurrent recovery.
     with lock(root / 'locks/acceptance.lock'):
-        objects = {}
-        _audit(root, objects)
-        for key, value in sorted(objects.items()):
-            _select(root, key, value)
+        missing = {}
+        _audit(root, missing)
+        for name, key in missing.items():
+            _write_index(root, name, key)
 
 
 def recover_run(project, run_id):

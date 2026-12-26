@@ -18,7 +18,7 @@ from support import ci_binding, CitationFixture, bind_delivery, set_project_targ
 from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
 from mizu import acceptance
-from mizu_development import ci_requests, ci_waits, publication_retention
+from mizu_development import ci_acceptance, ci_requests, ci_waits, publication_retention
 from mizu.config import EvidenceBounds, load
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
@@ -298,7 +298,7 @@ class CollectionTests(RetentionFixture):
         local.unlink()
         for read in (lambda: acceptance.get(self.root, local.stem),
                      lambda: acceptance.recover(self.root),
-                     lambda: list(acceptance.publication_pins(self.root, self.policy.record_limit))):
+                     lambda: list(ci_acceptance.publication_pins(self.root, self.policy.record_limit))):
             with self.assertRaisesRegex(Denied, "Misplaced"):
                 read()
         first, second = self.record(1), self.record(2)
