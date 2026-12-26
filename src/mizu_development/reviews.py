@@ -27,13 +27,15 @@ def authorized(role) -> bool:
 
 
 def context_authorized(context) -> bool:
-    return authorized(context.role) and not getattr(context, "ephemeral", False)
+    return (authorized(context.role) and not getattr(context, "ephemeral", False)
+            and context.role.name in context.project.roles)
 
 
 def prompt(context) -> dict:
     allowed = context_authorized(context)
     return {"review_authority": {"authorized": allowed,
-                                 "reviewed_snapshot": context.snapshot["id"] if allowed else None}}
+                                 "reviewed_snapshot": context.snapshot["id"] if allowed else None},
+            "publication_state": publication_state(context)}
 
 
 def finish(context, verdict):
@@ -149,7 +151,10 @@ def observed(project, role, cursor, source, *, for_diff=False) -> bool:
 
 def _current_reviews(context):
     """Only selected, currently trusted holders count toward a new decision."""
+    assigned = set(context.project.roles)
     for holder in context.config.publication.reviewers:
+        if holder not in assigned:
+            continue
         role = context.config.roles.get(holder)
         if role is None or not authorized(role):
             continue

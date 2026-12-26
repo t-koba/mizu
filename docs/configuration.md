@@ -3095,9 +3095,12 @@ With reviewers selected, `required_approvals` must be an integer from 1
 through the number of selected holders. With no reviewers it must be 0
 (the default).
 
-At least `required_approvals` distinct selected holders
-must approve the captured code digest of the reviewed input. A missing,
-malformed, stale, unauthorized or non-approve cursor contributes zero, not a
+At least `required_approvals` distinct selected holders currently assigned to
+the project must approve the captured code digest of the reviewed input.
+Removing a role from `project.roles` excludes its cursor from readiness and
+publication decisions without erasing its historical verdict or lowering the
+threshold. A missing, malformed, stale, unauthorized or non-approve cursor
+contributes zero, not a
 veto: two approvals and one `changes_requested` satisfy 2-of-3. Copying another
 holder's cursor cannot contribute an approval. The gate evaluates only each
 selected holder's current cursor, never older receipts.

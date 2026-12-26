@@ -231,6 +231,10 @@ class ReviewVerdictTests(PublishFixture):
         self.review()
         source = self.project.snapshots.get()
         cursor = read_json(self.project.root / "observed" / "reviewer.json")
+        # The global grant does not keep a removed project role in quorum.
+        with patch.object(self.project, "roles", ["worker"]):
+            self.denied()
+            self.assertEqual(self.publication_state()["cause"], "awaiting_review")
         self.revoke_reviewer()
         # Historical fact: the structurally valid receipt still reads under
         # its recorded holder identity despite the lost trust.
