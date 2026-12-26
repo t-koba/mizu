@@ -7,7 +7,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from support import Fixture
+from support import CitationFixture
 from mizu import storage
 from mizu.admission import check_slot_exclusion
 from mizu.config import load
@@ -30,7 +30,7 @@ def _lock_is_busy(path):
         return True
 
 
-class SnapshotRetentionTests(Fixture):
+class SnapshotRetentionTests(CitationFixture):
     def setUp(self):
         super().setUp()
         self.project.snapshots.history_index = 2
