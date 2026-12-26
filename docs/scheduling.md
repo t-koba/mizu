@@ -1643,7 +1643,10 @@ scan. No new snapshot/object reclamation or smoke expiry is introduced.
 default-disabled by `[limits].safe_point_yield_quantum = 0`. A nonzero quantum
 permits an opportunity only at a supported, quiescent driver checkpoint when a
 live FIFO waiter is observed; the observation does not admit or prioritize any
-request. The host obtains one finish-only seal and preserves its chosen outcome.
+request. At checkpoint creation, claim, launch and settlement the effective role
+and its authority must both retain workspace write and `finish` without native
+tools. Ephemeral contexts, including children, cannot checkpoint.
+The host obtains one finish-only seal and preserves its chosen outcome.
 Only an unbounded continuation seal gets an intent, committed in the atomic
 snapshot pointer update. No registry entry exists for an unpublished yield.
 Non-continuation outcomes are not requeued. Ordinary

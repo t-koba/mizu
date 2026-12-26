@@ -68,12 +68,8 @@ class EngineExecutionMixin:
         with context.mutex:
             context.check_deadlines(wrap_up=True)
             profile = profile or context.role.profile
-            authority = context.turn_authority_role or context.role
             if (checkpoint is None or context.config.engine(profile) != checkpoint.engine
-                    or context.role.workspace != "write" or authority.workspace != "write"
-                    or context.delegated_child or context.ephemeral
-                    or context.role.engine_tools or authority.engine_tools
-                    or "finish" not in context.role.capabilities):
+                    or not context.checkpoint_writer()):
                 raise Denied("Checkpoint seal requires a supported driver and finish grant")
             if safe_point_yield:
                 safe_point.begin(context, profile)

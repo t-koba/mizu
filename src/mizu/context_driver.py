@@ -1,11 +1,4 @@
-"""Context execution lifecycle: exec session, driver checkpoint and cancellation state.
-
-These methods own one Context's execution boundary -- the persistent exec
-session, the driver-checkpoint seal lifecycle, and the cancellation/wake state
-that decides whether work may continue. They are mixed back into ``Context``,
-so every existing ``Context.method`` reference and ``patch.object(Context, ...)``
-call site keeps resolving unchanged. No behaviour, grant or default changes.
-"""
+"""Context execution lifecycle: exec session, driver checkpoints and cancellation."""
 from __future__ import annotations
 
 from .drivers import DriverCheckpoint
@@ -36,13 +29,26 @@ class ContextDriverMixin:
         """Expose no ordinary operation in a claimed checkpoint seal phase."""
         return tuple(c for c in self.role.capabilities if not self.checkpoint_seal_only or c == "finish")
 
+    def checkpoint_writer(self):
+        """Recheck the effective writer and its authority at each seal boundary."""
+        authority = self.turn_authority_role or self.role
+        return (not self.ephemeral and self.role.workspace == authority.workspace == "write"
+                and not self.role.engine_tools and not authority.engine_tools
+                and "finish" in self.role.capabilities and "finish" in authority.capabilities)
+
+    def _checkpoint_quiescent(self, engine, unit):
+        return ((engine, unit) in (("claude", "query"), ("codex", "turn"))
+                and self.checkpoint_writer() and self.operations_stopped.is_set()
+                and not self.request_deadlines and not self.request_failure_pending
+                and self.admission_error is None and self.admission_exception is None
+                and not self.operation_active.is_set() and self.joins_idle.is_set())
+
     def begin_driver(self, engine: str, unit: str):
         """Invalidate a prior boundary before launch; a claimed one is final."""
         with self.mutex:
             if self.checkpoint_seal_only:
                 self.check_deadlines(wrap_up=True)
-                authority = self.turn_authority_role or self.role
-                if (not self._checkpoint_launch_pending or self.role.engine_tools or authority.engine_tools
+                if (not self._checkpoint_launch_pending or not self.checkpoint_writer()
                         or (engine, unit) != (self._checkpoint_engine, self._checkpoint_unit)):
                     raise Denied("No inference in the checkpoint seal phase")
                 self._checkpoint_launch_pending = False
@@ -58,26 +64,12 @@ class ContextDriverMixin:
         """
         with self.mutex:
             self.driver_checkpoint = None
-            authority = self.turn_authority_role or self.role
+            quiescent = self._checkpoint_quiescent(engine, unit)
             if self.checkpoint_seal_only:
-                self._checkpoint_settled = (
-                    self._checkpoint_driver_started and (engine, unit) == (self._checkpoint_engine, self._checkpoint_unit)
-                    and (engine, unit) in (("claude", "query"), ("codex", "turn"))
-                    and self.role.workspace == "write" and authority.workspace == "write"
-                    and not self.delegated_child and not self.ephemeral
-                    and not self.role.engine_tools and not authority.engine_tools and self.operations_stopped.is_set()
-                    and not self.request_deadlines and not self.request_failure_pending
-                    and self.admission_error is None and self.admission_exception is None
-                    and not self.operation_active.is_set() and self.joins_idle.is_set())
+                self._checkpoint_settled = (quiescent and self._checkpoint_driver_started
+                    and (engine, unit) == (self._checkpoint_engine, self._checkpoint_unit))
                 return
-            if ((engine, unit) not in (("claude", "query"), ("codex", "turn"))
-                    or self.role.workspace != "write" or authority.workspace != "write"
-                    or self.delegated_child or self.ephemeral
-                    or self.role.engine_tools or authority.engine_tools or self.finished is not None
-                    or self.checkpoint_seal_only or not self.operations_stopped.is_set()
-                    or self.request_deadlines or self.request_failure_pending
-                    or self.admission_error is not None or self.admission_exception is not None
-                    or self.operation_active.is_set() or not self.joins_idle.is_set() or not self.request_count):
+            if not quiescent or self.finished is not None or not self.request_count:
                 return
             self.driver_checkpoint = DriverCheckpoint(engine, unit, self.execution_attempt, self.request_count)
             if self.config.limits.safe_point_yield_quantum:
@@ -95,18 +87,11 @@ class ContextDriverMixin:
             self.check_deadlines(wrap_up=True)  # stop/authority and bounds win
             if self.bound_hit is not None:
                 raise Denied(self._bound_message())
-            authority = self.turn_authority_role or self.role
             if (checkpoint is None or checkpoint is not self.driver_checkpoint
-                    or (checkpoint.engine, checkpoint.unit) not in (("claude", "query"), ("codex", "turn"))
                     or checkpoint.execution_attempt != self.execution_attempt
                     or checkpoint.requests != self.request_count
-                    or self.role.workspace != "write" or authority.workspace != "write"
-                    or self.delegated_child or self.ephemeral
-                    or self.role.engine_tools or authority.engine_tools or self.finished is not None
-                    or self.checkpoint_seal_only or not self.operations_stopped.is_set()
-                    or self.request_deadlines or self.request_failure_pending
-                    or self.admission_error is not None or self.admission_exception is not None
-                    or self.operation_active.is_set() or not self.joins_idle.is_set()):
+                    or self.finished is not None or self.checkpoint_seal_only
+                    or not self._checkpoint_quiescent(checkpoint.engine, checkpoint.unit)):
                 raise Denied("No quiescent driver checkpoint")
             self.checkpoint_seal_only = True
             self._checkpoint_engine = checkpoint.engine

@@ -474,6 +474,11 @@ class SyntheticEngineTests(Fixture):
             with self.assertRaises(Denied):
                 ctx.begin_driver(wrong_engine, wrong_unit)
             self.assertTrue(ctx._checkpoint_launch_pending)
+            role = ctx.role
+            ctx.role = dataclasses.replace(role, capabilities=())
+            with self.assertRaises(Denied):
+                ctx.begin_driver(engine, unit)
+            ctx.role = role
             ctx.begin_driver(engine, unit)
             self.assertFalse(ctx._checkpoint_launch_pending)
             self.assertTrue(ctx._checkpoint_driver_started)
