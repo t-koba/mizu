@@ -510,7 +510,9 @@ is rechecked immediately rather than waiting for a file change. A unit that ends
 caps that hold at the next possible delivery, respecting ordinary spacing.
 The first change to the watched state after that unit (a message, a check result, an operator wake)
 lifts the hold, and the role may run again once its ordinary spacing has
-passed. The daemon watches for changes before checking for already completed
+passed. If spacing expires between dispatch evaluation and sleep, the daemon
+rechecks immediately rather than waiting for an unrelated change.
+The daemon watches for changes before checking for already completed
 checks and due messages, so an arrival during that check also lifts the hold.
 The bound remains a wake deadline. Event dispatch (`--event`) and the
 other daemon policies are unaffected.

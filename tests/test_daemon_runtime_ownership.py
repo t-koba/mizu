@@ -208,6 +208,14 @@ class DaemonRuntimeOwnershipTests(Fixture):
             clock[0] = deadline
             return "deadline"
 
+        def monotonic():
+            # After the second dispatch, preempt the daemon just as it
+            # starts spacing. No watched state changes to rescue a lost wake.
+            at = clock[0]
+            if len(run_times) == 2 and at == 103:
+                clock[0] += 4
+            return at
+
         with (patch.object(daemon_runtime.threading, "Event", return_value=stop),
               patch.object(daemon_runtime.signal, "signal"),
               patch.object(daemon_runtime, "lock", return_value=nullcontext()),
@@ -223,15 +231,15 @@ class DaemonRuntimeOwnershipTests(Fixture):
                            side_effect=wait_until) as wake_wait,
               patch("mizu.runtime.Engine") as engine,
               patch("builtins.print")):
-            clock_time.monotonic.side_effect = lambda: clock[0]
+            clock_time.monotonic.side_effect = monotonic
             engine.return_value.run.side_effect = lambda *_a, **_kw: (
                 run_times.append(clock[0]) or {
                     "status": "completed",
                     "finish": {"outcome": "continue", "next_step": "Repeat the step"}})
             daemon_runtime.daemon(config, "sample", "worker")
-        self.assertEqual(run_times, [100.0, 103.0, 106.0])
+        self.assertEqual(run_times, [100.0, 103.0, 107.0])
         self.assertEqual([call.args[3] for call in wake_wait.call_args_list],
-                         [103.0, 106.0, 109.0])
+                         [103.0, 107.0, 110.0])
 
     def test_daemon_wake_boundary_covers_loaded_config_inputs(self):
         # A settled daemon must arm and wait on the loaded config's bounded

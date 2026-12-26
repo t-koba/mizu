@@ -74,7 +74,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
         if fact and one_shot is not None:
             one_shot.append(at)
 
-    if held or ordinary_after > now_mono:
+    if ordinary_after:
         candidates.append(max(now_mono, ordinary_after))
     control = {}
     if project is not None:
@@ -252,9 +252,13 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     input_files += (admission.queue_state_path(config),)
                 baseline = daemon_wake.fingerprint(root, config_path,
                                                    config_files=input_files)
-                if hold_fingerprint is not None and (
-                        baseline != hold_fingerprint or time.monotonic() >= ordinary_after):
+                if hold_fingerprint is not None and baseline != hold_fingerprint:
                     ordinary_after = min(ordinary_after, spacing_after)
+                    hold_fingerprint = None
+                # Consume a bound only at the start of a fresh pass. If it
+                # crosses before sleep, the waiter must still return at once.
+                if ordinary_after and time.monotonic() >= ordinary_after:
+                    ordinary_after = 0.0
                     hold_fingerprint = None
                 try:
                     updated = load(config.file)
