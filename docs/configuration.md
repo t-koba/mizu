@@ -2209,8 +2209,12 @@ choice adds no current-work index scan. `"allow"` does not claim that an
 external wake route exists; the deployment owns that choice.
 
 The host separately and unconditionally refuses bare parking while an approved
-publication awaits harvest or while any dispatched batch for the exact
-published receipt lacks complete terminal run evidence. This safeguard is not
+publication awaits harvest or while any dispatched batch for the current code
+digest lacks complete terminal run evidence. Development policy checks each
+retained publication ID and SHA across branches, not just the newest receipt.
+An unreadable or incomplete receipt index, a matching set beyond the configured
+publication evidence bounds or unknown request coverage also prevents bare
+parking. This safeguard is not
 affected by `ready_work_bare_wait`; use explicit `wait_seconds` (or
 `wait_for_check` when applicable) or continue working. A registered work-item
 wait alone does not authorize bare parking. Timed/check waits and roles without

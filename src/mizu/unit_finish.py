@@ -115,58 +115,6 @@ def _bare_wait_work_denial(context):
             "ready item (held: move to blocked with a concrete wait, or to done/dropped)")
 
 
-def _bare_wait_refusal(subject):
-    return (f"Bare writer wait refused with {subject}: use a timed wait while external "
-            "evidence is pending or continue working")
-
-
-def _bare_wait_external_denial(context):
-    """Require retained terminal evidence for each exact dispatched batch."""
-    try:
-        if "work_items_transition" not in context.role.capabilities:
-            return None
-        role_name = context.role.name
-        cause = reviews.publication_state(context).get("cause")
-        if cause == "approved_queued":
-            return ("Bare writer wait refused with an approved_queued publication: "
-                    "publication_ci does not wake on receipt. Finish with a timed wait")
-        if cause != "published":
-            return None
-        code_digest = (context.snapshot or {}).get("code_digest")
-        if not isinstance(code_digest, str) or not code_digest:
-            return _bare_wait_refusal("published CI receipt identity is unavailable")
-        from .publication import Publication
-        page = Publication.list_receipts(
-            context.project.root, code_digest=code_digest, limit=1,
-            policy=getattr(context.config, "publication_evidence", None))
-        pubs = (page or {}).get("publications") or []
-        if not pubs:
-            return _bare_wait_refusal("published CI receipt could not be revalidated")
-        receipt = pubs[0]
-        publication_id = receipt.get("publication_id")
-        published_sha = receipt.get("published_sha")
-        if (not isinstance(role_name, str) or not role_name
-                or not isinstance(publication_id, str) or not publication_id
-                or not isinstance(published_sha, str) or not published_sha):
-            return _bare_wait_refusal("published CI receipt identity is malformed")
-        from mizu_development.ci_requests import CiRequests
-        requests = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
-        batches = requests.exact_batches(publication_id, published_sha)
-        if batches is None:
-            return _bare_wait_refusal("published CI has unknown or incomplete exact request coverage")
-        for batch in batches:
-            if batch["state"] == "not_dispatched":
-                continue
-            if ci_waits.terminal_request_batch(batch):
-                continue
-            return _bare_wait_refusal(
-                "published CI lacks complete terminal evidence for every dispatched run")
-        return None
-    except Exception:
-        return _bare_wait_refusal(
-            "complete published CI request evidence is unestablished")
-
-
 class ContextFinishMixin:
     def _handoff_refusal(self, reason: str) -> str:
         """Name the invalid handoff and the resolved finish-effect contract."""
@@ -328,7 +276,7 @@ class ContextFinishMixin:
                 work_denial = _bare_wait_work_denial(self)
                 if work_denial is not None:
                     raise Denied(work_denial)
-                external = _bare_wait_external_denial(self)
+                external = reviews.bare_wait_denial(self)
                 if external is not None:
                     raise Denied(external)
             if args["finish_effects"]["waiting"]:

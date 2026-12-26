@@ -547,14 +547,13 @@ class BareWaitExternalInflightTests(Fixture):
         self.config = dataclasses.replace(self.config, vcs=vcs)
         self.project.config = self.config
         self.project.work_items.vcs = vcs
-        self.project.work_items.vcs = vcs
 
-    def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None):
+    def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None, branch="published"):
         from mizu.distribution import public_source_identity
         from mizu.publication import Publication
         snap = self.project.snapshots.get()
         publication = Publication(self.project.root, source,
-                                  code_digest or snap["code_digest"], "published", "push",
+                                  code_digest or snap["code_digest"], branch, "push",
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
@@ -668,7 +667,7 @@ class BareWaitExternalInflightTests(Fixture):
         from unittest.mock import patch
         from mizu_development import reviews
         cases = [
-            # A publication_ci wait reports receipt but does not wake its holder.
+            # A future notice does not establish current publication.
             ("refuse", None), ("refuse", "publication_ci"),
             ("allow", None), ("allow", "publication_ci"),
         ]
@@ -680,10 +679,10 @@ class BareWaitExternalInflightTests(Fixture):
                 ctx = self.context("worker")
                 if held == "publication_ci":
                     self._hold_publication_ci()
-                with patch.object(reviews, "publication_state",
+                with patch.object(reviews, "_review_state",
                                   return_value={"cause": "approved_queued"}):
                     with self.assertRaisesRegex(
-                            Denied, "approved_queued.*publication_ci.*does not wake on receipt"):
+                            Denied, "approved_queued.*timed wait"):
                         self._bare(ctx)
 
     def test_approved_queued_timed_and_reader_park(self):
@@ -691,7 +690,7 @@ class BareWaitExternalInflightTests(Fixture):
         from mizu_development import reviews
         self._configure("refuse", True)
         self._select_branch()
-        with patch.object(reviews, "publication_state",
+        with patch.object(reviews, "_review_state",
                           return_value={"cause": "approved_queued"}):
             timed = self.context("worker").handle(
                 "finish", {"outcome": "wait", "summary": "Timed", "state": "Due", "wait_seconds": 60})
@@ -744,6 +743,17 @@ class BareWaitExternalInflightTests(Fixture):
                         self._bare(ctx)
                 else:
                     self.assertEqual(self._bare(ctx), {"sealed": True})
+
+    def test_newer_publication_cannot_hide_an_unsettled_request(self):
+        self._configure()
+        self._select_branch()
+        from mizu.publication import Publication
+        self._publish()
+        self._publish(branch="other", source="f" * 40, sha="b" * 40)
+        _, older = Publication.list_receipts(self.project.root)["publications"]
+        self._dispatch_unresolved(older["publication_id"], older["published_sha"])
+        with self.assertRaisesRegex(Denied, "published CI.*terminal evidence"):
+            self._bare(self.context("worker"))
 
     def test_one_request_terminal_result_does_not_settle_another_batch(self):
         from mizu import held_fact_events
@@ -900,9 +910,6 @@ class BareWaitExternalInflightTests(Fixture):
         self._publish()
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
         # An exact CI query that cannot establish completion is not proof that no run remains.
-        self.setUp()
-        self._configure("refuse", True)
-        self._select_branch()
         for label, failure in (
                 ("unknown", {"return_value": None}),
                 ("unreadable", {"side_effect": OSError("CI request index unreadable")})):
@@ -915,14 +922,13 @@ class BareWaitExternalInflightTests(Fixture):
                 with patch.object(CiRequests, "exact_batches", **failure):
                     with self.assertRaisesRegex(Denied, "published.*CI"):
                         self._bare(self.context("worker"))
-        # An unreadable work-item index cannot prove a matching wake route.
-        self.setUp()
-        self._configure("refuse", True)
+
+    def test_unreadable_receipt_cannot_prove_zero_dispatches(self):
+        from unittest.mock import patch
+        from mizu.publication import Publication
+        self._configure()
         self._select_branch()
-        receipt = self._publish()
-        self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
-        ctx = self.context("worker")
-        with patch.object(ctx.project.work_items, "current_items",
-                           side_effect=OSError("index unreadable")):
-            with self.assertRaisesRegex(Denied, "published.*CI"):
-                self._bare(ctx)
+        self._publish()
+        with patch.object(Publication, "read_receipt", side_effect=OSError("unreadable")):
+            with self.assertRaisesRegex(Denied, "incomplete publication"):
+                self._bare(self.context("worker"))

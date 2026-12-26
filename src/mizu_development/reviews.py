@@ -161,7 +161,6 @@ def publication_state(context) -> dict:
     receipt from a since-deauthorized holder stays readable as history via
     cursor_review, but never signals approval readiness here.
     """
-    state = {"cause": "awaiting_review", "verdict": None, "reviewer": None}
     code_digest = context.snapshot["code_digest"]
     if code_digest is not None:  # None would list receipts without a digest filter.
         try:
@@ -171,10 +170,15 @@ def publication_state(context) -> dict:
             # receipts, so a match is conclusive; scan_stopped means only that
             # more may exist beyond the bound, never that a match is invalid.
             if page["publications"]:
-                return {**state, "cause": "published"}
+                return {"cause": "published", "verdict": None, "reviewer": None}
         except (OSError, ValueError, TypeError, AttributeError, RecursionError, Denied, LimitExceeded):
             pass  # An unavailable receipt is not proof of publication.
 
+    return _review_state(context)
+
+
+def _review_state(context):
+    state = {"cause": "awaiting_review", "verdict": None, "reviewer": None}
     policy = context.config.publication
     if not policy.reviewers or policy.required_approvals < 1:
         return {**state, "cause": "review_not_configured"}
@@ -192,6 +196,39 @@ def publication_state(context) -> dict:
         return state
     return {"cause": "changes_requested", "verdict": "changes_requested",
             "reviewer": rejecting_holder}
+
+
+def bare_wait_denial(context):
+    """Indefinite writer parking requires complete local dispatch evidence."""
+    from . import ci_waits
+    from .ci_requests import CiRequests
+
+    if "work_items_transition" not in context.role.capabilities:
+        return None
+
+    def refuse(subject):
+        return (f"Bare writer wait refused with {subject}: use a timed wait while external "
+                "evidence is pending or continue working")
+
+    try:
+        root = context.project.root
+        receipts = Publication.receipts_for_digest(
+            root, context.snapshot["code_digest"], policy=context.config.publication_evidence)
+        if not receipts:
+            if _review_state(context)["cause"] == "approved_queued":
+                return refuse("an approved_queued publication awaiting a receipt")
+            return None
+        requests = CiRequests(root, context.config.ci_requests)
+        for receipt in receipts:
+            batches = requests.exact_batches(receipt["publication_id"], receipt["published_sha"])
+            if batches is None:
+                return refuse("published CI has unknown or incomplete exact request coverage")
+            for batch in batches:
+                if batch["state"] != "not_dispatched" and not ci_waits.terminal_request_batch(batch):
+                    return refuse("published CI lacks complete terminal evidence for every dispatched run")
+    except Exception:
+        return refuse("incomplete publication or published CI evidence")
+    return None
 
 
 def require_approvals(context, code_digest) -> tuple[dict, ...]:

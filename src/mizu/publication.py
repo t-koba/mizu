@@ -2232,6 +2232,26 @@ class Publication:
         return {branch: page(branch) for branch in branches}, len(heads) > limit
 
     @classmethod
+    def receipts_for_digest(cls, project_root, code_digest, *, policy):
+        """Return every live receipt summary for one digest or refuse uncertainty.
+
+        Unlike a display listing, this cannot skip unreadable matches or
+        substitute a partial scan for the writer's complete inventory.
+        """
+        if not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest):
+            raise Denied("Invalid code digest for publication listing")
+        store = cls._receipt_store(project_root)
+        index = cls._read_key_index(store, policy)
+        if index is None:
+            return []
+        page = cls._index_page(project_root, store, index, limit=policy.record_limit,
+                               policy=policy, code_digest=code_digest, branch=None,
+                               published_sha=None, cursor_key=None)
+        if page is None or page["truncated"] or index["stamp"] != _directory_stamp(store.root):
+            raise Denied("Incomplete publication evidence for code digest")
+        return page["publications"]
+
+    @classmethod
     def list_receipts(cls, project_root: Path, *, code_digest: str | None = None,
                       branch: str | None = None, published_sha: str | None = None,
                       limit: int = LIST_PAGE_LIMIT, cursor: str | None = None, strict: bool = False,
