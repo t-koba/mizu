@@ -234,8 +234,11 @@ whole Mizu source capture, **not** a Git tree SHA or a public projection digest.
 The adapter must refuse when it cannot establish that identity. In particular,
 a publication's projection digest alone cannot establish the whole capture if
 publication omitted files. The host separately resolves the exact immutable
-publication receipt and matches both whole-source digest and published SHA;
-it never substitutes a later branch head or changes external receipt identity.
+publication receipt and matches both whole-source digest and published SHA.
+If the publication names a snapshot, that ID must match the acceptance scope
+at ingestion and on every proof read. Another snapshot of identical code
+cannot use that binding. A publication without a snapshot ID still requires
+an exact snapshot selector. The host never substitutes a later branch head.
 No shipped adapter is presumed to meet this contract merely by supporting status.
 
 Transport bounds remain `[vcs].max_bytes` and `timeout_seconds`, including

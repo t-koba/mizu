@@ -338,19 +338,9 @@ def _cache_pair(value):
 
 def _scope(value):
     if isinstance(value, dict) and 'ci' in value:
-        from mizu_development.ci_acceptance import policy
-        ci = value['ci']
-        if (not isinstance(ci, dict) or set(ci) != {'policy', 'adapter', 'snapshot_id'}
-                or not is_digest(ci['adapter']) or not is_digest(ci['snapshot_id'])):
-            raise Denied('Invalid CI scope binding')
-        policy(ci['policy'], value.get('commands', []))
-        local = {k: v for k, v in value.items() if k != 'ci'}
-        if 'cache_input' in local or ci['policy']['acceptance_scope'] != _scope(local):
-            raise Denied('CI policy acceptance scope mismatch')
-        if len(canonical(value)) > MAX_ACCEPTANCE_SCOPE_BYTES:
-            raise Denied('Acceptance scope exceeds receipt bound')
-        return digest(canonical(value))
-    if (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
+        from mizu_development.ci_acceptance import validate_scope
+        validate_scope(value)
+    elif (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
                                                          {'commands', 'execution', 'environment', 'image', 'cache_input', 'cache_input_empty'})
             or not is_digest(value['execution']) or not is_digest(value['environment'])
             or not isinstance(value['image'], str)
@@ -358,10 +348,12 @@ def _scope(value):
             or not isinstance(value['commands'], list) or not 1 <= len(value['commands']) <= 32
             or any(not isinstance(c, str) or not c or '\x00' in c or '\n' in c for c in value['commands'])):
         raise Denied('Invalid acceptance scope')
-    _cache_pair(value)
-    if len(canonical(value)) > MAX_ACCEPTANCE_SCOPE_BYTES:
+    else:
+        _cache_pair(value)
+    raw = canonical(value)
+    if len(raw) > MAX_ACCEPTANCE_SCOPE_BYTES:
         raise Denied('Acceptance scope exceeds receipt bound')
-    return digest(canonical(value))
+    return digest(raw)
 
 
 def normalize(record, bound, *, producer):
@@ -460,10 +452,10 @@ def _proof_scope(bound):
 
     The execution-start classification gives two fixed lookup slots.
     """
-    _scope(bound)
-    if 'cache_input_empty' in bound:
-        bound = {k: v for k, v in bound.items() if k != 'cache_input'}
-    return digest(canonical(bound))
+    identity = _scope(bound)
+    if 'cache_input_empty' not in bound:
+        return identity
+    return digest(canonical({k: v for k, v in bound.items() if k != 'cache_input'}))
 
 
 def _slot(code, base, empty):
@@ -487,10 +479,11 @@ def _selected(root, name, code, bound=None):
     if not isinstance(value, dict) or set(value) != {'schema', 'receipt_id'} or type(value['schema']) is not int or value['schema'] != 1:
         raise Denied('Invalid acceptance index')
     receipt = get(root, value['receipt_id'])
-    if (receipt['code_digest'] != code or _proof_scope(receipt['scope']) != Path(name).stem
-            or bound is not None and _proof_scope(receipt['scope']) != _proof_scope(bound)):
+    scope = _proof_scope(receipt['scope'])
+    if (receipt['code_digest'] != code or scope != Path(name).stem
+            or bound is not None and scope != _proof_scope(bound)):
         raise Denied('Acceptance index scope mismatch')
-    return value['receipt_id']
+    return value['receipt_id'], receipt
 
 
 def retain(project, record, bound, *, producer):
@@ -521,7 +514,7 @@ def _select(root, receipt_id, value):
     _directory(root, str(Path(name).parent))
     # Object is durable before index. A retry repairs this crash window.
     if (root / name).exists() or (root / name).is_symlink():
-        selected = _selected(root, name, value['code_digest'], value['scope'])
+        selected, _ = _selected(root, name, value['code_digest'], value['scope'])
         # A class index may select another input. Pin this producer's
         # exact provenance, not the selected producer's scope, in its job.
         return receipt_id if 'cache_input_empty' in value['scope'] else selected
@@ -552,7 +545,7 @@ def retained_projection(project, snapshot):
             continue
         if not path.name.endswith('.json') or not is_digest(path.stem):
             raise Denied('Invalid acceptance index name')
-        receipt_id = _selected(project.root, f'{name}/{path.name}', code)
+        receipt_id, _ = _selected(project.root, f'{name}/{path.name}', code)
         return {'passed': True, 'code_digest': code, 'source': 'retained_acceptance',
                 'receipt_id': receipt_id, 'applicability': 'unassessed'}
     return None
@@ -595,7 +588,7 @@ def effective_projection(project, snapshot):
                 name = _index(snapshot['code_digest'], candidate)
                 if not _present(project.root, name):
                     continue
-                receipt_id = _selected(project.root, name, snapshot['code_digest'], candidate)
+                receipt_id, _ = _selected(project.root, name, snapshot['code_digest'], candidate)
                 if candidate.get('cache_input_empty') is False and not allow:
                     diagnostic = {'status': 'inapplicable', 'reason': 'nonempty_cache_input',
                                   'allow_nonempty_cache': False, 'receipt_id': receipt_id}
@@ -608,7 +601,7 @@ def effective_projection(project, snapshot):
             if bound is not None:
                 name = _index(snapshot['code_digest'], bound)
                 if _present(project.root, name):
-                    receipt_id = _selected(project.root, name, snapshot['code_digest'], bound)
+                    receipt_id, _ = _selected(project.root, name, snapshot['code_digest'], bound)
                     return ({'passed': True, 'code_digest': snapshot['code_digest'],
                              'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
             return None, diagnostic
@@ -631,7 +624,7 @@ def effective_projection(project, snapshot):
                 if _present(project.root, name):
                     return ({'passed': True, 'code_digest': code,
                              'source': 'retained_acceptance',
-                             'receipt_id': _selected(project.root, name, code)}, None)
+                             'receipt_id': _selected(project.root, name, code)[0]}, None)
         return None, {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}
 
 

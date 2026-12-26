@@ -426,12 +426,20 @@ class CIAcceptanceTests(Fixture):
                 read()
         self.assertEqual(json.loads(path.read_bytes()), value)
 
-    def test_selected_refuses_a_non_schema_two_receipt(self):
-        self.retain()
-        with patch.object(acceptance, '_selected', return_value='a' * 64), \
-                patch.object(acceptance, 'get', return_value={'schema': 1}):
+    def test_publication_cannot_certify_another_snapshot_of_the_same_code(self):
+        authored, selectors = self.authored_setup()
+        self.assertEqual(authored['code_digest'], self.snapshot['code_digest'])
+        with patch.object(vcs, 'invoke', side_effect=AssertionError('must not query')):
             with self.assertRaises(Denied):
-                ci_acceptance.selected(self.project, self.snapshot['id'])
+                ci_acceptance.retain(self.project, **{**selectors, 'snapshot_id': self.snapshot['id']})
+        write_json(self.reply, self.response)
+        receipt_id = ci_acceptance.retain(self.project, **selectors)['receipt_id']
+        value = acceptance.get(self.project.root, receipt_id)
+        value['scope']['ci']['snapshot_id'] = self.snapshot['id']
+        changed = digest(canonical(value))
+        write_json(self.project.root / f'evidence/acceptance/objects/{changed}.json', value)
+        with self.assertRaises(Denied):
+            acceptance.get(self.project.root, changed)
 
     def test_ci_proof_selection_is_independent_of_local_cache_and_policy(self):
         self.project.config = dataclasses.replace(self.project.config,
@@ -477,7 +485,7 @@ class CIAcceptanceTests(Fixture):
         self.project.snapshots.publish(authored)
         publication = Publication.record_external(
             self.project.root, branch='mizu', published_sha='c' * 40,
-            code_digest=authored['code_digest'], approval='operator-review',
+            code_digest=authored['code_digest'], snapshot_id=authored['id'], approval='operator-review',
             projection=public_source_identity(authored['files']))
         return authored, {**self.selectors, 'snapshot_id': authored['id'],
                           'publication_id': publication['publication_id']}
