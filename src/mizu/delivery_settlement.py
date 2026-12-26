@@ -39,7 +39,7 @@ def _validate(row, run):
         raise Denied('Invalid delivery settlement binding')
     identifier(row['role'])
     manifests = row['manifests']
-    if (type(manifests) is not dict or pins.FAMILY not in manifests or not manifests.keys() <= FAMILIES
+    if (type(manifests) is not dict or not any(manifests.values()) or not manifests.keys() <= FAMILIES
             or type(row['effects']) is not dict or row['effects'].keys() != manifests.keys()):
         raise Denied('Invalid delivery settlement families')
     selected = row['selected']
@@ -120,25 +120,29 @@ def _write(root, row, *, exclusive=False):
     atomic_write(path, raw, exclusive=exclusive)
 
 
+def _registration(context, manifests):
+    return {'schema': 1, 'run': context.run_dir.name, 'role': context.role.name,
+            'manifests': {family: [asdict(e) for e in entries] for family, entries in manifests.items()},
+            'selected': None,
+            'effects': {family: {e.ack_token: 'unresolved' for e in entries}
+                        for family, entries in manifests.items()},
+            'closed': False, 'finalized': False}
+
+
 def register(context):
-    manifests = {pins.FAMILY: (), **context.wait_manifests}
+    manifests = context.wait_manifests
     if not any(manifests.values()):
         return
     for entries in manifests.values():
         SharedRecords._manifest(context.role.name, entries)
-    row = {'schema': 1, 'run': context.run_dir.name, 'role': context.role.name,
-           'manifests': {family: [asdict(e) for e in entries] for family, entries in manifests.items()},
-           'selected': None,
-           'effects': {family: {e.ack_token: 'unresolved' for e in entries}
-                       for family, entries in manifests.items()},
-           'closed': False, 'finalized': False}
+    row = _registration(context, manifests)
     root = context.project.root
     _path(root, row['run'])
     with lock(root / "locks" / "records.lock"):
         run = row['run']
         attempted = []
         try:
-            pins.pin_manifest(root, run, manifests[pins.FAMILY], attempted)
+            pins.pin_manifest(root, run, manifests, attempted)
             context.delivery_settlement_run = run
             _write(root, row, exclusive=True)
         except BaseException:
@@ -175,19 +179,11 @@ def begin(context, finished):
             selected = []
         entries = selected or []
     row = _owned(context)
-    if row is None:
+    create = row is None
+    if create:
         if not entries:
             return
-        allowed = message_acks.manifest(context.role.name, entries)
-        tokens = sorted(allowed)
-        row = {'schema': 1, 'run': context.run_dir.name, 'role': context.role.name,
-               'closed': False, 'finalized': False,
-               'manifests': {pins.FAMILY: [], 'messages': entries},
-               'selected': {pins.FAMILY: [], 'messages': tokens},
-               'effects': {pins.FAMILY: {}, 'messages': dict.fromkeys(tokens, 'unresolved')}}
-        context.delivery_settlement_run = row['run']
-        _write(context.project.root, row, exclusive=True)
-        return
+        row = _registration(context, {})
     if row['selected'] is not None or row['closed']:
         raise Denied('Delivery settlement already selected or closed')
     tokens = set(finished.get('ack_events', []))
@@ -200,14 +196,14 @@ def begin(context, finished):
             elif skip:
                 effects[token] = skip
     if entries:
-        if 'messages' in row['manifests']:
-            raise Denied('Message acknowledgement already selected')
         allowed = message_acks.manifest(context.role.name, entries)
         message_tokens = sorted(allowed)
         row['manifests']['messages'] = entries
         row['selected']['messages'] = message_tokens
         row['effects']['messages'] = dict.fromkeys(message_tokens, 'unresolved')
-    _write(context.project.root, row)
+    if create:
+        context.delivery_settlement_run = row['run']
+    _write(context.project.root, row, exclusive=create)
 
 
 def succeeded(context, family):

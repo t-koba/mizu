@@ -40,7 +40,7 @@ def _ensure_index(shared):
         raise Denied("Invalid CI delivery reference index")
     for row in _registrations(shared.root, Scan(shared.root)):
         if not isinstance(row, str):
-            for entry in row['manifests'][FAMILY]:
+            for entry in row['manifests'].get(FAMILY, ()):
                 _pin(shared, row['run'], entry['record_id'])
     shared._parents(name, create=True)
     atomic_write(shared.root / name, _INDEXED, exclusive=True)
@@ -124,7 +124,8 @@ def _discard_pin(shared, run, entry):
     _retire_unpinned(shared, name, entry)
 
 
-def pin_manifest(root, run, entries, attempted):
+def pin_manifest(root, run, manifests, attempted):
+    entries = manifests.get(FAMILY)
     if not entries:
         return
     shared = SharedRecords(root)
@@ -152,11 +153,12 @@ def rollback(root, run, attempted):
 
 
 def release(root, row):
-    if not row['manifests'][FAMILY]:
+    entries = row['manifests'].get(FAMILY)
+    if not entries:
         return
     from .ci_waits import _shared_store
 
     shared = _shared_store(root)
-    for raw in row['manifests'][FAMILY]:
+    for raw in entries:
         entry = Delivery(**raw)
         _discard_pin(shared, row['run'], entry)

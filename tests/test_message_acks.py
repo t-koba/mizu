@@ -294,7 +294,7 @@ class MessageAckTests(Fixture):
         row = settlement._read(self.project.root, run)
         self.assertFalse(row["finalized"])
         self.assertTrue(row["closed"])
-        self.assertIn("messages", row["manifests"])
+        self.assertEqual(set(row["manifests"]), {"messages"})
         self.assertEqual(set(row["selected"]["messages"]), {token(src)})
         self.assertEqual(row["effects"]["messages"], {token(src): "unresolved"})
 
@@ -368,9 +368,9 @@ class MessageAckTests(Fixture):
         run = "b" * 32
         row = {"schema": 1, "run": run, "role": "worker", "closed": False,
                "finalized": False,
-               "manifests": {"ci": [], "messages": [dataclasses.asdict(source)]},
+               "manifests": {"messages": [dataclasses.asdict(source)]},
                "selected": None,
-               "effects": {"ci": {}, "messages": {ack_token: "unresolved"}}}
+               "effects": {"messages": {ack_token: "unresolved"}}}
         with self.assertRaisesRegex(Denied, "selection boundary"):
             settlement._validate(row, run)
 

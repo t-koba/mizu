@@ -220,8 +220,8 @@ registration API for arbitrary host consumers.
 
 The canonical envelope is exactly `{record, digest}`, where `digest` is SHA-256
 of the canonical `record`. Record schema 1 has exactly `schema`, `run`, `role`,
-`manifests`, `selected`, `effects`, `closed` and `finalized`. Receipt families are
-`ci` and, when present, `proposal`. For these families `selected` is initially
+`manifests`, `selected`, `effects`, `closed` and `finalized`. Direct receipt families
+`ci` and `proposal` are independently optional. At dispatch `selected` is initially
 null (no receipt-finalization selection boundary), then lists the exact selected
 tokens per family. The family keys of `effects` and any non-null `selected`
 must exactly match `manifests`; even an extra completed effect family prevents
@@ -248,7 +248,7 @@ expiry or automatic repair, even when a later run handles the same delivery.
 reuse the same record. The host persists only the selected sources to the
 optional `messages` family at `begin`, before any effect (source queue and ID,
 body and refs digests, and acknowledgement queue); no parallel ledger is
-created. A run with only message selections creates this record at `begin`,
+created. A run with only message selections creates a `messages`-only record at `begin`,
 not at dispatch or finalization. Unselected messages use no durable
 settlement space. Delivery is not ack, and a successfully handled `blocked`
 finish acknowledges its explicitly selected tokens; check-join, bounded and
