@@ -67,16 +67,3 @@ def parse(raw, queues, roles):
         route = routes[name]
         result[name] = wait_resolutions.Consumer(history, route, queues[route.ack_queue], tuple(names))
     return result
-
-
-def bind(config, settings, roles, *, read_only):
-    preparers, observers = {}, {}
-    for consumer in config.queue_consumers.values():
-        if isinstance(consumer, ReadySet):
-            observers.update((name, consumer) for name in consumer.roles if name in roles)
-        elif not read_only:
-            binding = consumer.bind(config, settings, roles)
-            if binding:
-                holder, prepare = binding
-                preparers[holder] = prepare
-    return preparers, observers

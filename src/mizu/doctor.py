@@ -531,7 +531,7 @@ def _check_job_projects(config: Config) -> list[str]:
             raise ConfigError(f"{entry.name}: cannot read bounded project settings: {exc}") from exc
         try:
             settings = tomllib.loads(raw.decode("utf-8"))
-            roles, _, _, _ = check_project_settings(settings)
+            roles, _, _ = check_project_settings(settings)
             if not roles:
                 raise ConfigError("Project roles must refer to configured roles")
         except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError,

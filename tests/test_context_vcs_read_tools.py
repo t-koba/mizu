@@ -13,6 +13,7 @@ EVIDENCE = "vcs-read/eid-1.json"
 
 def _context():
     context = Mock()
+    context.project.settings = {}
     context.config.vcs = {"command": ["adapter"]}
     context.project.root = Path("/project")
     context.config.publication_evidence = "pub-policy"
@@ -243,7 +244,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         self.assertFalse(read.call_args.kwargs.get("preserve_status_rows"))
         diagnostics.assert_not_called()
         status.assert_called_once_with(
-            receipt, observation, "fresh", context.project.lineage_target)
+            receipt, observation, "fresh", None)
         validate.assert_called_once_with(receipt["lineage"], receipt["published_sha"])
         self.assertEqual(result, {
             "op": "status", "branch": receipt["branch"], "trust": "external-untrusted",

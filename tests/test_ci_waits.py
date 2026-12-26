@@ -2985,8 +2985,8 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
     def setUp(self):
         super().setUp()
         self.config.vcs.update(ci_branch="published")
-        self.project.lineage_target = {"repository": self.repository, "remote": "origin",
-                                       "target_ref": "refs/heads/main", "version": 1}
+        self.project.settings["vcs"] = {"lineage_target": {
+            "repository": self.repository, "remote": "origin", "target_ref": "refs/heads/main", "version": 1}}
         worker = self.config.roles["worker"]
         self.config.roles["worker"] = dataclasses.replace(
             worker, capabilities=(*worker.capabilities, "vcs_request"))
@@ -3295,10 +3295,9 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
                     self.assert_readiness(items, False)
             with patch.dict(self.config.vcs, command=[]):
                 self.assert_readiness(items, False)
-            with patch.object(self.project, "lineage_target", None):
+            with patch.dict(self.project.settings, vcs={}):
                 self.assert_readiness(items, False)
-            with patch.object(self.project, "lineage_target",
-                              {**self.project.lineage_target, "repository": "c" * 64}):
+            with patch.dict(self.project.settings["vcs"]["lineage_target"], repository="c" * 64):
                 self.assert_readiness(items, False)
             # An unreadable optional record does not veto a normal finish.
             self.assert_readiness(items, True)

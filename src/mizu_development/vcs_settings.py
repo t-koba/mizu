@@ -5,6 +5,7 @@ from mizu.fs import MAX_FRAME
 from mizu.kernel.queues import allows
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 from mizu_development.vcs import check_branch
+from . import lineage
 from .vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS, POLL_CALL_TIMEOUT_CAP,
                               POLL_FETCH_TIMEOUT_CAP, wait_action)
 
@@ -71,7 +72,7 @@ def cache_limits(settings: dict) -> tuple[int, int]:
 
 def for_tool(context) -> dict:
     """Bind the adapter and project target once for the request and its result."""
-    return {**context.config.vcs, "lineage_target": context.project.lineage_target}
+    return {**context.config.vcs, "lineage_target": lineage.project_target(context.project.settings)}
 
 
 def parse(raw_vcs: dict, queues: dict, roles: dict, drivers: dict) -> dict:

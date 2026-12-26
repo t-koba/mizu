@@ -767,7 +767,7 @@ class PublicationLineageTests(PublishFixture):
 
     def read(self, config, role, publication_id, make_fact):
         reader = make_context(self, config, role)
-        expected = self.project.lineage_target
+        expected = self.project.settings.get("vcs", {}).get("lineage_target")
         def adapter(_argv, **kwargs):
             req = json.loads(kwargs["input_data"])
             self.assertEqual(req, {"op": "status", "branch": "topic", "sha": "b" * 40,
@@ -825,7 +825,7 @@ class PublicationLineageTests(PublishFixture):
                                 "published_oid", "merge_bases", "target_is_ancestor",
                                 "observed_at"):
                         self.assertEqual(bound[key], observation[key])
-                    expected_target = self.project.lineage_target
+                    expected_target = self.project.settings.get("vcs", {}).get("lineage_target")
                     self.assertEqual(bound["expected_repository"], expected_target["repository"])
                     self.assertEqual(bound["expected_remote"], expected_target["remote"])
                     self.assertEqual(bound["expected_target_ref"], expected_target["target_ref"])
@@ -980,7 +980,7 @@ class LineageTargetConfiguredTests(PublishFixture):
 
     def status_with(self, config, role, publication_id, make_fact, expect_request_target=True):
         reader = make_context(self, config, role)
-        expected = self.project.lineage_target
+        expected = self.project.settings.get("vcs", {}).get("lineage_target")
 
         def adapter(_argv, **kwargs):
             req = json.loads(kwargs["input_data"])
@@ -1173,14 +1173,14 @@ class LineageTargetConfiguredTests(PublishFixture):
         from mizu.project import Project
         path = self.project.root / "project.toml"
         base = path.read_text()
-        self.assertIsNone(self.project.lineage_target)
+        self.assertIsNone(self.project.settings.get("vcs", {}).get("lineage_target"))
         # Valid main and release targets load.
         for ref in ("refs/heads/main", "refs/heads/release-1"):
             text = base + f'\n[vcs.lineage_target]\nrepository = "{"1" * 64}"\nremote = "origin"\ntarget_ref = "{ref}"\nversion = 1\n'
             path.write_text(text)
             loaded = Project(self.config, self.project.name)
             try:
-                self.assertEqual(loaded.lineage_target["target_ref"], ref)
+                self.assertEqual(loaded.settings["vcs"]["lineage_target"]["target_ref"], ref)
             finally:
                 loaded.close()
         # Missing keys, unknown keys, bad values and implicit defaults are refused.
@@ -1229,4 +1229,4 @@ class LineageTargetConfiguredTests(PublishFixture):
         backup(self.project, archive)
         restore(self.config, "lineage-restored", archive)
         restored = Project(self.config, "lineage-restored")
-        self.assertEqual(restored.lineage_target, target)
+        self.assertEqual(restored.settings["vcs"]["lineage_target"], target)

@@ -1751,7 +1751,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
             raise Denied("Checkpoint omitted unsupported filesystem objects")
         # Parse operator-owned fields before publishing a usable project.
         settings = tomllib.loads(settings_bytes(stage).decode("utf-8"))
-        roles, _, _, _ = check_project_settings(settings)
+        roles, _, _ = check_project_settings(settings)
         if not roles or any(r not in config.roles for r in roles):
             raise Denied("Backup roles are not configured on this installation")
         read_goal(

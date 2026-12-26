@@ -134,8 +134,8 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         item = self.block("exact-empty-inventory")
         repository = "e" * 64
         self.config.vcs.update(ci_branch="published")
-        self.project.lineage_target = {"repository": repository, "remote": "origin",
-                                       "target_ref": "refs/heads/main", "version": 1}
+        self.project.settings["vcs"] = {"lineage_target": {
+            "repository": repository, "remote": "origin", "target_ref": "refs/heads/main", "version": 1}}
         run = {"run_id": "run-1", "sha": SHA, "status": "completed", "conclusion": "success"}
         response = {"branch": "published", "sha": SHA, "complete": True,
                     "checks": [{"check": "unit", "sha": SHA, "state": "success", "run": "run-1"}],

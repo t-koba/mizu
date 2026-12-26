@@ -291,8 +291,8 @@ def _validate_run_inventory(wait, record):
         raise Denied("CI check result is outside its completed run inventory")
 
 
-def _absence_source(config, lineage_target):
-    target = lineage.check_target(lineage_target)
+def _absence_source(config, settings):
+    target = lineage.project_target(settings)
     if not target or not vcs_poll_enabled(config):
         return None, None
     driver = wait_action(config.vcs, config.drivers)
@@ -377,7 +377,7 @@ def holder_only(store, item):
         if not record or store.ci_request_roles is None or store.ci_request_roles() != {item["holder"]}:
             return False
         config = store.project.config
-        repository, source = _absence_source(config, store.project.lineage_target)
+        repository, source = _absence_source(config, store.project.settings)
         if source is None:
             return False
         requests = CiRequests(store.root)
@@ -401,7 +401,7 @@ class _Absences:
     def __init__(self, project, config):
         self.store = project.work_items
         self.settings = config.vcs
-        self.repository, self.source = _absence_source(config, project.lineage_target)
+        self.repository, self.source = _absence_source(config, project.settings)
         self.requests = CiRequests(project.root, config.ci_requests)
         self.activity = None
         if self.source is not None:

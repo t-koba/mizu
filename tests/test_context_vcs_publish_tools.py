@@ -22,6 +22,7 @@ RECEIPT_PATH = "evidence/publications/pub-1/receipt.json"
 
 def _fake_context():
     context = Mock()
+    context.project.settings = {}
     context.role.workspace = "write"
     context.workspace = Path("/workspace")
     context.run_dir = Path("/runs/run-1")
@@ -93,14 +94,14 @@ class ContextVcsPublishHandlerTests(unittest.TestCase):
              "approval": "message-1", "source_commit": SOURCE,
              "publication_id": "pub-1"})
         publish_via.assert_called_once_with(
-            {**context.config.vcs, "lineage_target": context.project.lineage_target}, "push",
+            {**context.config.vcs, "lineage_target": None}, "push",
             {"branch": "main", "code_digest": DIGEST, "publication_id": "pub-1"},
             cancel="cancel-token", before_invoke=publish_via.call_args.kwargs["before_invoke"])
         publish_via.call_args.kwargs["before_invoke"]()
         before_local.assert_called_once_with()
         publication.mark_dispatch.assert_called_once_with()
         publication.complete.assert_called_once_with(
-            "intent", SHA, {"pushed": True}, lineage_target=context.project.lineage_target,
+            "intent", SHA, {"pushed": True}, lineage_target=None,
             snapshot_id=None, snapshots=context.project.snapshots, branch_parent=None,
             policy=context.config.publication_evidence)
         expected = {**receipt, "published": True, "review": [{"role": "reviewer"}],

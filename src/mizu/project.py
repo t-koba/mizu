@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import consumers, open_pages, published_waits, wait_resolutions
+from mizu_development import open_pages, project_config
 from .budget import Budget
 from .config import (Config, ProjectImport, keys, strings,
                      wait_writer_roles)
@@ -91,7 +91,6 @@ class ProjectSettings:
         self.roles = []
         self.verify = ()
         self.recorded_batches = {}
-        self.lineage_target = None
         self._queue_preparers = {}
         self._consumer_wakes = {}
 
@@ -109,18 +108,16 @@ class ProjectSettings:
             settings = tomllib.loads(raw.decode("utf-8"))
         except (OSError, ValueError, RecursionError, Denied, LimitExceeded) as exc:
             raise ConfigError(f"Cannot read bounded project settings: {self.name}") from exc
-        roles, verify, recorded_batches, lineage_target = check_project_settings(settings)
+        roles, verify, recorded_batches = check_project_settings(settings)
         if not roles or any(role not in self.config.roles for role in roles):
             raise ConfigError("Project roles must refer to configured roles")
-        published_waits.apply_defaults(settings)
-        self._queue_preparers, self._consumer_wakes = consumers.bind(
+        self._queue_preparers, self._consumer_wakes = project_config.bind(
             self.config, settings, roles, read_only=self._settings_read_only)
         self.settings_digest = digest(raw)
         self.settings = settings
         self.roles = roles
         self.verify = verify
         self.recorded_batches = recorded_batches
-        self.lineage_target = lineage_target
 
 
 class Project(ProjectSettings):
@@ -445,24 +442,20 @@ def check_recorded_batches(value) -> dict[str, tuple[str, ...]]:
 
 
 def check_project_settings(
-        settings) -> tuple[list[str], tuple[str, ...], dict[str, tuple[str, ...]], dict | None]:
+        settings) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, tuple[str, ...]]]:
     """Validate the complete operator-owned project.toml schema in one place."""
-    keys(settings, {"roles", "verify", "attributes", "recorded_batches", "vcs",
-                    "ci_acceptance", "acceptance", *wait_resolutions.PROJECT_KEYS}, "project")
+    keys(settings, {"roles", "verify", "attributes", "recorded_batches",
+                    "acceptance", *project_config.KEYS}, "project")
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")
-    wait_resolutions.validate(settings, roles)
     verify = check_verify(settings.get("verify", []))
     acceptance = settings.get("acceptance", {})
     keys(acceptance, {"allow_nonempty_cache"}, "project.acceptance")
     if type(acceptance.get("allow_nonempty_cache", False)) is not bool:
         raise ConfigError("project.acceptance.allow_nonempty_cache must be boolean")
-    from mizu_development.ci_acceptance import configured
-    configured(settings, verify)
-    recorded_batches = check_recorded_batches(settings.get("recorded_batches"))
-    from mizu_development.lineage import project_target
-    return roles, verify, recorded_batches, project_target(settings)
+    project_config.validate(settings, roles, verify)
+    return roles, verify, check_recorded_batches(settings.get("recorded_batches"))
 
 
 def read_goal(path: Path, complaint: str, max_bytes: int) -> str:

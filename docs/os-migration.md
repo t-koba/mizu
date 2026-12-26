@@ -117,7 +117,10 @@ Wait grammar, registration, validation and readiness (transferred):
 - `mizu_development.driver_config` declares the VCS, publication and evidence
   sections, their grants and workspace requirements. The host composes those
   fields into the frozen configuration and isolates unit queues from the
-  observation routes returned by policy.
+  observation routes returned by policy. `mizu_development.project_config`
+  validates project-local VCS, CI acceptance and wait policy and binds queue
+  consumers. Drivers derive the lineage target from those project settings
+  rather than a separately mutable attribute on the host project.
 
 - VCS response boundary: CI status-run/check and proposal response parsing
   (including embedded proposal check rows), exact-SHA/wait metadata filtering,

@@ -105,6 +105,7 @@ def _record(config, project, args):
     a conflicting receipt.
     """
     from mizu_development import author_notices
+    from .lineage import project_target
     from .publication import LINEAGE_JSON_BYTES, Publication
     lineage_value = None
     if args.lineage is not None:
@@ -128,7 +129,7 @@ def _record(config, project, args):
         snapshot_id=args.snapshot_id, snapshots=project.snapshots,
         projection={"schema": args.projection_schema, "algorithm": args.projection_algorithm,
                     "digest": args.projection_digest},
-        lineage=lineage_value, lineage_target=project.lineage_target, queues=config.queues,
+        lineage=lineage_value, lineage_target=project_target(project.settings), queues=config.queues,
         branch_parent=None if args.line_start else args.contains_publication,
         policy=config.publication_evidence)
     snapshot_id = receipt.get("snapshot_id")
