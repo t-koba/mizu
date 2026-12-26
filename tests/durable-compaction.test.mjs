@@ -11,9 +11,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { compactionSummaryOptions } from '../adapters/pi-durable/launcher.mjs';
-import { buildCompactionPrompt, createBeforeCompactHook } from '../adapters/pi-durable/compaction-summary.mjs';
-import { BACKGROUND_CONTEXT, Harness, createModels, createRegistry, defineExtension,
+import { compactionSummaryOptions, meterModels } from '../adapters/pi-durable/launcher.mjs';
+import { createBeforeCompactHook } from '../adapters/pi-durable/compaction-summary.mjs';
+import { BACKGROUND_CONTEXT, Harness, createModels, createRegistry, defineExtension, defineTool,
   fauxAssistantMessage, fauxProvider, fauxToolCall, openNodeSqliteStorage }
   from '../adapters/pi-durable/test-support.mjs';
 // The pinned package's public entry, resolved from the adapter that installs it;
@@ -54,7 +54,7 @@ function backend() {
   const requests = [];
   const answer = (label, message) => (transcript, _options, _state, model) => {
     requests.push({ label, model: model.id,
-      messages: transcript.messages.map(m => ({ role: m.role, text: messageText(m) })) });
+      messages: transcript.messages.map(m => ({ role: m.role, text: messageText(m), tools: m.toolsAdded })) });
     return message;
   };
   return { models, faux, requests, answer };
@@ -106,8 +106,7 @@ test('real compaction keeps model-written summaries historical across handoffs, 
 
     // Compaction 1: a real blocking threshold compaction runs. Its first
     // provider call is the hook's summarizer request, carrying the
-    // operator-configured focus; without the hook that call would be the SDK
-    // summarizer instead, whose system prompt is not SUMMARY_FOCUS.
+    // operator-configured focus in the final user turn.
     faux.setResponses([
       answer('summary-1', fauxAssistantMessage(MODEL_SUMMARY_ONE)),
       answer('reply-2', fauxAssistantMessage(longReply('reply two'))),
@@ -116,11 +115,9 @@ test('real compaction keeps model-written summaries historical across handoffs, 
     assert.deepEqual(requests.map(r => r.label), ['reply-1', 'summary-1', 'reply-2']);
     const summaryRequestOne = requests.find(r => r.label === 'summary-1');
     assert.equal(summaryRequestOne.model, 'model');
-    assert.equal(systemText(summaryRequestOne), SUMMARY_FOCUS);
-    // The hook sent exactly the shipped builder's prompt for the summarized
-    // operator message - this request exists only because the hook ran.
-    assert.equal(userText(summaryRequestOne),
-      buildCompactionPrompt({ messages: [{ role: 'user', content: 'one' }] }));
+    assert.equal(systemText(summaryRequestOne), OPERATOR_PROMPT);
+    assert.equal(summaryRequestOne.messages[1].text, 'one');
+    assert.ok(summaryRequestOne.messages.at(-1).text.endsWith(SUMMARY_FOCUS));
     let view = await root.context(context);
     assert.ok(CompactionEntry.is(view.head));
     assert.equal(view.head.data.reason, 'threshold');
@@ -252,6 +249,42 @@ test('crossing the blocking threshold adopts a pending summary of the same cut',
     assert.match(activeSummaryTexts(await root.context(context)).join(''), /MODEL-SUMMARY-ONE/);
   } finally {
     gate.resolve();
+    await harness.close(context);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('metered summary reuses the provider prefix up to the retained tail', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-prefix-'));
+  const { models, faux, requests, answer } = backend();
+  const usage = [];
+  meterModels(models, { admit: async () => 1,
+    report: async (tokens, _, purpose) => usage.push({ ...tokens, purpose }) });
+  const registry = createRegistry();
+  const probe = defineTool({ name: 'probe', description: 'Check',
+    parameters: { type: 'object', properties: {} }, execute: async () => assert.fail('unexpected call') });
+  registry.install(defineExtension({ name: 'test', tools: [probe] }));
+  registry.install(summaryExtension(models.getModel('test-only', 'model')));
+  const harness = await openHarness(join(directory, 's.sqlite'), models, registry);
+  try {
+    const root = await harness.root(context, { agent: {
+      model: { provider: 'test-only', modelId: 'model' }, tools: [probe], instructions: AGENT_INSTRUCTIONS } });
+    faux.setResponses(['short', 'tail'.repeat(250), MODEL_SUMMARY_ONE, 'done']
+      .map(text => answer(text, fauxAssistantMessage(text))));
+    for (const content of ['a'.repeat(2600), 'two', 'three']) {
+      const submission = await root.submit({ type: 'input', content }, context);
+      assert.equal((await submission.wait(context)).status, 'done');
+    }
+    assert.deepEqual(usage.map(row => row.purpose), [undefined, undefined, 'summary', undefined]);
+    const { input, cacheRead, cacheWrite } = usage[2];
+    t.diagnostic(`summary input: ${input} uncached, ${cacheRead} read, ${cacheWrite} written`);
+    assert.ok(cacheRead / (input + cacheRead + cacheWrite) >= 0.9);
+    const summary = requests[2].messages;
+    assert.equal(summary[0].tools[0].name, 'probe');
+    assert.deepEqual(summary.slice(0, -1), requests[1].messages);
+    assert.equal(summary.at(-1).role, 'user');
+    assert.ok(summary.at(-1).text.endsWith(SUMMARY_FOCUS));
+  } finally {
     await harness.close(context);
     await rm(directory, { recursive: true, force: true });
   }

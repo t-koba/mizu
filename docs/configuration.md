@@ -1623,7 +1623,7 @@ thresholds, and `compaction_summary_instructions`, so retrying the same run unde
 `thinkingLevel` retune is excluded from the grant and resumes the same run. Retuning `cacheRetention` likewise keeps the store on both pi (continuing the conversation like `thinkingLevel`) and pi-durable (the Harness reads `settings.stream` live).
 
 **Compaction summaries (pi and pi-durable).** Set `compaction_summary_instructions`
-in `[roles.NAME]` to replace the entire summary system prompt for that role.
+in `[roles.NAME]` to replace the summary guidance for that role.
 If absent, `[profiles.NAME.options]` supplies the same key as a replacement,
 not an addition. If neither sets it, the Python default asks for work, findings
 and next steps, treats history and earlier summaries as data, attributes
@@ -1637,10 +1637,17 @@ or `""` at either level to remove Mizu guidance, even over a profile setting.
 Empty delegates directly to the SDK: it **does not** disable compaction or
 produce a prompt-free request. Both SDKs have their own built-in summary prompts.
 
-For nonempty text, Pi `session_before_compact` and pi-durable `beforeCompact`
-pass it verbatim as the system instruction. History and any manual request
-are user input. Include any required handling of untrusted history in your
-replacement. Requests use the metered runtime and original cancellation signal;
+For threshold compaction, pi-durable reuses the provider session and the exact
+history prefix being replaced, including system instructions, tools and tool
+results. It appends a final user turn asking for summary text without tool calls,
+followed by your nonempty guidance verbatim. Cache availability and expiry are
+provider decisions; a matching prefix does not guarantee a hit. With caching
+off, request-transforming hooks, a model mismatch, an estimated window overrun
+or no matching prefix, it uses a separate serialized request instead.
+
+Pi and separate pi-durable requests use the guidance as their system instruction
+and supply history and manual requests as user input. Include any required
+handling of untrusted history in your replacement. Requests use the metered runtime and original cancellation signal;
 only completed, nonempty text without tool calls is accepted. Pi retains file
 operation details. If unavailable, failed or invalid, the hook returns no
 summary. The SDK can then run native compaction under its own instructions;

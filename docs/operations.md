@@ -1757,7 +1757,10 @@ measurement log is compressed/dropped by `mizu prune` according to
 writes a start before calling the driver, updates local session
 selection when observed, and settles timing/attempt-only facts in `finally`.
 A crash can leave `started` without an end; later observations may still exist in
-`runtime-usage.json`, joined by attempt. Each `_model_usage` bridge frame is
+`runtime-usage.json`, joined by attempt. Pi-durable marks managed summary
+requests with `model.purpose: "summary"` (not SDK-native retries). For Pi usage
+counters the cached share of input is `cacheRead / (input + cacheRead + cacheWrite)`
+when the denominator is positive. Each `_model_usage` bridge frame is
 capped at 65,536 canonical bytes, and the run context retains at most 4,096
 observation rows; these are fixed run-local safety bounds, separate from
 configurable `[dispatch_evidence]` attempt retention. Over-limit runtime-usage

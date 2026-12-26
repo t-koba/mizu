@@ -38,7 +38,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { request, typeSchema } from './bridge-client.mjs';
-import { createBeforeCompactHook, validateCompactionSummaryInstructions } from './compaction-summary.mjs';
+import { createBeforeCompactHook, isSummaryRequest, validateCompactionSummaryInstructions } from './compaction-summary.mjs';
 
 const CONTRACT_EXPORTS = ['Harness', 'createRegistry', 'defineExtension', 'defineTool', 'openNodeSqliteStorage', 'ModelRuntime', 'serializeConversation', 'hook', 'CompactionTask', 'DEFAULT_COMPACTION_POLICY'];
 const MAX_SETTLEMENT_DETAIL_CHARS = 4000;
@@ -255,7 +255,7 @@ export function meterModels(models, hooks) {
       let sequence;
       const source = (async () => { sequence = await hooks.admit(); return original(...args); })();
       const pending = source.then(stream => stream.result()).then(async value => {
-        await hooks.report(value?.usage, value);
+        await hooks.report(value?.usage, value, isSummaryRequest(args[1]) ? 'summary' : undefined);
         return value;
       }).then(async value => {
         if (sequence !== undefined) await hooks.done?.(sequence, false);
@@ -669,12 +669,12 @@ async function runOnce(cfg) {
     requests++;
     return admittedSequence;
   }
-  async function reportUsage(usage, shape) {
+  async function reportUsage(usage, shape, purpose) {
     if (usage) {
       observations.push({ provider: shape?.provider ?? cfg.provider, model: shape?.model ?? cfg.model,
         thinkingLevel: shape?.thinkingLevel ?? cfg.thinkingLevel ?? null });
       await request(bridge, '_model_usage', { sequence: ++sequence, usage,
-        model: { provider: cfg.provider, model: cfg.model, thinkingLevel: cfg.thinkingLevel ?? null } });
+        model: { provider: cfg.provider, model: cfg.model, thinkingLevel: cfg.thinkingLevel ?? null, purpose } });
     }
     await steerTurnBoundary();
   }
@@ -694,7 +694,10 @@ async function runOnce(cfg) {
   registry.install(defineExtension({ name: 'mizu', tools }));
   registry.install(defineExtension({ name: 'mizu-compaction-summary',
     hooks: [hook(CompactionTask, { beforeCompact: createBeforeCompactHook({
-      model, thinkingLevel: cfg.thinkingLevel, ...summaryOptions }) })] }));
+      model, thinkingLevel: cfg.thinkingLevel,
+      customHooks: extensionResources.some(ext => ext.hooks?.some(({ handlers }) =>
+        handlers.beforeRequest || handlers.beforeProviderRequest)),
+      ...summaryOptions }) })] }));
   for (const extension of extensionResources) registry.install(extension);
   // Enable the loaded extensions' tools beside the bridge tools. The map
   // matches registry composition: a later tool of the same name replaces the

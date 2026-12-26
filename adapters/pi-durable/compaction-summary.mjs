@@ -1,4 +1,5 @@
-import { LiveDoc } from '@earendil-works/pi-durable';
+import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { LiveDoc, ProviderDoc } from '@earendil-works/pi-durable';
 import { serializeConversation } from '@earendil-works/pi-coding-agent';
 
 // Python resolves role > profile > default. Empty or absent delegates to the SDK.
@@ -43,8 +44,36 @@ export function buildCompactionPrompt({ messages }) {
   return `<conversation>\n${conversationText}\n</conversation>`;
 }
 
+// The pinned Models.completeSimple forwards its context to streamSimple.
+// Identify our requests there without adding provider fields or relying on
+// mutable global turn state while background work overlaps generation.
+const summaries = new WeakSet();
+export const isSummaryRequest = request => summaries.has(request);
+
+// The hook's range has entry order. Generation moves the baseline system
+// message (including tools) to the front. Take Pi's actual request order,
+// checking that the prefix still contains exactly the selected messages.
+async function prefixRequest(compaction, api, context, model, instruction, options) {
+  if (compaction.reason !== 'threshold' || api.settings?.stream?.cacheRetention === 'none' ||
+      !api.context) return;
+  const view = await api.context(api.conversationId, context);
+  const last = view.messages.findLast(message => message.role === 'assistant');
+  if (!last || last.provider !== model.provider || last.model !== model.id ||
+      view.messages[0]?.role !== 'system') return;
+  const selected = new Set(compaction.messages);
+  const messages = view.messages.slice(0, compaction.messages.length);
+  if (messages.length !== selected.size || !messages.every(message => selected.delete(message))) return;
+  messages.push(instruction);
+  if (!(estimateContextTokens(messages).tokens + options.maxTokens <= model.contextWindow)) return;
+  const provider = await api.snapshot(ProviderDoc, api.conversationId, context);
+  if (!provider?.sessionId) return;
+  options.sessionId = provider.sessionId;
+  options.cacheRetention = api.settings.stream?.cacheRetention;
+  return messages;
+}
+
 /** Build a `beforeCompact` hook that uses the metered models and falls back on any doubt. */
-export function createBeforeCompactHook({ model, thinkingLevel, instructions, reserveTokens = 16384 } = {}) {
+export function createBeforeCompactHook({ model, thinkingLevel, instructions, reserveTokens = 16384, customHooks = false } = {}) {
   if (!validateCompactionSummaryInstructions(instructions)) return async () => undefined;
   const pending = new Map();
   return async (compaction, api, context) => {
@@ -94,13 +123,6 @@ export function createBeforeCompactHook({ model, thinkingLevel, instructions, re
       const manual = typeof compaction.instructions === 'string' && compaction.instructions.trim()
         ? compaction.instructions.trim()
         : '';
-      const prompt = buildCompactionPrompt({ messages: compaction.messages });
-      if (signal?.aborted) return undefined;
-      const now = typeof api.now === 'function' ? api.now() : Date.now();
-      const requestMessages = [
-        { role: 'system', content: instructions, timestamp: now },
-        { role: 'user', content: [{ type: 'text', text: manual ? `${prompt}\n\n${manual}` : prompt }], timestamp: now },
-      ];
       const modelLimit = Number.isFinite(model.maxTokens) && model.maxTokens > 0
         ? model.maxTokens : Number.POSITIVE_INFINITY;
       const options = { signal, cacheRetention: 'none', telemetry: context?.telemetry,
@@ -108,7 +130,20 @@ export function createBeforeCompactHook({ model, thinkingLevel, instructions, re
       if (typeof thinkingLevel === 'string' && thinkingLevel && thinkingLevel !== 'off') {
         options.reasoning = thinkingLevel;
       }
-      const response = await api.models.completeSimple(model, { messages: requestMessages }, options);
+      const timestamp = typeof api.now === 'function' ? api.now() : Date.now();
+      const user = text => ({ role: 'user', content: [{ type: 'text', text }], timestamp });
+      let messages = !customHooks && !manual && await prefixRequest(compaction, api, context, model,
+        user(`Summarize all preceding history for compaction. Return only summary text, without tool calls.\n${instructions}`),
+        options);
+      if (!messages) {
+        const prompt = buildCompactionPrompt(compaction);
+        messages = [{ role: 'system', content: instructions, timestamp },
+          user(manual ? `${prompt}\n\n${manual}` : prompt)];
+      }
+      if (signal?.aborted) return undefined;
+      const request = { messages };
+      summaries.add(request);
+      const response = await api.models.completeSimple(model, request, options);
       if (signal?.aborted) return undefined;
       const summary = extractSummaryText(response);
       if (!isValidSummaryText(summary)) return undefined;
