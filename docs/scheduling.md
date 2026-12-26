@@ -1230,10 +1230,11 @@ to observe a snapshot on behalf of its author.
 One schedule model is rendered per platform by `src/mizu/services.py`
 (`event_watches`, `_render_systemd`, `_render_launchd`, `_render_windows`;
 covered across hosts with `system=` in `tests/test_platform.py`). `event_watches`
-selects non-daemon roles with event subscriptions or wake rules, unscheduled
-`on_change` roles, and scheduled writable roles
-(the latter also need to reevaluate their own structured waits); daemon roles
-wait on writer-published state changes and exact deadlines instead of file
+selects non-daemon roles with applicable event sources or wake rules.
+For `wait` subscribers, `check_job` adds a `check-jobs` watch and scheduled
+roles with `work_items_transition` watch `waits` for receipt hints regardless
+of workspace access. A hint never substitutes for a due result at admission.
+Daemon roles wait on state changes and exact deadlines instead of service
 triggers.
 
 - Linux (systemd user units): timers (`OnBootSec`/`OnUnitInactiveSec` for
@@ -1241,7 +1242,8 @@ triggers.
   roles get a service with restart policy instead of a timer. Every
   watched role additionally gets a `-event.service` (oneshot,
   `mizu run --event`) plus a `.path` unit with `PathChanged` watches on
-  `queues/work_history`, `waits`, and the queue parent (terminal heads publish to opt-in notice queues); unscheduled `on_change` roles additionally watch the
+  applicable sources (including `wake` for queue notifications and individual
+  queue directories for rules); unscheduled `on_change` roles additionally watch the
   published pointer `current.json` (the persisted level state). Every
   unscheduled watched role also gets an `-event.timer` with
   `OnBootSec=<event_poll_seconds>s`,

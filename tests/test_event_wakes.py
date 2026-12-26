@@ -54,6 +54,18 @@ class EventWakesConfigTests(Fixture):
 
 
 class WakeRuleServiceTests(Fixture):
+    def test_scheduled_wait_hints_follow_subscriptions_and_grants(self):
+        for workspace, grant, events, expected in (
+                ("read", "work_items_transition", ("wait",), {"waits"}),
+                ("write", "check_job", ("wait",), {"check-jobs"}),
+                ("write", "work_items_transition", ("queue",), set())):
+            with self.subTest(grant=grant, events=events):
+                role = dataclasses.replace(self.config.roles["reporter"], workspace=workspace,
+                    capabilities=(grant,), event_wakes=events, interval_seconds=600)
+                config = dataclasses.replace(self.config, roles={**self.config.roles, role.name: role})
+                paths = event_watches(config, self.project).get(role.name, ())
+                self.assertEqual({Path(path).name for path in paths} & {"waits", "check-jobs"}, expected)
+
     def test_rule_only_role_gets_a_timer_and_queue_change_path(self):
         import dataclasses
         from mizu.wake_rules import WakeRule

@@ -129,8 +129,8 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
     """Event-trigger watch directories per watched role.
 
     Mechanism: a role that a declared queue wakes watches ``wake/``, where
-    the kernel touches ``wake/<role>`` on a due append. Roles with
-    check_job, and scheduled write roles, watch their
+    the kernel touches ``wake/<role>`` on a due append. Wait subscribers with
+    check_job or scheduled work management watch the respective
     sources (``check-jobs``, ``waits``); file watches are only
     coarse wake hints and ``mizu run --event`` admits only on something due
     for that role. Unscheduled ``on_change`` roles additionally watch the
@@ -141,6 +141,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
     none of these get no watch. Periodic discovery stays independent policy: timers and
     calendar entries keep their own schedules unchanged.
     """
+    from mizu_development.progress import manages_work
     from .queue_facts import waking
     watches: dict[str, list[str]] = {}
     for name in project.roles:
@@ -155,9 +156,9 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
         paths.extend(str(project.root / "queues" / queue)
                      for queue in sorted({rule.queue for rule in role.wake_rules
                                           if rule.queue is not None}))
-        if "check_job" in role.capabilities or (
-                role.workspace == "write" and scheduled):
-            paths.append(str(project.root / "waits"))
+        if "wait" in role.event_wakes:
+            if scheduled and manages_work(role):
+                paths.append(str(project.root / "waits"))
             if "check_job" in role.capabilities:
                 paths.append(str(project.root / "check-jobs"))
         if "unit_failure" in role.event_wakes:
