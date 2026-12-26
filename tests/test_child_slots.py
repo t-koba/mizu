@@ -55,7 +55,7 @@ class ChildSlotTests(Fixture):
         engine.run(self.project, "worker")
         self.assertEqual(refused, ["worker"])
 
-    def test_existing_run_is_never_child_input_or_cleanup_authority(self):
+    def test_existing_run_is_never_fresh_input_or_cleanup_authority(self):
         def work(ctx, *_):
             self.assertEqual(ctx.role.name, "worker")
             prior = ctx.run_dir / "started.json"
@@ -63,7 +63,7 @@ class ChildSlotTests(Fixture):
             marker = ctx.run_dir / "input" / "retained"
             marker.parent.mkdir()
             marker.touch()
-            with patch("mizu.engine_collaboration.uuid") as ids:
+            with patch("mizu.engine_admission.uuid") as ids:
                 ids.uuid4.return_value.hex = ctx.run_dir.name
                 for operation in ("consult", "delegate"):
                     with self.assertRaises(Denied):
@@ -72,7 +72,16 @@ class ChildSlotTests(Fixture):
             self.assertTrue(marker.exists())
             ctx.handle("finish", FINISH)
 
-        Engine(self.configured(), driver=ScriptDriver(work)).run(self.project, "worker")
+        engine = Engine(self.configured(), driver=ScriptDriver(work))
+        result = engine.run(self.project, "worker")
+        prior = self.project.root / "runs" / result["run"] / "started.json"
+        original = prior.read_bytes()
+        with patch("mizu.engine_admission.uuid") as ids:
+            ids.uuid4.return_value.hex = result["run"]
+            with self.assertRaises(Denied):
+                engine.run(self.project, "worker")
+        self.assertEqual(prior.read_bytes(), original)
+        self.assertEqual(len(engine.driver.calls), 1)
 
     def test_both_children_run_in_the_single_held_caller_slot(self):
         for operation in ("consult", "delegate"):

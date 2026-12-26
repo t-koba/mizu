@@ -7,20 +7,10 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
+from .engine_admission import fresh_directory
+
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
-
-
-def child_directory(parent, run_id=None):
-    """Claim the run before any child evidence write or cleanup scope."""
-    from .errors import Denied
-
-    directory = parent.project.root / "runs" / (uuid.uuid4().hex if run_id is None else run_id)
-    try:
-        directory.mkdir(mode=0o700)
-    except FileExistsError as exc:
-        raise Denied("Child run directory already exists") from exc
-    return directory
 
 
 def child_identity(parent, role, snap, run_dir):
@@ -138,7 +128,7 @@ class EngineCollaborationMixin:
 
         @self.config.runtime_policy()
         def ask(role) -> dict:
-            run_dir = child_directory(parent)
+            run_dir = fresh_directory(parent.project)
             return self._run_child(parent, role, args["request"],
                                    snap, run_dir, live=False)
 
@@ -175,7 +165,7 @@ class EngineCollaborationMixin:
             return start(self, parent, parent.run_dir.name, role.name, task, snap)
         snap = _capture_input(parent, "Delegation")
         with delegate_guard(parent, role):
-            result, _ = self._delegate_child(parent, role, task, snap, child_directory(parent))
+            result, _ = self._delegate_child(parent, role, task, snap, fresh_directory(parent.project))
         observe_child(parent, result)
         return result
 

@@ -4,16 +4,39 @@ from __future__ import annotations
 import contextlib
 import shutil
 import time
+import uuid
 
-from . import dispatch_evidence, lock_diagnostics, safe_point
+from . import continuations, dispatch_evidence, lock_diagnostics, safe_point
 from .admission import admission, role_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Busy, Cancelled, Denied, InfraExceeded, RunDeadlineExceeded
-from .fs import ID
+from .fs import ID, mkdir, sync_dir, write_json
 from .project import Project
 from .wake_evidence import read_cursor
+
+
+def fresh_directory(project, run_id=None):
+    """Acquire evidence and cleanup authority only over a newly created run."""
+    directory = project.root / "runs" / (uuid.uuid4().hex if run_id is None else run_id)
+    try:
+        directory.mkdir(mode=0o700, parents=True)
+    except FileExistsError as exc:
+        raise Denied("Run directory already exists") from exc
+    return directory
+
+
+def start_unit(store, intent, started):
+    """Create the durable top-level start before activation or model execution."""
+    if intent is not None:
+        directory = continuations.require_unstarted(store, intent, started)
+        mkdir(directory)
+        started["continuation"] = continuations.identity(intent)
+    else:
+        directory = store.root / "runs" / started["run"]
+    sync_dir(directory.parent)
+    write_json(directory / "started.json", started, exclusive=True)
 
 
 class EngineAdmissionMixin:

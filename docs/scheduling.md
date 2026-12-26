@@ -1406,6 +1406,12 @@ acknowledged results disappear. It is scheduling/visibility data, not acceptance
 
 Execution admission optionally supplies a best-effort local observation sink;
 its elapsed-float context-manager API and scheduling policy are unchanged.
+Fresh top-level and child runs claim a new private directory exclusively; an
+existing path never authorizes evidence writes or cleanup. Only a committed
+successor may reuse a validated unstarted directory. Top-level admission
+creates `started.json` durably before setting the active pointer. Later
+selector admissions can update the existing run’s bounded evidence.
+
 `Engine.run` retains observations in `started.json` under
 `queue_observations = {version: 1, observations: [...], omitted: N}`. The run id
 joins them to `dispatch-attempts.json` in the same run directory. This is local,

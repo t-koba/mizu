@@ -15,10 +15,9 @@ import datetime as dt
 import json
 import shutil
 import time
-import uuid
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, continuations, delegation_gates, delivery_settlement,
+from . import (check_jobs, continuations, engine_admission, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
 from mizu_development import reviews, work_wait_results
@@ -817,9 +816,9 @@ class EngineRunMixin:
                 captured = project.snapshots.capture_files(project.workspace)
                 if captured["skipped"] or captured["code_digest"] != snapshot["code_digest"]:
                     raise Denied("Continuation requires the current published workspace tree")
-            run_id = continuation["successor"] if continuation is not None else uuid.uuid4().hex
-            run_dir = evidence.run_dir = project.root / "runs" / run_id
-            mkdir(run_dir)
+            run_dir = evidence.run_dir = (engine_admission.fresh_directory(project) if continuation is None
+                                          else project.root / "runs" / continuation["successor"])
+            run_id = run_dir.name
             workspace = project.workspace if role.workspace == "write" else run_dir / "input"
             state = _RunState(
                 project=project, role_name=role_name, continuation=continuation,
@@ -1046,8 +1045,6 @@ class EngineRunMixin:
         wait_events = dispatch_state['wait_events']
         _dispatch = dispatch_state['_dispatch']
         started_at = now()
-        if continuation is None:
-            self._activate(stack, project, role_name, run_id, started_at)
         admission = _dispatch.admission
         started = evidence.started = {"run": run_id, "role": role_name,
                     "snapshot": snapshot["id"], "started_at": started_at,
@@ -1057,19 +1054,12 @@ class EngineRunMixin:
                     "wait_events": len(wait_events),
                     "config_sha256": digest(self.config.file.read_bytes()),
                     "policy_sha256": digest(role_policy_bytes(role))}
-        continuation_identity = (continuations.identity(continuation)
-                                 if continuation is not None else None)
-        if continuation_identity is not None:
-            started["continuation"] = continuation_identity
+        if continuation is not None:
+            started["continuation"] = continuations.identity(continuation)
         _bound_started_evidence(started, evidence.queue, evidence.cap)
-        if continuation is not None:
-            continuations.start(project.snapshots, continuation, started)
-            started["continuation"] = continuation_identity
-        else:
-            write_json(run_dir / "started.json", started)
+        engine_admission.start_unit(project.snapshots, continuation, started)
         _observe_unit(state, started)
-        if continuation is not None:
-            self._activate(stack, project, role_name, run_id, started_at)
+        self._activate(stack, project, role_name, run_id, started_at)
         if wait_events:
             write_json(run_dir / "wait-events.json",
                        {"run": run_id, "role": role_name, "admission": admission,

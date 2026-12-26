@@ -8,7 +8,7 @@ import uuid
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
-from mizu import continuations as c, snapshot as snapshot_module, storage_runs
+from mizu import continuations as c, engine_admission, snapshot as snapshot_module, storage_runs
 from mizu.admission import _Queue, role_exclusion
 from mizu.errors import Busy, Denied, InfraExceeded, LimitExceeded, SnapshotConflict
 from mizu.fs import lock, now, publish_pointer, read_json, write_json
@@ -418,7 +418,7 @@ class EngineContinuationTests(ContinuationFixture):
     def seeded_start(self):
         original, snapshot = self.committed()
         with self.admitted(self.engine, self.project) as row:
-            c.start(self.store, row, {"run": row["successor"], "role": "worker",
+            engine_admission.start_unit(self.store, row, {"run": row["successor"], "role": "worker",
                                     "snapshot": snapshot["id"], "started_at": now()})
         return original, snapshot, self.store.root / "runs" / original["successor"]
 
@@ -493,7 +493,7 @@ class EngineContinuationTests(ContinuationFixture):
         directory = self.store.root / "runs" / original["successor"]
         directory.mkdir()
         (directory / ".new-abandoned").write_bytes(b"uncommitted start bytes")
-        with patch.object(c, "start", side_effect=OSError("crash before start")):
+        with patch.object(engine_admission, "start_unit", side_effect=OSError("crash before start")):
             with self.assertRaisesRegex(OSError, "crash before start"):
                 self.engine.run(self.project, "worker")
         self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
@@ -526,11 +526,11 @@ class EngineContinuationTests(ContinuationFixture):
 
     def test_start_write_succeeds_but_caller_sees_failure(self):
         original, _ = self.committed()
-        start = c.start
+        start = engine_admission.start_unit
         def crash(*args):
             start(*args)
             raise OSError("unobserved durable start")
-        with patch.object(c, "start", side_effect=crash):
+        with patch.object(engine_admission, "start_unit", side_effect=crash):
             with self.assertRaises(OSError):
                 self.engine.run(self.project, "worker")
         self.assertEqual(self.engine.run(self.project, "worker")["status"], "interrupted")
@@ -724,7 +724,7 @@ class EngineContinuationTests(ContinuationFixture):
     def test_failed_atomic_start_write_does_not_create_error_or_consume(self):
         original, _ = self.committed()
         initial = c.ready(self.store, "worker")
-        with patch.object(c, "write_json", side_effect=OSError("start write failed")):
+        with patch.object(engine_admission, "write_json", side_effect=OSError("start write failed")):
             with self.assertRaisesRegex(OSError, "start write failed"):
                 self.engine.run(self.project, "worker")
         directory = self.store.root / "runs" / original["successor"]
@@ -757,7 +757,7 @@ class EngineContinuationTests(ContinuationFixture):
         self.assertIsNotNone(c.ready(self.store, "worker"))
         (directory / "result.json").unlink()
         with self.admitted(self.engine, self.project) as row:
-            c.start(self.store, row, {"run": row["successor"], "role": "worker",
+            engine_admission.start_unit(self.store, row, {"run": row["successor"], "role": "worker",
                                     "snapshot": row["current_snapshot"], "started_at": now()})
         write_json(directory / "result.json", {"run": "a" * 32, "role": "worker", "status": "completed"})
         with self.assertRaisesRegex(Denied, "result binding mismatch"):
@@ -772,7 +772,7 @@ class ChainedContinuationTests(ContinuationFixture):
     def running_parent(self):
         self.committed()
         with self.admitted(self.engine, self.project) as parent:
-            c.start(self.store, parent, {
+            engine_admission.start_unit(self.store, parent, {
                 "run": parent["successor"], "role": "worker",
                 "snapshot": parent["current_snapshot"],
                 "started_at": "2020-01-01T00:00:00+00:00"})
@@ -837,7 +837,7 @@ class ChainedContinuationTests(ContinuationFixture):
         with self.assertRaises(Denied):
             c.recover(self.store, child)
         with self.assertRaises(Denied):
-            c.start(self.store, {**child, "current_snapshot": seal["id"]}, {
+            engine_admission.start_unit(self.store, {**child, "current_snapshot": seal["id"]}, {
                 "run": child["successor"], "role": "worker", "snapshot": seal["id"],
                 "started_at": now()})
         self.assertFalse(directory.exists())
@@ -974,7 +974,7 @@ class ChainedContinuationTests(ContinuationFixture):
             thread.join(60)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, ["busy"])
-            c.start(restarted.snapshots, root, {
+            engine_admission.start_unit(restarted.snapshots, root, {
                 "run": child["successor"], "role": "worker", "snapshot": seal["id"],
                 "started_at": now()})
         with self.admitted(Engine(self.config), restarted) as root:
@@ -1046,7 +1046,7 @@ class ChainedContinuationTests(ContinuationFixture):
         self.terminal(parent, seal)
         self.assertTrue(c.settle(self.store, parent))
         with self.admitted(self.engine, self.project) as reserved:
-            c.start(self.store, reserved, {
+            engine_admission.start_unit(self.store, reserved, {
                 "run": reserved["successor"], "role": "worker", "snapshot": seal["id"],
                 "started_at": "2020-01-01T00:00:00+00:00"})
         grandchild, next_seal = self.child(reserved)

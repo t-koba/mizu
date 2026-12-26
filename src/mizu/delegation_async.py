@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
-from .engine_collaboration import (child_directory, child_identity, child_reply, child_start,
+from .engine_admission import fresh_directory
+from .engine_collaboration import (child_identity, child_reply, child_start,
                                    delegate_guard, observe_child)
 from .errors import Denied
 from .fs import canonical, digest, loads_finite
@@ -134,7 +135,7 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
         raise Denied('Delegation reservation is no longer queued')
     run_id = reservation['run_id']
     # On uncertain creation leave the reservation held, never abort-clean.
-    run_dir = child_directory(parent, run_id)
+    run_dir = fresh_directory(parent.project, run_id)
     child = _Child(job_id, reservation['token'], run_id, run_dir, task, store)
     admitted = False
     try:

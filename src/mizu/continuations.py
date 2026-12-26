@@ -13,7 +13,7 @@ from datetime import datetime
 from .errors import Denied, Busy
 from .snapshot import pointer_at
 from mizu_development.progress import continues, matches_seal, requires_successor
-from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
+from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 MAX_PENDING = 64
 MAX_PER_ROLE = 2  # One executing root plus its immediate, not-yet-eligible child.
@@ -313,8 +313,8 @@ def recover(store, row):
     return result
 
 
-def start(store, row, started):
-    """Durable create-only acceptance before active pointer/model execution."""
+def require_unstarted(store, row, started):
+    """Validate the single-use input before admission creates its start."""
     directory, previous = _root_start(store, row)
     if previous is not None:
         raise Denied("Continuation already started")
@@ -324,9 +324,7 @@ def start(store, row, started):
             or started.get("snapshot") != row["current_snapshot"]
             or not _aware_time(started.get("started_at"))):
         raise Denied("Continuation input binding mismatch")
-    mkdir(directory)
-    sync_dir(directory.parent)
-    write_json(directory / "started.json", {**started, "continuation": identity(row)}, exclusive=True)
+    return directory
 
 
 def settle(store, row):
