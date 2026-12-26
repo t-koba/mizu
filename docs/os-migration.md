@@ -536,6 +536,29 @@ below resolution throughout. One-change samples in CPU seconds were
 0.07, 0.02, 0.05 before and 0.10, 0.04, 0.05 after (both medians 0.05).
 This measures daemon wake cost, not child execution or time parked with work due.
 
+### Stage 7: text and periphery
+
+The host reports the effective grant, recorded activity and seal state on
+recovery. Role policy supplies the response strategy. Installation checks the
+staged adapter contract without running the source suite. Live probes return
+results to the operator; neither role execution nor work records manage probe
+storage. [Transfer retained evidence](operations.md#live-smoke-evidence)
+before upgrading, including the inventory of live pins.
+
+We ran the Stage 6 daemon command above on archived trees `e13a3b7d` and
+`3c0dd7fe` using the latter's script, then repeated in reverse order because
+the first pair's one-change median rose. Linux per-PID samples reached steady
+state in all windows; idle CPU was below resolution throughout.
+
+| One notice, CPU seconds | Before | After |
+|---|---|---|
+| Before first | 0.10, 0.03, 0.02 | 0.09, 0.07, 0.07 |
+| After first | 0.10, 0.04, 0.06 | 0.05, 0.05, 0.02 |
+
+The pooled median rose from 0.05 to 0.06 seconds, but the direction reversed
+between runs. This small comparison does not establish a consistent change
+in wake cost or measure provider requests or probe cleanup.
+
 ### Stage boundaries
 
 | Stage | Kernel work | Moves to userland | Deleted when done |
