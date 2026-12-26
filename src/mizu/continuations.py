@@ -11,7 +11,7 @@ import time
 from .errors import Denied
 from .pending_units import PendingUnits, identity
 from .snapshot import pointer_at
-from .run_records import RUN_BYTES, RUN_ID, require_unit_start, valid_envelopes, writer_start
+from .run_records import RUN_BYTES, RUN_ID, require_unit_start, valid_envelopes, writer_records, writer_start
 from mizu_development.progress import authorize_handoff, handoff_step, matches_seal
 from .fs import DIGEST, ID, canonical, lock, publish_pointer, read_json, write_json, now, sync_dir
 
@@ -39,12 +39,11 @@ def publication_metadata(store, pending, snapshot, yielded_by):
 
         if started.get("continuation") != root or (root is None and "continuation" in started):
             raise Denied("Continuation start binding mismatch")
-        result, error = _writer_records(directory)
-        if (error is not None or result is None
-                or not valid_envelopes(source, started, {"result.json": result}, time.time(), prepared=True)
-                or result.get("snapshot") != snapshot["id"]):
+        records = writer_records(directory)
+        if ("error.json" in records or not valid_envelopes(source, started, records, time.time(), prepared=True)
+                or records["result.json"].get("snapshot") != snapshot["id"]):
             raise Denied("Continuation requires an exact prepared source")
-        authorize_handoff(store.config.roles.get(role), snapshot, result["finish"])
+        authorize_handoff(store.config.roles.get(role), snapshot, records["result.json"]["finish"])
     return pending.metadata()
 
 
@@ -94,47 +93,14 @@ def _result_snapshot(store, result, started, row):
         raise Denied("Continuation output seal binding mismatch")
 
 
-def _writer_records(directory):
-    """Only absence may stand for missing evidence; children cannot publish."""
-    missing = object()
-
-    def optional(name):
-        try:
-            record = read_json(directory / name, missing, max_bytes=RUN_BYTES)
-        except ValueError as exc:
-            raise Denied("Invalid continuation terminal record: " + name) from exc
-        if record is missing:
-            return None
-        if not isinstance(record, dict) or "parent_run" in record:
-            raise Denied("Invalid continuation terminal record: " + name)
-        return record
-
-    if optional("child.json") is not None:
-        raise Denied("Child evidence conflicts with writer continuation")
-    return optional("result.json"), optional("error.json")
-
-
 def _terminal(store, records, row, started):
-    result, error = records
+    result = records.get("result.json")
+    prepared = result is not None and result.get("status") == "prepared"
+    if records and not valid_envelopes(row["successor"], started, records, time.time(), prepared=prepared):
+        raise Denied("Invalid continuation lifecycle evidence")
     if result is not None:
         _result_snapshot(store, result, started, row)
-        if result.get("status") == "prepared":
-            if not valid_envelopes(row["successor"], started, {"result.json": result}, time.time(), prepared=True):
-                raise Denied("Invalid prepared continuation evidence")
-            if error is not None:
-                _validate_lifecycle(row, started, None, error)
-            return None
-    if result is None and error is None:
-        return None
-    _validate_lifecycle(row, started, result, error)
-    return result
-
-
-def _validate_lifecycle(row, started, result, error):
-    """Reuse the existing bounded run-envelope validator before settlement."""
-    records = {"result.json": result, "error.json": error}
-    if not valid_envelopes(row["successor"], started, records, time.time()):
-        raise Denied("Invalid continuation terminal evidence")
+    return None if prepared else result
 
 
 def _unstarted_directory(directory):
@@ -170,10 +136,10 @@ def recover(store, row):
     if started is None:
         _unstarted_directory(directory)
         return None
-    records = _writer_records(directory)
+    records = writer_records(directory)
     result = _terminal(store, records, row, started)
     if result is None:
-        previous, error = records
+        previous, error = records.get("result.json"), records.get("error.json")
         # Preserve the exact validated prepared seal and any runtime error.
         interruption = error if error is not None else {
             "run": row["successor"], "role": row["role"],
@@ -181,9 +147,8 @@ def recover(store, row):
             "error": "Continuation started without a terminal result; execution not replayed"}
         result = {**(previous or {}), **interruption, "continuation": identity(row),
                   "snapshot": previous["snapshot"] if previous is not None else started["snapshot"]}
-        _result_snapshot(store, result, started, row)
-        _validate_lifecycle(row, started, result, error)
-        if canonical(records) != canonical(_writer_records(directory)):
+        _terminal(store, {**records, "result.json": result}, row, started)
+        if canonical(records) != canonical(writer_records(directory)):
             raise Denied("Continuation evidence changed during recovery")
         write_json(directory / "result.json", result, exclusive=previous is None)
     active = store.root / "active" / (row["role"] + ".json")
@@ -215,7 +180,7 @@ def settle(store, row):
     later rows of that role remain.
     """
     directory, started = _started(store, row)
-    if started is None or _terminal(store, _writer_records(directory), row, started) is None:
+    if started is None or _terminal(store, writer_records(directory), row, started) is None:
         return False
     with lock(store.root / "locks" / "publication.lock"):
         pointer = pointer_at(store.root)

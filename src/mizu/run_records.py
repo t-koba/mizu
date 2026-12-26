@@ -73,8 +73,25 @@ def writer_start(store, run, role, base=None, *, optional=False):
     return directory, started
 
 
+def writer_records(directory):
+    """Read the complete writer evidence set; only absence means missing."""
+    missing = object()
+    records = {}
+    for name in RUN_RECORDS:
+        try:
+            record = read_json(directory / name, missing, max_bytes=RUN_BYTES)
+        except ValueError as exc:
+            raise Denied(f"Invalid writer record: {name}") from exc
+        if record is missing:
+            continue
+        if not isinstance(record, dict) or name == "child.json":
+            raise Denied(f"Invalid writer record: {name}")
+        records[name] = record
+    return records
+
+
 def valid_envelopes(run, started, records, clock, *, prepared=False):
-    """Accept terminal evidence only, or a lone prepared result when requested.
+    """Validate terminal evidence, or the pre-rewrite state when requested.
 
     This proves run lifecycle, not publication or settlement of delivery effects.
     """
@@ -84,9 +101,12 @@ def valid_envelopes(run, started, records, clock, *, prepared=False):
         if child and run_id(started["parent_run"]) == run:
             return False
         envelopes = {name: record for name, record in records.items() if record is not None}
-        if prepared and (set(envelopes) != {"result.json"} or envelopes["result.json"].get("status") != "prepared"):
-            return False
-        if len(envelopes) > 1:
+        if prepared:
+            # An interruption can be durable before its result rewrite.
+            if (child or envelopes.get("result.json", {}).get("status") != "prepared"
+                    or ("error.json" in envelopes and envelopes["error.json"].get("status") != "interrupted")):
+                return False
+        elif len(envelopes) > 1:
             # Runtime may record an error then rewrite its result by merging
             # that same error. No other pair of terminal envelopes is emitted
             # by a consistent successful or interrupted lifecycle.
@@ -107,6 +127,10 @@ def valid_envelopes(run, started, records, clock, *, prepared=False):
                         or record.get("snapshot") != started["snapshot"]):
                     return False
             elif name == "child.json" or "parent_run" in record:
+                return False
+            # Only a result carries a seal. Merging an error must never
+            # replace it, even with another otherwise valid finish.
+            if name == "error.json" and "finish" in record:
                 return False
             status = record.get("status")
             if name == "error.json" or (name == "result.json" and status in ("interrupted", "bounded")):

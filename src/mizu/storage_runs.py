@@ -269,7 +269,7 @@ def _source_archive_inventory(project, scan, live_refs):
 
 
 JOURNAL = "maintenance/run-retention"
-JOURNAL_VERSION = 3
+JOURNAL_VERSION = 4
 #: One carried run is one record: it is read under the same 64 MiB bound as
 #: every other managed record. Exceeding it drops that entry only (the cache
 #: is rebuilt by a later pass), never blocks deletion.

@@ -255,6 +255,8 @@ class CompletedRunRetentionTests(Fixture):
         error = self.run_record(terminal="error.json", status="bounded")
         bounded = self.run_record(status="bounded")
         self.change(bounded, "result.json", error="deadline")
+        malformed = self.run_record(terminal="error.json")
+        self.change(malformed, "error.json", finish={"outcome": "done"})
         parent = self.run_record()
         child = self.run_record(parent=parent, terminal="child.json", status="bounded")
         self.assertEqual(self.candidates(), {error, bounded})  # missing bound is ambiguous

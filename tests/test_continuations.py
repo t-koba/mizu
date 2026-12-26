@@ -680,7 +680,16 @@ class EngineContinuationTests(ContinuationFixture):
         self.assertEqual(ready(self.store, "worker"), original)
         write_json(path, prepared)
         head = self.store.get()["id"]
-        self.assertEqual(self.engine.run(self.project, "worker")["status"], "interrupted")
+        error = {"run": original["successor"], "role": "worker", "continuation": identity(original),
+                 "status": "interrupted", "finished_at": now(), "error": "interrupted after prepare"}
+        # An error between preparation and result rewrite cannot redefine the seal.
+        write_json(directory / "error.json", {**error, "finish": {**prepared["finish"], "wait_seconds": 30}})
+        with self.assertRaises(Denied):
+            self.engine.run(self.project, "worker")
+        self.assertEqual(read_json(path), prepared)
+        self.assertEqual(ready(self.store, "worker"), original)
+        write_json(directory / "error.json", error)
+        self.assertEqual(self.engine.run(self.project, "worker"), {**prepared, **error})
         self.assertEqual(self.store.get()["id"], head)
         self.assertEqual(self.engine.driver.calls, [])
 
