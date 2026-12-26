@@ -193,10 +193,9 @@ Normal execution does not import the binding into Engine.run. Engine/CLI/adapter
 launch integration remains disabled; synchronous delegation is unchanged.
 
 Production handback is fail-closed in Mizu: only the product's own ordered
-settlements release a reservation, never caller assertions. `delegation_recovery`
-validates the active job/token, terminal execution, saved
-run/directory/scope/container binding and exact caller binding; it never settles,
-and fence/settlement/query/container callbacks are never invoked there.
+settlements release a reservation, never caller assertions.
+The host reads the binding from the ledger; no caller-supplied binding or
+cleanup callback can authorize release.
 `runner_quiescent` settles a bound job only after the durable cancellation fence:
 it stops and settles the exact run unit, proves the saved scope empty, removes
 exactly the bound container identities without `--force` and proves them absent

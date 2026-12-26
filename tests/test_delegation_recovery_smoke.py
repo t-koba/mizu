@@ -30,7 +30,6 @@ from mizu.delegation_jobs import DelegationJobs, user_cgroup
 from support import seed_terminal_delegation_fixture
 from mizu.delegation_create import CREATE_LABEL, create_argv
 from mizu import delegation_systemd
-from mizu.delegation_recovery import _recover_quiescent
 from mizu.delegation_scope import _scope_empty
 from mizu.errors import Denied
 from mizu.fs import canonical, loads_finite
@@ -445,9 +444,9 @@ def recover(path):
         raise Denied('Synthetic scope is not empty')
     # Even successful physical fixture cleanup must not unlock the product path.
     try:
-        _recover_quiescent(store, *credentials, 'Synthetic cleanup', binding=binding)
+        store.runner_quiescent(*credentials, 'Synthetic cleanup', config=trusted_config())
     except Denied as error:
-        if 'fenced product settlement' not in str(error):
+        if 'settlement is not fenced' not in str(error):
             raise
     else:
         raise AssertionError('Unsupported product handback accepted')
@@ -852,61 +851,6 @@ class RecoveryReservationTests(unittest.TestCase):
                     self.assertEqual(call.args[:4], ('systemctl', '--user', 'show', '--all'))
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
-    def test_product_recovery_rejects_identity_drift_before_any_effects(self):
-        for case in ('exact', 'job', 'token', 'inactive', 'unbound', 'container-id',
-                     'namespace', 'run', 'scope', 'missing-binding', 'directory', 'execution', 'result'):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp).resolve() / 'state.json'
-                if case == 'unbound':
-                    store, pending, _ = create_job(path)
-                    store.runner_finished(pending['id'], pending['token'], 'failed')
-                else:
-                    store = self.fixture(path, terminal=case != 'execution')
-                reservation = store.reservation()
-                binding = copy.deepcopy(reservation['binding'])
-                job_id, token = reservation['id'], reservation['token']
-                result = 'Recovery evidence'
-                expected = 'fenced product settlement'
-                if case == 'inactive':
-                    seed_terminal_delegation_fixture(store, job_id, token, result)
-                elif case == 'job':
-                    job_id = '0' * 64
-                elif case == 'token':
-                    token = '0' * 64
-                elif case == 'container-id':
-                    binding['containers'][0]['id'] = 'e' * 64
-                elif case == 'namespace':
-                    binding['containers'][0]['uid'] += 1
-                elif case == 'run':
-                    binding['run_id'] = '0' * 32
-                elif case == 'scope':
-                    binding['scope']['unit'] = 'other.service'
-                elif case == 'missing-binding':
-                    binding = None
-                elif case == 'directory':
-                    directory = Path(binding['directory']['path'])
-                    directory.rename(directory.with_name('replaced'))
-                    directory.mkdir()
-                elif case == 'result':
-                    result = 'x' * (32 * 1024 + 1)
-                if case in ('container-id', 'namespace', 'run', 'scope', 'missing-binding'):
-                    expected = 'binding mismatched'
-                before = (store.root / 'state.json').read_bytes()
-                callbacks = [mock.Mock(return_value=True) for _ in range(4)]
-                with mock.patch.object(store, 'runner_quiescent') as seal:
-                    with self.assertRaises(Denied) as refused:
-                        _recover_quiescent(store, job_id, token, result, binding=binding,
-                                           attest_launch_fence=callbacks[0],
-                                           attest_supervisor_settled=callbacks[1], query=callbacks[2],
-                                           reconcile_container=callbacks[3], maximum=8192)
-                    seal.assert_not_called()
-                if case == 'exact' or expected == 'binding mismatched':
-                    self.assertIn(expected, str(refused.exception))
-                for callback in callbacks:
-                    callback.assert_not_called()
-                self.assertEqual((store.root / 'state.json').read_bytes(), before)
-
-    @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
     def test_outstanding_launch_is_not_revoked_by_ledger_fences(self):
         # A disposable file-writing child stands in for an already admitted
         # external create/start command, NOT a real systemd/Podman runner.
@@ -946,9 +890,10 @@ class RecoveryReservationTests(unittest.TestCase):
                         before = (store.root / 'state.json').read_bytes()
                         self.assertFalse(marker.exists())
                         if phase == 'claimed':
-                            with self.assertRaisesRegex(Denied, 'fenced product settlement'):
-                                _recover_quiescent(store, *credentials, 'Evidence',
-                                                   binding=store.runner_binding(*credentials))
+                            with (mock.patch('mizu.delegation_systemd.stop') as stop,
+                                  self.assertRaisesRegex(Denied, 'settlement is not fenced')):
+                                store.runner_quiescent(*credentials, 'Evidence', config=trusted_config())
+                            stop.assert_not_called()
                         else:
                             # The saved ID has no store pin, so container
                             # absence is unprovable and the durable fence keeps
@@ -969,22 +914,6 @@ class RecoveryReservationTests(unittest.TestCase):
                     pending.result(timeout=10)
                 self.assertTrue(marker.is_file())  # old launch still completes
                 self.assertIsNotNone(ledger(path).reservation())
-
-    @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
-    def test_product_recovery_interrupted_before_proof_never_releases_on_retry(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp).resolve() / 'state.json'
-            store = self.fixture(path)
-            saved = store.reservation()
-            before = (store.root / 'state.json').read_bytes()
-            with mock.patch.object(store, '_load', side_effect=KeyboardInterrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    _recover_quiescent(store, saved['id'], saved['token'], 'Evidence', binding=saved['binding'])
-            reopened = ledger(path)
-            with self.assertRaisesRegex(Denied, 'fenced product settlement'):
-                _recover_quiescent(reopened, saved['id'], saved['token'], 'Evidence', binding=saved['binding'])
-            self.assertEqual(reopened.reservation(), saved)
-            self.assertEqual((store.root / 'state.json').read_bytes(), before)
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
     def test_synthetic_cleanup_and_terminal_fixture_write_retry(self):
