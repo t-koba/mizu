@@ -113,7 +113,7 @@ class EngineCollaborationMixin:
         def ask(role) -> dict:
             run_dir = child_directory(parent)
             return self._run_child(parent, role, args["request"],
-                                   snap, run_dir, live=False, pinned_input=reserved)
+                                   snap, run_dir, live=False)
 
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, roles))
@@ -180,7 +180,7 @@ class EngineCollaborationMixin:
                     "status": "interrupted", "finished_at": now(), "error": str(exc)}, "succeeded"
         return record, "succeeded"
 
-    def _run_child(self, parent, role, task, snap, run_dir, *, live, pinned_input=False,
+    def _run_child(self, parent, role, task, snap, run_dir, *, live,
                    started=False, context_sink=None):
         """Execute one admitted child. Only the live-tree caller lends write authority."""
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
@@ -201,8 +201,7 @@ class EngineCollaborationMixin:
             if not started:
                 attempt = child_start(parent, role, snap, run_dir, live=live)
                 if role.selector:
-                    route = snap if pinned_input else parent.project.snapshots.get()
-                    role = self._child_profile(parent.project, role, route)
+                    role = self._child_profile(parent.project, role, snap)
                     identity["profile"] = role.profile
                     write_json(run_dir / "started.json", {**attempt, "profile": role.profile})
             if not live:

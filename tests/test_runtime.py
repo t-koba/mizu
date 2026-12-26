@@ -723,7 +723,10 @@ class EngineTests(Fixture):
                               "rules": [{"when": {}, "candidates": [{"profile": "primary"}]}]}}
         config = dataclasses.replace(self.config, roles=roles, selectors=selectors)
         engine = Engine(config, driver=ScriptDriver())
-        result = self.admitted_call(engine, "consult", {"request": "q?"})
+        from mizu.classification import prepare
+        with patch("mizu.classification.prepare", wraps=prepare) as preview:
+            result = self.admitted_call(engine, "consult", {"request": "q?"})
+        self.assertEqual(preview.call_args.args[3]["id"], result["snapshot"])
         self.assertEqual(result["roles"], [config.consult_role])
         self.assertEqual(result["answers"][0]["profile"], "primary")
         self.assertEqual(result["answers"][0]["role"], config.consult_role)
