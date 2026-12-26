@@ -731,6 +731,25 @@ class EngineTests(Fixture):
         self.assertEqual(result["answers"][0]["profile"], "primary")
         self.assertEqual(result["answers"][0]["role"], config.consult_role)
 
+    def test_consult_selector_refusal_keeps_terminal_run_evidence(self):
+        import dataclasses, datetime as dt
+        roles = dict(self.config.roles)
+        roles["consult"] = dataclasses.replace(
+            self.config.roles["consult"], profile="", selector="pick")
+        selectors = {"pick": {"retry_seconds": 60, "recommendation_validity": "once", "rules": []}}
+        config = dataclasses.replace(self.config, roles=roles, selectors=selectors)
+        engine = Engine(config, driver=ScriptDriver())
+        result = self.admitted_call(engine, "consult", {"request": "q?"})
+        answer = result["answers"][0]
+        self.assertIn("Child selector has no selectable profile", answer["error"])
+        child_dir = self.project.root / "runs" / answer["run"]
+        started = read_json(child_dir / "started.json")
+        records = {name: read_json(child_dir / name) if (child_dir / name).exists() else None
+                   for name in ("result.json", "error.json", "consultation.json", "delegation.json")}
+        from mizu.storage_runs import _terminal
+        self.assertTrue(_terminal(answer["run"], started, records,
+                                  dt.datetime.now(dt.timezone.utc).timestamp() + 1))
+
     def test_consult_config_only_gate_applies_to_selector_and_fixed(self):
         # Parity: a configured-but-not-project-enabled read-only role consults
         # the same whether fixed-profile or selector-resolved (config.roles

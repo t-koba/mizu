@@ -176,10 +176,17 @@ class EngineCollaborationMixin:
         workspace = parent.workspace if live else run_dir / "input"
         kind = "Delegation" if live else "Consultation"
         identity = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-                    "role": role.name, "snapshot": snap["id"], "profile": ""}
+                    "role": role.name, "snapshot": snap["id"],
+                    "profile": resolved_profile if resolved_profile is not None else role.profile}
         ctx = None
         try:
             mkdir(run_dir)
+            # Record the admitted attempt before resolution can refuse it; a
+            # selector refusal is terminal evidence, not an orphan directory.
+            started = {**identity, "started_at": now()}
+            if live:
+                started.update(delegation=True, workspace=str(workspace))
+            write_json(run_dir / "started.json", started)
             # Preview selectors without consuming routing. A reservation pins
             # the read input or the already resolved implementation profile.
             if resolved_profile is not None:
@@ -188,9 +195,7 @@ class EngineCollaborationMixin:
                 route = snap if pinned_input else parent.project.snapshots.get()
                 role = self._child_profile(parent.project, role, route)
             identity["profile"] = role.profile
-            started = {**identity, "started_at": now()}
-            if live:
-                started.update(delegation=True, workspace=str(workspace))
+            started.update(profile=role.profile)
             write_json(run_dir / "started.json", started)
             if not live:
                 parent.project.snapshots.materialize(snap, workspace, durable=False)
