@@ -60,14 +60,14 @@ def configured(settings, commands):
 
 def validate_scope(value):
     """A CI proof extends the exact local scope, never cache provenance."""
-    from mizu.acceptance import _scope
+    from mizu.acceptance import local_scope
     ci = value['ci']
     if (not isinstance(ci, dict) or set(ci) != {'policy', 'adapter', 'snapshot_id'}
             or not is_digest(ci['adapter']) or not is_digest(ci['snapshot_id'])):
         raise Denied('Invalid CI scope binding')
     spec = policy(ci['policy'], value.get('commands', []))
     local = {k: v for k, v in value.items() if k != 'ci'}
-    if 'cache_input' in local or spec['acceptance_scope'] != _scope(local):
+    if 'cache_input' in local or spec['acceptance_scope'] != local_scope(local):
         raise Denied('CI policy acceptance scope mismatch')
 
 
@@ -80,11 +80,13 @@ def bound(project, snapshot, local):
     # untouched, but does not veto a complete receipt for this exact scope.
     if snapshot.get('skipped') or not is_digest(snapshot.get('id')):
         return None
-    from mizu.acceptance import _scope
+    from mizu.acceptance import local_scope
     # Validate provenance before excluding it; cache safety is still required.
-    _scope(local)
-    local = {k: v for k, v in local.items() if k not in ('cache_input', 'cache_input_empty')}
-    if value['acceptance_scope'] != _scope(local):
+    identity = local_scope(local)
+    if 'cache_input' in local:
+        local = {k: v for k, v in local.items() if k not in ('cache_input', 'cache_input_empty')}
+        identity = digest(canonical(local))
+    if value['acceptance_scope'] != identity:
         return None
     return {**local, 'ci': {'policy': value, 'adapter': digest(canonical(project.config.vcs)),
                             'snapshot_id': snapshot['id']}}
@@ -176,10 +178,10 @@ def selected(project, snapshot_id):
         scope = bound(project, snapshot, acceptance._current_scope(project))
         if scope is None:
             raise Denied('CI reuse is disabled or the current acceptance scope is ineligible')
-        name = acceptance._index(snapshot['code_digest'], scope)
-        if not acceptance._present(project.root, name):
+        match = acceptance.lookup(project.root, snapshot['code_digest'], scope)
+        if match is None:
             raise Denied('No retained CI acceptance for this snapshot and current scope')
-        return acceptance._selected(project.root, name, snapshot['code_digest'], scope)
+        return match
 
 
 def retain(project, *, snapshot_id, publication_id, run, attempt):
@@ -201,9 +203,9 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
         scope = bound(project, snapshot, acceptance._current_scope(project))
         if scope is None:
             raise Denied('CI acceptance is disabled or local evidence/scope is ineligible')
-        name = acceptance._index(snapshot['code_digest'], scope)
-        if acceptance._present(project.root, name):
-            receipt_id, existing = acceptance._selected(project.root, name, snapshot['code_digest'], scope)
+        match = acceptance.lookup(project.root, snapshot['code_digest'], scope)
+        if match is not None:
+            receipt_id, existing = match
             if (existing['publication_id'] != publication_id or existing['evidence']['run'] != run
                     or existing['evidence']['attempt'] != attempt):
                 raise Denied('CI acceptance already pinned to a different publication/run/attempt')

@@ -160,7 +160,8 @@ after restore. A separately retained normalized receipt under
 `evidence/acceptance/` survives backup/restore, but contains command IDs and exit
 results only, not stdout, stderr or command-log bodies. A passing acceptance
 result is imported only when current source, acceptance commands and configured
-execution environment match. A queued, interrupted,
+execution environment match. Local job recovery and indexing reject CI scopes,
+even when the job cites a valid retained CI receipt for the same code. A queued, interrupted,
 refused, failed or source-mismatched result cannot authorize completion.
 
 `action=result` reads the job's current state immediately, whether it is

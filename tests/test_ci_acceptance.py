@@ -215,6 +215,17 @@ class CIAcceptanceTests(Fixture):
             self.assertEqual(path.read_bytes(), before)
         self.assertEqual(acceptance.get(self.project.root, receipt_id)['schema'], 2)
 
+    def test_local_job_recovery_refuses_a_retained_ci_scope(self):
+        receipt_id = self.retain()
+        receipt = acceptance.get(self.project.root, receipt_id)
+        job_id = check_jobs.submit(self.context())['id']
+        job = acceptance.read_job(self.project, job_id)
+        job.update(status='completed', passed=True, acceptance_scope=receipt['scope'],
+                   acceptance_receipt_id=receipt_id)
+        write_json(self.project.root / 'check-jobs' / job_id / 'job.json', job)
+        with self.assertRaises(acceptance.InvalidProducer):
+            acceptance.recover_job(self.project, job_id)
+
     def test_wrong_snapshot_receipt_cannot_be_used_for_done(self):
         receipt_id = self.retain()
         proof = acceptance.effective(self.project, self.snapshot)

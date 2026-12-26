@@ -169,7 +169,7 @@ def _inspect_evidence(project, job):
             or any(bound.get(k) != job.get(k) for k in ('commands', 'execution', 'environment', 'cache_input', 'cache_input_empty'))):
         raise InvalidProducer(job_id, 'job_integrity')
     try:
-        _scope(bound)
+        local_scope(bound)
     except (Denied, ValueError, UnicodeError) as exc:
         raise InvalidProducer(job_id, 'job_scope') from exc
     existing = job.get('acceptance_receipt_id')
@@ -322,7 +322,7 @@ def _current_scope(project, *, diagnostic=None):
             return None
         value.update(cache_input=current, cache_input_empty=state['empty'])
     try:
-        _scope(value)
+        local_scope(value)
     except Denied:
         return None  # Fresh unrepresentable inputs cannot select retained proof.
     return value
@@ -340,7 +340,13 @@ def _scope(value):
     if isinstance(value, dict) and 'ci' in value:
         from mizu_development.ci_acceptance import validate_scope
         validate_scope(value)
-    elif (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
+        return _scope_digest(value)
+    return local_scope(value)
+
+
+def local_scope(value):
+    """Local producers cannot claim extensions belonging to other authorities."""
+    if (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
                                                          {'commands', 'execution', 'environment', 'image', 'cache_input', 'cache_input_empty'})
             or not is_digest(value['execution']) or not is_digest(value['environment'])
             or not isinstance(value['image'], str)
@@ -348,8 +354,11 @@ def _scope(value):
             or not isinstance(value['commands'], list) or not 1 <= len(value['commands']) <= 32
             or any(not isinstance(c, str) or not c or '\x00' in c or '\n' in c for c in value['commands'])):
         raise Denied('Invalid acceptance scope')
-    else:
-        _cache_pair(value)
+    _cache_pair(value)
+    return _scope_digest(value)
+
+
+def _scope_digest(value):
     raw = canonical(value)
     if len(raw) > MAX_ACCEPTANCE_SCOPE_BYTES:
         raise Denied('Acceptance scope exceeds receipt bound')
@@ -360,9 +369,7 @@ def normalize(record, bound, *, producer):
     """Validate a producer result and discard previews, logs and cache paths."""
     if bound is None:
         return None
-    _scope(bound)
-    if 'ci' in bound:
-        raise Denied('Local producer cannot mint CI proof')
+    local_scope(bound)
     validate_result(record, bound, producer=producer)
     commands = record['commands']
     # Full scripts belong to scope, not to the producer's truncated previews.
@@ -453,9 +460,13 @@ def _proof_scope(bound):
     The execution-start classification gives two fixed lookup slots.
     """
     identity = _scope(bound)
-    if 'cache_input_empty' not in bound:
-        return identity
-    return digest(canonical({k: v for k, v in bound.items() if k != 'cache_input'}))
+    return _slot_digest(bound) if 'cache_input_empty' in bound else identity
+
+
+def _slot_digest(bound):
+    if 'cache_input_empty' in bound:
+        bound = {k: v for k, v in bound.items() if k != 'cache_input'}
+    return digest(canonical(bound))
 
 
 def _slot(code, base, empty):
@@ -483,12 +494,19 @@ def _index_id(root, name):
     return value['receipt_id']
 
 
-def _selected(root, name, code, bound=None):
+def lookup(root, code, bound):
+    """Read the exact slot for a validated request; only absence returns None."""
+    name = _index(code, bound)
+    return _selected(root, name, code) if _present(root, name) else None
+
+
+def _selected(root, name, code):
     receipt_id = _index_id(root, name)
     receipt = get(root, receipt_id)
-    scope = _proof_scope(receipt['scope'])
-    if (receipt['code_digest'] != code or scope != Path(name).stem
-            or bound is not None and scope != _proof_scope(bound)):
+    # get validated the stored scope. Compare its lookup identity with the
+    # requested slot, not its cache provenance.
+    scope = receipt['scope']
+    if receipt['code_digest'] != code or _slot_digest(scope) != Path(name).stem:
         raise Denied('Acceptance index scope mismatch')
     return receipt_id, receipt
 
@@ -520,7 +538,7 @@ def _select(root, receipt_id, value):
     name = _index(value['code_digest'], value['scope'])
     # Object is durable before index. A retry repairs this crash window.
     if _present(root, name):
-        selected, _ = _selected(root, name, value['code_digest'], value['scope'])
+        selected, _ = _selected(root, name, value['code_digest'])
         # A class index may select another input. Pin this producer's
         # exact provenance, not the selected producer's scope, in its job.
         return receipt_id if 'cache_input_empty' in value['scope'] else selected
@@ -596,10 +614,10 @@ def effective_projection(project, snapshot):
                 candidates = [{**bound, 'cache_input_empty': empty} for empty in (True, False)]
             allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
             for candidate in candidates:
-                name = _index(snapshot['code_digest'], candidate)
-                if not _present(project.root, name):
+                match = lookup(project.root, snapshot['code_digest'], candidate)
+                if match is None:
                     continue
-                receipt_id, _ = _selected(project.root, name, snapshot['code_digest'], candidate)
+                receipt_id, _ = match
                 if candidate.get('cache_input_empty') is False and not allow:
                     diagnostic = {'status': 'inapplicable', 'reason': 'nonempty_cache_input',
                                   'allow_nonempty_cache': False, 'receipt_id': receipt_id}
@@ -610,9 +628,9 @@ def effective_projection(project, snapshot):
             from mizu_development.ci_acceptance import bound as ci_bound
             bound = ci_bound(project, snapshot, bound)
             if bound is not None:
-                name = _index(snapshot['code_digest'], bound)
-                if _present(project.root, name):
-                    receipt_id, _ = _selected(project.root, name, snapshot['code_digest'], bound)
+                match = lookup(project.root, snapshot['code_digest'], bound)
+                if match is not None:
+                    receipt_id, _ = match
                     return ({'passed': True, 'code_digest': snapshot['code_digest'],
                              'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
             return None, diagnostic
