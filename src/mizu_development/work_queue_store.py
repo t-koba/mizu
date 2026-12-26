@@ -26,7 +26,7 @@ from mizu.smoke_refs import record_lock, require_pairs
 from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
                              MAX_REVISIONS, WorkItems, _event_bound, _history_decl, _link,
                              _pointer, _predecessors, _present, history_id)
-from mizu_development import (ci_dispatch, creation, history_fields, lifecycle, notices, open_pages, waits,
+from mizu_development import (ci_dispatch, closed_index, creation, history_fields, lifecycle, notices, open_pages, waits,
                               work_bounds, work_current_view, work_notices, work_rows)
 from mizu_development.wait_resolutions import reduce_message
 
@@ -490,7 +490,8 @@ class QueueWorkStore(WorkItems):
         count = sum(1 for _ in self.ledger_entries(recover=repair, strict=True, errors=errors))
         repaired = False
         if repair and not errors:
-            with lock(self.root / "locks" / work_current_view.RECEIPT_WAIT_LOCK):
+            with (lock(self.root / "locks" / work_current_view.RECEIPT_WAIT_LOCK),
+                  lock(self.root / "locks" / closed_index.LOCK)):
                 for name in work_current_view.DERIVED_FILES:
                     path = self.root / name
                     if path.exists():

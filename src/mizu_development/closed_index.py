@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing, contextmanager
+import stat
+from contextlib import closing, contextmanager, nullcontext
 
-from mizu.fs import canonical, digest
+from mizu.errors import Busy
+from mizu.fs import canonical, digest, lock, shared_lock
 from .work_rows import timestamp_order
 
 NAME = 'work-closed.sqlite3'
+LOCK = 'work-closed.lock'
+FILES = (NAME, NAME + '-journal', NAME + '-wal', NAME + '-shm')
 EMPTY = digest(canonical([]))
 # Layout of this disposable index, not a query or history limit.
 _WIDTH = 64
@@ -27,28 +31,71 @@ class Unfoldable(Exception):
     """The derived state cannot answer or advance exactly."""
 
 
+class _Damaged(Unfoldable):
+    """Only a schema mismatch or confirmed SQLite corruption permits removal."""
+
+
 @contextmanager
-def archive(path, root=EMPTY, *, reset=False, write=False):
+def _guard(path, *, exclusive=False):
+    # SQLite locks its database inode, not the name that repair may replace.
+    # Cover the entire connection lifetime, including journal recovery/close.
+    acquire = lock if exclusive else shared_lock
+    try:
+        with acquire(path.parent / 'locks' / LOCK, blocking=False):
+            for name in FILES:
+                try:
+                    info = path.with_name(name).lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise Unfoldable('unsafe closed index')
+            yield
+    except (Busy, OSError) as exc:
+        raise Unfoldable('closed index unavailable') from exc
+
+
+def rebuild(path, entries):
+    """Retry only a damaged cache, after closing it under exclusive ownership."""
+    def populate():
+        with _transaction(path, EMPTY, reset=True) as index:
+            index.replace(entries)
+            return index.root
+
+    with _guard(path, exclusive=True):
+        try:
+            return populate()
+        except _Damaged:
+            for name in FILES:
+                path.with_name(name).unlink(missing_ok=True)
+        return populate()
+
+
+@contextmanager
+def archive(path, root=EMPTY, *, write=False):
     if root is None:
         raise Unfoldable('closed index not stored')
-    if not reset and root == EMPTY and not write:
+    if path is not None and root == EMPTY and not write:
         yield Index(None, EMPTY)
         return
+    with _guard(path) if path is not None else nullcontext():
+        with _transaction(path, root, write=write, reset=path is None) as index:
+            yield index
+
+
+@contextmanager
+def _transaction(path, root, *, write=False, reset=False):
     try:
-        if path is not None and (path.is_symlink() or path.exists() and
-                                 (not path.is_file() or path.stat().st_nlink != 1)):
-            raise Unfoldable('unsafe closed index')
         target = ':memory:' if path is None else path.absolute().as_uri() + (
             '?mode=rwc' if write or reset else '?mode=ro')
         with closing(sqlite3.connect(target, uri=True, timeout=0)) as db, db:
             db.execute('PRAGMA trusted_schema=OFF')
-            db.execute('BEGIN IMMEDIATE' if reset or write else 'BEGIN')
+            db.execute('BEGIN EXCLUSIVE' if reset else 'BEGIN IMMEDIATE' if write else 'BEGIN')
             schema = db.execute('SELECT substr(sql,1,?) FROM sqlite_schema LIMIT 2',
                                 (len(_TABLE) + 1,)).fetchall()
             if not schema and (reset or root == EMPTY and write):
                 db.execute(_TABLE)
             elif schema != [(_TABLE,)]:
-                raise Unfoldable('closed index schema')
+                raise _Damaged('closed index schema')
             if reset:
                 db.execute('DELETE FROM blocks')
             elif db.execute("SELECT body FROM blocks WHERE id='root' AND length(body)=64").fetchone() != (root.encode(),):
@@ -58,7 +105,10 @@ def archive(path, root=EMPTY, *, reset=False, write=False):
             yield index
             if reset or write:
                 db.execute("INSERT OR REPLACE INTO blocks VALUES ('root', ?)", (index.root.encode(),))
-    except (sqlite3.Error, OSError) as exc:
+    except sqlite3.Error as exc:
+        primary = getattr(exc, 'sqlite_errorcode', 0) & 0xff
+        if primary in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise _Damaged('corrupt closed index') from exc
         raise Unfoldable('closed index unavailable') from exc
 
 

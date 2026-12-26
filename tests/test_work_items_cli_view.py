@@ -1,4 +1,4 @@
-"""Read-only work-items CLI view: open plus newest-closed, no locks or recovery."""
+"""Read-only work-items CLI view: open plus newest-closed, no record locks or history recovery."""
 import json
 import os
 import subprocess
@@ -232,6 +232,7 @@ class WorkItemsCliViewTests(Fixture):
         self.assertIn(work_current_view.NAME, after)
         after.pop(work_current_view.NAME)
         after.pop(work_current_view.TERMINAL, None)
+        after.pop("locks/work-closed.lock", None)
         self.assertEqual(after, before)
 
     def test_closed_limit_zero_counts_without_cursor(self):

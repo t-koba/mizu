@@ -491,7 +491,11 @@ ranges with checksum-linked children let a cursor skip whole subtrees and
 still report exact totals. Only selected record bodies are read. Changes
 replace affected paths and remove superseded blocks in one transaction;
 a root mismatch (including interruption before the JSON view is written)
-or a missing or corrupt requested block forces validating replay. Delivery validation depends on current
+or a missing or corrupt requested block forces validating replay.
+All connections share a stable `locks/work-closed.lock` guard. Rebuild takes
+it exclusively and replaces an incompatible or corrupt database only after
+closing it. Contention or I/O failure leaves the cache in place and the
+reader uses history instead. Delivery validation depends on current
 snapshots rather than the log, so it runs again on every serve: an unchanged
 position never serves a snapshot-stale answer. The view is a cache that holds
 no fact of its own; a missing, malformed or mismatched view only costs a

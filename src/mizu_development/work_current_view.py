@@ -100,7 +100,7 @@ def terminal_page(work, select):
         pass
     if "replayed" not in view:
         view = _rebuild(work, work.change_head())
-    with closed_index.archive(None, reset=True) as index:
+    with closed_index.archive(None) as index:
         index.replace(view["replayed"])
         return select(index)
 
@@ -287,9 +287,7 @@ def _rebuild(work, position):
         _write(work, view)
         return view
     try:
-        with closed_index.archive(work.root / TERMINAL, reset=True) as index:
-            index.replace(closed)
-            view["terminal_digest"] = index.root
+        view["terminal_digest"] = closed_index.rebuild(work.root / TERMINAL, closed)
     except Unfoldable:
         # Never bind a failed cache write as an empty set.
         view["terminal_digest"] = None
@@ -395,7 +393,7 @@ def _retire(work, item_id, seq):
 # -- Receipt-wait discovery index ------------------------------------------------
 
 # Audit repair and out-of-band fixture writes discard the rollback journal too.
-DERIVED_FILES = (NAME, TERMINAL, TERMINAL + "-journal", RECEIPT_WAIT_NAME, RECEIPT_WAIT_NAME + "-journal")
+DERIVED_FILES = (NAME, *closed_index.FILES, RECEIPT_WAIT_NAME, RECEIPT_WAIT_NAME + "-journal")
 
 
 _WAIT_TABLE = ("CREATE TABLE waits (item TEXT PRIMARY KEY, kind TEXT, event TEXT, "

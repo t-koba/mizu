@@ -209,6 +209,27 @@ class WorkCurrentViewTests(Fixture):
             page = closed_pages.page_readonly(store, limit=10)
         self.assertIn(gamma, [row["id"] for row in page["items"]])
 
+    def test_unusable_archive_is_replaced_once_and_busy_archive_is_preserved(self):
+        alpha, _, gamma = self.populate()
+        store = self.work()
+        closed_pages.page_readonly(store)
+        path = store.root / work_current_view.TERMINAL
+        db = sqlite3.connect(path, timeout=0)
+        try:
+            db.execute("BEGIN EXCLUSIVE")
+            before = path.stat()
+            self.assertEqual(closed_pages.page_readonly(store)["total"], 1)
+            self.assertEqual(before.st_ino, path.stat().st_ino)
+        finally:
+            db.close()
+        path.write_bytes(bytes(512))
+        store.transition(alpha, expected_rev=2, status="dropped", actor="worker", reason="Finished")
+        self.assertNotIn(alpha, work_current_view.active(store))
+        with patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("second replay")):
+            self.assertNotIn(alpha, work_current_view.active(store))
+            page = closed_pages.page_readonly(store)
+            self.assertEqual({row["id"] for row in page["items"]}, {alpha, gamma})
+
     def test_an_unwritable_view_still_answers_from_the_replay(self):
         _, _, gamma = self.populate()
         self.assertIn(gamma, work_current_view.terminal(self.work()))
