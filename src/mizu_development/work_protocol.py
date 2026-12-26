@@ -40,9 +40,6 @@ WORK_ITEM_WAIT_SCHEMA = obj({
                    minItems=1, uniqueItems=True)}, ("kind",))
 
 ITEM_ID = {"type": "string", "minLength": 35, "maxLength": 35, "pattern": "^wi_[0-9a-f]{32}$"}
-COVERED = array(obj({"id": ITEM_ID,
-                     "rev": {"type": "integer", "minimum": 1},
-                     "checks": array(text(256), 64)}, ("id", "rev", "checks")), 16)
 
 FINISH_WAIT_TEXT = (
     "CI/proposal waits: success records receipts only for selected tokens; bounds and check waits suppress "

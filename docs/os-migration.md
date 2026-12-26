@@ -170,10 +170,11 @@ Wait grammar, registration, validation and readiness (transferred):
   `mizu_development.ci_acceptance`; generic acceptance storage and check-cache
   locking remain host mechanisms.
 
-- `protocol.py` composes the shipped `mizu_development.work_protocol`
-  definitions in wire order, including work-order tools, inherited read
-  grants, reopen guidance, CI coverage and finish wait text. Both sides
-  use `mizu.tool_schema` constructors; validation stays in the host.
+- `protocol.py` composes the shipped `mizu_development.work_protocol` and
+  `mizu_development.vcs_protocol` definitions in wire order, including work-order tools, inherited read
+  grants, reopen guidance, CI coverage and finish wait text. The VCS policy identifies
+  paired artifact byte pages that carry their own frame-safe continuation.
+  Both packages use `mizu.tool_schema` constructors; validation stays in the host.
   The [work tool contracts](configuration.md#work-tool-contracts) can
   narrow those shapes without changing the history queue declaration.
 

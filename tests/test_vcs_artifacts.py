@@ -475,7 +475,8 @@ class ArtifactTests(Fixture):
         schema = DEFINITIONS["vcs_read"][1]["properties"]
         self.assertEqual(schema["cursor"]["maxLength"], vcs_reads.MAX_ARTIFACT_CURSOR)
         self.assertEqual(schema["offset"]["maximum"], 2**63 - 1)
-        self.assertEqual(schema["limit"]["maximum"], 16777216 // 8)
+        from mizu.config import MAX_ARTIFACT_PAGE_BYTES
+        self.assertEqual(schema["limit"]["maximum"], MAX_ARTIFACT_PAGE_BYTES)
         settings = adapter_settings(PAGING_ADAPTER)
         config = dataclasses.replace(self.config, vcs=settings)
         role = dataclasses.replace(config.roles["worker"],
@@ -591,7 +592,6 @@ class ArtifactTests(Fixture):
         self.assertLessEqual(len(canonical({"ok": True, "result": record})), MAX_FRAME)
         # Artifact byte pages keep their own bound and paging contract: the
         # generic result_read layer still bypasses them, without a second layer.
-        self.assertTrue(tool_results._self_bounded("vcs_read", args))
         self.assertIs(tool_results.bounded(ctx, "vcs_read", args, record), record)
 
 

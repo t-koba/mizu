@@ -4,7 +4,7 @@ from __future__ import annotations
 from mizu_development import ci_dispatch as _ci
 from mizu import host_drivers
 from mizu_development.ci_conclusions import consume_for_roles, register_pending
-from mizu_development.ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
+from mizu_development.ci_requests import (MAX_COVERED_BYTES, MAX_COVERED_ITEMS, CiRequests, member_id,
                                           request_id as ci_request_id)
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, now, write_json
@@ -305,8 +305,8 @@ def _covered_waits(context, raw, receipt, request_id):
     """
     if raw is None:
         return []
-    if not isinstance(raw, list) or len(raw) > 16:
-        raise Denied("A CI request covers at most 16 work items")
+    if not isinstance(raw, list) or len(raw) > MAX_COVERED_ITEMS:
+        raise Denied(f"A CI request covers at most {MAX_COVERED_ITEMS} work items")
     if raw and "work_items_transition" not in set(context.role.capabilities):
         raise Denied("Covering work items requires the work-item capability")
     if raw and not (context.config.vcs.get("poll_enabled") and context.config.vcs.get("command")
@@ -329,7 +329,7 @@ def _covered_waits(context, raw, receipt, request_id):
         waits.append({"id": item_id, "rev": entry["rev"], "wait": wait,
                       "input": request_wait, "record": covered_record})
     if len(canonical([entry["record"] for entry in waits])) > MAX_COVERED_BYTES:
-        raise Denied("The covered work-item set exceeds 2048 UTF-8 bytes")
+        raise Denied(f"The covered work-item set exceeds {MAX_COVERED_BYTES} UTF-8 bytes")
     return waits
 
 

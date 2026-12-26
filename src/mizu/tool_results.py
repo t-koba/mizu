@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 
+from mizu_development import vcs_protocol
 from . import message_acks
 from .errors import Denied
 from .fs import MAX_FRAME, canonical, digest, mkdir, read_json, write_json
@@ -34,13 +35,6 @@ CURSOR = re.compile(r"[0-9a-f]{32}\Z")
 #: Operations whose results are never paged: the unit seal and the pager itself.
 UNPAGED = frozenset({"finish", "result_read"})
 _OVERHEAD = 1024
-
-
-def _self_bounded(operation: str, arguments: dict) -> bool:
-    """Paged artifact reads carry their own configured bound and offset contract
-    (``vcs.artifact_page_bytes`` with ``next_offset``); layering a second
-    cursor on them would make their documented page size unreachable."""
-    return operation == "vcs_read" and arguments.get("op") == "artifact" and "offset" in arguments
 
 
 def _page(operation: str, cursor: str, text: bytes, offset: int, bound: int) -> dict:
@@ -64,7 +58,7 @@ def _page(operation: str, cursor: str, text: bytes, offset: int, bound: int) -> 
 
 def bounded(context, operation: str, arguments: dict, result):
     """Return ``result`` unchanged when within the bound, else its first page."""
-    if operation in UNPAGED or _self_bounded(operation, arguments):
+    if operation in UNPAGED or vcs_protocol.self_bounded(operation, arguments):
         return result
     # The bridge wraps every result in its success envelope, so reserve room
     # for that envelope even when the deployment chooses the maximum

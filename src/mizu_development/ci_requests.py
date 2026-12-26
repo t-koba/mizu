@@ -34,6 +34,7 @@ from mizu_development.ci_dispatch import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST
                                           MAX_CI_WORKFLOWS, validate_ci_request, validate_ci_runs)
 
 #: Bounded serialized covered-work-item set carried by a request marker.
+MAX_COVERED_ITEMS = 16
 MAX_COVERED_BYTES = 2048
 #: Ordinary CI evidence-record read bound; markers and outcomes keep this cap.
 RECORD_BYTES = 8192
@@ -1392,7 +1393,7 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     if member_id(expected, batch) != identity or not _valid_provider(record, expected, batch):
         return None
     covered = record["covered"]
-    if not isinstance(covered, list) or len(covered) > 16:
+    if not isinstance(covered, list) or len(covered) > MAX_COVERED_ITEMS:
         return None
     try:
         if len(canonical(covered)) > MAX_COVERED_BYTES:
