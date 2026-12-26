@@ -2218,7 +2218,13 @@ file edits, and holds neither `delegate` nor `delegate_join`. Its narrow
 companion tool `mizu_delegate_join` accepts only that exact id; it reports a
 pending status with the child's `run` when the live reservation is available
 and returns the sealed child record (already carrying `run`) unchanged only
-after terminal execution and proven in-process handback. A missing `delegate_join` grant denies
+after terminal execution and proven in-process handback. Only the latest project
+result is retained. An older job remains terminal and cannot be relaunched;
+joining it fails rather than reporting a pending reservation. The ledger alone
+identifies retries. A new child cannot enter the workspace until thread startup
+is acknowledged. If startup raises, even a thread already created cannot run
+the task. Only a run directory created exclusively for this attempt can be
+removed on failed launch. A missing `delegate_join` grant denies
 `async_mode=true` before any reservation. A role holding `delegate` without
 `delegate_join` is told only that delegation is synchronous: its tool manual and
 input schema omit `async_mode` and `mizu_delegate_join`. Grant-guarded text is

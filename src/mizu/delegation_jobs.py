@@ -635,6 +635,15 @@ class DelegationJobs:
             self._save(state)
             return self._view(job_id, job)
 
+    def lookup_start(self, owner, key):
+        """Only proven absence permits a new reservation attempt."""
+        job_id = _identity(owner, key)
+        with self._locked():
+            state = self._load()
+            if job_id not in state['jobs']:
+                return None
+            return self._view(job_id, self._owned(state, owner, job_id))
+
     def status(self, owner, job_id):
         with self._locked():
             return self._view(job_id, self._owned(self._load(), owner, job_id))

@@ -402,7 +402,7 @@ DEFINITIONS = {
                  obj({"role": text(64), "task": text(8000), "async_mode": {"type": "boolean"}}, ("task",))),
     "delegate_join": ("Join one opted-in async delegation by its exact durable job id. Returns "
                       "the durable reservation status without a result while the child runs; once it is terminal and quiescent, returns "
-                      "the exact sealed result. Repeated joins after handback return the same result.",
+                      "the exact sealed result. Joins replay it until the next project handback evicts it; then they are refused.",
                       obj({"job_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, ("job_id",))),
     "consult": ("Ask named read-only roles independently about one immutable code snapshot. You "
                 "receive their replies without granting live workspace access; nested consultation "

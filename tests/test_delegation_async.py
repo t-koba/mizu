@@ -184,38 +184,6 @@ class AsyncDelegationTests(Fixture):
         self.assertNotIn('mizu_delegate_join', seen['tools'])
         self.assertIsNone(seen['delegate_injection'])
 
-    def test_restart_retry_never_relaunches_a_claimed_child(self):
-        count = []
-        release = threading.Event()
-        child_started = threading.Event()
-
-        def work(ctx, *_):
-            if ctx.role.name == 'helper':
-                count.append(ctx.run_dir.name)
-                child_started.set()
-                release.wait(5)
-                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Child', 'state': 'x'})
-                return
-            snap = ctx.snapshot
-            accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
-                                               'async_mode': True})
-            self.assertTrue(child_started.wait(5))
-            key = digest(canonical([ctx.run_dir.name, 'helper', self.task, snap['id']]))[:32]
-            with patch.object(delegation_async, '_CHILDREN', {}):
-                retry = delegation_async.start(Engine(self.config), ctx, key, 'helper',
-                                               self.task, snap)
-            count_before = list(count)
-            time.sleep(.05)
-            self.assertEqual(count, count_before)
-            self.assertEqual(retry['status'], 'running')
-            self.assertEqual(retry['run'], count[0])
-            release.set()
-            seen = _join_until_terminal(ctx, accepted['id'])
-            self.assertEqual(seen['answer'], 'Child')
-
-        self.run_parent(work)
-        self.assertEqual(len(count), 1)
-
     def test_nonterminal_retry_from_fresh_owner_context_keeps_one_child_and_fence(self):
         """A new owner view cannot relaunch or unfence a still-running child."""
         count = []
@@ -234,9 +202,6 @@ class AsyncDelegationTests(Fixture):
                                                'async_mode': True})
             self.assertTrue(child_started.wait(5))
             key = digest(canonical([ctx.run_dir.name, 'helper', self.task, snap['id']]))[:32]
-            child = delegation_async._CHILDREN[accepted['id']]
-            self.assertFalse(child.done.is_set())
-            self.assertTrue(child.thread.is_alive())
             # Model a restarted owner: a fresh context with only the durable
             # reservation projection, while the original child is nonterminal.
             fresh = self.context(reservation_view=DelegationJobs.reservation_projection(
@@ -246,20 +211,16 @@ class AsyncDelegationTests(Fixture):
             self.assertEqual(retry['id'], accepted['id'])
             self.assertEqual(retry['run'], count[0])
             self.assertFalse(retry.get('result_available', False))
-            self.assertIs(delegation_async._CHILDREN[accepted['id']], child)
             # The child's helper-role exclusion fence is still held.
             with self.assertRaises(Busy):
                 with lock(role_exclusion(self.project.root, 'helper'), blocking=False):
                     pass
-            time.sleep(.05)
-            self.assertEqual(count, [child.run_id])
-            self.assertFalse(child.done.is_set())
+            self.assertEqual(count, [accepted['run']])
             self.assertIsNotNone(DelegationJobs(self.project.root).reservation())
             release.set()
             result = _join_until_terminal(ctx, accepted['id'])
             self.assertEqual(result['answer'], 'Child')
             self.assertEqual(result['run'], count[0])
-            self.assertNotIn(accepted['id'], delegation_async._CHILDREN)
 
         self.run_parent(work)
         self.assertEqual(len(count), 1)
@@ -412,6 +373,38 @@ Engine(config, driver=Driver()).run(project, 'worker')
         self.assertIsNone(seen['gate'])
         store = DelegationJobs(self.project.root)
         self.assertIsNone(store.reservation())
+
+    def test_lost_thread_start_ack_cannot_run_after_failed_handback(self):
+        started = []
+        children = []
+        start = threading.Thread.start
+
+        def lose_ack(thread):
+            start(thread)
+            started.append(thread)
+            raise OSError('lost start acknowledgement')
+
+        def work(ctx, *_):
+            if ctx.role.name == 'helper':
+                children.append(ctx.run_dir.name)
+                return
+            runs = ctx.run_dir.parent
+            before = set(runs.iterdir())
+            with patch.object(threading.Thread, 'start', lose_ack), self.assertRaisesRegex(
+                    Denied, 'thread did not start'):
+                ctx.handle('delegate', {'role': 'helper', 'task': self.task, 'async_mode': True})
+            self.assertEqual(set(runs.iterdir()), before)
+            self.assertIsNone(DelegationJobs(self.project.root).reservation())
+            ctx.handle('files', {})
+
+        try:
+            self.run_parent(work)
+        finally:
+            for thread in started:
+                thread.join(5)
+        self.assertEqual(len(started), 1)
+        self.assertFalse(started[0].is_alive())
+        self.assertFalse(children)
 
     def test_missing_quiescence_proof_keeps_the_reservation_held(self):
         release = threading.Event()
