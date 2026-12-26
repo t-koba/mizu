@@ -139,7 +139,7 @@ class EventWakesGateTests(Fixture):
             return patch(target, **({"return_value": value} if not callable(value) else {"side_effect": value}))
         return {
             "wait": ("worker", [p("mizu.runtime.check_jobs.wake_ready", True)]),
-            "operator": ("reviewer", [p("mizu.engine_dispatch._operator_woke", True)]),
+            "operator": ("reviewer", [p("mizu_development.finish.WakeBase.operator_woke", True)]),
             "queue": ("worker", [p("mizu.engine_dispatch.queue_facts.due", True)]),
             "unit_failure": ("worker", [patch("mizu.engine_dispatch.failure_events.delivery",
                                                  return_value={"events": [{"x": 1}]})]),

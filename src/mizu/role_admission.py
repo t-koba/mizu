@@ -19,10 +19,8 @@ from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
-from .fs import digest
-from mizu_development.finish import self_admission, wait_deadline
+from mizu_development.finish import WakeBase, wait_deadline
 from mizu_development.work_queue_store import QueueWorkStore
-from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
     from .project import Project
@@ -59,8 +57,8 @@ def _role_events_due(project: Project, role_name: str, *, config=None, waits_che
                                       current_time=current_time, deadlines=deadlines))
 
 
-def _wake_rule_due(project: Project, role, current_time: float, *,
-                   event_kinds=(), snapshot=None, cursor=None, observed=None, deadlines=None) -> bool:
+def _wake_rule_due(base: WakeBase, current_time: float, *,
+                   event_kinds=(), observed=None, deadlines=None) -> bool:
     """Whether one of the role's configured wake rules fires (never raises).
 
     Pending counts and the oldest pending age come from the same queue
@@ -71,23 +69,21 @@ def _wake_rule_due(project: Project, role, current_time: float, *,
     baseline yet, which the evaluator treats as the first wake.
     """
     from .wake_rules import next_delay
-    if not role.wake_rules:
-        return False
-    if cursor is None:
-        cursor = _role_cursor(project, role.name)
-    facts = _rule_facts(project, role, role.wake_rules, current_time, event_kinds, cursor, snapshot, observed, deadlines)
-    remaining = next_delay(role.wake_rules, facts)
+    rules = base.role.wake_rules
+    facts = _rule_facts(base, rules, current_time, event_kinds, observed, deadlines)
+    remaining = next_delay(rules, facts)
     if remaining and deadlines is not None:
         deadlines.append(current_time + remaining)
     return remaining == 0
 
 
-def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapshot, observed=None, deadlines=None):
+def _rule_facts(base, rules, current_time, event_kinds, observed=None, deadlines=None):
     from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts
+    project, role = base.project, base.role
     name = role.name
     if any(rule.event == "code" for rule in rules):
         if observed is None:
-            observed = reviews.observed(project, role, cursor, project.snapshots.get() if snapshot is None else snapshot)
+            observed = reviews.observed(project, role, base.cursor, base.snapshot)
         if not observed:
             event_kinds = {*event_kinds, "code"}
     pending_map, oldest_map = {}, {}
@@ -103,7 +99,7 @@ def _rule_facts(project, role, rules, current_time, event_kinds, cursor, snapsho
             pending_map[queue] = MAX_PENDING
             oldest_map[queue] = float(MAX_SECONDS)
     since = None
-    raw = cursor.get("finished_at")
+    raw = base.cursor.get("finished_at") if any(rule.in_seconds is not None for rule in rules) else None
     if isinstance(raw, str):
         try:
             since = current_time - dt.datetime.fromisoformat(raw).timestamp()
@@ -136,16 +132,11 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
         project.prepare_queues(name, project.config)
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
-    cursor = _role_cursor(project, name)
-    observer = role.workspace != "write"
-    snapshot = project.snapshots.get() if "code" in event_kinds or (
-        "operator" in event_kinds and not observer) else None
-    if "operator" in event_kinds:
-        base = cursor if observer else snapshot
-        if _operator_woke(project.control(), base, observer=observer):
-            events.add("operator")
+    base = WakeBase(project, role)
+    if "operator" in event_kinds and base.operator_woke(project.control()):
+        events.add("operator")
     deadlines = []
-    facts = _rule_facts(project, role, rules, current_time, events, cursor, snapshot, deadlines=deadlines)
+    facts = _rule_facts(base, rules, current_time, events, deadlines=deadlines)
     remaining = next_delay(rules, facts, future_only=True)
     if remaining is not None:
         deadlines.append(current_time + remaining)
@@ -169,8 +160,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
     if role is None or role_name not in project.roles:
         return False
     control = project.control()
-    observer = role.workspace != "write"
-    role_record = _role_cursor(project, role_name) if observer else snapshot
+    base = WakeBase(project, role, snapshot)
     if check_jobs.waiting(project, role_name):
         return False
     facts = _scheduling.DaemonFacts(
@@ -183,7 +173,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         wake_rule_due=None if role.wake_rules else False,
     )
     decision = _scheduling.evaluate(facts)
-    if decision.ready is None and not observer:
+    if decision.ready is None and not base.observer:
         from .continuations import ready as continuation_ready
         if continuation_ready(project.snapshots, role_name) is not None:
             facts = dataclasses.replace(facts, continuation_ready=True)
@@ -193,13 +183,13 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
     while decision.ready is None:
         needed = decision.needed
         if needed == "goal_changed":
-            value = not observer and digest(project.goal.encode()) != snapshot["goal_digest"]
+            value = base.goal_changed()
         elif needed == "operator_woke":
-            value = _operator_woke(control, role_record, observer=observer)
+            value = base.operator_woke(control)
         elif needed == "consumer_wake":
             # Lazy queue-consumer wake label (empty means none). Writers
             # never wake here; the installed consumer enforces grants.
-            value = project.consumer_wake(role_name, role, role_record, effective)
+            value = project.consumer_wake(role_name, role, base.record, effective)
         elif needed == "wait_due":
             try:
                 value = bool(check_jobs.wake_ready(project, role_name) or work_wait_results.shared_events(
@@ -214,11 +204,11 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         elif needed == "terminal":
             # An observer without a cursor has not finished yet. A named
             # finish without a valid pin cannot authorize ordinary events.
-            if observer and not role_record:
+            if base.observer and not base.record:
                 value = False
             else:
                 try:
-                    effects = recorded_finish_effects(role_record)
+                    effects = recorded_finish_effects(base.record)
                 except Denied:
                     return False
                 value = effects["terminal"]
@@ -233,11 +223,9 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
                 deadlines.append(deadline)
         elif needed == "wake_rule_due":
             # Every positive direct wake already short-circuited admission.
-            value = _wake_rule_due(project, role, current_time, snapshot=snapshot,
-                                   cursor=role_record if observer else None, deadlines=deadlines)
+            value = _wake_rule_due(base, current_time, deadlines=deadlines)
         elif needed == "progress_admits":
-            step, progress = self_admission(project, effective, role_name, role_record,
-                                            current_time, deadlines=deadlines)
+            step, progress = base.self_admission(effective, current_time, deadlines=deadlines)
             value = bool(step) or progress
         else:
             raise RuntimeError(f"scheduler evaluator requested unknown fact: {needed!r}")

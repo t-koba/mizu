@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from functools import cached_property
 
 from mizu_development import author_notices
 from mizu.config import recorded_finish_effects
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
+from mizu.wake_evidence import _operator_woke, _role_cursor
 
 from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
@@ -117,11 +119,38 @@ def wait_deadline(project, role, snapshot=None, effects=None):
     return None
 
 
-def self_admission(project, config, role_name, record, current_time=None, *, deadlines=None):
-    """Select exactly one route: publisher handoff or observer cursor progress."""
-    if config.roles[role_name].workspace == "write":
-        return writer_next_task(project, record, role_name), False
-    return None, progress_self_admits(record, config, role_name, current_time, deadlines=deadlines)
+class WakeBase:
+    """One admission sample. Only publishers consume publication-wide signals."""
+
+    def __init__(self, project, role, snapshot=None):
+        self.project = project
+        self.role = role
+        self.observer = role.workspace != "write"
+        if snapshot is not None:
+            self.snapshot = snapshot
+
+    @cached_property
+    def snapshot(self):
+        return self.project.snapshots.get()
+
+    @cached_property
+    def cursor(self):
+        return _role_cursor(self.project, self.role.name)
+
+    @property
+    def record(self):
+        return self.cursor if self.observer else self.snapshot
+
+    def operator_woke(self, control):
+        return _operator_woke(control, self.record, observer=self.observer)
+
+    def goal_changed(self):
+        return not self.observer and digest(self.project.goal.encode()) != self.snapshot["goal_digest"]
+
+    def self_admission(self, config, current_time=None, *, deadlines=None):
+        if not self.observer:
+            return writer_next_task(self.project, self.snapshot, self.role.name), False
+        return None, progress_self_admits(self.cursor, config, self.role.name, current_time, deadlines=deadlines)
 
 
 def finish_facts(context) -> dict:

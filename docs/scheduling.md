@@ -89,6 +89,11 @@ gets no event units. Continuations, schedules and daemon loops are unaffected.
 
 ## Wake sources versus delivered inputs
 
+Each admission or hold probe uses one wake baseline. Publishers compare operator
+wakes and goal changes with the publication; observers compare operator wakes
+with their own completion cursor. Code and elapsed-time rules use the role’s
+own cursor even for publishers. The probe reads each cursor only if needed.
+
 `should_run` (`src/mizu/role_admission.py`, re-exported from `mizu.runtime`) is the
 `signals` daemon readiness gate. It requires a single configured project role;
 a role outside the project cannot borrow another role’s waits, queues or

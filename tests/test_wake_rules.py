@@ -180,6 +180,7 @@ class CollectorTests(support.Fixture):
         import time
         from unittest.mock import patch
         from mizu.role_admission import _role_event_kinds_due, _wake_rule_due
+        from mizu_development.finish import WakeBase
         from mizu.wake_rules import WakeRule
         role = dataclasses.replace(self.config.roles["worker"],
                                    event_wakes=("unit_failure",),
@@ -196,8 +197,8 @@ class CollectorTests(support.Fixture):
                 patch("mizu.role_admission.failure_events.pending", return_value={"events": True}):
             kinds = _role_event_kinds_due(self.project, "worker")
         self.assertIn("unit_failure", kinds)
-        self.assertFalse(_wake_rule_due(self.project, role, time.time(), event_kinds=()))
-        self.assertTrue(_wake_rule_due(self.project, role, time.time(), event_kinds=kinds))
+        self.assertFalse(_wake_rule_due(WakeBase(self.project, role), time.time(), event_kinds=()))
+        self.assertTrue(_wake_rule_due(WakeBase(self.project, role), time.time(), event_kinds=kinds))
 
 
 class DeadlineTests(support.Fixture):
