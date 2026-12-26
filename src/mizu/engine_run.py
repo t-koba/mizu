@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, pending_units, engine_admission, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
-from mizu_development import work_wait_results
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .config import (failure_reaction, recorded_finish_effects,
@@ -536,7 +535,7 @@ class EngineRunMixin:
                 failure_events.acknowledge(project, role_name, selected_failures)
         for family in context.wait_manifests:
             with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
-                if work_wait_results.complete(context, family, finished):
+                if project.config.wait_source.complete(context, family, finished):
                     delivery_settlement.succeeded(context, family)
         if check_wait is not None:
             check_jobs.set_wait(project, role_name, check_wait["id"], check_wait["wait_until"], continuation={

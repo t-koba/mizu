@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
-from mizu_development import work_wait_results
 from mizu_development.scheduling import DispatchFacts, evaluate_dispatch
 from .errors import Denied
 from mizu_development.finish import WakeBase
@@ -49,12 +48,12 @@ class EngineDispatchMixin:
             project.prepare_queues(role_name, self.config, role=role)
         queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
-        work_items = project.work_items
         failure_page = failure_events.delivery(
             role_name, failure_events.for_role(project, self.config, role, time.time()))
         failure_events_rows = failure_page["events"]
-        wait_events, wait_manifests = work_wait_results.freeze_shared(
-            work_items, role_name, limit=project.config.limits.wait_events_limit)
+        source = project.config.wait_source
+        wait_events, wait_manifests = ([], {}) if source is None else source.freeze_shared(
+            project, role_name, limit=project.config.limits.wait_events_limit)
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,

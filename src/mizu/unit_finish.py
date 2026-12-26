@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
-from mizu_development import reviews, work_wait_results
+from mizu_development import reviews
 from .config import BOUND_OUTCOME, outcome_effects
 from .errors import Denied, LimitExceeded
 from .fs import now, write_json
@@ -87,7 +87,10 @@ class ContextFinishMixin:
         for family, allowed in families.items():
             selected = [token for token in tokens if token in allowed]
             if selected:
-                work_wait_results.validate_selection(self, family, selected)
+                source = self.project.config.wait_source
+                if source is None:
+                    raise Denied("No configured source for selected wait events")
+                source.validate_selection(self, family, selected)
         for token in tokens:
             if token in routed_failures:
                 failure_events.acknowledgement_payload(

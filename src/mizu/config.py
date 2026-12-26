@@ -1338,6 +1338,10 @@ class Config(driver_config.DriverSettings):
     def __post_init__(self):
         object.__setattr__(self, "tzinfo", resolve_timezone(self.timezone))
 
+    @property
+    def wait_source(self):
+        return driver_config.wait_source(self.queues)
+
     def lock_policy(self):
         """Scope this config's lock deadline and retry cadence.
 

@@ -95,12 +95,13 @@ def validate_queues(queues, roles, *, explicit):
         raise ConfigError(f"work_wait_results cannot represent a producer value: {exc}") from exc
 
 
-def shared_events(store, role, *, limit):
+def shared_events(project, role, *, limit):
     """Probe only events dispatch can freeze, without writing or observing delivery.
 
     The queue holder wakes on messages, never on a second copy of source
     evidence. Other holders share one current-item scan under records.lock.
     """
+    store = project.work_items
     if role == queue_role(store.queues):
         return []
 
@@ -117,8 +118,9 @@ def shared_events(store, role, *, limit):
 SHARED = {ci_delivery.FAMILY: ci_waits, "proposal": proposal_waits}
 
 
-def freeze_shared(store, role, *, limit):
+def freeze_shared(project, role, *, limit):
     """Direct sources have separate limits; the queue holder uses message receipts."""
+    store = project.work_items
     events, manifests = [], {}
     if role != queue_role(store.queues):
         for family, source in SHARED.items():

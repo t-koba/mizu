@@ -2566,6 +2566,8 @@ advertised descriptions, not tool availability, input schemas, or behavior.
 
 `[work_tools]` binds the development tools to the exact immutable history
 queue. Omission keeps the shipped tool defaults, including wait registration.
+Without `work_history`, admission and dispatch skip receipt-backed work waits;
+check-job subscriptions and ordinary queue wakes remain independent.
 With `work_history`, a role granted `work_items_transition`, either result queue declaration or an
 explicit `[work_tools]` table requires the host-produced `work_wait_results`
 queue and host acknowledgement queue with the shipped exact result fields,

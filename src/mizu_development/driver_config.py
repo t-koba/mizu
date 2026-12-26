@@ -73,6 +73,15 @@ class DriverSettings:
 ROOT_KEYS = frozenset(field.name for field in dataclasses.fields(DriverSettings)) - {"vcs_declared"}
 
 
+def wait_source(queues):
+    # work_tools describes customizations, not whether the source exists.
+    from .work_history import HISTORY_QUEUE
+    if HISTORY_QUEUE in queues:
+        from . import work_wait_results
+        return work_wait_results
+    return None
+
+
 def parse(data, queues, roles, drivers):
     from . import vcs_settings, work_protocol
     return DriverSettings(

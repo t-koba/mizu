@@ -12,17 +12,20 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development import work_wait_results
 from mizu_development.scheduling import evaluate_daemon
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from mizu_development.finish import WakeBase, committed_handoff
-from mizu_development.work_queue_store import QueueWorkStore
 
 if TYPE_CHECKING:
     from .project import Project
+
+
+def _wait_due(project, name):
+    source = project.config.wait_source
+    return source is not None and bool(source.shared_events(project, name, limit=1))
 
 
 def _role_event_kinds_due(project: Project, name: str, *, config=None, waits_checked=False,
@@ -36,7 +39,7 @@ def _role_event_kinds_due(project: Project, name: str, *, config=None, waits_che
     try:
         if not waits_checked and (
                 ("check_job" in role.capabilities and check_jobs.wake_ready(project, name))
-                or work_wait_results.shared_events(QueueWorkStore(project), name, limit=1)):
+                or _wait_due(project, name)):
             kinds.add("wait")
             if first_only:
                 return frozenset(kinds)
@@ -180,8 +183,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             value = project.consumer_wake(role_name, role, base.record, effective)
         elif needed == "wait_due":
             try:
-                value = bool(check_jobs.wake_ready(project, role_name) or work_wait_results.shared_events(
-                    QueueWorkStore(project), role_name, limit=1))
+                value = check_jobs.wake_ready(project, role_name) or _wait_due(project, role_name)
                 waits_checked = True
             except (Denied, LimitExceeded, OSError, ValueError):
                 # Let the routed event probe retry an incomplete read.

@@ -122,6 +122,15 @@ enums.wait.kind = ["ci"]
         self.project = Project(self.config, self.project.name)
         self.assertEqual(self.config.work_tools, ())
         self.assertNotIn('work_history', self.config.queues)
+        from mizu.runtime import Engine
+        role = self.config.roles['reviewer']
+        records = self.project.root / "locks" / "records.lock"
+        records.unlink(missing_ok=True)
+        records.mkdir()  # No receipt wait source may require this lock.
+        state = Engine(self.config)._dispatch_state(self.project, role.name, role, event_trigger=False)
+        self.assertEqual(state['wait_events'], [])
+        self.assertEqual(state['wait_manifests'], {})
+        records.rmdir()
         ctx = self.context()
         expected = work_order.projection_for(ctx)
         self.assertEqual(expected['status'], 'absent')
