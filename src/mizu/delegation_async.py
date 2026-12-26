@@ -22,6 +22,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_admission import fresh_directory
 from .engine_collaboration import (child_identity, child_reply, child_start,
@@ -107,11 +108,11 @@ def _abort(child: _Child, parent, reason: str) -> None:
 def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict) -> dict:
     """Reserve, claim and launch one in-process child; return its durable id."""
 
-    owner = parent.role.name
-    store = DelegationJobs(parent.project.root)
     # Serialize lookup and reservation on the admitted owner. The ledger is
     # the only retry authority, even if the original process is still alive.
     with parent.mutex:
+        owner = ASYNC_CHILD.owner(engine.config, parent.project, parent.role.name, parent.role).name
+        store = DelegationJobs(parent.project.root)
         key = digest(canonical([role_name, task, snap['id']]))[:32]
         view = store.lookup_start(owner, [parent_run, key])
         if view is not None:
@@ -216,6 +217,7 @@ def join(context, job_id: str) -> dict:
     """Return the exact terminal child record, or a typed pending status."""
     from .runtime import Busy
 
+    ASYNC_CHILD.owner(context.config, context.project, context.role.name, context.role)
     store = DelegationJobs(context.project.root)
     view = store.status(context.role.name, job_id)
     if view['status'] != 'terminal':

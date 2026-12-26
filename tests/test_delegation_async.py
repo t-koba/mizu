@@ -464,8 +464,18 @@ Engine(config, driver=Driver()).run(project, 'worker')
         job = store.start('worker', 'first', request)
         with self.assertRaisesRegex(Denied, 'unavailable to owner'):
             store.status('helper', job['id'])
-        with self.assertRaisesRegex(Denied, 'unavailable to owner'):
-            delegation_async.join(self.context('searcher'), job['id'])
+        worker = ctx.role
+        with patch.dict(self.config.roles, searcher=dataclasses.replace(worker, name='searcher')):
+            with self.assertRaisesRegex(Denied, 'unavailable to owner'):
+                delegation_async.join(self.context('searcher'), job['id'])
+        for grant in ('delegate', 'delegate_join'):
+            reduced = dataclasses.replace(worker, capabilities=tuple(
+                c for c in worker.capabilities if c != grant))
+            with patch.dict(self.config.roles, worker=reduced), self.assertRaises(Denied):
+                ctx.dispatch('delegate_join', {'job_id': job['id']})
+            with patch.object(ctx, 'role', reduced), self.assertRaises(Denied):
+                ctx.handle('delegate_join', {'job_id': job['id']})
+        self.assertEqual(delegation_async.join(ctx, job['id'])['status'], 'queued')
 
     def test_ineligible_role_does_not_spend_the_only_start(self):
         helper = self.config.roles['helper']

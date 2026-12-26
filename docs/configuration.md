@@ -2274,6 +2274,10 @@ reply need not undo a rename: reread from offset zero before retrying.
 
 ### Asynchronous delegation (opt-in, in-process)
 
+`delegate_join` requires a writable role with `delegate` at configuration load.
+Only that enabled owner with both grants may look up its jobs, including retries
+and terminal results. Both configured and effective grants are checked.
+
 `mizu_delegate` is synchronous by default. A parent role holding both `delegate`
 and `delegate_join` can pass `async_mode=true`: Mizu reserves the caller's
 admitted snapshot, starts one ephemeral child execution thread in the same

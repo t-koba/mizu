@@ -1895,6 +1895,8 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     if set(engine_tools) & {"bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Computer", "Glob", "Grep"}:
         raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
     driver_config.validate_capabilities(name, workspace, caps)
+    if "delegate_join" in caps and ("delegate" not in caps or workspace != "write"):
+        raise ConfigError(f"roles.{name}: delegate_join requires delegate and a writable workspace")
     if "finish" not in caps:
         raise ConfigError(f"Role {name} requires the finish capability")
     if "verify" in caps and workspace != "write":
@@ -2046,7 +2048,21 @@ class ChildMode:
     live: bool
     asynchronous: bool = False
 
-    def require(self, caller: Role) -> None:
+    def owner(self, config: Config, project, name: str, effective: Role | None = None) -> Role:
+        """Neither a configured grant nor an admitted role can widen the other."""
+        caller = config.roles.get(name)
+        if caller is None or caller.name != name or name not in project.roles:
+            raise Denied("Child caller is not enabled")
+        if self.asynchronous and caller.workspace != "write":
+            raise Denied("Delegation owner requires the project workspace")
+        self._require(caller)
+        if effective is not None and effective is not caller:
+            if effective.name != name or effective.workspace != caller.workspace:
+                raise Denied("Child caller authority changed")
+            self._require(effective)
+        return caller
+
+    def _require(self, caller: Role) -> None:
         if self.grant not in caller.capabilities:
             raise Denied(f"Child invocation requires the admitted caller's {self.grant} grant")
         if self.asynchronous and "delegate_join" not in caller.capabilities:

@@ -125,7 +125,7 @@ class EngineCollaborationMixin:
                 raise Busy(f"{operation} requires a live admitted caller execution slot")
             if parent.config is not self.config:
                 raise Denied("Child invocation requires the admitting configuration")
-            mode.require(parent.role)
+            mode.owner(self.config, parent.project, parent.role.name, parent.role)
             if mode.live:
                 return self._lend_workspace(parent, roles[0], task, mode.asynchronous)
             return self._isolated_children(parent, roles, task, args.get("source_snapshot"))

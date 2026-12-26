@@ -50,7 +50,10 @@ Selector state or config drift that changes resolution also refuses.
 The goal comes from that manifest, workspace from the project, and accounting
 role from the owner's current trusted configuration. The owner must retain the
 `delegate` and `delegate_join` grants; a missing or revoked grant refuses before any store mutation,
-for both initial reservation and recovery. Admission additionally
+including retry lookup, initial reservation, recovery and result lookup.
+Every child invocation and join checks the enabled caller’s configured grants
+and those of the effective turn. Neither can restore a grant missing from the
+other. The owner name and workspace mode must agree. Admission additionally
 checks that its actual parent goal/workspace/shared-spend authority reproduces
 this binding; an unreconstructible invocation refuses before reservation. No raw
 projection or extra schema field is retained. Dynamic spend counters are not

@@ -44,6 +44,12 @@ class ChildSlotTests(Fixture):
                     engine.request_child(ctx, "consult", self.args("consult"))
                 with self.assertRaises(Denied):
                     other.request_child(ctx, "delegate", self.args("delegate"))
+                # Neither a stale effective grant nor a configured grant
+                # removed from the live turn suffices on its own.
+                with patch.object(ctx, "role", worker), self.assertRaises(Denied):
+                    engine.request_child(ctx, "consult", self.args("consult"))
+                with patch.object(ctx, "role", dataclasses.replace(worker, capabilities=())), self.assertRaises(Denied):
+                    engine.request_child(ctx, "delegate", self.args("delegate"))
                 capture.assert_not_called()
             ctx.handle("finish", FINISH)
             try:

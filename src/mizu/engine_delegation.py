@@ -46,14 +46,7 @@ class EngineDelegationMixin:
             _request(request)
         else:
             _unresolved_request(request)
-        if owner not in project.roles or owner not in self.config.roles:
-            raise Denied("Delegation owner is not enabled")
-        spend_role = self.config.roles[owner]
-        if spend_role.workspace != "write":
-            raise Denied("Delegation owner requires the project workspace")
-        ASYNC_CHILD.require(spend_role)
-        if parent is not None:
-            ASYNC_CHILD.require(parent.role)
+        spend_role = ASYNC_CHILD.owner(self.config, project, owner, parent.role if parent is not None else None)
         snapshot = project.snapshots.get(request["source_snapshot"])
         role = self._child_profile(
             project, ASYNC_CHILD.target(self.config, spend_role, request["role"]), snapshot)
