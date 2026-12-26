@@ -20,7 +20,9 @@ is no external runner, fan-out or second concurrent child.
 
 Under the parent's dispatch mutex and original admission-held workspace lease,
 `Engine._reserve_delegation` resolves the child's own role, inherits the caller's
-workspace mode, ensures `finish` and removes `check_job`. The effective role
+workspace mode, ensures `finish` and removes `check_job` and `consult` from
+child tools. Only synchronous delegation accepts a role configured with
+`consult`; it cannot lend the caller's slot onward. The effective role
 has no scheduler outcomes: `finish` seals only the answer. This restriction is
 part of the authority digest. Only explicitly classified child grants are eligible. The in-process runner
 allows the observation subset and explicit `edit`, without feed updates, native tools, persistent
@@ -30,8 +32,8 @@ only the request is stored. Selectors use
 the same trusted config-only preview mechanism as synchronous delegation,
 without consuming routing; waiting, unknown profiles or
 unreadable effective inputs fail closed. The queued path resolves against
-the exact pinned source manifest, while synchronous delegation keeps its
-prior input, the published current snapshot; the unpublished capture stays
+the exact pinned source manifest, while synchronous delegation uses
+the caller’s admitted publication; the unpublished capture stays
 the child's input snapshot only.
 An optional requested profile is an assertion, not an override: it must match the
 resolved role/selector. Admission and recovery share the private, read-only

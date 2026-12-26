@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class EngineDelegationMixin:
-    def _child_role(self, role_name, *, lender=None):
+    def _child_role(self, role_name, *, lender=None, asynchronous=False):
         """Bind the checked role and answer seal before capturing or reserving input."""
         if lender is not None:
             role_name = role_name or self.config.delegate_role
@@ -30,10 +30,15 @@ class EngineDelegationMixin:
             check_consult_role(role_name, role)
         else:
             check_delegate_role(role_name, role)
+        # Check before removing caller-only operations: a configured consult
+        # grant is not eligible for the file-only runner.
+        if asynchronous and (set(role.capabilities) - ASYNC_GRANTS - {"check_job"}
+                             or role.engine_tools or role.persistent_exec):
+            raise Denied("Async delegation child requires a file-only role without native tools")
         return dataclasses.replace(
             role, workspace=role.workspace if lender is None else lender.workspace,
             finish_outcomes=(), capabilities=tuple(
-                c for c in dict.fromkeys((*role.capabilities, "finish")) if c != "check_job"))
+                c for c in dict.fromkeys((*role.capabilities, "finish")) if c not in ("check_job", "consult")))
 
     def _child_profile(self, project, role, snapshot):
         if role.selector:
@@ -76,15 +81,12 @@ class EngineDelegationMixin:
             raise Denied("Delegation owner lacks the delegation grant")
         snapshot = project.snapshots.get(request["source_snapshot"])
         role = self._child_profile(
-            project, self._child_role(request["role"], lender=spend_role), snapshot)
+            project, self._child_role(request["role"], lender=spend_role, asynchronous=True), snapshot)
         if request["profile"] is not None and request["profile"] != role.profile:
             raise Denied("Delegation profile differs from resolved role")
         settings = effective(self.config, role, role.profile)
         # Admission checks before consuming the one-start lease; launch checks
         # again against the pinned request. Neither may leave untracked runners.
-        if (not ASYNC_GRANTS.issuperset(role.capabilities) or role.engine_tools
-                or role.persistent_exec):
-            raise Denied("Async delegation child requires a file-only role without native tools")
         if settings["mcp_servers"]:
             raise Denied("Async delegation child cannot use MCP servers")
         policy = role_policy_text(role)

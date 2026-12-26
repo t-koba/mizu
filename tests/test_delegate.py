@@ -82,7 +82,7 @@ class DelegateTests(Fixture):
 
         config = _configured(self)
         roles = dict(config.roles)
-        original = ("files", "read", "exec", "check_job", "finish")
+        original = ("files", "read", "exec", "check_job", "consult", "finish")
         roles["helper"] = dataclasses.replace(roles["helper"], capabilities=original)
         config = dataclasses.replace(config, roles=roles)
         configured_capabilities = config.roles["helper"].capabilities
@@ -105,8 +105,8 @@ class DelegateTests(Fixture):
         self.assertEqual(config.roles["helper"].capabilities, configured_capabilities)
         self.assertIn("exec", seen["capabilities"])
         self.assertNotIn("check_job", seen["capabilities"])
-        self.assertEqual(set(configured_capabilities) - set(seen["capabilities"]), {"check_job"})
-        self.assertEqual(set(configured_capabilities) - set(seen["tools"]), {"check_job"})
+        self.assertEqual(set(configured_capabilities) - set(seen["capabilities"]), {"check_job", "consult"})
+        self.assertEqual(set(configured_capabilities) - set(seen["tools"]), {"check_job", "consult"})
         self.assertFalse(check_jobs.pending(self.project, "helper"))
 
     def test_children_inherit_parent_charter_after_operator_goal_changes(self):
