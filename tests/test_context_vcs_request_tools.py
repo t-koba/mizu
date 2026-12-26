@@ -9,7 +9,7 @@ from mizu.errors import Denied
 PUB = "a" * 64
 SHA = "b" * 40
 REQUEST = request_id(PUB, SHA, ["ci"])
-RECEIPT = {"publication_id": PUB, "published_sha": SHA}
+RECEIPT = {"branch": "published", "publication_id": PUB, "published_sha": SHA}
 
 
 def _coverage_context(capabilities=("work_items_transition",), poll=True):
@@ -47,6 +47,9 @@ class InvalidCoveredItemsTests(unittest.TestCase):
         bulky = [{"id": "wi_%032d" % i, "rev": 1, "checks": ["x" * 100]} for i in range(16)]
         with self.assertRaisesRegex(Denied, "The covered work-item set exceeds 2048 UTF-8 bytes"):
             vcs_request_tool._covered_waits(context, bulky, RECEIPT, REQUEST)
+        small = [dict(entry, checks=["unit"]) for entry in bulky]
+        with self.assertRaisesRegex(Denied, "Receipt-bound coverage too large"):
+            vcs_request_tool._covered_waits(context, small, dict(RECEIPT, branch="a" * 256), REQUEST)
 
 
 def _state_context(items):

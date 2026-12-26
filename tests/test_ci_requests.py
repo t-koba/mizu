@@ -1534,7 +1534,8 @@ class CiRequestTests(PublicationFixture):
         adapter.assert_not_called()
         # A mismatched template (different covered set) refuses as well.
         journal_path.write_bytes(good)
-        covered = [{"id": "wi_x", "rev": 1, "checks": ["unit"]}]
+        covered = [{"id": "wi_x", "rev": 1, "kind": "ci", "publication_id": publication,
+                    "branch": "main", "sha": SHA, "checks": ["unit"]}]
         other = [dict(marker, covered=covered) for marker in template]
         with self.assertRaises(Denied):
             store.recover_uncommitted(batch, other)
@@ -2082,7 +2083,8 @@ class CiRequestTests(PublicationFixture):
         for revision, accepted in ((1, True), (0, False), (True, False)):
             with self.subTest(revision=revision):
                 identity = request_id(publication_id, SHA, ["ci"])
-                covered = [{"id": "wi_" + "1" * 32, "rev": revision, "checks": ["unit"]}]
+                covered = [{"id": "wi_" + "1" * 32, "rev": revision, "kind": "ci",
+                            "publication_id": publication_id, "branch": "main", "sha": SHA, "checks": ["unit"]}]
                 outcome = {
                     **ci_binding(identity, publication_id),
                     "sha": SHA, "workflows": ["ci"], "requested_at": timestamp,

@@ -28,18 +28,20 @@ from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded, MizuError
 from mizu.fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_MAX
+from mizu_development.vcs import check_branch
 from mizu_development.vcs_responses import parse_status_runs
 from mizu_development.ci_dispatch import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
                                           MAX_CI_WORKFLOWS, validate_ci_request, validate_ci_runs)
 
-#: Bounded serialized covered-work-item set carried by a request marker.
+#: Budget caller decisions separately from the immutable receipt pins.
 MAX_COVERED_ITEMS = 16
 MAX_COVERED_BYTES = 2048
-#: Ordinary CI evidence-record read bound; markers and outcomes keep this cap.
-RECORD_BYTES = 8192
+PIN_BYTES = 4096
+#: Leave 6 KiB for non-coverage fields in markers and outcomes.
+RECORD_BYTES = 8192 + PIN_BYTES
 # A normalized conclusion and digest binding it to the immutable outcome.
 SEALED_BYTES = RECORD_BYTES + 128
-#: 64 KiB covers the 8 KiB envelope with sixfold JSON escaping for diagnostics.
+#: 64 KiB covers the 12 KiB envelope with sixfold JSON escaping for diagnostics.
 CI_DIAGNOSTIC_RECORD_BYTES = 65536
 #: The diagnostic tail plus its fixed external-untrusted label.
 MAX_CI_DIAGNOSTIC_BYTES = ADAPTER_DIAGNOSTIC_BYTES_MAX + 128
@@ -72,7 +74,7 @@ MAX_EXACT_REQUEST_IDS = 8
 #: and activity are ready, is the point of no return immediately before the
 #: adapter; complete markers without it are reconciled, never redispatched.
 RESERVE_VERSION = 1
-#: Up to eight 8 KiB markers plus the journal envelope.
+#: Up to eight 12 KiB markers plus the journal envelope.
 RESERVE_BYTES = 131072
 RESERVE_SUFFIX = ".reserve.json"
 
@@ -1354,6 +1356,18 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     return result
 
 
+def coverage_decisions(covered):
+    """Project ledger rows without charging callers for repeated receipt fields."""
+    return [{key: row[key] for key in ("id", "rev", "checks")} for row in covered]
+
+
+def check_coverage_size(covered):
+    if len(canonical(coverage_decisions(covered))) > MAX_COVERED_BYTES:
+        raise Denied(f"The covered work-item set exceeds {MAX_COVERED_BYTES} UTF-8 bytes")
+    if len(canonical(covered)) > MAX_COVERED_BYTES + PIN_BYTES:
+        raise Denied("Receipt-bound coverage too large; submit fewer work items")
+
+
 def _unresolved_summary(record: dict, identity: str) -> dict | None:
     """One singleton dispatch marker without an outcome, as a day row, or None."""
     fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at",
@@ -1403,22 +1417,22 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     if not isinstance(covered, list) or len(covered) > MAX_COVERED_ITEMS:
         return None
     try:
-        if len(canonical(covered)) > MAX_COVERED_BYTES:
-            return None
-    except (ValueError, TypeError):
+        check_coverage_size(covered)
+    except (Denied, KeyError, ValueError, TypeError):
         return None
     items = []
     for entry in covered:
         if (not isinstance(entry, dict)
-                or set(entry) != {"id", "rev", "checks"}
+                or set(entry) != {"id", "rev", "kind", "publication_id", "branch", "sha", "checks"}
+                or entry["kind"] != "ci" or entry["publication_id"] != record["publication_id"]
+                or entry["sha"] != record["sha"]
                 or not isinstance(entry["id"], str) or not entry["id"]
                 or type(entry["rev"]) is not int or entry["rev"] < 1):
             return None
         from mizu_development.ci_waits import _check_names
         try:
+            check_branch(entry["branch"])
             _check_names(entry["checks"])
-            if entry["checks"] != sorted(entry["checks"]):
-                return None
         except Denied:
             return None
         items.append({"id": entry["id"], "rev": entry["rev"]})

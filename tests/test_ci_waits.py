@@ -642,7 +642,9 @@ class CiWaitTests(CiWaitFixture):
         workflow = f"unit-{conclusion}-{state}"
         seed = self.store.create(actor="worker", idempotency_key=workflow,
                                  title="Request covered CI")["record"]["work_item"]
-        covered = {"id": seed["id"], "rev": seed["rev"], "checks": ["unit"]}
+        covered = {"id": seed["id"], "rev": seed["rev"], "kind": "ci",
+                   "publication_id": pub, "branch": "published", "sha": SHA,
+                   "checks": ["unit"]}
         identity = ci_requests.request_id(pub, SHA, [workflow])
         marker = {**ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
                   "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1,

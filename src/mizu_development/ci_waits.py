@@ -18,7 +18,7 @@ from mizu_development import lineage
 from mizu_development import vcs
 from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_ancestry
-from mizu_development.ci_requests import MAX_COVERED_BYTES, MAX_COVERED_ITEMS, CiRequests
+from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, safe_read, sync_dir, touch_directory, write_json)
@@ -1275,7 +1275,7 @@ def _request_batches(store, publication_id, sha, cache=None):
 
 def _request_waits(root, batch):
     """Normalize the complete bounded coverage set against its exact receipt."""
-    fields = {"id", "rev", "checks"}
+    fields = {"id", "rev", "kind", "publication_id", "branch", "sha", "checks"}
     covered = batch.get("covered") if isinstance(batch, dict) else None
     request_id = batch.get("request_id") if isinstance(batch, dict) else None
     publication_id = batch.get("publication_id") if isinstance(batch, dict) else None
@@ -1284,9 +1284,8 @@ def _request_waits(root, batch):
             or not isinstance(request_id, str) or not DIGEST.fullmatch(request_id)):
         return None
     try:
-        if len(canonical(covered)) > MAX_COVERED_BYTES:
-            return None
-    except (ValueError, TypeError):
+        check_coverage_size(covered)
+    except (Denied, KeyError, ValueError, TypeError):
         return None
     from mizu_development.creation import ITEM_ID
     waits, seen = [], set()
@@ -1294,7 +1293,8 @@ def _request_waits(root, batch):
         if (not isinstance(entry, dict) or set(entry) != fields
                 or not isinstance(entry["id"], str) or ITEM_ID.fullmatch(entry["id"]) is None
                 or entry["id"] in seen or type(entry["rev"]) is not int
-                or not 1 <= entry["rev"] < 256):
+                or not 1 <= entry["rev"] < 256 or entry["kind"] != "ci"
+                or entry["publication_id"] != publication_id or entry["sha"] != sha):
             return None
         seen.add(entry["id"])
         try:
@@ -1302,7 +1302,7 @@ def _request_waits(root, batch):
                                     "checks": entry["checks"], "request_id": request_id})
         except (Denied, LimitExceeded, OSError, ValueError, TypeError):
             return None
-        if sha != wait["sha"]:
+        if entry["branch"] != wait["branch"] or entry["sha"] != wait["sha"]:
             return None
         waits.append((entry, wait))
     return waits

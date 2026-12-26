@@ -3348,8 +3348,8 @@ invocation in `source_commit`, including the installer's CI-evidence source
 check. Cancellation, commit validation and the 4 KiB output cap are unchanged.
 This setting does not affect the external adapter's `[vcs].timeout_seconds`
 (default 20 seconds; range 1–16,777,216), CI timeouts, receipt-reader budgets,
-or publication dispatch behavior. The 8 KiB stored-record cap (before
-CI outcome diagnostics or terminal seals), 4 KiB caller-supplied lineage JSON cap, and 4 KiB local Git
+or publication dispatch behavior. The 12 KiB CI request record cap (before
+outcome diagnostics or terminal seals), 4 KiB caller-supplied lineage JSON cap, and 4 KiB local Git
 HEAD output cap remain separate defensive read limits, not configurable reader
 budgets.
 
@@ -3843,22 +3843,15 @@ see [CI evidence before installation](operations.md#ci-evidence-before-installat
 The tool returns `outcomes` (one row per requested workflow), the known `runs`,
 and a deterministic aggregate `request_id` for the submitted set. `covered`
 accepts at most 16 work items (2048 canonical UTF-8 bytes for the array).
-Each marker, outcome and tool result carries only `id`, `rev` and sorted
-`checks` per item. The enclosing request pins the publication and SHA once;
-wait registration and evidence validation use that immutable receipt for the
-branch and commit. Coverage is validated before dispatch and is applied only after at least one validated run
+The tool returns `id`, `rev` and sorted `checks` per item. The ledger also
+pins the wait kind, publication, branch and SHA on each row for independent
+validation. The pinned array is bounded to 6 KiB; a long branch may require
+fewer items. Both limits are checked before dispatch.
+Coverage is validated before dispatch and is applied only after at least one validated run
 from the request is recorded. Each covered wait requires its own complete
 listed check set for success; missing checks after run completion give that
 wait a terminal failure that names each absent check as a `missing`
 observation, not an empty check list.
-
-Before installing this ledger format, stop dispatch and polling. Offline,
-validate retained reservations, markers and outcomes against their receipts
-and existing seals before projecting every coverage entry to `id`, `rev`,
-`checks`. Preserve order and identities, rebind each terminal outcome to the
-canonical pair `[outcome without terminal, conclusion]` with SHA-256 and
-validate the converted ledger before switching stores. Never replay a
-provider call to convert evidence.
 
 For a receipt-pinned `ci` wait, the existing exact status poll also records a
 `ci_cancelled` notice when the holder subscribes to generic `wait` events in

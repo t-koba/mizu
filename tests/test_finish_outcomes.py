@@ -524,10 +524,12 @@ class BareWaitExternalInflightTests(Fixture):
                 intent, sha, snapshot_id=snap["id"], snapshots=self.project.snapshots)
         return publication.complete(intent, sha)
 
-    def _covered_item(self, key, checks):
+    def _covered_item(self, key, publication_id, sha, checks):
         item = self.project.work_items.create(
             idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
-        return item, {"id": item["id"], "rev": item["rev"], "checks": checks}
+        return item, {"id": item["id"], "rev": item["rev"], "kind": "ci",
+                      "publication_id": publication_id, "branch": "published", "sha": sha,
+                      "checks": checks}
 
     def _dispatch_unresolved(self, publication_id, sha, *, workflow="ci", covered=None):
         from mizu_development.ci_requests import CiRequests, request_id
@@ -679,7 +681,8 @@ class BareWaitExternalInflightTests(Fixture):
                 item = None
                 if held == "ci":
                     item, covered = self._covered_item(
-                        "covered-" + request_state, ["unit"])
+                        "covered-" + request_state, receipt["publication_id"],
+                        receipt["published_sha"], ["unit"])
                 dispatch = {
                     "unresolved": self._dispatch_unresolved,
                     "run_bound": self._dispatch_with_run_binding,
@@ -727,8 +730,8 @@ class BareWaitExternalInflightTests(Fixture):
         snapshots.publish(snapshot)
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
-        item_a, cover_a = self._covered_item("covered-a", ["unit-a"])
-        item_b, cover_b = self._covered_item("covered-b", ["unit-b"])
+        item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
+        item_b, cover_b = self._covered_item("covered-b", pub, sha, ["unit-b"])
         request_a = self._dispatch_with_run_binding(
             pub, sha, workflow="workflow-a", run_id="run-a", covered=[cover_a])
         request_b = self._dispatch_with_run_binding(
@@ -761,7 +764,7 @@ class BareWaitExternalInflightTests(Fixture):
         self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
-        item, covered = self._covered_item("partial-covered", ["unit-a"])
+        item, covered = self._covered_item("partial-covered", pub, sha, ["unit-a"])
         workflows = ["workflow-a", "workflow-b"]
         batch_id = request_id(pub, sha, workflows)
         markers = []
@@ -831,8 +834,8 @@ class BareWaitExternalInflightTests(Fixture):
         self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
-        item_a, cover_a = self._covered_item("covered-a", ["unit-a"])
-        item_b, cover_b = self._covered_item("covered-b", ["unit-b"])
+        item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
+        item_b, cover_b = self._covered_item("covered-b", pub, sha, ["unit-b"])
         request = self._dispatch_batch_with_runs(
             pub, sha, [cover_a, cover_b], {"workflow-a": "run-a", "workflow-b": "run-b"})
         waiter_a = self._hold_ci(pub, request_id=request, item=item_a, checks=["unit-a"])

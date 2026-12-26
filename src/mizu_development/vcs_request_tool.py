@@ -6,7 +6,8 @@ from functools import partial
 from mizu_development import ci_dispatch as _ci
 from mizu import host_drivers
 from mizu_development.ci_conclusions import consume_for_roles, register_pending
-from mizu_development.ci_requests import (MAX_COVERED_BYTES, MAX_COVERED_ITEMS, CiRequests, member_id,
+from mizu_development.ci_requests import (MAX_COVERED_ITEMS, CiRequests, check_coverage_size,
+                                          coverage_decisions, member_id,
                                           request_id as ci_request_id)
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, now, write_json
@@ -266,7 +267,7 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
                   next(iter(markers.values())))
     result = {"request_id": batch, "publication_id": publication, "sha": sha,
               "workflows": workflows, "attempt": attempt, "outcomes": outcomes,
-              "runs": runs, "covered": source["covered"]}
+              "runs": runs, "covered": coverage_decisions(source["covered"])}
     if times:
         result["requested_at"] = max(times)
     if all(row["outcome"] == "not_dispatched" for row in outcomes):
@@ -319,7 +320,7 @@ def _covered_waits(context, raw, receipt, request_id):
     whose result settles it. The wait is pinned to the published receipt,
     so it observes exactly that commit, and the holder of the item keeps
     the completion decision. Bounds: at most 16 items, at most 64 checks
-    each, and at most 2048 UTF-8 bytes of covered records.
+    each, 2 KiB of decisions and 6 KiB including the receipt pins.
     """
     if raw is None:
         return []
@@ -339,9 +340,10 @@ def _covered_waits(context, raw, receipt, request_id):
             raise Denied("Duplicate covered work item")
         seen.add(item_id)
         _check_names(entry["checks"])
-        records.append({"id": item_id, "rev": entry["rev"], "checks": sorted(entry["checks"])})
-    if len(canonical(records)) > MAX_COVERED_BYTES:
-        raise Denied(f"The covered work-item set exceeds {MAX_COVERED_BYTES} UTF-8 bytes")
+        records.append({"id": item_id, "rev": entry["rev"], "checks": sorted(entry["checks"]),
+                        "kind": "ci", "publication_id": receipt["publication_id"],
+                        "branch": receipt["branch"], "sha": receipt["published_sha"]})
+    check_coverage_size(records)
     return _bind_coverage(records, request_id, receipt)
 
 
@@ -349,6 +351,9 @@ def _bind_coverage(records, request_id, receipt):
     """Bind validated new or replayed decisions to the already-read receipt."""
     waits = []
     for record in records:
+        if (record["publication_id"] != receipt["publication_id"] or record["branch"] != receipt["branch"]
+                or record["sha"] != receipt["published_sha"]):
+            raise Denied("CI coverage differs from its publication receipt")
         value = {"kind": "ci", "publication_id": receipt["publication_id"],
                  "checks": record["checks"], "request_id": request_id}
         wait = {**value, "branch": receipt["branch"], "sha": receipt["published_sha"]}
