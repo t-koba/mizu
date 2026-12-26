@@ -53,7 +53,8 @@ class DelegationGateContractTests(Fixture):
         classified = [operation for category in (
             "parent_control_plane", "parent_snapshot_only", "parent_exact_job_wait",
             "parent_denied") for operation in MATRIX[category]]
-        classified.extend(("vcs_read", "snapshot_note_read"))
+        classified.extend(MATRIX["parameterized"])
+        classified.append("snapshot_note_read")
         self.assertEqual(len(classified), len(set(classified)))
         self.assertEqual(set(classified), set(Context._DISPATCH))
 
@@ -288,6 +289,12 @@ class DelegationGateContractTests(Fixture):
         for args in ({}, {"op": None}, {"op": []}, {"op": 3}, {"op": "status", "limit": 0},
                      {"op": "status", "unrecognized": True}, {"op": "status", "sha": []}, []):
             self.assert_refused_without_effects("vcs_read", args)
+
+    def test_reserved_read_cannot_be_widened_by_conflicting_or_unsafe_policy(self):
+        for change in ({"parent_control_plane": ["vcs_read"]},
+                       {"parameterized": {"vcs_read": {"default": "deny", "allow": ["acquire"]}}}):
+            with patch("mizu.delegation_gates.tomllib.loads", return_value={**MATRIX, **change}):
+                self.assert_refused_without_effects("vcs_read", {"op": "acquire"})
 
     def test_live_tree_consult_finish_native_and_unclassified_deny(self):
         self.ctx.consult = Mock(side_effect=AssertionError("consult callback"))

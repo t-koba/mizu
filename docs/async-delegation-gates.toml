@@ -55,6 +55,9 @@ parent_denied = [
   "message_read", "message_refs",
 ]
 
+# Each parameterized tool needs a deny-default rule. Select only op values
+# admitted by the driver for reserved parents; an unconditional grant for
+# the same tool or a wider list invalidates the policy.
 [parameterized.vcs_read]
 allow = ["status", "publications", "ci_requests", "ci_costs"]
 default = "deny"

@@ -12,7 +12,7 @@ import tomllib
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, safe_read
-from .protocol import DEFINITIONS, validate
+from .protocol import DEFINITIONS, RESERVATION_READS, validate
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "docs" / "async-delegation-gates.toml"
 POLICY_MAX_BYTES = 65536
@@ -31,10 +31,14 @@ def _policy():
             if (not isinstance(policy[key], list) or not policy[key]
                     or any(not isinstance(item, str) or not item for item in policy[key])):
                 raise ValueError
-        vcs = policy["parameterized"]["vcs_read"]
-        if (vcs["default"] != "deny" or not isinstance(vcs["allow"], list)
-                or any(not isinstance(item, str) or not item for item in vcs["allow"])):
+        rules = policy["parameterized"]
+        if not isinstance(rules, dict) or rules.keys() != RESERVATION_READS.keys():
             raise ValueError
+        unconditional = set(policy["parent_control_plane"] + policy["parent_transport"])
+        for name, rule in rules.items():
+            if (name in unconditional or rule["default"] != "deny" or not isinstance(rule["allow"], list)
+                    or not RESERVATION_READS[name].issuperset(rule["allow"])):
+                raise ValueError
         return policy
     except (OSError, ValueError, KeyError, TypeError, LimitExceeded):
         raise Denied("Reservation access policy is unavailable or malformed") from None
@@ -68,7 +72,7 @@ def check_access(view, role_name, snapshot, operation, arguments):
         validate(arguments, DEFINITIONS[operation][1])
         if arguments.get("source_snapshot") == source:
             return
-    if operation == "vcs_read":
+    if operation in policy["parameterized"]:
         # Direct dispatch must reject malformed parameters too, before handlers.
         validate(arguments, DEFINITIONS[operation][1])
         if arguments.get("op") in policy["parameterized"][operation]["allow"]:

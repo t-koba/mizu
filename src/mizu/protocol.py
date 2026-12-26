@@ -288,6 +288,8 @@ VERIFY_QUEUED_TEXT = (
     " With check_job this queues frozen inputs and returns immediately; collect with check_job "
     "action=result, continue independent work, or finish with the returned wait recipe.")
 
+RESERVATION_READS = vcs_protocol.RESERVATION_READS
+
 DEFINITIONS = {
     "diff": ("Compare your input snapshot's code with a baseline without editing workspace files. "
              "The bounded result names base_snapshot: your recorded observation if retained and "
