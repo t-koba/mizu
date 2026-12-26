@@ -846,89 +846,15 @@ capability may append a done-to-open challenge revision when explicitly enabled;
 this remains an append-only correction mechanism, not a reset or rewriting of
 terminal history.
 
-## ADR-051 — Shared smoke retention has one data-dir owner and typed pins
+## ADR-051 — Smoke evidence belongs to the operator
 
-`smoke.live` writes its JSON report and moved project beneath the shared
-`data_dir/validation`; each managed project's Insight and WorkItem records live
-under a separate `data_dir/projects/<name>`. The current producer has no typed
-smoke-artifact reference protocol, and a report path or identifier in prose
-cannot establish whether an artifact is still needed. A per-project setting
-cannot safely govern this shared root, and neither free-text parsing nor
-confusing smoke IDs with Mizu/VCS run IDs is not permitted. Legacy flat smoke
-outputs remain unchanged and are never retention candidates; new complete
-bundles implement the shared reference contract below. The probe's disposable
-project is isolated under `data_dir/validation/smoke-runs/` and never created in
-the managed `data_dir/projects/` tree; publication validates that layout and
-moves the captured directory into the bundle without an in-tree lock handle.
-
-The policy owner is the shared `data_dir`, not any project: a single
-`validation/retention-policy.json` controls the shared smoke lifecycle across
-all projects and all configurations that use that data directory. Its absent
-value defaults to 31 days; `0` keeps smoke evidence indefinitely. A project-free `mizu smoke-retention` operator command is the only way to
-change this data-dir policy; project settings and per-project overrides cannot
-compete with it.
-
-New smoke bundles use a full 128-bit ID and one directory under
-`validation/pairs/<id>/`, with a versioned manifest, report and (when the
-producer reached that stage) project evidence. The manifest binds the ID,
-terminal result, completion time and member identities; the producer stages a
-complete bundle and publishes it by same-filesystem directory rename. CLI
-results expose the pair ID and its member paths. The legacy flat
-`smoke-<16 hex>.json` / `.project` outputs have no typed reference provenance:
-they are preserved and never automatically migrated or deleted. This avoids
-claiming that no historical text citation exists when none can be discovered
-without parsing prose.
-
-Supported live references are explicit typed `smoke_refs` on current Insight
-evidence and active WorkItem/wait records, each carrying the exact smoke ID
-and its project/owner identity (an Insight reference also binds its revision).
-An open or deferred current Insight, or a nonterminal WorkItem, keeps its pair;
-a terminal owner leaves its audit ID in permanent history but no longer pins
-the full bundle, like an expired run ID. A blocked wait that needs the same
-smoke evidence must carry its own typed reference. All supported APIs that add
-or change these fields participate in retention coordination. Free-text
-citations, external copies, and provider run IDs are not pins; users attach a
-typed reference when they require durable access.
-
-The bounded collector validates every complete pair and scans every safe
-project root under a per-name lifecycle lock followed by that project's record
-lock. One occurrence counter, shared across all per-root scans, enforces the
-reference budget. Any unsafe link, malformed or unreadable store, missing
-referenced project/pair, unknown schema, busy record lock, or bound exhaustion
-refuses expiry. Only complete terminal bundles with valid timezone-aware times
-strictly older than the configured window are candidates. Future, missing,
-intermediate, unknown or contradictory evidence is preserved. With `0`, no new
-expiry scan runs, but recognized quarantine recovery remains available.
-
-Reference-bearing writes validate the pair and commit under only the owning
-project record lock. Retention serializes sweeps on
-`data_dir/locks/smoke-retention-apply.lock`, then uses
-`data_dir/locks/smoke-retention.lock` only for short policy/pair snapshots,
-pending admission or rollback, restore publication, and irreversible commit.
-It moves candidates to `.pending` before scanning. A writer already holding the
-record lock makes the scan return `Busy` and candidates are restored; after
-admission a new reference cannot validate a pair that is pending. Restore holds
-the shared gate through restored-reference validation and root publication.
-Pair publication and policy updates also use that gate. Retention never acquires
-workspace or role-execution locks, but scans project record state nonblocking.
-The legacy `pending_insight_events` full scan remains project-local and fails
-closed on unknown entries without an active writer.
-
-Delivery binding nests `publication.lock` before the project record lock;
-snapshot and smoke-bundle publishers take only their own lock. The live provider
-call never holds these locks. Preview is bounded and read-only; apply recomputes
-the full plan rather than trusting it. Each whole pair directory is moved to
-same-filesystem quarantine, with pending rollback and committed-deletion
-recovery plus a bounded audit. Pair retirement is atomic; the whole batch is
-not, so partial I/O failure is reported and later candidates are restored or
-recovered without treating the apply as complete.
-
-Synthetic regressions cover cross-project pins, current versus terminal
-owners, exact Insight revisions and waits, malformed/missing/oversized/link
-records, project/pair/reference overflows, age boundaries and zero, lock
-contention, default dry-run immutability, pair identity, and both quarantine
-recovery states. This lifecycle applies only to new manifest-bound smoke bundles; it does not alter
-per-project run, snapshot, object, scheduling or receipt policy.
+Live probes return results directly. Each invocation owns its own scratch
+project and fixed policy, so concurrent probes do not overwrite one another
+and unrelated role runs never need to collect probe output. The operator
+selects where to save evidence and when to delete it. For retained shared
+bundles, a project cannot decide expiry alone: explicit maintenance checks
+live pins across projects before retiring any candidate. See
+[operations](../operations.md#shared-smoke-evidence-retention).
 
 ## ADR-052 — Project-local check reuse is explicit and input-bound
 

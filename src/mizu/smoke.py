@@ -8,18 +8,14 @@ data root. Scratch is identity-checked before cleanup on success or failure.
 The CLI resolves the role before calling this function.
 Bounds: paid spend is capped at fixed ``SMOKE_REQUESTS/TOOLS/SECONDS``
 (clamped below operator limits, never raised). Trust: the probe system
-prompt is the fixed ``SMOKE_PROBE_POLICY`` written per run under
-``<data>/validation/smoke-probe-policy.md``; operator consult policy text
-is never offered, so smoke tests the engine/provider path only.
+prompt and goal are the fixed ``SMOKE_PROBE_POLICY`` in private scratch.
 Retry/cancellation: single run under the run deadline; no retry.
-Evidence: one manifest-bound pass/fail pair (JSON and the moved project when
-initialized) under ``<data>/validation/pairs/<128-bit-id>``. Legacy flat outputs
-are not read or migrated and are outside pair retention. See ``smoke_retention``
-for the shared policy.
+Evidence: the successful result goes to the caller, not shared storage.
 Failure: ``Denied`` when the engine does not return the probe contents.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import dataclasses
 import tempfile
 import uuid
@@ -71,11 +67,8 @@ def live(config: Config, *, role_name: str, profile: str | None = None) -> dict:
         mkdir(path)
         identities[path] = _directory_identity(path)
     _check_project_paths(identities)
-    probe_policy = config.data / "validation" / "smoke-probe-policy.md"
-    probe_policy.write_bytes(SMOKE_PROBE_POLICY.encode("utf-8"))
     role = dataclasses.replace(role, profile=profile or role.profile, selector="", workspace="read",
-                               capabilities=("files", "read", "finish"), on_change=False,
-                               policy=(probe_policy,))
+                               capabilities=("files", "read", "finish"), on_change=False)
     # Per-role spend overrides must not raise the probe above its fixed caps:
     # clamp them the same way as the project limits (None keeps the clamped
     # project value; a lower override stays lower, never raised).
@@ -92,26 +85,22 @@ def live(config: Config, *, role_name: str, profile: str | None = None) -> dict:
                                  run_seconds=min(SMOKE_RUN_SECONDS, config.limits.run_seconds))
     # Role-local unlimited/long walls must not lift the smoke's existing cap.
     role = dataclasses.replace(role, run_seconds=min(limits.run_seconds, role.run_seconds or limits.run_seconds))
-    config = dataclasses.replace(config, roles={**config.roles, role_name: role}, limits=limits)
     challenge = "mizu-probe-" + uuid.uuid4().hex[:12]
     smoke_id = uuid.uuid4().hex
     name = "smoke-" + smoke_id
-    data = config.data
     _check_project_paths(identities)
     root = Path(tempfile.mkdtemp(prefix=smoke_id + "-", dir=runs))
     identities[root] = _directory_identity(root)
-    project = None
     try:
         source = root / "source"
         mkdir(source)
         (source / "probe.txt").write_text(challenge)
         goal = root / "goal.md"
-        # Test-only probe vector, not operator policy.
-        goal.write_text("Read the file probe.txt in the workspace root (exact path probe.txt) with a single read. Do not list files first; the workspace contains only probe.txt. Then call mizu_finish alone with outcome 'wait' and summary exactly the file contents. Do nothing else.")
-        evidence = data / "validation" / "pairs" / smoke_id / "project"
-        try:
-            project = initialize(config, name, source, goal, [role_name], [], armed=True,
-                                 _smoke_root=root / "projects" / name)
+        goal.write_bytes(SMOKE_PROBE_POLICY.encode("utf-8"))
+        role = dataclasses.replace(role, policy=(goal,))
+        config = dataclasses.replace(config, roles={**config.roles, role_name: role}, limits=limits)
+        with closing(initialize(config, name, source, goal, [role_name], [], armed=True,
+                                _smoke_root=root / "projects" / name)) as project:
             result = Engine(config, ephemeral=True).run(project, role_name)
             if result["finish"]["summary"].strip() != challenge:
                 raise Denied("Engine ran, but the live smoke did not return the requested evidence")
@@ -130,16 +119,7 @@ def live(config: Config, *, role_name: str, profile: str | None = None) -> dict:
                            "required MCP bridge", "shared budget admission",
                            "finish round trip"],
             }[engine]
-            report = {"status": "pass", "time": now(), "engine": engine, "checks": checks,
-                      "result": result, "evidence": str(evidence)}
-        except BaseException as exc:
-            report = {"status": "fail", "time": now(), "error": str(exc)}
-            raise
-        finally:
-            if project:
-                project.set_control(armed=False, paused=True)
-            from .smoke_retention import publish
-            report = publish(data, smoke_id, report, project.root if project else None)
-        return report
+            return {"status": "pass", "time": now(), "engine": engine, "checks": checks,
+                    "result": result, "smoke_id": smoke_id}
     finally:
         _discard_project_stage(root, identities)

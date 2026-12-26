@@ -1138,7 +1138,7 @@ are integers, not booleans; version is exactly 1 and days is 0–36,500. Absence
 means 31 days; 0 keeps indefinitely. Unsafe/malformed policy refuses, including
 setter requests (repair is an explicit operator action, not silent replacement).
 
-New `validation/pairs/<id>/manifest.json` is at most 4 KiB, exact version-1
+Retained `validation/pairs/<id>/manifest.json` is at most 4 KiB, exact version-1
 fields: `version`, `smoke_id` (full 128-bit lowercase hex), `status` (`pass` or
 `fail`), timezone-aware `completed_at`, `report` (`sha256`, `bytes`), and `project`
 (null or the moved directory's `device`/`inode` identity). `report.json` is bounded

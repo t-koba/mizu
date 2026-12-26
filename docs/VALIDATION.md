@@ -56,4 +56,4 @@ python3 scripts/package.py --release --output dist
 
 Pi依存は各adapterのpackage-lock.jsonで固定します。上の2026-10-03記録にあるPi 1.0.0はその時点の版で、後続ソースの依存版を示しません。Claude SDK依存は専用環境のhash付きrequirements.lockで固定します。doctorは機能を検査し、エンジンの旧バージョンを比較・拒否しません。外部のMCP wire識別子と実行物のバージョン証跡は保持します。
 
-運用者設定の `doctor --sandbox` と `smoke --live --role consult --profile ...` は別途明示実行します。smokeは予算を引き上げず、証跡を無視対象のprivate-validationへ保存します。候補や稼働環境を自動昇格しません。契約・信頼範囲・上限・失敗は [completion-contracts.md](completion-contracts.md)、上流API調査は [upstream.md](upstream.md) を参照してください。
+運用者設定の `doctor --sandbox` と `smoke --live --role consult --profile ...` は別途明示実行します。smokeは予算を引き上げません。標準出力、標準エラー、終了コードは運用者が無視対象の `private-validation/` へ保存します。候補や稼働環境を自動昇格しません。契約・信頼範囲・上限・失敗は [completion-contracts.md](completion-contracts.md)、上流API調査は [upstream.md](upstream.md) を参照してください。

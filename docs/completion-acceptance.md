@@ -19,7 +19,7 @@
 | 24時間連続運転 | 運用者がサービスを有効化して定期採取 | 時刻、idle推論、run/子run、介入、復旧、保存量、最大RSS | 未実施 |
 | macOS/Windowsサービス | 一般ユーザーで手動登録・起動・終了 | ローカル時刻／Windows UTC、実行時間制限、全子停止、ACL | 生成物検査のみ。実機未実施 |
 
-結果レコードは `candidate_sha256`、`os`、`python`、`engine_version`、`model`、`request_limit`、`status`（pass/fail/not_run）、`started_at`、`finished_at`、`evidence`、`limitations` を持たせ、`private-validation/` 配下へ保存します（無視対象、コミットしない）。失敗を未実施に置き換えず、模擬RPC／argv／JSON構文の成功を実推論やrootlessの成功へ変換しません。scripts/check.pyはオフライン結果、scripts/check-cli.pyはSDKとapp-serverの公開機能を記録します。scripts/check-pi-sdk.mjsは実Pi SDKとvendor faux provider、scripts/check-model-adapters.pyは管理下Piと最新Codex/Claudeの実MCP・模擬provider・再開を検査します。有料providerと実OCIの受入とは別です。smokeは成功・失敗の証跡を `private-validation/` 配下へ保存し、運用プロジェクトは停止して移します。
+結果レコードは `candidate_sha256`、`os`、`python`、`engine_version`、`model`、`request_limit`、`status`（pass/fail/not_run）、`started_at`、`finished_at`、`evidence`、`limitations` を持たせ、`private-validation/` 配下へ保存します（無視対象、コミットしない）。失敗を未実施に置き換えず、模擬RPC／argv／JSON構文の成功を実推論やrootlessの成功へ変換しません。scripts/check.pyはオフライン結果、scripts/check-cli.pyはSDKとapp-serverの公開機能を記録します。scripts/check-pi-sdk.mjsは実Pi SDKとvendor faux provider、scripts/check-model-adapters.pyは管理下Piと最新Codex/Claudeの実MCP・模擬provider・再開を検査します。有料providerと実OCIの受入とは別です。smokeの成功・失敗の証跡は運用者が `private-validation/` 配下へ保存します。テスト用プロジェクトは実行後に削除されます。
 
 ## 固定課題による比較
 

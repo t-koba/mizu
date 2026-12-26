@@ -5,7 +5,7 @@ reference-bearing writes; those writes validate their pair while holding that
 lock. Retention first moves candidates behind the shared admission gate, then
 scans each project under lifecycle and record locks. A writer that validated
 before admission is observed by the scan; a later writer sees the candidate
-missing and refuses. Restore and pair publication still use the shared gate.
+missing and refuses. Restore uses the shared gate.
 Read-only scans use the project lock alone. IDs are scoped by their
 containing project/owner record. History keeps IDs, but only current live
 owners pin.

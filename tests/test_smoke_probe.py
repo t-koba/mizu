@@ -15,7 +15,6 @@ from mizu.runtime import Engine
 class SmokeProbeTests(Fixture):
     def test_goal_names_exact_path_and_discourages_listing(self):
         seen = {}
-        real_run = Engine.run
 
         def capture(driver_self, project, role_name):
             seen["goal"] = project.goal
@@ -116,7 +115,6 @@ class SmokeProbeTests(Fixture):
 
         ctx = self.context("consult")
         import dataclasses
-        from mizu.config import Config
         capped = dataclasses.replace(
             self.config.limits, requests_per_run=smoke.SMOKE_REQUESTS_PER_RUN,
             tools_per_run=smoke.SMOKE_TOOLS_PER_RUN)
@@ -152,7 +150,6 @@ class SmokeProbeTests(Fixture):
         policy_path = next(iter(self.config.roles["consult"].policy))
         policy_path.write_bytes(hostile.encode("utf-8"))
         seen = {}
-        real_run = Engine.run
 
         def capture(driver_self, project, role_name):
             from mizu.config import role_policy_text
@@ -170,85 +167,39 @@ class SmokeProbeTests(Fixture):
         self.assertIn("exact path probe.txt", seen["policy"])
 
     def test_evidence_check_still_refuses_wrong_summary(self):
-        def wrong_summary(ctx, *_):
-            ctx.handle("_budget", {"sequence": 1})
-            ctx.handle("read", {"path": "probe.txt"})
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "wrong contents"})
-
         with unittest.mock.patch("mizu.smoke._platform.is_root", return_value=False), \
                 unittest.mock.patch.object(Engine, "run", lambda self, project, role: {
                     "finish": {"summary": "wrong contents"}}):
             with self.assertRaisesRegex(Denied, "did not return the requested evidence"):
                 smoke.live(self.config, role_name="consult")
-        from mizu.smoke_retention import Metadata, read_pair
-        pairs = list((self.config.data / "validation/pairs").iterdir())
-        self.assertEqual(len(pairs), 1)
-        manifest = read_pair(Metadata(self.config.data), pairs[0].name)
-        self.assertEqual(manifest["status"], "fail")
-        self.assertIsNotNone(manifest["project"])
         self.assertEqual(list((self.config.data / "validation/smoke-runs").iterdir()), [])
         self.assertEqual(list((self.config.data / "projects").iterdir()), [self.project.root])
 
-    def test_new_bundle_preserves_result_and_provider_has_no_retention_lock(self):
-        from pathlib import Path
-        from mizu.smoke_refs import shared_lock
-        from mizu.smoke_retention import Metadata, read_pair
-        seen = {}
-        def fake_run(engine, project, role_name):
+    def test_result_returned_without_retaining_project_or_policy(self):
+        def challenge(ctx, *_):
+            project = ctx.project
             scratch = project.root.parent.parent
             smoke_id = project.name.removeprefix("smoke-")
             self.assertRegex(scratch.name, "^" + smoke_id + r"-[a-z0-9_]+$")
             self.assertEqual(scratch.parent, self.config.data / "validation/smoke-runs")
-            self.assertEqual(engine.config.data, self.config.data)
             self.assertEqual(project.config.data, self.config.data)
             self.assertEqual(project.root, scratch / "projects" / ("smoke-" + smoke_id))
             self.assertEqual(list((self.config.data / "projects").iterdir()), [self.project.root])
-            seen["identity"] = {"device": project.root.stat().st_dev, "inode": project.root.stat().st_ino}
-            # The production retention lock does not span execution.
-            with shared_lock(self.config.data):
-                pass
-            return {"finish": {"summary": (project.workspace / "probe.txt").read_text()}}
-        with unittest.mock.patch.object(Engine, "run", fake_run), \
+            value = ctx.handle("read", {"path": "probe.txt"})["text"]
+            ctx.handle("finish", {"outcome": "wait", "summary": value})
+
+        def offline(config, **kwargs):
+            return Engine(config, driver=ScriptDriver(challenge), **kwargs)
+
+        with unittest.mock.patch.object(smoke, "Engine", offline), \
                 unittest.mock.patch("mizu.smoke._platform.is_root", return_value=False):
             result = smoke.live(self.config, role_name="consult")
         self.assertRegex(result["smoke_id"], r"^[0-9a-f]{32}$")
-        pair = Path(result["pair"])
-        self.assertEqual(pair, self.config.data / "validation/pairs" / result["smoke_id"])
-        self.assertEqual(set(p.name for p in pair.iterdir()), {"manifest.json", "report.json", "project"})
-        manifest = read_pair(Metadata(self.config.data), result["smoke_id"])
-        self.assertEqual(manifest["status"], "pass")
-        self.assertEqual(manifest["project"], seen["identity"])
-        from mizu.fs import canonical
-        self.assertEqual((pair / "report.json").read_bytes(), canonical(result))
-        self.assertEqual(list((self.config.data / "validation/smoke-runs").iterdir()), [])
+        self.assertEqual(result["status"], "pass")
         self.assertTrue(result["result"]["finish"]["summary"])
-        self.assertEqual(Path(result["evidence"]), pair / "project")
-
-    def test_publication_failure_rolls_back_and_cleans_isolated_root(self):
-        import os
-        from pathlib import Path
-        from mizu import smoke_retention
-        rename = os.rename
-        moved = []
-        def fail_pair(source, destination):
-            destination = Path(destination)
-            if destination.parent == self.config.data / "validation/pairs":
-                self.assertTrue((Path(source) / "project").is_dir())
-                raise OSError("synthetic pair publication failure")
-            if destination.name == "project":
-                moved.append(Path(source))
-            return rename(source, destination)
-        def fake_run(engine, project, role_name):
-            return {"finish": {"summary": (project.workspace / "probe.txt").read_text()}}
-        with unittest.mock.patch.object(Engine, "run", fake_run), \
-                unittest.mock.patch("mizu.smoke._platform.is_root", return_value=False), \
-                unittest.mock.patch.object(smoke_retention.os, "rename", side_effect=fail_pair):
-            with self.assertRaisesRegex(OSError, "synthetic pair publication failure"):
-                smoke.live(self.config, role_name="consult")
-        self.assertEqual(len(moved), 1)
-        for directory in ("smoke-runs", "staging", "pairs"):
-            self.assertEqual(list((self.config.data / "validation" / directory).iterdir()), [])
-        self.assertEqual(list((self.config.data / "projects").iterdir()), [self.project.root])
+        validation = self.config.data / "validation"
+        self.assertEqual(list(validation.iterdir()), [validation / "smoke-runs"])
+        self.assertEqual(list((validation / "smoke-runs").iterdir()), [])
 
     def test_scratch_ancestors_refuse_links_before_creating_children(self):
         target = self.config.data / "alias-target"
@@ -303,20 +254,6 @@ class SmokeProbeTests(Fixture):
                 with self.assertRaises(Denied):
                     Project(self.config, name, _smoke_root=root)
                 self.assertFalse(root.exists())
-
-    def test_initialization_failure_publishes_complete_report_without_project(self):
-        from mizu.smoke_retention import Metadata, read_pair
-        with unittest.mock.patch("mizu.smoke.initialize", side_effect=Denied("synthetic init failure")), \
-                unittest.mock.patch("mizu.smoke._platform.is_root", return_value=False):
-            with self.assertRaisesRegex(Denied, "synthetic init failure"):
-                smoke.live(self.config, role_name="consult")
-        pairs = list((self.config.data / "validation/pairs").iterdir())
-        self.assertEqual(len(pairs), 1)
-        manifest = read_pair(Metadata(self.config.data), pairs[0].name)
-        self.assertEqual(manifest["status"], "fail")
-        self.assertIsNone(manifest["project"])
-        self.assertEqual(list((self.config.data / "validation/smoke-runs").iterdir()), [])
-
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

@@ -6,6 +6,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
+from support import seed_pair
 from support import Fixture, bind_delivery
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.project import Project
@@ -231,7 +232,7 @@ class RestoreTests(Fixture):
                 name = f'restored-{int(fail)}'
                 active = set((data / 'projects').iterdir())
                 smoke_id = str(int(fail) + 1) * 32
-                retention.publish(data, smoke_id,
+                seed_pair(data, smoke_id,
                                   {'status': 'pass', 'time': '2000-01-01T00:00:00+00:00'}, None)
                 paused, release = threading.Event(), threading.Event()
 
@@ -278,7 +279,7 @@ class RestoreTests(Fixture):
     def _backup_with_smoke_reference(self, smoke_id):
         data = self.config.data
         (data / 'validation').mkdir(parents=True, exist_ok=True)
-        retention.publish(data, smoke_id, {'status': 'pass',
+        seed_pair(data, smoke_id, {'status': 'pass',
                           'time': '2000-01-01T00:00:00+00:00'}, None)
         self.project.set_control(paused=True)
         self.project.work_items.create(idempotency_key='pinned', title='Pinned restore',

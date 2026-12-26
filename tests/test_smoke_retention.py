@@ -31,7 +31,7 @@ class SmokeRetentionTests(unittest.TestCase):
         if project:
             tree = self.scratch_project(key)
             (tree / 'probe.txt').write_text('synthetic')
-        report = retention.publish(self.data, key, {'status': status,
+        report = support.seed_pair(self.data, key, {'status': status,
             'time': (self.moment - dt.timedelta(days=age)).isoformat(), 'result': {'synthetic': True}}, tree)
         return Path(report['pair'])
 
@@ -71,21 +71,6 @@ class SmokeRetentionTests(unittest.TestCase):
         self.assertTrue((self.data / 'validation' / 'pairs' / self.a).is_dir())
         with self.assertRaisesRegex(Denied, 'ownership marker'):
             retention.validate_restored_refs(self.data, root)
-
-    def test_publish_refuses_ids_reserved_by_quarantine_recovery(self):
-        for smoke_id, state in ((self.a, 'pending'), (self.b, 'committed')):
-            with self.subTest(state=state):
-                self.pair(smoke_id)
-                quarantine = self.data / 'validation' / 'quarantine'
-                quarantine.mkdir(exist_ok=True)
-                os.rename(self.data / 'validation' / 'pairs' / smoke_id,
-                          quarantine / f'{smoke_id}.{state}')
-                before = self.snapshot()
-                report = {'status': 'pass', 'time': self.moment.isoformat(),
-                          'result': {'replacement': True}}
-                with self.assertRaises(Denied):
-                    retention.publish(self.data, smoke_id, report, None)
-                self.assertEqual(self.snapshot(), before)
 
     def test_pending_admission_refuses_existing_quarantine_without_moving_pair(self):
         pair = self.pair()
@@ -157,114 +142,12 @@ class SmokeRetentionTests(unittest.TestCase):
         self.assertFalse(committed.exists())
         self.assertFalse(pair.exists())
 
-    def test_atomic_pair_identity_and_project(self):
-        project = self.scratch_project(self.a)
-        (project / 'probe.txt').write_text('synthetic')
-        identity = retention.project_identity(project)
-        report = retention.publish(self.data, self.a, {'status': 'pass',
-            'time': self.moment.isoformat(), 'result': {'synthetic': True}}, project)
-        pair = Path(report['pair'])
-        manifest = retention.read_pair(retention.Metadata(self.data), self.a)
-        self.assertEqual(manifest['project'], identity)
-        self.assertEqual((pair / 'report.json').read_bytes(), retention.canonical(report))
-        self.assertEqual(set(p.name for p in pair.iterdir()), {'manifest.json', 'report.json', 'project'})
-        self.assertEqual(manifest['smoke_id'], self.a)
-        self.assertEqual((pair / 'project' / 'probe.txt').read_text(), 'synthetic')
-        self.assertFalse(project.exists())
+    def test_changed_report_blocks_expiry(self):
+        pair = self.pair(project=True)
         (pair / 'report.json').write_text('{}')
         with self.assertRaises(Denied):
             self.run_retention(apply=True)
         self.assertTrue(pair.exists())
-
-    def test_publish_does_not_stage_on_busy_and_same_id_retry_succeeds(self):
-        project = self.scratch_project(self.a)
-        report = {'status': 'pass', 'time': self.moment.isoformat()}
-        with shared_lock(self.data):
-            with self.assertRaises(Busy):
-                retention.publish(self.data, self.a, report, project)
-        stage = self.data / 'validation' / 'staging' / self.a
-        self.assertTrue(project.is_dir())
-        self.assertFalse(stage.exists())
-        result = retention.publish(self.data, self.a, report, project)
-        self.assertTrue(Path(result['pair']).is_dir())
-        self.assertFalse(project.exists())
-
-    def test_publish_refuses_managed_and_mismatched_scratch_roots(self):
-        managed = self.data / 'projects' / ('smoke-' + self.a)
-        managed.mkdir(parents=True)
-        scratch = self.scratch_project(self.b)
-        wrong_name = scratch.parent / ('smoke-' + self.a)
-        wrong_name.mkdir()
-        report = {'status': 'pass', 'time': self.moment.isoformat()}
-        for project in (managed, scratch, wrong_name):
-            with self.subTest(project=project), self.assertRaisesRegex(Denied, 'isolated smoke scratch layout'):
-                retention.publish(self.data, self.a, report, project)
-            self.assertTrue(project.is_dir())
-            self.assertEqual(list(project.iterdir()), [])
-        self.assertFalse((self.data / 'validation/staging' / self.a).exists())
-        self.assertFalse((self.data / 'validation/pairs' / self.a).exists())
-
-    def test_publish_refuses_scratch_alias_to_managed_projects(self):
-        managed = self.data / 'projects'
-        (managed / ('smoke-' + self.a)).mkdir(parents=True)
-        scratch = self.data / 'validation/smoke-runs' / self.a
-        scratch.mkdir(parents=True)
-        try:
-            (scratch / 'projects').symlink_to(managed, target_is_directory=True)
-        except OSError:
-            self.skipTest('directory symlinks unavailable')
-        with self.assertRaisesRegex(Denied, 'Unsafe smoke retention directory'):
-            retention.publish(self.data, self.a, {'status': 'pass',
-                'time': self.moment.isoformat()}, scratch / 'projects' / ('smoke-' + self.a))
-        self.assertTrue((managed / ('smoke-' + self.a)).is_dir())
-
-    def test_publish_refuses_preexisting_staging_without_mutation(self):
-        stage = self.data / 'validation' / 'staging' / self.a
-        stage.mkdir(parents=True)
-        evidence = stage / 'report.json'
-        evidence.write_bytes(b'suspect staging evidence')
-        before = evidence.read_bytes()
-        with self.assertRaises(Denied):
-            retention.publish(self.data, self.a, {'status': 'pass',
-                'time': self.moment.isoformat()}, None)
-        self.assertEqual(evidence.read_bytes(), before)
-        self.assertEqual({path.name for path in stage.iterdir()}, {'report.json'})
-
-    def test_publish_is_one_directory_rename_and_failure_never_partial_pair(self):
-        rename = os.rename
-        observed = []
-        def observe(source, destination):
-            if Path(destination).parent.name == 'pairs':
-                observed.append(set(p.name for p in Path(source).iterdir()))
-                self.assertFalse(Path(destination).exists())
-            return rename(source, destination)
-        with patch.object(retention.os, 'rename', side_effect=observe):
-            self.pair(project=True)
-        self.assertEqual(observed, [{'manifest.json', 'report.json', 'project'}])
-        with patch.object(retention.os, 'rename', side_effect=OSError('synthetic interruption')):
-            with self.assertRaises(OSError):
-                self.pair(self.b)
-        stage = self.data / 'validation' / 'staging' / self.b
-        self.assertFalse((self.data / 'validation/pairs' / self.b).exists())
-        self.assertFalse(stage.exists())
-
-        project = self.scratch_project(self.b)
-        (project / 'probe.txt').write_text('synthetic')
-        report = {'status': 'pass', 'time': self.moment.isoformat()}
-        def fail_pair(source, destination):
-            if Path(destination).parent.name == 'pairs':
-                raise OSError('synthetic final rename failure')
-            return rename(source, destination)
-        with patch.object(retention.os, 'rename', side_effect=fail_pair):
-            with self.assertRaises(OSError):
-                retention.publish(self.data, self.b, report, project)
-        self.assertTrue(project.is_dir())
-        self.assertEqual((project / 'probe.txt').read_text(), 'synthetic')
-        self.assertFalse(stage.exists())
-        self.assertFalse((self.data / 'validation/pairs' / self.b).exists())
-        result = retention.publish(self.data, self.b, report, project)
-        self.assertTrue(Path(result['pair']).is_dir())
-        self.assertFalse(project.exists())
 
     def test_default_preview_is_immutable_and_legacy_is_untouched(self):
         pair = self.pair()

@@ -6,6 +6,7 @@ import hashlib
 import os
 from unittest.mock import patch
 
+from support import seed_pair
 from support import (Fixture, corrupt_history_record, fill_history, forget_work_view, history_message_path,
                      history_record, remove_history_message)
 from mizu_development import closed_pages, lifecycle, open_pages, work_notices
@@ -346,7 +347,7 @@ class RetirementTests(Fixture):
         smoke_id = "a" * 32
         address = f"{'a' * 32}:{'b' * 64}"
         data = self.project.config.data
-        smoke_retention.publish(data, smoke_id, {"status": "pass", "time": now(),
+        seed_pair(data, smoke_id, {"status": "pass", "time": now(),
                                                  "result": {"synthetic": True}}, None)
         self.exhaust(smoke_refs=[smoke_id], source_refs=[address])
         self.assertEqual(self.last["smoke_refs"], [smoke_id])

@@ -14,6 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
+from support import seed_pair
 from support import Fixture, bind_delegation_fixture, seed_terminal_delegation_fixture
 from mizu import fs as fs_module
 from mizu import project as lifecycle
@@ -588,7 +589,7 @@ class ProjectStagingTests(Fixture):
                 name = f'staged-{int(fail)}'
                 active = set((data / 'projects').iterdir())
                 smoke_id = str(int(fail) + 1) * 32
-                retention.publish(data, smoke_id,
+                seed_pair(data, smoke_id,
                                   {'status': 'pass', 'time': '2000-01-01T00:00:00+00:00'}, None)
                 paused, release = threading.Event(), threading.Event()
 

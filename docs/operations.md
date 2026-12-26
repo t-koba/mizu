@@ -417,18 +417,18 @@ and age semantics.
 
 ### Shared smoke evidence retention
 
-`mizu smoke --live --role consult` still requires explicit paid-probe consent and keeps its
-4-request / 5-tool / 120-second caps. New outputs are a complete bundle at
-`data_dir/validation/pairs/<32-lowercase-hex smoke_id>/`: `manifest.json`,
-`report.json`, and `project/` when initialization succeeded. The CLI report
-retains the probe result and adds `smoke_id`, `pair`, and `report` paths. The
-probe's disposable project is created under
-`data_dir/validation/smoke-runs/<scratch>/projects/smoke-<smoke_id>/`, never in
-`data_dir/projects/`; the publisher accepts only that isolated layout, binds the
-captured directory identity, and holds no lock inode inside the tree it moves.
-A failed probe also publishes a terminal fail bundle before raising the probe
-error. Publication stages the bundle and renames its directory once; interrupted
-unpublished staging is diagnostic evidence, never an expiry candidate.
+`mizu smoke --live --role consult` requires explicit paid-probe consent.
+It tests the configured engine with a read-only role and a random file challenge
+in a disposable project. The probe clamps normal requests/tools to 4/5 and the
+run wall to 120 seconds; shared accounting and lower limits still apply.
+Success prints JSON with `status`, `time`, `engine`, `checks`, `result` and a
+random `smoke_id` for correlation, not a storage address. Errors propagate to
+the CLI. Capture stdout, stderr and exit status privately for release evidence;
+the command keeps no report or project. After interruption, inspect abandoned
+`data_dir/validation/smoke-runs/` scratch offline before removal. Never follow
+links or delete a directory belonging to an active probe.
+
+The following commands govern **previously retained bundles only**:
 
 ```sh
 mizu smoke-retention                 # project-free, read-only advisory preview
@@ -439,8 +439,8 @@ mizu smoke-retention --apply        # bounded pending-first scan, then retire
 
 No project pause is needed. Sweeps serialize on the nonblocking
 `data_dir/locks/smoke-retention-apply.lock`. The shared
-`data_dir/locks/smoke-retention.lock` remains a short admission gate for pair
-publication, policy changes, restore publication, pending admission, rollback,
+`data_dir/locks/smoke-retention.lock` remains a short admission gate for
+policy changes, restore publication, pending admission, rollback,
 and irreversible commit; the full project scan never holds it. Apply snapshots
 policy and pair identities under that gate, moves age-qualified candidates to
 `.pending` under the same gate, then checks every project under its nonblocking
@@ -501,8 +501,7 @@ Legacy flat `validation/smoke-<16-hex>.json` and `.project` files are inert:
 current readers and pair retention do not consume them, migrate them, infer
 citations from them, or expire them. Archive or remove these old files outside
 Mizu if desired; only current `validation/pairs/<smoke_id>/` bundles participate
-in retention. The shared fixed `validation/smoke-probe-policy.md` is outside
-retention too. See [configuration](configuration.md#shared-smoke-retention) for
+in retention. The obsolete `validation/smoke-probe-policy.md` can be removed offline. See [configuration](configuration.md#shared-smoke-retention) for
 current schemas and bounds.
 
 `--keep-artifacts N` は最新の成果物を含め N 件を保持します。`[web] cache_seconds` を過ぎた共有 web-cache（`data_dir/web-cache/*.json`）の期限切れエントリも候補となり、次回 fetch で再取得されるため削除は安全に再試行できます。セッション（`sessions/`）は監査証跡として保持され、削除対象になりません（`mizu storage` で件数・バイト数を報告）。削除ログは `maintenance/prune-*.json` に記録され、バックアップ対象となります。
