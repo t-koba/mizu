@@ -166,7 +166,9 @@ does not govern CI producers. Unsafe or unbound current inputs still fail closed
 existing receipts and cache-bound declarations are not migrated. `version` is an
 operator-owned revision label; the entire policy, not just that label, is bound
 into the receipt's scope along with a digest of the configured VCS settings and
-the exact Mizu snapshot ID.
+the exact Mizu snapshot ID. A snapshot reporting skipped paths or collisions
+with the reserved virtual ref namespace is ineligible for CI ingestion and
+reuse, even when its captured code digest matches a clean snapshot.
 
 This small contract supports **one workflow and one run attempt** per policy.
 All required checks must be in that workflow; cross-workflow/run joins are not

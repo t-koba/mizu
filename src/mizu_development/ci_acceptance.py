@@ -5,6 +5,8 @@ adapter authenticates provider facts; this module checks their exact scope.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest, is_digest
 from .vcs import SHA
@@ -76,6 +78,10 @@ def validate_scope(value):
     scope_digest(value)
 
 
+def _representable(snapshot):
+    return is_digest(snapshot.get('id')) and not snapshot.get('skipped') and not snapshot.get('reserved')
+
+
 def bound(project, snapshot, local):
     """Cache-independent CI identity; no adapter I/O or evidence writes."""
     value = configured(project.settings, project.verify)
@@ -83,7 +89,7 @@ def bound(project, snapshot, local):
         return None
     # CI is an independent producer: local timeout/failure evidence remains
     # untouched, but does not veto a complete receipt for this exact scope.
-    if snapshot.get('skipped') or not is_digest(snapshot.get('id')):
+    if not _representable(snapshot):
         return None
     from mizu.acceptance import local_scope, scope_digest
     # Validate provenance before excluding it; cache safety is still required.
@@ -161,6 +167,22 @@ def publication_matches(root, value):
         raise Denied('CI proof does not match the immutable publication')
 
 
+@contextmanager
+def _selection(project, snapshot_id):
+    """Keep the current input scope stable through reuse or ingestion."""
+    from mizu import acceptance
+    from mizu.check_jobs import cache_guard
+    snapshot = project.snapshots.get(snapshot_id)
+    if not _representable(snapshot) or snapshot_id not in project.snapshots._history_ids():
+        raise Denied('CI acceptance requires an exact representable published snapshot')
+    with cache_guard(project, blocking=False):
+        scope = bound(project, snapshot, acceptance._current_scope(project))
+        if scope is None:
+            raise Denied('CI acceptance is disabled or the current scope is ineligible')
+        code = snapshot['code_digest']
+        yield code, scope, acceptance.lookup(project.root, code, scope)
+
+
 def selected(project, snapshot_id):
     """Read only schema-2 proof for an exact published snapshot/current scope.
 
@@ -168,17 +190,7 @@ def selected(project, snapshot_id):
     ingest/repair evidence, or query the adapter. Provider freshness is known
     only at ingestion, not rechecked here. Returns (receipt_id, receipt).
     """
-    from mizu import acceptance
-    from mizu.check_jobs import cache_guard
-    snapshot = project.snapshots.get(snapshot_id)
-    if (snapshot_id not in project.snapshots._history_ids()
-            or snapshot.get('skipped') or snapshot.get('reserved')):
-        raise Denied('CI reuse requires an exact representable published snapshot')
-    with cache_guard(project, blocking=False):
-        scope = bound(project, snapshot, acceptance._current_scope(project))
-        if scope is None:
-            raise Denied('CI reuse is disabled or the current acceptance scope is ineligible')
-        match = acceptance.lookup(project.root, snapshot['code_digest'], scope)
+    with _selection(project, snapshot_id) as (_, _, match):
         if match is None:
             raise Denied('No retained CI acceptance for this snapshot and current scope')
         return match
@@ -193,24 +205,16 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
     from mizu import acceptance
     from mizu_development import vcs
     from mizu_development import author_notices
-    from mizu.check_jobs import cache_guard
     if not _text(run) or type(attempt) is not int or not 1 <= attempt <= 2147483647:
         raise Denied('Invalid CI run/attempt selector')
-    snapshot = project.snapshots.get(snapshot_id)
-    if snapshot_id not in project.snapshots._history_ids():
-        raise Denied('CI acceptance requires a retained published snapshot')
-    with cache_guard(project, blocking=False):
-        scope = bound(project, snapshot, acceptance._current_scope(project))
-        if scope is None:
-            raise Denied('CI acceptance is disabled or local evidence/scope is ineligible')
-        match = acceptance.lookup(project.root, snapshot['code_digest'], scope)
+    with _selection(project, snapshot_id) as (code, scope, match):
         if match is not None:
             receipt_id, existing = match
             if (existing['publication_id'] != publication_id or existing['evidence']['run'] != run
                     or existing['evidence']['attempt'] != attempt):
                 raise Denied('CI acceptance already pinned to a different publication/run/attempt')
             return {'receipt_id': receipt_id}
-        publication = _publication(project.root, publication_id, snapshot['code_digest'], snapshot_id)
+        publication = _publication(project.root, publication_id, code, snapshot_id)
         spec = scope['ci']['policy']
         # Deliberately not a vcs_read op: read tools never mint retained authority.
         evidence = vcs.invoke(project.config.vcs, {
@@ -218,7 +222,7 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
             'sha': publication['published_sha'], 'run': run, 'attempt': attempt})
         if evidence.get('run') != run or evidence.get('attempt') != attempt:
             raise Denied('CI run/attempt selector mismatch')
-        value = {'schema': RECEIPT_SCHEMA, 'code_digest': snapshot['code_digest'], 'scope': scope,
+        value = {'schema': RECEIPT_SCHEMA, 'code_digest': code, 'scope': scope,
                  'publication_id': publication_id, 'passed': True, 'evidence': evidence}
         receipt_id = acceptance._retain(project.root, value, imported=True)
         if receipt_id != digest(canonical(value)):

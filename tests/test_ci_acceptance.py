@@ -196,6 +196,23 @@ class CIAcceptanceTests(Fixture):
                 with self.assertRaises(Denied):
                     self.retain()
 
+    def test_reserved_collision_cannot_gain_ci_proof_for_the_same_code(self):
+        path = self.project.workspace / vcs.REF_PREFIX_PATH / 'main'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('collision')
+        store = self.project.snapshots
+        snapshot = store.create(store.capture_files(self.project.workspace), goal='Goal', state='State',
+                                run=None, outcome='wait', summary='collision')
+        store.publish(snapshot)
+        self.assertEqual(snapshot['code_digest'], self.snapshot['code_digest'])
+        self.selectors['snapshot_id'] = snapshot['id']
+        self.assertIsNone(ci_acceptance.bound(self.project, snapshot, self.local))
+        with patch.object(vcs, 'invoke', side_effect=AssertionError('must not query')):
+            with self.assertRaises(Denied):
+                self.retain()
+            with self.assertRaises(Denied):
+                ci_acceptance.selected(self.project, snapshot['id'])
+
     def test_local_failures_remain_untouched_and_do_not_veto_ci_proof(self):
         records = []
         timeout_path = self.project.root / 'runs' / ('d' * 32) / 'verification.json'
