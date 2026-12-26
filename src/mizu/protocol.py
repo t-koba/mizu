@@ -57,14 +57,11 @@ def _wait_deadline_fact(config, role, *, field: bool) -> str:
     writer = role is None or getattr(role, "workspace", None) == "write"
     checker = role is not None and "check_job" in (getattr(role, "capabilities", ()) or ())
     if writer:
-        if field:
-            return (f"Sets a wake deadline of at most {maximum} seconds when explicitly "
-                    f"supplied; a check wait without it uses the configured default of "
-                    f"{default} seconds as its timeout; a bare wait parks for a wake, no deadline.")
-        return (f"wait_seconds sets a wake deadline of at most {maximum} seconds when "
-                f"explicitly supplied; a check wait without it uses the configured default "
-                f"wait of {default} seconds as its timeout; a bare wait parks for a wake "
-                f"and never parks on a default delay.")
+        prefix = "Sets" if field else "wait_seconds sets"
+        return (f"{prefix} a wake deadline of at most {maximum} seconds when explicitly supplied. "
+                f"A check wait defaults to {default} seconds. A finish-only wait without "
+                f"acknowledgements or a check is capped at {default} seconds. A bare wait "
+                "parks for a wake and never parks on a default delay.")
     if checker:
         if field:
             return (f"Bounds the check-wait timeout at most {maximum} seconds "
@@ -244,7 +241,7 @@ def finish_definition(outcomes: tuple[str, ...], *,
         "outcome": {"type": "string", "enum": list(outcomes)},
         "summary": text(12000), "state": text(32000),
         **extra_fields,
-        "wait_for_check": {**text(64), "description": (
+        "wait_for_check": {**text(64), "minLength": 1, "description": (
             "Selects a check job owned by this unit; requires check_job.")},
         "release_checks": array(text(64), 32),
         "ack_events": array(text(64), 512),

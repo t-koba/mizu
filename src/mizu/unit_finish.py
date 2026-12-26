@@ -55,24 +55,6 @@ class ContextFinishMixin:
         return (f"Next-step handoff unavailable: {reason}. "
                 + _writer_continuation_contract(self.role.finish_outcomes, self.config, self.role))
 
-    def _finish_only(self) -> bool:
-        """Whether this unit made no tool call other than finish."""
-        from .run_health import finish_only_activity
-        try:
-            return finish_only_activity(self.activity_summary())
-        except Exception:
-            return False
-
-    def _record_writer_finish_facts(self, finished):
-        """Keep read order: author notices, continuation parent, then ready page."""
-        from mizu_development import finish
-
-        finish.record_author_notices(self)
-        if "next_step" in finished and finished["finish_effects"]["continuation"]:
-            if not finish.valid_parent(self.project, self.snapshot.get("id")):
-                raise Denied(self._handoff_refusal("published parent snapshot is missing or malformed"))
-        finish.record_parking_facts(self, finished)
-
     def _op_finish(self, args: dict) -> dict:
         _, schema = finish_definition(self.role.finish_outcomes, config=self.config, role=self.role)
         validate(args, schema)
@@ -153,32 +135,13 @@ class ContextFinishMixin:
             # applies to this role.
             self.capture_limit = None
             self.capture_resolved = True
-        explicit_wait = args.get("wait_seconds")
-        if explicit_wait is not None:
-            wait = min(explicit_wait, self.config.limits.maximum_wait_seconds)
-            if (self.role.workspace == "write" and seal in effects.waiting
-                    and not args.get("ack_events") and "wait_for_check" not in args
-                    and self._finish_only()):
-                # A unit that did nothing but finish established nothing new, so
-                # it earns no deadline beyond the default: the persistent-session
-                # reaction rules act at admission, and a multi-hour park would
-                # postpone them. Waits that consume a delivered fact or name a
-                # check keep their requested deadline.
-                wait = min(wait, self.config.limits.default_wait_seconds)
-        elif args.get("wait_for_check"):
-            wait = min(self.config.limits.default_wait_seconds,
-                       self.config.limits.maximum_wait_seconds)
-        else:
-            # No named instant: the wait parks for a wake (messages, events,
-            # operator) with no deadline; never an invented default delay.
-            wait = 0
         if self.bound_hit is not None:
             args = {**args, "outcome": seal, "bound": self.bound_hit}
         # Host-recorded effective effects at action: the seal outcome resolved
         # under the sealing role's current configuration. Never model-supplied.
         args = {**args, "finish_effects": effects.pin(seal)}
-        if self.role.workspace == "write":
-            self._record_writer_finish_facts(args)
+        from mizu_development.finish import resolve_parking
+        wait = resolve_parking(self, args)
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.
         return self._seal({"state": "", **args, "wait_seconds": wait, **receipt})

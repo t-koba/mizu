@@ -1312,8 +1312,10 @@ signal; it does not disable explicit check waits or other wake sources.
 the model slot. To pause without polling, finish the unit with
 `outcome=wait, wait_for_check=<owned id>`; its detached `wait_seconds` bound
 (when omitted, `limits.default_wait_seconds`) sets the wake deadline
-(see [results and waiting](check-jobs.md#results-and-waiting)). A writer `wait`
-naming neither `wait_for_check` nor `wait_seconds` parks for a wake
+(see [results and waiting](check-jobs.md#results-and-waiting)). The check hold and published wake share one deadline. An empty check ID
+is refused. A timed writer wait after no tool calls except finish is capped at
+`limits.default_wait_seconds` unless it acknowledges events or names a check.
+A writer `wait` naming neither `wait_for_check` nor `wait_seconds` parks for a wake
 with no deadline; it never parks on a default delay.
 
 Readiness/status polling has no side effects. After locked admission and prompt

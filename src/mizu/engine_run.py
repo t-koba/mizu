@@ -679,16 +679,11 @@ class EngineRunMixin:
         finished = state.context.finished
         effects = recorded_finish_effects(finished)
         progress = None
-        check_wait = None
-        if finished.get("wait_for_check"):
-            # The unit's own wait bound ends the deferral: a check
-            # wait holds the role for as long as the wait it sealed
-            # with, never longer, so it cannot outlive the bound the
-            # operator configured for that wait.
-            check_wait = {"id": finished["wait_for_check"],
-                          "wait_until": time.time() + float(
-                              finished.get("wait_seconds")
-                              or self.config.limits.default_wait_seconds)}
+        # A check hold and its published wake must expire together, even
+        # when final capture takes appreciable time.
+        deadline = time.time() + finished["wait_seconds"] if finished.get("wait_seconds") else None
+        check_wait = ({"id": finished["wait_for_check"], "wait_until": deadline}
+                      if finished.get("wait_for_check") else None)
         if state.role.workspace == "write":
             delegation_gates.refuse_live_tree(state.context._reservation_view,
                                              "Final workspace capture")
@@ -705,8 +700,7 @@ class EngineRunMixin:
             snapshot = state.project.snapshots.create(
                 captured, goal=state.context.goal, state=finished["state"], run=state.run_id,
                 outcome=finished["outcome"], summary=finished["summary"], verification=verification,
-                wake_at=(time.time() + finished["wait_seconds"]
-                         if (effects["waiting"] and finished.get("wait_seconds")) else None),
+                wake_at=deadline if effects["waiting"] else None,
                 wake_generation=state.context.wake_generation, progress=progress,
                 next_step=finished.get("next_step"), author=state.role.name,
                 finish_effects=effects,

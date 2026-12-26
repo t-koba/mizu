@@ -910,6 +910,7 @@ class JobTests(CheckJobFixture):
         self.assertTrue(check_jobs.waiting(self.project, 'worker'))
         snapshot = self.project.snapshots.get()
         self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
+        self.assertEqual(snapshot["wake_at"], result["waiting_for_check"]["wait_until"])
         # The bound passes while the job is still queued: the wait holds the
         # role no longer, so the ordinary wait expiry can admit it.
         path = check_jobs.root(self.project) / 'worker.wait.json'

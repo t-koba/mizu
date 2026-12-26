@@ -42,6 +42,7 @@ class UnitFinishTests(Fixture):
         self.assert_finish_denied("tokens delivered to this role", ack_events=["undelivered"])
 
     def test_finish_only_wait_cannot_park_beyond_the_default(self):
+        self.assert_finish_denied("wait_for_check", wait_for_check="")
         ctx = self.context()
         self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
                                          "summary": "Nothing new", "state": "Idle"}),

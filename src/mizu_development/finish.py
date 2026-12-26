@@ -127,12 +127,35 @@ def finish_facts(context) -> dict:
                 parked_with_undelivered_facts=getattr(context, "parked_with_undelivered_facts", None))
 
 
-def record_author_notices(context):
-    """Start with unknown inventory and count pending author notices."""
+def resolve_parking(context, finished) -> int:
+    """Record publisher facts before normalizing the requested wait duration."""
+    limits = context.config.limits
+    check = "wait_for_check" in finished
+    requested = finished.get("wait_seconds", limits.default_wait_seconds if check else 0)
+    wait = min(requested, limits.maximum_wait_seconds)
+    if context.role.workspace != "write":
+        return wait
+
+    # Preserve observation order: author notices, handoff parent, ready page.
     context.finish_ready_work = None
     context.finish_ready_inventory = {"status": "unknown"}
     context._finish_ready_recorded = True
     context.parked_with_undelivered_facts = author_notices.pending_count(context.project, context.role.name)
+
+    effects = finished["finish_effects"]
+    if "next_step" in finished and effects["continuation"]:
+        if not valid_parent(context.project, context.snapshot.get("id")):
+            raise Denied(context._handoff_refusal("published parent snapshot is missing or malformed"))
+    _record_ready_inventory(context)
+    if effects["waiting"]:
+        _record_parking_facts(context, finished)
+        # A finish-only park cannot postpone admission reactions for longer
+        # than the default unless it consumes a fact or names a check.
+        if wait > limits.default_wait_seconds and not check and not finished.get("ack_events"):
+            from mizu.run_health import finish_only_activity
+            if finish_only_activity(context.activity_summary()):
+                return limits.default_wait_seconds
+    return wait
 
 
 def _record_ready_inventory(context):
@@ -182,11 +205,8 @@ def _bare_wait_work_denial(context):
             "ready item (held: move to blocked with a concrete wait, or to done/dropped)")
 
 
-def record_parking_facts(context, finished):
+def _record_parking_facts(context, finished):
     """Use the seal inventory for parking decisions without another work scan."""
-    _record_ready_inventory(context)
-    if not finished["finish_effects"]["waiting"]:
-        return
     if ("wait_seconds" not in finished and "wait_for_check" not in finished
             and "work_items_transition" in context.role.capabilities):
         from . import reviews
