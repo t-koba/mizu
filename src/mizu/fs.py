@@ -229,7 +229,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         # be unsynced, so publishing the directory keeps the object durable
         # before any record refers to it.
         try:
-            if not path.is_symlink() and _read_bytes(path) == data:
+            if not path.is_symlink() and read_bytes(path) == data:
                 if durable and sync_directory:
                     sync_dir(path.parent)
                 return
@@ -248,7 +248,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
             try:
                 rename_exclusive(temporary, path)
             except FileExistsError:
-                if path.is_symlink() or _read_bytes(path) != data:
+                if path.is_symlink() or read_bytes(path) != data:
                     raise Denied(f"Immutable object conflict: {path.name}") from None
         elif _platform.IS_WINDOWS:
             _replace_windows(temporary, path)
@@ -417,7 +417,8 @@ def _open_read(path: Path, *, nonblocking: bool = False) -> BinaryIO:
         raise
 
 
-def _read_bytes(path: Path) -> bytes:
+def read_bytes(path: Path) -> bytes:
+    """Read one replaceable managed file generation in full, propagating errors."""
     with _open_read(path) as stream:
         return stream.read()
 

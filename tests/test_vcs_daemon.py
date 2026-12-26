@@ -1,5 +1,6 @@
 """M1 step 5: daemon periodic fetch with fake-clock tests. Offline only."""
 import dataclasses
+import os
 import sys
 import unittest
 
@@ -141,10 +142,14 @@ class DaemonPeriodicFetchTests(Fixture):
         # A second daemon with fresh memory reads the shared file and skips
         # within the interval: once per project per interval holds.
         second_state: dict = {"last_fetch": None}
+        cache = self.project.root / "vcs-poll.json"
+        os.utime(cache, (1000, 1000))
+        before = cache.stat().st_mtime_ns
         skipped = poll_project_vcs(config, self.project, second_state,
                                    now=1100.0, interval=300.0)
         self.assertEqual(skipped, [])
         self.assertEqual(second_state.get("last_fetch"), 1000.0)
+        self.assertEqual(cache.stat().st_mtime_ns, before)
 
     def test_poll_failure_does_not_raise_denied(self):
         def boom(config, project):

@@ -2891,7 +2891,9 @@ host-side work with no capability check (operator-scheduled, not model
 authority): each daemon iteration takes the per-project `vcs-poll.lock`
 (non-blocking) and shares `vcs-poll.json` timestamps, so one project polls
 once even with a daemon per role; a daemon that misses the lock skips the
-tick. Adapter calls are individually capped at
+tick. Under the lock, a daemon replaces the shared file only when its
+canonical bytes change. An unchanged cache can still produce a queue wake.
+Adapter calls are individually capped at
 `min(timeout_seconds, poll_fetch_timeout_seconds)` for fetches and
 `min(timeout_seconds, poll_status_timeout_seconds)` for cached-status reads.
 Receipt-wait status/proposal driver calls are capped by the driver's configured

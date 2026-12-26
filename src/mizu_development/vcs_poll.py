@@ -2,7 +2,7 @@
 import math
 
 from mizu.errors import Busy, Denied, MizuError
-from mizu.fs import lock, read_json, write_json
+from mizu.fs import atomic_write, canonical, loads_finite, lock, read_bytes, read_json
 from . import ci_waits, work_wait_results
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
 from .ci_polling import poll_ci
@@ -58,8 +58,11 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
     """
     try:
         with lock(project.root / "locks" / POLL_LOCK_NAME, blocking=False):
+            path = project.root / POLL_STATE_FILE
+            previous = None
             try:
-                shared = read_json(project.root / POLL_STATE_FILE, {})
+                previous = read_bytes(path)
+                shared = loads_finite(previous)
             except (OSError, ValueError, TypeError):
                 shared = {}
             ci_state = refresh_poll_state(state, shared, config, refresh_ci=False)
@@ -135,31 +138,28 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                                        "mirrored": len(mirrored), "failed": mirror_failures})
             cache_persisted = False
             try:
-                write_json(project.root / POLL_STATE_FILE,
-                           {"last_fetch": state.get("last_fetch"),
-                            "last_poll": ci_state.get("last_poll"),
-                            "last_poll_ok": ci_state.get("last_poll_ok"),
-                            "last_proposal_poll": state.get("last_proposal_poll"),
-                            "proposal_cursor": state.get("proposal_cursor"),
-                            "proposal_refs": state.get("proposal_refs", {}),
-                            "proposal_complete_messages": state.get("proposal_complete_messages", {}),
-                            "wait_result_generation": state.get("wait_result_generation"),
-                            "wait_result_scan_generation": state.get("wait_result_scan_generation"),
-                            "wait_result_scan_cursor": state.get("wait_result_scan_cursor"),
-                            "wait_result_retry": state.get("wait_result_retry", False),
-                            "last_ci_wait_poll": state.get("last_ci_wait_poll"),
-                            "ci_wait_cursor": state.get("ci_wait_cursor"),
-                            "ci_changes_cursor": state.get("ci_changes_cursor"),
-                            "ci_changes_pending": state.get("ci_changes_pending"),
-                            "ci_changes_epoch": state.get("ci_changes_epoch"),
-                            "ci_wait_invalidation": state.get("ci_wait_invalidation"),
-                            "failures": _clean_ci_failures(
-                                ci_state.get("failures"), config,
-                                defer_branch_cap=polled is None),
-                            "successes": _clean_ci_successes(
-                                ci_state.get("successes"), config,
-                                defer_branch_cap=polled is None),
-                            "head_coverage": ci_state.get("head_coverage", {})})
+                # Compare bytes from under this lock, not decoded mappings:
+                # polling can mutate nested cursors, and False equals 0 in Python.
+                cache = {key: state.get(key) for key in (
+                    "last_fetch", "last_proposal_poll", "proposal_cursor",
+                    "wait_result_generation", "wait_result_scan_generation",
+                    "wait_result_scan_cursor", "last_ci_wait_poll", "ci_wait_cursor",
+                    "ci_changes_cursor", "ci_changes_pending", "ci_changes_epoch",
+                    "ci_wait_invalidation")}
+                cache.update(
+                    last_poll=ci_state.get("last_poll"),
+                    last_poll_ok=ci_state.get("last_poll_ok"),
+                    proposal_refs=state.get("proposal_refs", {}),
+                    proposal_complete_messages=state.get("proposal_complete_messages", {}),
+                    wait_result_retry=state.get("wait_result_retry", False),
+                    failures=_clean_ci_failures(
+                        ci_state.get("failures"), config, defer_branch_cap=polled is None),
+                    successes=_clean_ci_successes(
+                        ci_state.get("successes"), config, defer_branch_cap=polled is None),
+                    head_coverage=ci_state.get("head_coverage", {}))
+                encoded = canonical(cache)
+                if encoded != previous:
+                    atomic_write(path, encoded)
                 cache_persisted = True
             except (OSError, ValueError, TypeError) as exc:
                 # Do not report a proposal page as successful when its cursor
