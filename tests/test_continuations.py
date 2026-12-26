@@ -164,6 +164,11 @@ class ContinuationTests(ContinuationFixture):
             "run": source, "role": "reporter", "snapshot": snapshot["id"]})
         with self.assertRaises(Denied):
             self.prepare(source, snapshot)
+        source, snapshot = self.seal(role="reviewer")
+        write_json(self.store.root / "runs" / source / "started.json", {
+            "run": source, "role": "worker", "snapshot": snapshot["parent"]})
+        with self.assertRaises(Denied):
+            self.prepare(source, snapshot)
         self.assertIsNone(c.pending(self.store, "worker"))
 
     def test_already_published_seal_cannot_be_prepared_retroactively(self):
@@ -695,7 +700,7 @@ class EngineContinuationTests(ContinuationFixture):
                                     ready_inventory={"status": "unknown"})
         snapshot = self.store.create(self.store.capture_files(self.project.workspace),
             goal=self.project.goal, state=current["state"], run=source, outcome=outcome,
-            summary="No ordinary wake", parent=current["id"], progress=progress,
+            summary="No ordinary wake", author="worker", parent=current["id"], progress=progress,
             wake_generation=self.project.control().get("wake_generation", ""))
         return snapshot
 
@@ -1085,7 +1090,7 @@ class ChainedContinuationTests(ContinuationFixture):
         current = self.store.get()
         return self.store.create(self.store.capture_files(self.project.workspace),
             goal=current["goal"], state="state", run=parent["successor"],
-            outcome="continue", summary="next yield", parent=current["id"])
+            outcome="continue", summary="next yield", author="worker", parent=current["id"])
 
     def child(self, parent, *, commit=True):
         seal = self.next_seal(parent)

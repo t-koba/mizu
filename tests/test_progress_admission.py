@@ -165,6 +165,17 @@ class ProgressAdmissionTests(ProgressFixture):
         missing_parent = {**snapshot, 'parent': '0' * 64}
         self.assertIsNone(_writer_next_task(self.project, missing_parent, 'worker'))
 
+    def test_only_sealing_writer_self_admits_and_receives_the_step(self):
+        peer = dataclasses.replace(self.config.roles["worker"], name="peer")
+        config = dataclasses.replace(self.config, roles={**self.config.roles, "peer": peer})
+        self.project.roles = (*self.project.roles, "peer")
+        snapshot = self._recorded_run(custom_config=config)
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+        self.assertFalse(should_run(self.project, snapshot, role_name="peer"))
+        state = Engine(config)._dispatch_state(self.project, "peer", peer, event_trigger=False)
+        self.assertIsNone(state["next_task"])
+        self.assertIsNone(_writer_next_task(self.project, {**snapshot, "author": None}, "worker"))
+
     def test_typed_step_is_not_inferred_or_compared_from_prose(self):
         def work(ctx, _):
             (ctx.workspace / 'app.py').write_text('VALUE = 42\n')
@@ -193,7 +204,7 @@ class ProgressAdmissionTests(ProgressFixture):
             outcome="continue", summary="Repeated the actionable step",
             next_step="Add the test.", parent=base["id"])
         self.project.snapshots.publish(parent)
-        snapshot = {"outcome": "continue", "next_step": "Add the test.",
+        snapshot = {"author": "worker", "outcome": "continue", "next_step": "Add the test.",
                     "parent": parent["id"],
                     "finish_effects": outcome_effects(self.project.config, self.project.config.roles["worker"]).pin("continue")}
         self.assertEqual(_writer_next_task(self.project, snapshot, "worker"),
@@ -201,7 +212,7 @@ class ProgressAdmissionTests(ProgressFixture):
 
     def test_next_handoff_is_independent_of_progress_signals(self):
         base = self._baseline()
-        snapshot = {"outcome": "continue", "next_step": "Add the test.",
+        snapshot = {"author": "worker", "outcome": "continue", "next_step": "Add the test.",
                     "parent": base["id"],
                     "finish_effects": outcome_effects(self.config, self.config.roles["worker"]).pin("continue")}
         original = self.project.config

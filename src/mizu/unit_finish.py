@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
+from .continuations import continues
 from mizu_development import reviews, work_wait_results
-from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
+from .config import BOUND_OUTCOME, outcome_effects
 from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json
 from .protocol import _writer_continuation_contract, finish_definition, validate
@@ -49,7 +50,7 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
     return resolved
 
 
-def _writer_handoff(project, snapshot, role_name) -> str | None:
+def _writer_next_task(project, snapshot, role_name) -> str | None:
     """Resolve a typed writer handoff without judging its progress.
 
     Returns the pinned continuation step for valid structure, or None for
@@ -57,12 +58,8 @@ def _writer_handoff(project, snapshot, role_name) -> str | None:
     gate readiness; the daemon enforces its declared spacing between runs.
     Reads at most one parent and changes no authority.
     """
-    roles = getattr(project.config, "roles", None)
-    role_config = roles.get(role_name) if isinstance(roles, dict) else None
-    if role_config is None or getattr(role_config, "workspace", None) != "write":
-        return None
     try:
-        if not recorded_finish_effects(snapshot)["continuation"]:
+        if not continues(project.config, role_name, snapshot):
             return None
     except Denied:
         return None
@@ -81,11 +78,6 @@ def _writer_handoff(project, snapshot, role_name) -> str | None:
     except (Denied, OSError, ValueError):
         return None
     return step
-
-
-def _writer_next_task(project, snapshot, role_name) -> str | None:
-    """Resolve one durable writer handoff from the exact published parent pair."""
-    return _writer_handoff(project, snapshot, role_name)
 
 
 class ContextFinishMixin:

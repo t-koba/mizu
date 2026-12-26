@@ -237,8 +237,10 @@ policy. It is retained in immutable finish/run and snapshot records when declare
 A snapshot with no declared handoff omits the field; prose is never parsed for a
 step.
 
-Readiness requires a configured `continue`/`bounded` outcome, a valid typed
-`next_step`, and its exact published parent. Progress signals do not gate this
+Only the writer named as snapshot author can self-admit or receive the step,
+including on an independent wake. Sharing the workspace does not transfer a
+handoff. Readiness requires a configured `continue`/`bounded` outcome, a valid
+typed `next_step`, and its exact published parent. Progress signals do not gate this
 handoff; the same step may be repeated. Automatic self-continuations are spaced
 by the declared daemon policy (`daemon_spacing_seconds` when set, otherwise
 `cooldown_seconds` for `signals` or `idle_seconds` for `periodic`), including the

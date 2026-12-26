@@ -27,9 +27,10 @@ def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def continues(store, role, record):
-    owner = store.config.roles.get(role)
-    return (owner is not None and owner.workspace == "write"
+def continues(config, role, record):
+    """A continuation belongs to its sealing writer, not the workspace."""
+    owner = config.roles.get(role)
+    return (owner is not None and owner.workspace == "write" and record.get("author") == role
             and recorded_finish_effects(record)["continuation"])
 
 
@@ -113,7 +114,7 @@ def publication_metadata(store, pointer, snapshot):
     rows = entries(pointer)
     for row in rows:
         if row["snapshot"] == snapshot["id"]:
-            if snapshot.get("run") != row["source_run"] or not continues(store, row["role"], snapshot):
+            if snapshot.get("run") != row["source_run"] or not continues(store.config, row["role"], snapshot):
                 raise Denied("Continuation seal binding mismatch")
             if row["state"] == "prepared":
                 row["state"] = "committed"
@@ -153,7 +154,7 @@ def _failed_source_seal(store, row):
     seal = store.get(row["snapshot"])
     if (not isinstance(finish, dict)
             or not isinstance(finish.get("summary"), str) or not isinstance(finish.get("state"), str)
-            or seal.get("run") != row["source_run"] or not continues(store, row["role"], seal)
+            or seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal)
             or finish.get("outcome") != seal.get("outcome")
             or seal.get("parent") != started["snapshot"]):
         return None
@@ -257,7 +258,7 @@ def prepare(store, *, role, source_run, snapshot):
         history = store._history_ids()
         current = history[-1] if history else None
         if (not current or snapshot == current or record.get("parent") != current
-                or record.get("run") != source_run or not continues(store, role, record)
+                or record.get("run") != source_run or not continues(store.config, role, record)
                 # Only a new intent requires a role-selectable finish. Existing
                 # intents (including idempotent prepare above) retain their pin.
                 or record["outcome"] not in store.config.roles[role].finish_outcomes
@@ -316,7 +317,7 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
                 descriptor = None
             else:
                 seal = store.get(row["snapshot"])
-                if seal.get("run") != row["source_run"] or not continues(store, row["role"], seal):
+                if seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal):
                     raise Denied("Continuation seal binding mismatch")
                 current = store.get()
                 # Validate the current history generation as well as manifest.

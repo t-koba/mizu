@@ -65,6 +65,7 @@ def _target(store, row):
             or not isinstance(finish, dict) or not is_outcome_name(finish.get('outcome'))
             or ('bound' in finish and (finish['outcome'] != BOUND_OUTCOME
                                       or not is_outcome_name(finish['bound'])))
+            or target.get('author') != row['role']
             or target.get('run') != row['run'] or target.get('parent') != row['base']
             or any(target.get(k) != finish.get(k) for k in ('outcome', 'summary', 'state'))):
         raise Denied('Safe-point seal binding mismatch')
@@ -85,7 +86,7 @@ def _inspect(store, row, pointer):
     if row['snapshot'] == current['id']:
         target, bounded = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
-        if not bounded and continuations.continues(store, row['role'], target):
+        if not bounded and continuations.continues(store.config, row['role'], target):
             if (len(matching) != 1 or matching[0]['role'] != row['role']
                     or matching[0]['snapshot'] != target['id'] or matching[0]['state'] != 'committed'):
                 raise Denied('Safe-point continuation commitment is unconfirmed')
