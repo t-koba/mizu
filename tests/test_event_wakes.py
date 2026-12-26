@@ -54,14 +54,15 @@ class EventWakesConfigTests(Fixture):
 
 
 class WakeRuleServiceTests(Fixture):
-    def test_scheduled_wait_hints_follow_subscriptions_and_grants(self):
-        for workspace, grant, events, expected in (
-                ("read", "work_items_transition", ("wait",), {"waits"}),
-                ("write", "check_job", ("wait",), {"check-jobs"}),
-                ("write", "work_items_transition", ("queue",), set())):
-            with self.subTest(grant=grant, events=events):
+    def test_wait_hints_follow_subscriptions_and_grants(self):
+        for interval, workspace, grant, events, expected in (
+                (0, "read", "work_items_transition", ("wait",), {"waits"}),
+                (600, "read", "work_items_transition", ("wait",), {"waits"}),
+                (600, "write", "check_job", ("wait",), {"check-jobs"}),
+                (600, "write", "work_items_transition", ("queue",), set())):
+            with self.subTest(interval=interval, grant=grant, events=events):
                 role = dataclasses.replace(self.config.roles["reporter"], workspace=workspace,
-                    capabilities=(grant,), event_wakes=events, interval_seconds=600)
+                    capabilities=(grant,), event_wakes=events, interval_seconds=interval, calendar=())
                 config = dataclasses.replace(self.config, roles={**self.config.roles, role.name: role})
                 paths = event_watches(config, self.project).get(role.name, ())
                 self.assertEqual({Path(path).name for path in paths} & {"waits", "check-jobs"}, expected)

@@ -130,7 +130,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
 
     Mechanism: a role that a declared queue wakes watches ``wake/``, where
     the kernel touches ``wake/<role>`` on a due append. Wait subscribers with
-    check_job or scheduled work management watch the respective
+    check_job or work management watch the respective
     sources (``check-jobs``, ``waits``); file watches are only
     coarse wake hints and ``mizu run --event`` admits only on something due
     for that role. Unscheduled ``on_change`` roles additionally watch the
@@ -157,7 +157,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
                      for queue in sorted({rule.queue for rule in role.wake_rules
                                           if rule.queue is not None}))
         if "wait" in role.event_wakes:
-            if scheduled and manages_work(role):
+            if manages_work(role):
                 paths.append(str(project.root / "waits"))
             if "check_job" in role.capabilities:
                 paths.append(str(project.root / "check-jobs"))

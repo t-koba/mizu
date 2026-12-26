@@ -1231,9 +1231,10 @@ One schedule model is rendered per platform by `src/mizu/services.py`
 (`event_watches`, `_render_systemd`, `_render_launchd`, `_render_windows`;
 covered across hosts with `system=` in `tests/test_platform.py`). `event_watches`
 selects non-daemon roles with applicable event sources or wake rules.
-For `wait` subscribers, `check_job` adds a `check-jobs` watch and scheduled
+For `wait` subscribers, `check_job` adds a `check-jobs` watch and
 roles with `work_items_transition` watch `waits` for receipt hints regardless
-of workspace access. A hint never substitutes for a due result at admission.
+of workspace access or a periodic schedule. A hint never substitutes for a
+due result at admission.
 Daemon roles wait on state changes and exact deadlines instead of service
 triggers.
 
