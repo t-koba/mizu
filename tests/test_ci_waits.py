@@ -191,8 +191,8 @@ class CiWaitTests(CiWaitFixture):
         from mizu import queue_facts
         original_due = queue_facts.due
 
-        def due_then_publish(project, role):
-            due = original_due(project, role)
+        def due_then_publish(project, role, **kwargs):
+            due = original_due(project, role, **kwargs)
             self.poll()
             work_wait_results.mirror_pending(project)
             return due
