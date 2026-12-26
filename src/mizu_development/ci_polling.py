@@ -198,73 +198,54 @@ def _exact_head_coverage(data, branch, checks, polled_at):
     return {"sha": sha, "polled_at": float(polled_at)}
 
 
-def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
-    """Rank wanted SHAs in each branch's own publication order.
+def publication_order(project, config, wanted: dict, *, key: str) -> tuple[dict, set, set]:
+    """Rank distinct keys newest first on each branch's asserted head line.
 
-    ``wanted`` maps branch -> SHAs of interest. Returns ``ranks`` (branch ->
-    {sha: index}, 0 is the newest publication), the set of branches whose
-    order was read completely, so a missing SHA is known older than every
-    entry, and ``lines`` (branch -> {closed}) for the head's asserted line.
-    ``closed`` means the walk reached an asserted line start, so every
-    publication the walk did not visit belongs to an older line; otherwise
-    what lies beyond is unknown. A branch with no trustworthy page is in none
-    of them: its SHAs have unknown age and callers fail closed.
+    Status precedence compares commits; movement counts publication receipts,
+    even when commits repeat. A complete branch has found every wanted key
+    or exhausted its line. Only an explicit line start proves it closed.
     """
     ranks: dict = {}
     complete: set = set()
-    lines: dict = {}
+    closed: set = set()
     if not wanted:
-        return ranks, complete, lines
+        return ranks, complete, closed
     try:
         pages, _omitted = Publication.branch_pages(
             project.root, config.publication_evidence)
     except (MizuError, OSError, ValueError, RecursionError):
-        return ranks, complete, lines
-    for branch, shas in wanted.items():
+        return ranks, complete, closed
+    for branch, keys in wanted.items():
         page = pages.get(branch)
         if page is None:
             continue
-        order = ranks[branch] = {}
         try:
             head = next(page)
-            order.setdefault(head["published_sha"], 0)
-            closed = head.get("branch_parent", _ABSENT) is None
-            lines[branch] = {"closed": closed}
-            if shas <= set(order):
-                complete.add(branch)
-                continue
-            receipts, budget_exhausted = next(page)
-            index = 1
-            previous = head
-            line_ended = False
-            for receipt in receipts:
-                # Only an asserted line places an older receipt under the
-                # head: a rewritten branch starts a new line and an
-                # unrecorded one is unknown, so neither is ranked.
-                parent = previous.get("branch_parent", _ABSENT)
-                if parent is None:
-                    line_ended = True
-                    closed = True
-                    lines[branch]["closed"] = True
-                    break
-                if parent is _ABSENT or receipt["publication_id"] != parent:
-                    line_ended = True
-                    break
-                order.setdefault(receipt["published_sha"], index)
-                index += 1
-                previous = receipt
-                if shas <= set(order):
-                    break
+            order = {head[key]: 0}
+            missing = keys.difference(order)
+            parent = head.get("branch_parent", _ABSENT)
+            exhausted = False
+            if missing and parent is not None:
+                receipts, budget_exhausted = next(page)
+                for receipt in receipts:
+                    if receipt["publication_id"] != parent:
+                        break  # No asserted link; older history is unknown.
+                    identity = receipt[key]
+                    order.setdefault(identity, len(order))
+                    missing.discard(identity)
+                    parent = receipt.get("branch_parent", _ABSENT)
+                    if not missing or parent is None:
+                        break
+                else:
+                    exhausted = not budget_exhausted
         except (MizuError, OSError, ValueError, RecursionError):
-            ranks.pop(branch, None)
-            lines.pop(branch, None)
             continue
-        # A walk that stopped at an unasserted receipt leaves what lies
-        # beyond it unknown: only a walk that read everything, closed at a
-        # line start, or found every wanted SHA may call a missing SHA older.
-        if (not budget_exhausted and not line_ended) or closed or shas <= set(order):
+        ranks[branch] = order
+        if parent is None:
+            closed.add(branch)
+        if exhausted or parent is None or not missing:
             complete.add(branch)
-    return ranks, complete, lines
+    return ranks, complete, closed
 
 
 def poll_ci(config, project, state: dict, *, now: float, interval: float,
@@ -408,7 +389,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         # even when nothing is cached or followed yet.
         for branch in polled:
             wanted.setdefault(branch, set())
-        ranks, ranked, lines = _publication_order(project, config, wanted)
+        ranks, ranked, closed = publication_order(project, config, wanted, key="published_sha")
         def _read_rank(branch, sha):
             # A found SHA has a known rank. A missing one is older than every
             # entry only when the order was read completely; otherwise its
@@ -497,8 +478,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 passes = success_tick.get(branch, ())
                 cached = list(failures_map.get(branch, ()))
                 cached_success = list(cached_successes.get(branch, ()))
-                line = lines.get(branch)
-                if line is not None and line["closed"]:
+                if branch in closed:
                     # The head asserts a line start and every publication on its
                     # line was visited: a cached row whose own SHA was not
                     # found on that line speaks for an older one, and failures

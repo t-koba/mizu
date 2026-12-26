@@ -257,7 +257,7 @@ class PublishGapTests(Fixture):
             next(pages["main"])
 
     def test_retired_line_serves_exact_ancestry_and_ci_order(self):
-        from mizu_development.ci_polling import _publication_order
+        from mizu_development.ci_polling import publication_order
         receipts = []
         parent = None
         stamps = [f"2026-01-01T00:00:0{number}+00:00" for number in range(1, 5)]
@@ -280,15 +280,15 @@ class PublishGapTests(Fixture):
                                 receipts[3]["publication_id"]})
         wanted = {receipts[0]["published_sha"], receipts[2]["published_sha"],
                   receipts[3]["published_sha"]}
-        ranks, complete, lines = _publication_order(
-            self.project, self.config, {"main": wanted})
+        ranks, complete, closed = publication_order(
+            self.project, self.config, {"main": wanted}, key="published_sha")
         self.assertIn("main", complete)
         self.assertEqual(ranks["main"], {
             receipts[3]["published_sha"]: 0,
             receipts[2]["published_sha"]: 1,
             receipts[1]["published_sha"]: 2,
             receipts[0]["published_sha"]: 3})
-        self.assertIn("main", lines)
+        self.assertIn("main", closed)
         row = by_branch(publish_gap_fact(self.opening()), "main")
         self.assertEqual(row["gap"], 2, row)
         self.assertEqual(row["ancestor"]["publication_id"],

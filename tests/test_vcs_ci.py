@@ -386,18 +386,18 @@ class CiStatusTests(Fixture):
         return ordered_publications(self.project, self.config, *shas, branch=branch)
 
     def test_publication_order_stops_at_a_line_start(self):
-        from mizu_development.ci_polling import _publication_order
+        from mizu_development.ci_polling import publication_order
         older = self._published(sha=SHA_C, code_digest="e" * 64)
         rewritten = self._published(sha=SHA_B, code_digest="d" * 64, line=False)
         head = self._published(sha=SHA_A, code_digest="c" * 64)
-        ranks, complete, lines = _publication_order(
+        ranks, complete, closed = publication_order(
             self.project, self.config,
-            {"main": {head["published_sha"], older["published_sha"]}})
+            {"main": {head["published_sha"], older["published_sha"]}}, key="published_sha")
         # Only the head's line is ranked; the old line keeps no place in it.
         self.assertEqual(ranks["main"], {SHA_A: 0, SHA_B: 1})
         self.assertIn("main", complete)
         # The rewrite is an asserted line start: the walk closes there.
-        self.assertTrue(lines["main"]["closed"])
+        self.assertIn("main", closed)
 
     def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})

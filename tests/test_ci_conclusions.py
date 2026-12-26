@@ -81,7 +81,8 @@ class CiConclusionTests(Fixture):
         identity = self.record_request()
         note_pending(self.project, "worker", [identity])
         parent = self.receipt["publication_id"]
-        self.later("b" * 40, branch_parent=parent)
+        # A new publication can carry the very same commit.
+        self.later(SHA, branch_parent=parent)
         self.assertEqual(deliverable(self.project, self.config, "worker")[0]["moved"], 1)
         # A rewrite asserts a new line: how far the branch moved is unknown.
         self.later("d" * 40)

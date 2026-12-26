@@ -159,13 +159,13 @@ def deliverable(project, project_config, role_name) -> list:
             branch = receipt.get("branch")
             if isinstance(branch, str) and branch:
                 row["branch"] = branch
-                wanted.setdefault(branch, set()).add(row["sha"])
+                wanted.setdefault(branch, set()).add(row["publication_id"])
         if wanted:
-            from mizu_development.ci_polling import _publication_order
-            ranks, complete, _lines = _publication_order(project, project_config, wanted)
+            from mizu_development.ci_polling import publication_order
+            ranks, complete, _ = publication_order(project, project_config, wanted, key="publication_id")
             for row in rows:
                 branch = row.get("branch")
-                row["moved"] = (ranks[branch].get(row["sha"])
+                row["moved"] = (ranks[branch].get(row["publication_id"])
                                 if branch in complete and branch in ranks else None)
         return rows
     except Exception:

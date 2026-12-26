@@ -2724,7 +2724,7 @@ rows. The section also includes a detail read route derived from the role's `vcs
 and one-shot `conclusions`: at most eight entries, oldest dropped first, each naming a CI run this
 role requested that has concluded, as `{request_id, publication_id, sha, workflow, conclusion,
 branch, moved}` where `branch`/`moved` are omitted when unknown and `moved` counts the branch's
-publications after the one the run ran on (0 is the head; null when the line was rewritten or the
+publications after that exact receipt, including repeats of the same SHA (0 is the head; null when the line was rewritten or the
 order incomplete). An entry is named once in the opening that carries it and then consumed at the
 dispatch handoff, a success exactly like a failure. Only serialized conclusions
 receive credit. Skipped admissions and child units do not read the requester
