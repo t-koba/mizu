@@ -1161,7 +1161,11 @@ class EngineRunMixin:
         if role.workspace == "write":
             context._workspace_lease = _WorkspaceLease(self, context, stack)
         context.admission = admission
-        context.pending_next_step = dispatch_state.get("next_task")
+        if continuation is not None:
+            context.pending_next_step = continuation["next_step"]
+            context.continuation_source_snapshot = continuation["snapshot"]
+        else:
+            context.pending_next_step = dispatch_state.get("next_task")
         context._slot_lease = True
         context._admission_id = evidence.identity
         context._admission_observation_sink = evidence.record

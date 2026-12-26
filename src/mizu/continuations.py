@@ -327,6 +327,7 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
                     row["state"] = "reserved"
                     publish_pointer(store.root, _with_entries(pointer, rows), name="current.json")
                 descriptor = {**row, "current_snapshot": current["id"],
+                              "next_step": seal.get("next_step"),
                               "admission_elapsed_seconds": elapsed}
         yield descriptor
 

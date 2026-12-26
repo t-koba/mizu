@@ -1503,7 +1503,10 @@ drain/deadline wrap-up and model arguments never create intents.
 3. Every subsequent publication carries the pending entries forward. Commit
    proof therefore survives restart and later writers advancing/truncating
    the current history window; it does not depend on the source still being
-   head. Source manifests remain retention references.
+   head. Source manifests remain retention references. The successor opening
+   names that seal as `continuation_source_snapshot` and takes `continuation_step`
+   from it (null if absent), never from a newer head. Reassess the step against
+   the current `published_snapshot` and workspace before acting.
 4. `reservation(engine, project, role, wait=...)` enters ordinary admission,
    with its existing role/workspace/slot exclusions, stop checks, fresh
    authority/budget/disk checks, capacity bounds, FIFO ordering and

@@ -1,6 +1,7 @@
 """Internal continuation protocol; local fake drivers, no provider/sandbox calls."""
 import contextlib
 import dataclasses
+import json
 import shutil
 import threading
 import uuid
@@ -22,7 +23,7 @@ class ContinuationFixture(Fixture):
         self.store = self.project.snapshots
         self.engine = Engine(self.config, driver=ScriptDriver(lambda *_: self.fail("No model calls")))
 
-    def seal(self, outcome="continue", role="worker"):
+    def seal(self, outcome="continue", role="worker", *, next_step=None):
         source = uuid.uuid4().hex
         current = self.store.get()
         write_json(self.project.root / "runs" / source / "started.json", {
@@ -30,7 +31,8 @@ class ContinuationFixture(Fixture):
             "started_at": "2020-01-01T00:00:00+00:00"})
         snapshot = self.store.create(self.store.capture_files(self.project.workspace),
             goal=current["goal"], state="state", run=source, outcome=outcome,
-            summary="yield", author=role, parent=current["id"])
+            summary="yield", author=role, parent=current["id"],
+            next_step=next_step)
         return source, snapshot
 
     def prepare(self, source, snapshot, role="worker"):
@@ -38,8 +40,8 @@ class ContinuationFixture(Fixture):
                 lock(self.project.root / "locks/workspace.lock"):
             return c.prepare(self.store, role=role, source_run=source, snapshot=snapshot["id"])
 
-    def committed(self):
-        source, snapshot = self.seal()
+    def committed(self, *, next_step=None):
+        source, snapshot = self.seal(next_step=next_step)
         row = self.prepare(source, snapshot)
         self.store.publish(snapshot)
         return row, snapshot
@@ -720,11 +722,14 @@ class EngineContinuationTests(ContinuationFixture):
         return original, snapshot, self.store.root / "runs" / original["successor"]
 
     def test_engine_accepts_current_tree_and_identity_once(self):
-        original, _ = self.committed()
+        original, _ = self.committed(next_step="Inspect the updated files")
         (self.project.workspace / "app.py").write_bytes(b"VALUE = 3\n")
         _, later = self.seal(outcome="wait")
         self.store.publish(later)
-        def work(ctx, *_):
+        def work(ctx, prompt, _):
+            opening = json.loads(prompt)
+            self.assertEqual(opening["continuation_step"], "Inspect the updated files")
+            self.assertEqual(opening["continuation_source_snapshot"], original["snapshot"])
             self.assertEqual(ctx.run_dir.name, original["successor"])
             self.assertEqual(ctx.snapshot["id"], later["id"])
             self.assertEqual((ctx.workspace / "app.py").read_bytes(), b"VALUE = 3\n")

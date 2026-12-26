@@ -203,6 +203,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.admission: str | None = None
         # Validated writer handoff copied from dispatch, even if an event wins.
         self.pending_next_step: str | None = None
+        self.continuation_source_snapshot: str | None = None
         self.wake_generation = _normalized_wake_generation(
             project.control().get("wake_generation", ""))
         self.stop = stop or threading.Event()

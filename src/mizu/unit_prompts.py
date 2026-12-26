@@ -512,6 +512,8 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
         "continuation_step": _continuation_step(context),
         "published_snapshot": _published_snapshot(context),
     }
+    if source := getattr(context, "continuation_source_snapshot", None):
+        payload["continuation_source_snapshot"] = source
     if "previous_state" in sections:
         payload["previous_state"] = _previous_state(context)
     payload.update(snapshot_fields)
