@@ -176,6 +176,13 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertIsNone(state["next_task"])
         self.assertIsNone(_writer_next_task(self.project, {**snapshot, "author": None}, "worker"))
 
+        def park(ctx, _):
+            ctx.handle("finish", {"outcome": "wait", "summary": "pause", "state": "waiting", "wait_seconds": 60})
+
+        parked = self._recorded_run(park, custom_config=config, base=snapshot)
+        self.assertTrue(should_run(self.project, parked, parked["wake_at"], "worker"))
+        self.assertFalse(should_run(self.project, parked, parked["wake_at"], "peer"))
+
     def test_typed_step_is_not_inferred_or_compared_from_prose(self):
         def work(ctx, _):
             (ctx.workspace / 'app.py').write_text('VALUE = 42\n')

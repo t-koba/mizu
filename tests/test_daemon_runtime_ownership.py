@@ -34,7 +34,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
         captured = {"files": snap["files"], "code_digest": snap["code_digest"],
                     "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
         snapshot_fields = {"goal": snap["goal"], "state": "wait", "run": None,
-                           "outcome": "wait", "summary": "idle",
+                           "author": "worker", "outcome": "wait", "summary": "idle",
                            "wake_generation": "w", "parent": snap["id"]}
         if wake_at is not None:
             snapshot_fields["wake_at"] = wake_at
@@ -426,7 +426,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
 
         class Snaps:
             # The real shape: the outcome is in `outcome`; `state` is the role's free-text note.
-            state = {"outcome": "wait", "state": "Now: waiting for CI.", "wake_at": wall - 5.0,
+            state = {"author": "worker", "outcome": "wait", "state": "Now: waiting for CI.", "wake_at": wall - 5.0,
                      "finish_effects": outcome_effects(self.config).pin("wait")}
 
             @classmethod
@@ -464,8 +464,11 @@ class DaemonRuntimeOwnershipTests(Fixture):
             Stub.control_value = {"armed": True, "paused": False}
             self.assertEqual(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0), 1030.0)
+            Snaps.state["author"] = "peer"
+            self.assertIsNone(daemon_runtime._wake_deadline(
+                self.config, project, "sample", "worker", 0.0))
             # Only a wait outcome sets that deadline, whatever the free-text state says.
-            Snaps.state = {"outcome": "continue", "state": "wait", "wake_at": wall + 30.0,
+            Snaps.state = {"author": "worker", "outcome": "continue", "state": "wait", "wake_at": wall + 30.0,
                            "finish_effects": outcome_effects(self.config).pin("continue")}
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))

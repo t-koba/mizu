@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import math
 import time
 from typing import TYPE_CHECKING
 
@@ -27,6 +28,15 @@ from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
     from .project import Project
+
+
+def wait_deadline(snapshot, role_name, effects):
+    """A timed wake belongs to the publisher. None queries project readiness."""
+    at = snapshot.get("wake_at")
+    if (effects["waiting"] and (role_name is None or snapshot.get("author") == role_name)
+            and type(at) in (int, float) and math.isfinite(at)):
+        return at
+    return None
 
 
 def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
@@ -313,9 +323,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 value = _role_events_due(
                     project, role_name, completed_wait_probes=completed_wait_probes)
         elif needed == "wait_expired":
-            value = (not observer and effects["waiting"]
-                     and snapshot.get("wake_at") is not None
-                     and current_time >= snapshot["wake_at"])
+            deadline = None if observer else wait_deadline(snapshot, role_name, effects)
+            value = deadline is not None and current_time >= deadline
         elif needed == "wake_rule_due":
             names = ([role_name] if role_name in project.roles else
                      [] if role_name is not None else

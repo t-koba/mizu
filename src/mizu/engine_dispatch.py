@@ -16,7 +16,7 @@ from . import scheduling as _scheduling
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied
 from .fs import digest
-from .role_admission import _progress_self_admits, _wake_rule_due
+from .role_admission import _progress_self_admits, _wake_rule_due, wait_deadline
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
 
@@ -129,10 +129,8 @@ class EngineDispatchMixin:
                         "code_digest": snapshot["code_digest"]}}
         # Only publishers consume snapshot-wide goal/run-wait input.
         goal_changed = role.workspace == "write" and digest(project.goal.encode()) != snapshot["goal_digest"]
-        _dispatch_now = time.time()
-        prior_wait_expired = (recorded_finish_effects(snapshot)["waiting"]
-                              and snapshot.get("wake_at") is not None
-                              and _dispatch_now >= snapshot["wake_at"])
+        deadline = wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
+        prior_wait_expired = deadline is not None and time.time() >= deadline
         next_task = _writer_next_task(project, snapshot, role_name) if role.workspace == "write" else None
         if role.workspace == "write":
             # Writers never self-admit on bare progress here: a consumed

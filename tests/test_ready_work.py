@@ -39,7 +39,7 @@ class ReadyWorkTests(Fixture):
         snapshot = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Parked", run=None, outcome=outcome,
-            summary="Parked test", wake_at=4102444800 if outcome == "wait" else None,
+            author="worker", summary="Parked test", wake_at=4102444800 if outcome == "wait" else None,
             wake_generation=self.project.control().get("wake_generation", ""),
             progress=progress, parent=current["id"])
         self.project.snapshots.publish(snapshot)
@@ -454,7 +454,7 @@ class ReadySetChangeTests(Fixture):
         base = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Now: Ready work delivered\nNext: Reassess the task",
-            run=None, outcome="wait", summary="Ready work already delivered",
+            run=None, author="worker", outcome="wait", summary="Ready work already delivered",
             wake_at=4102444800,
             wake_generation=self.project.control().get("wake_generation", ""),
             progress=progress, parent=current["id"])

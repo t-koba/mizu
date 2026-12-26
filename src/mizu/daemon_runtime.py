@@ -17,7 +17,7 @@ from .config import (
 from .errors import Busy, ConfigError, MizuError
 from .fs import lock, now
 from .project import Project
-from .role_admission import should_run, wake_rule_deadline
+from .role_admission import should_run, wait_deadline, wake_rule_deadline
 from . import scoped_pause
 from mizu_development import vcs_poll
 
@@ -149,6 +149,24 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 wake(now_mono + max(0.1, rule_at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
+        # Observe only our future edge. Admission handles elapsed waits;
+        # rearming them at the clamp floor would reload config ~10x/s.
+        try:
+            if config.roles[role_name].workspace == "write":
+                snapshot = project.snapshots.get()
+                at = wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
+                if at is not None and at > now_wall:
+                    wake(now_mono + (at - now_wall), fact=True)
+        except (MizuError, OSError, ValueError, TypeError, AttributeError):
+            pass
+        # External sources cannot notify the host. Their poll deadline
+        # remains independent of snapshot availability.
+        try:
+            delay = vcs_poll.next_delay(config, project, now_wall)
+            if delay is not None:
+                candidates.append(now_mono + delay)
+        except (MizuError, OSError, ValueError, TypeError, AttributeError):
+            pass
     if project is not None:
         try:
             # A restart resets cooldown, but a persisted check wait still holds
@@ -161,33 +179,6 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                         and wait_until > 0):
                     wake(now_mono + max(0.1, wait_until - now_wall), fact=True)
         except (MizuError, OSError, ValueError):
-            pass
-    if project is not None:
-        try:
-            # A persisted wait bound is an edge to observe once, not a licence
-            # for a fresh timer on every pass. An elapsed bound is admitted at
-            # the top of the loop (the wait_expired fact), so re-arming it at the
-            # clamp floor reloads configuration ~10x/s while the same snapshot
-            # persists. When control makes the wait unactionable (paused or
-            # disarmed) there is no admission to wake, so block on a real input
-            # change instead: control.json is watched and a resume re-enters
-            # admission, which still honours a due wait.
-            snapshot = project.snapshots.get()
-            wake_at = snapshot.get("wake_at")
-            if (control.get("armed") and not control.get("paused")
-                    and recorded_finish_effects(snapshot)["waiting"]
-                    and type(wake_at) in (int, float) and math.isfinite(wake_at)
-                    and wake_at > now_wall):
-                wake(now_mono + (wake_at - now_wall), fact=True)
-            # The one bounded external observation (docs/kernel.md): CI and
-            # upstream refs cannot notify the host, so the next VCS poll is an
-            # exact deadline. Without it an idle daemon never observed a CI
-            # result that a waiting role depends on.
-            if control.get("armed") and not control.get("paused"):
-                delay = vcs_poll.next_delay(config, project, now_wall)
-                if delay is not None:
-                    candidates.append(now_mono + delay)
-        except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
     return min(candidates) if candidates else None
 

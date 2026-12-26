@@ -213,7 +213,9 @@ For other outcomes, it checks inbox generation; role-routed decision/terminal
 events and due structured waits (`_role_events_due`); pending role-readable
 queue messages (including the declared cached-CI wake queue); expired `wait`
 `wake_at`; and finally a structurally valid writer handoff for configured
-`continue`/`bounded` outcomes. Writers no longer self-admit on a no-progress
+`continue`/`bounded` outcomes. A timed wait on the current snapshot wakes
+only its author, not every role sharing the workspace. Other daemons do not
+arm a timer for it. Writers do not self-admit on a no-progress
 timer: holder-only waits stay blocked but surface as holder-eligible ready rows, and a
 `next_step` requests an immediate self-continuation without a progress test.
 Repeated steps are valid. Automatic self-continuations observe the effective
