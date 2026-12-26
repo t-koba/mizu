@@ -584,7 +584,7 @@ class EngineRunMixin:
             return None, exc, None
         return probed, None, None
 
-    def _write_prompt_state(self, state, review_snapshot):
+    def _write_prompt_state(self, state, publication):
         """Record the published snapshot in the session's prompt state."""
         # A retained host seal does not confirm session settlement.
         if state.session_dir is None or state.model_result.get("settled") is False:
@@ -593,16 +593,15 @@ class EngineRunMixin:
             from . import prompt_sections
             from .engine_config import session_generation, write_prompt_state
             from .unit_prompts import session_grant_evidence, session_row_evidence
-            snapshot_id = state.snapshot["id"]
+            note = publication["id"] if publication is not None else None
             grant = session_grant_evidence(state.context, state.session_dir)
             generation = session_generation(state.session_dir)
             identity = state.model_result.get("opening_identity")
             opening = ({"identity": identity, "sections": state.opening_index}
                        if grant and identity and state.opening_index else None)
             write_prompt_state(
-                state.session_dir, snapshot=snapshot_id, generation=generation,
-                note_snapshot=(snapshot_id if state.role.workspace == "write"
-                               or review_snapshot is not None else None),
+                state.session_dir, snapshot=note or state.context.snapshot["id"],
+                generation=generation, note_snapshot=note,
                 broker_grant=grant, opening=opening,
                 sections=sorted(prompt_sections.included(state.context.role)),
                 row_details=session_row_evidence(state.context, state.session_dir, grant))
@@ -623,7 +622,6 @@ class EngineRunMixin:
     def _settle_finish(self, state) -> dict:
         """Publish, record and settle a finished unit; return its result record."""
         from .runtime import now, publish, write_json
-        snapshot = state.snapshot
         if state.context.host_cancelled():
             raise Cancelled("Run stopped before publication")
         if state.context.finished is None:
@@ -641,11 +639,13 @@ class EngineRunMixin:
         wake_at = deadline if effects["waiting"] else None
         check_wait = ({"id": finished["wait_for_check"], "wait_until": deadline}
                       if finished.get("wait_for_check") else None)
-        if state.role.workspace == "write":
+        publishing = state.role.workspace == "write"
+        if publishing:
             delegation_gates.refuse_live_tree(state.context._reservation_view,
                                              "Final workspace capture")
         state.context.close_exec()
-        if state.role.workspace == "write":
+        publication = None
+        if publishing:
             captured = state.project.snapshots.capture_files(state.workspace)
             verification = state.context.verification
             if verification and (verification["code_digest"] != captured["code_digest"] or captured["skipped"]):
@@ -654,7 +654,7 @@ class EngineRunMixin:
                     verification and verification["passed"]):
                 raise Denied("Code changed after verification; completion refused")
             progress = writer_progress(state.context, finished, captured)
-            snapshot = state.project.snapshots.create(
+            publication = state.project.snapshots.create(
                 captured, goal=state.context.goal, state=finished["state"], run=state.run_id,
                 outcome=finished["outcome"], summary=finished["summary"], verification=verification,
                 wake_at=wake_at,
@@ -662,21 +662,20 @@ class EngineRunMixin:
                 next_step=finished.get("next_step"), author=state.role.name,
                 finish_effects=effects,
                 parent=state.context.snapshot["id"])
-            state.snapshot = snapshot
         review_snapshot, notify = reviews.record(state.context, finished, wake_at)
-        if review_snapshot is not None:
-            snapshot = review_snapshot
-            state.snapshot = snapshot
+        if publication is not None and review_snapshot is not None:
+            raise Denied("A unit cannot publish and independently review")
+        snapshot = state.snapshot = publication or review_snapshot or state.snapshot
         if state.decision:
             from .selection import State
             State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
         result = self._write_result(state)
-        if state.role.workspace == "write":
+        if publication is not None:
             store = state.project.snapshots
             if state.context.safe_point_yield_requested:
-                safe_point.publish(store, state.role_name, state.run_id, snapshot, finished)
+                safe_point.publish(store, state.role_name, state.run_id, publication, finished)
             else:
-                store.publish(snapshot)
+                store.publish(publication)
         # Advisory hint: a failed routing write must not flip an
         # already-published unit to interrupted, like the other
         # best-effort post-publication records below.
@@ -685,7 +684,7 @@ class EngineRunMixin:
             record_routing(state.project, state.role_name, finished, snapshot, state.context.goal_digest, state.run_id)
         if state.context.commentary is not None:
             result["artifact"] = publish(state.project, snapshot, state.context.commentary, run_id=state.run_id)
-        self._write_prompt_state(state, review_snapshot)
+        self._write_prompt_state(state, publication)
         result["status"] = "waiting" if finished.get("wait_for_check") else "completed"
         if check_wait is not None:
             result["next_evaluation_at"] = check_wait["wait_until"]

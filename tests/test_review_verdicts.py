@@ -311,6 +311,9 @@ class ReviewVerdictTests(PublishFixture):
         self.assertEqual(self.publication_state()["cause"], "awaiting_review")
 
     def test_typed_approval_seals_immutable_run_and_snapshot_then_publishes(self):
+        role = dataclasses.replace(self.config.roles["reviewer"], profile="primary")
+        self.project.config = self.config = dataclasses.replace(
+            self.config, roles={**self.config.roles, role.name: role})
         source = self.project.snapshots.get()
         result = self.review(wait_seconds=60, summary="Findings are tracked separately; this prose does not authorize.")
         receipt = self.project.snapshots.get(result["snapshot"])
@@ -325,6 +328,12 @@ class ReviewVerdictTests(PublishFixture):
         self.assertEqual(observed["review"], expected)
         self.assertEqual(observed["wake_at"], receipt["wake_at"])
         self.assertEqual(self.project.snapshots.get()["id"], source["id"])
+        from mizu.engine_config import effective, read_prompt_state, session_record
+        path, _ = session_record(make_context(self, self.config, role), role.profile,
+                                 effective(self.config, role, role.profile))
+        session = read_prompt_state(path.parent)
+        self.assertEqual(session["snapshot"], source["id"])
+        self.assertIsNone(session["note_snapshot"])
         saved = self.project.root / "runs" / result["run"] / "review.json"
         self.assertEqual(read_json(saved), {"snapshot": receipt["id"], "review": expected})
         with self.assertRaisesRegex(Denied, "Immutable object conflict"):
