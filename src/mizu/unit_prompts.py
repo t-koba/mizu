@@ -138,11 +138,11 @@ def broker_grant(context: Context) -> dict:
             "bound": context.bound_hit, "wrap_up": context.wrap_up_attempted}
 
 
-def _grant_session(saved, generation):
+def _grant_session(saved, generation, key):
     if not isinstance(saved, dict) or not isinstance(saved.get("id"), str) or not saved["id"]:
         return None
     return digest(canonical({"id": saved["id"], "created_at": saved.get("created_at"),
-                             "generation": generation}))
+                             "generation": generation, "key": key}))
 
 
 def session_grant_evidence(context: Context, directory) -> dict | None:
@@ -160,7 +160,7 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
                 or session["key"] != directory.name
                 or session["generation"] != session_generation(directory)):
             return None
-        identity = _grant_session(read_session(directory / "session.json"), session["generation"])
+        identity = _grant_session(read_session(directory / "session.json"), session["generation"], directory.name)
         if identity is not None:
             return {"session": identity, **attempt["broker_grant"]}
     except (AttributeError, ConfigError, KeyError, IndexError, OSError, TypeError, ValueError):
@@ -174,7 +174,7 @@ def _prior_grant(last, saved, directory):
     try:
         if not last or last["generation"] != session_generation(directory):
             return None
-        identity = _grant_session(saved, last["generation"])
+        identity = _grant_session(saved, last["generation"], directory.name)
         prior = last["broker_grant"]
         tools, bound, wrapped = prior["tools"], prior["bound"], prior["wrap_up"]
         if (identity is None or set(prior) != {"session", "tools", "bound", "wrap_up"}
@@ -213,20 +213,15 @@ def session_grant_transition(context: Context, prior) -> dict:
         return {}
 
 
-def session_row_details(context: Context, last, grant, directory) -> dict | None:
+def session_row_details(context: Context, last, grant) -> dict | None:
     """Only reuse bounded row fingerprints under the validated prior grant."""
     if grant is None:
         return None
     try:
-        details = last["row_details"]
-        rows = details["rows"]
+        rows = last["row_details"]
         bounds = {work_rows.OPEN_PAGE: context.config.limits.work_items_prompt,
                   "check_jobs": check_jobs.MAX_CHECK_JOB_PROJECTION_ROWS}
-        if (not isinstance(rows, dict)
-                or set(details) != {"session", "key", "rows"}
-                or details["key"] != directory.name
-                or details["session"] != grant["session"]
-                or rows.keys() != bounds.keys()):
+        if not isinstance(rows, dict) or rows.keys() != bounds.keys():
             return None
         for group, bound in bounds.items():
             page = rows[group]
@@ -240,12 +235,12 @@ def session_row_details(context: Context, last, grant, directory) -> dict | None
         return None
 
 
-def session_row_evidence(context: Context, directory, grant) -> dict | None:
+def session_row_evidence(context: Context, grant) -> dict | None:
     """Replace cursor rows only after the driver proved same-session settlement."""
     rows = getattr(context, "prompt_row_fingerprints", None)
     if grant is None or not rows or not any(rows.values()):
         return None
-    return {"session": grant["session"], "key": directory.name, "rows": rows}
+    return rows
 
 
 def _row_detail_projection(context: Context, work: dict, checks: dict, prior=None) -> tuple:
@@ -552,7 +547,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     try:
         last = read_prompt_state(session_dir)
         grant = _prior_grant(last, saved, session_dir)
-        prior_rows = session_row_details(context, last, grant, session_dir)
+        prior_rows = session_row_details(context, last, grant)
         transition = session_grant_transition(context, grant)
     except Exception:
         return full(key, directory=session_dir)
@@ -561,7 +556,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     captured = ci_opening.opening(context, requester=True)
     try:
         prompt = _render(context, captured, delta=True, grant_transition=transition, prior_rows=prior_rows)
-        if prior_rows is not None:
+        if grant is not None:
             context.opening_baseline = last.get("opening")
         return prompt, "delta", key, None, session_dir
     except Exception:

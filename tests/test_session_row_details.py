@@ -275,11 +275,11 @@ class SessionRowDetailsTests(Fixture):
         self.run_observed()
         cursor = read_prompt_state(self.path.parent)
         bad_digest = copy.deepcopy(cursor)
-        bad_digest['row_details']['rows']['check_jobs'][self.job['id']] = 'invalid'
+        bad_digest['row_details']['check_jobs'][self.job['id']] = 'invalid'
         over_rows = copy.deepcopy(cursor)
-        over_rows['row_details']['rows']['check_jobs'] = {str(n): 'a' * 64 for n in range(33)}
-        bad_key = copy.deepcopy(cursor)
-        bad_key['row_details']['key'] = 'other-key'
+        over_rows['row_details']['check_jobs'] = {str(n): 'a' * 64 for n in range(33)}
+        unknown_page = copy.deepcopy(cursor)
+        unknown_page['row_details']["unknown"] = {}
         bad_inbox = copy.deepcopy(cursor)
         bad_inbox['inbox_generation'] = 'not-a-digest'
         bad_grant = copy.deepcopy(cursor)
@@ -292,7 +292,7 @@ class SessionRowDetailsTests(Fixture):
         del unversioned['schema']
         unknown_version = dict(cursor, schema=2)
         for invalid in (None, {}, [], unversioned, unknown_version, {**cursor, 'row_details': []}, bad_digest, over_rows,
-                        bad_key, bad_inbox, bad_grant, impossible, bad_sections):
+                        unknown_page, bad_inbox, bad_grant, impossible, bad_sections):
             with self.subTest(invalid=invalid):
                 write_json(self.path.parent / 'prompt_state.json', invalid)
                 if invalid is unversioned or invalid is unknown_version:

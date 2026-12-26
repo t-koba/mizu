@@ -599,7 +599,7 @@ class EngineRunMixin:
                 generation=generation, note_snapshot=note,
                 broker_grant=grant, opening=opening,
                 sections=sorted(prompt_sections.included(state.context.role)),
-                row_details=session_row_evidence(state.context, state.session_dir, grant))
+                row_details=session_row_evidence(state.context, grant))
 
     def _write_result(self, state):
         """Build and persist the prepared result record."""

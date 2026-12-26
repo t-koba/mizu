@@ -1250,7 +1250,9 @@ fingerprints under `row_details` only for rows with detail references. These has
 the complete current bounded row except `age_seconds`, `doing_age_seconds` and
 `blocked_age_seconds`; liveness transitions are not ignored. Cursor groups
 are limited to the configured work-item page and the 32 owned checks.
-Shared candidates and inline previews need no detail fingerprints.
+Shared candidates and inline previews need no detail fingerprints. Reuse of the
+fitted opening requires the validated grant and intact driver history, not the
+presence of row fingerprints.
 A 64 KiB managed cursor envelope accommodates their ID/digest pairs and
 the protocol-bounded grant. Missing, malformed, oversized, key/session-ID/
 creation-time/generation-mismatched cursors never mark details unchanged.
@@ -1268,7 +1270,7 @@ makes no prior-note, grant-transition or row-compaction claim, and rows retain
 full details until a current cursor is written. A present `broker_grant` is a
 tail-only record (`session` fingerprint, protocol-bounded tool names, exact
 `bound`, `wrap_up` boolean). The fingerprint binds the observed driver's
-persistent session ID, creation time and generation without exposing the ID in
+session key, persistent ID, creation time and generation without exposing the ID in
 prompts.
 Unobserved/mismatched driver selection supplies no grant evidence. On the same
 resumed session only, a validated prior settled-session cursor is compared
