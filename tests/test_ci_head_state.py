@@ -763,8 +763,23 @@ class CiHeadStateTests(Fixture):
             self.cache(successes={"main": [{"sha": SHA, "check": "unit"}]})
             return observe(*args)
 
-        with patch("mizu.host_drivers.observe", side_effect=concurrent_poll):
-            payload = self.opening(context_include=("ci",))
+        def resume(ctx):
+            from mizu.engine_config import effective, save_session, session_record
+            from mizu.unit_prompts import session_prompt
+            settings = effective(ctx.config, ctx.role, ctx.role.profile)
+            path, _ = session_record(ctx, ctx.role.profile, settings)
+            save_session(path, "test-session", {"tokens": 0})
+            # Force a late delta serialization failure after driver observations.
+            with patch("mizu.unit_prompts.session_grant_transition",
+                       return_value={"grant_transition": object()}) as transition:
+                prompt, mode, *_ = session_prompt(ctx, ctx.role, ctx.run_dir)
+            transition.assert_called_once()
+            self.assertEqual(mode, "full")
+            return prompt
+
+        with patch("mizu.host_drivers.observe", side_effect=concurrent_poll) as calls:
+            payload = self.opening(context_include=("ci",), builder=resume)
+        self.assertEqual(calls.call_count, 2)  # head and summary, once each
         checks = [{"check": "unit", "result": "failure"}]
         self.assertEqual(payload["ci_head_state"][0]["checks"], checks)
         self.assertEqual(payload["ci_summary"][0]["non_passing_checks"], 1)

@@ -1189,7 +1189,6 @@ class EngineRunMixin:
         position = check_jobs.completion_position(project)
         context.check_steer_seq = position.seq
         context.check_steer_generation = position.generation
-        context.external_check_conclusions = ci_conclusions.deliverable(project, self.config, role_name)
         prompt, prompt_mode, session_key, rotation, session_dir = session_prompt(context, role, run_dir)
         state.session_dir = session_dir
         # A pin must be durable before dispatch-adjacent delivery state

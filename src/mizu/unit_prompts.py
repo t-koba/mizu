@@ -470,138 +470,38 @@ def _event_sections(context, opening):
 
 
 def prompt_for(context: Context) -> str:
-    # The charter body belongs to stable engine system context on every
-    # dispatch (including resume); full and delta unit prompts carry its pin.
-    caps = set(context.role.capabilities)
-    # Mechanism enforces grants, not policy choice: capability-gated context
-    # is offered where appropriate, alongside the always-present, bounded
-    # project-wide work-item page. `queues` states, per readable queue with
-    # due undelivered messages, the count and selected pending
-    # `[limits] queue_opening_messages` messages per queue; referenced-message
-    # record bytes loaded (including metadata) and body JSON bytes embedded
-    # each follow `[limits] queue_opening_ref_bytes`. Delayed records charge
-    # read bytes but their bodies stay withheld. Bodies beyond the driver's
-    # local prompt cap trim to exact-id `body_omitted: "prompt_budget"` stubs
-    # (referenced first, then newest); only serialized bodies are credited.
-    # `operator_messages` supplements pending `queues` rows with current
-    # operator-authored messages not already stated there. It carries stable
-    # IDs, queue/author provenance and bounded `body_preview` text; metadata
-    # `query`/`next` continuations appear only for incomplete pages. Record
-    # bytes read via `peek_ref` and preview UTF-8 bytes each follow
-    # `[limits] queue_opening_ref_bytes` in separate aggregates. Operator
-    # previews earn no delivery credit and trim to `prompt_budget` stubs before
-    # queue bodies when over the driver cap.
-    # `recent_snapshots` follow `[limits] prompt_snapshots`; exact snapshot
-    # references are always pinned.
-    # `admission` is the exact normalized
-    # dispatch label selected by the host. Publication/commit and `should_run`
-    # transitions below are the fixed single-writer contract, not policy.
-    ci = ci_opening.opening(context)
-    opening = work_review.capture_opening(context)
-    open_work_items, checks = _row_detail_projection(
-        context, opening["open_work_items"], check_jobs.prompt_projection(context))
-    acceptance = list(context.project.verify) if "verify" in caps else []
-    return json.dumps(prompt_sections.shape(context, {
-                       "unit": context.role.unit_opening,
-                       "unit_tool_surface": _prompt_tool_surface(context),
-                       "goal_digest": context.goal_digest,
-                       "admission": context.admission,
-                       "continuation_step": _continuation_step(context),
-                       "published_snapshot": _published_snapshot(context),
-                       "previous_state": _previous_state(context),
-                       "recent_snapshots": [{k: s[k] for k in ("id", "created_at", "outcome", "code_digest")}
-                                            for s in context.project.snapshots.history(
-                                                context.snapshot["id"], context.config.limits.prompt_snapshots)],
-                       "workspace": "/workspace", "workspace_mode": context.role.workspace,
-                       **reviews.prompt(context),
-                       "queues": list(getattr(context, "queues", [])),
-                       "operator_messages": _operator_messages_projection(context),
-                       "open_work_items": open_work_items,
-                       **dict(_event_sections(context, opening)),
-                       **_wait_delivery(context),
-                       "ready_work": opening["ready_work"],
-                       **checks,
-                       "acceptance_commands": acceptance,
-                       "research_state": _prompt_research_state(context),
-                       "capture_limit": _prompt_capture_limit(context),
-                       **ci,
-                       "previous_report": (_previous_report(context.project)
-                                          if "report" in caps else None),
-                       "work_order": _work_order_projection(context),
-                       "run": _prompt_run_identity(context),
-                       **_prompt_clock(context)}),
-                      ensure_ascii=False)
+    return _render(context, ci_opening.opening(context))
 
 
 def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                      prior_rows: dict | None = None) -> str:
-    """Append-only delta for a resumed persistent session.
+    """Restate bounded unit facts without history for a resumed session.
 
-    Schema: the role’s ``unit`` opening, then the names-only
-    ``unit_tool_surface``, fixed ``external_check_wake`` aggregates and details
-    route, the ``goal_digest`` pin, the
-    pinned ``published_snapshot`` and a small ``snapshot_delta``
-    (previous/current ids), plus the normalized dispatch ``admission`` label,
-    the dispatch-validated ``continuation_step`` when a handoff is pending,
-    and an optional ``grant_transition`` when bounded same-session evidence
-    proves the broker tool surface changed, then the ``queues`` facts (due
-    unacknowledged counts and selected pending messages per readable queue, restated
-    every unit), the always-present bounded ``open_work_items`` page,
-    workspace markers, capability-gated acceptance commands, and a
-    capability-gated ``previous_report`` preview for roles holding
-    ``report``. Fixed ``ci_branch`` configuration is gated by ``vcs_read``.
-    Fixed ``publish_gap`` projects one gap row per retained publication branch
-    for ``vcs_publish`` or ``vcs_request`` (else null) as
-    ``{"branches": [...], "may_be_incomplete": bool, "trust": ...}``,
-    independent of ``ci_branch``; each row carries branch-isolated head,
-    ancestor, gap, pending, workflows and observed checks.
-    Fixed ``ci_head_state`` carries one bounded head-state fact per configured
-    CI branch for roles holding ``vcs_request``, and an empty array otherwise;
-    it is not a wake or request rule and is independent of the ``ci`` section.
-    The opt-in ``ci`` section contains only aggregate summaries for all
-    observed subjects, never per-check rows.
-    The independent bounded ``ready_work`` projection follows
-    this stable context in the volatile suffix, before run identity and clock.
-    The charter body is supplied separately in stable system instructions;
-    ``recent_snapshots`` history is not repeated in deltas. Key order is fixed (stable context
-    first, volatile ready-work age, run identity and clock last) so
-    repeated prompts preserve as much identical prefix as possible.
-    Bounds: selected pending queue messages follow
-    ``[limits] queue_opening_messages``; referenced-message record bytes read
-    (including metadata) and JSON body bytes embedded each follow
-    ``[limits] queue_opening_ref_bytes``; ``operator_messages`` supplements
-    these rows with current operator-authored messages not already stated in
-    the pending queues view. Preview record reads and UTF-8 bytes each follow
-    the same limit in separate aggregates (each preview at most 2048 bytes);
-    incomplete pages carry metadata-only ``query``/``next`` continuations, and
-    previews trim to ``prompt_budget`` stubs before queue bodies when over the
-    driver cap;
-    the work-item page follows ``[limits] work_items_prompt`` and includes its
-    overflow count, cursor and truncation.
-    ``session_delta_details=elide`` replaces bulky previews with exact read
-    references when the role holds that read capability, as in full prompts.
-    A validated same-session ``prior_rows`` cursor additionally marks unchanged
-    rows. Shared candidates, roles without exact reads, and the ``full`` setting
-    retain their previews; state/liveness and discovery metadata always remain.
-    The delta carries no workspace file contents and no history
-    array, so resumed-unit bytes stay flat as history grows apart from the
-    fixed previous-report preview (at most ``report.PREVIOUS_REPORT_BYTES``).
-    Trust: local recorded state, which may be untrusted model input.
-    Retry/cancellation: local bounded reads; the work-item page scan preserves
-    the store's fail-closed errors. ``previous()`` never raises, so an
-    unreadable artifact reads as no
-    previous edition. Evidence: the dispatching run records
-    ``prompt_mode=delta`` and ``prompt_bytes`` in ``prompt_projection.json``.
-    Failure: missing non-work-item state follows its existing fallback; the
-    fail-closed work-item page reader propagates store errors rather than
-    synthesizing an empty inventory.
+    Only validated same-session evidence may identify unchanged detail rows
+    or a change of broker grants. The charter stays in system instructions.
+    """
+    return _render(context, ci_opening.opening(context), delta=True,
+                   grant_transition=grant_transition, prior_rows=prior_rows)
+
+
+def _render(context, ci, *, delta=False, grant_transition=None, prior_rows=None):
+    """Use one section contract for both forms; keep run identity and clock last.
+
+    Queue bodies and operator previews are budgeted separately before the
+    final driver cap. Only serialized bodies can earn delivery credit. Work
+    inventory errors propagate rather than masquerading as an empty page.
     """
     caps = set(context.role.capabilities)
-    ci = ci_opening.opening(context)
     opening = work_review.capture_opening(context)
-    acceptance = list(context.project.verify) if "verify" in caps else []
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context), prior_rows)
+    acceptance = list(context.project.verify) if "verify" in caps else []
+    if delta:
+        snapshot_fields = {"snapshot_delta": {key: context.snapshot[key] for key in ("id", "code_digest")}}
+    else:
+        history = context.project.snapshots.history(context.snapshot["id"], context.config.limits.prompt_snapshots)
+        snapshot_fields = {"recent_snapshots": [
+            {key: row[key] for key in ("id", "created_at", "outcome", "code_digest")} for row in history]}
     return json.dumps(prompt_sections.shape(context, {
                        "unit": context.role.unit_opening,
                        "unit_tool_surface": _prompt_tool_surface(context),
@@ -611,20 +511,19 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "continuation_step": _continuation_step(context),
                        "published_snapshot": _published_snapshot(context),
                        "previous_state": _previous_state(context),
-                       "snapshot_delta": {"id": context.snapshot["id"],
-                                          "code_digest": context.snapshot["code_digest"]},
+                       **snapshot_fields,
+                       "workspace": "/workspace", "workspace_mode": context.role.workspace,
+                       **reviews.prompt(context),
                        "queues": list(getattr(context, "queues", [])),
                        "operator_messages": _operator_messages_projection(context),
                        "open_work_items": open_work_items,
                        **dict(_event_sections(context, opening)),
                        **_wait_delivery(context),
-                       "research_state": _prompt_research_state(context),
-                       "capture_limit": _prompt_capture_limit(context),
-                       "workspace": "/workspace", "workspace_mode": context.role.workspace,
-                       **reviews.prompt(context),
                        "ready_work": opening["ready_work"],
                        **checks,
                        "acceptance_commands": acceptance,
+                       "research_state": _prompt_research_state(context),
+                       "capture_limit": _prompt_capture_limit(context),
                        **ci,
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
@@ -658,12 +557,16 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
                                 rotation_due, session_record)
     if getattr(context, "ephemeral", False):
         return prompt_for(context), "full", "", None, None
+
+    def full(key="", rotation=None, directory=None):
+        return _render(context, ci_opening.opening(context, requester=True)), "full", key, rotation, directory
+
     try:
         settings = effective(context.config, role, role.profile)
     except Exception:
-        return prompt_for(context), "full", "", None, None
+        return full()
     if settings.get("session") != "persistent":
-        return prompt_for(context), "full", "", None, None
+        return full()
     path, saved = session_record(context, role.profile, settings)
     session_dir = path.parent
     key = session_dir.name
@@ -692,37 +595,27 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
                     break
     except Exception:
         rotation_reason = None
+    # Rotation failures must propagate before any driver observation or dispatch.
+    due, reason = rotation_due(context.config.limits, saved) if saved is not None else (False, None)
+    if due or recovery_due or rotation_reason:
+        record = rotate_session(path, run_dir, reason if due else recovery_reason or rotation_reason)
+        return full(key, record, session_dir)
     if saved is None:
-        if recovery_due:
-            record = rotate_session(path, run_dir, recovery_reason)
-            return prompt_for(context), "full", key, record, session_dir
-        if rotation_reason:
-            record = rotate_session(path, run_dir, rotation_reason)
-            return prompt_for(context), "full", key, record, session_dir
-        return prompt_for(context), "full", key, None, session_dir
-    due, reason = rotation_due(context.config.limits, saved)
-    if due:
-        # A due rotation enforces a configured bound: its failure must fail
-        # the work unit before model dispatch (Engine records error.json),
-        # never substitute a full prompt and admit the old conversation.
-        record = rotate_session(path, run_dir, reason)
-        return prompt_for(context), "full", key, record, session_dir
-    if recovery_due:
-        record = rotate_session(path, run_dir, recovery_reason)
-        return prompt_for(context), "full", key, record, session_dir
-    if rotation_reason:
-        record = rotate_session(path, run_dir, rotation_reason)
-        return prompt_for(context), "full", key, record, session_dir
+        return full(key, directory=session_dir)
+
     context.previous_state_session_dir = session_dir
     try:
         work_review.capture_opening(context)
         last = read_prompt_state(session_dir)
-    except Exception:
-        return prompt_for(context), "full", key, None, session_dir
-    try:
         prior_rows = session_row_details(context, last, saved, session_dir)
         transition = session_grant_transition(context, last, saved, session_dir)
-        prompt = prompt_delta_for(context, grant_transition=transition, prior_rows=prior_rows)
+    except Exception:
+        return full(key, directory=session_dir)
+    # Observing a driver writes queue evidence. A display fallback must not
+    # repeat the observation or switch to a different poll generation.
+    ci = ci_opening.opening(context, requester=True)
+    try:
+        prompt = _render(context, ci, delta=True, grant_transition=transition, prior_rows=prior_rows)
         return prompt, "delta", key, None, session_dir
     except Exception:
-        return prompt_for(context), "full", key, None, session_dir
+        return _render(context, ci), "full", key, None, session_dir

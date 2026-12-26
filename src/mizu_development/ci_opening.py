@@ -37,7 +37,7 @@ import time
 from mizu import host_drivers, prompt_sections, queue_facts
 from mizu.errors import MizuError
 from .ci_dispatch import MAX_CI_WORKFLOWS
-from .ci_conclusions import MAX_PENDING, valid_entry
+from . import ci_conclusions
 from .ci_wake import event_facts
 from mizu_development import ci_observation
 from mizu_development.ci_observation import (
@@ -122,7 +122,7 @@ def _read_poll(project):
         return {}
 
 
-def _external_check_wake(context, can_read):
+def _external_check_wake(context, can_read, requester):
     """Only the wake queue supplies failure events; conclusions are role-bound."""
     queued = getattr(context, "queues", [])
     name = context.config.vcs.get("ci_wake_queue")
@@ -134,15 +134,15 @@ def _external_check_wake(context, can_read):
                 break
     details = {"tool": "mizu_vcs_read", "operations": ["status", "log"]} if can_read else None
     wake = {"facts": facts, "details": details}
-    stored = getattr(context, "external_check_conclusions", [])
+    stored = ci_conclusions.deliverable(context.project, context.config, context.role.name) if requester else []
     if isinstance(stored, list):
-        conclusions = [dict(entry) for entry in stored[:MAX_PENDING] if valid_entry(entry)]
+        conclusions = [dict(entry) for entry in stored[:ci_conclusions.MAX_PENDING] if ci_conclusions.valid_entry(entry)]
         if conclusions:
             wake["conclusions"] = conclusions
     return wake
 
 
-def opening(context):
+def opening(context, *, requester=False):
     """Gather only granted projections and refresh pending messages once."""
     config, project = context.config, context.project
     caps = context.role.capabilities
@@ -154,7 +154,7 @@ def opening(context):
     if head or summary:
         context.queues = queue_facts.opening(project, context.role.name)
     can_read = "vcs_read" in caps
-    return {"external_check_wake": _external_check_wake(context, can_read),
+    return {"external_check_wake": _external_check_wake(context, can_read, requester),
             "ci_branch": (config.vcs.get("ci_branch") or None) if can_read else None,
             "ci_head_state": heads, "ci_summary": aggregates,
             "publish_gap": publish_gap_fact(context, raw=raw)}

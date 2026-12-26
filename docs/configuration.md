@@ -2727,8 +2727,9 @@ branch, moved}` where `branch`/`moved` are omitted when unknown and `moved` coun
 publications after that exact receipt, including repeats of the same SHA (0 is the head; null when the line was rewritten or the
 order incomplete). An entry is named once in the opening that carries it and then consumed at the
 dispatch handoff, a success exactly like a failure. Only serialized conclusions
-receive credit. Skipped admissions and child units do not read the requester
-list. Workflow, SHA and branch use the same bounds as the request and publication.
+receive credit. Skipped admissions, ephemeral runs and child units do not read the requester
+list. If a resumed prompt falls back to full rendering, it reuses the same driver observations
+and requester conclusions without appending duplicate queue evidence. Workflow, SHA and branch use the same bounds as the request and publication.
 Its request identity is registered to the
 original requester before adapter dispatch; an exact replay cannot re-enroll it after handoff. The
 list is a courtesy record, never authority, so a missing, damaged or overflowed entry hides a

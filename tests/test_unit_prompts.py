@@ -231,16 +231,21 @@ class ExternalCheckWakePromptTests(Fixture):
             self.assertEqual(*rendered)
 
     def test_requested_run_conclusions_are_validated_and_bounded(self):
-        from mizu.unit_prompts import prompt_for
+        from mizu.unit_prompts import session_prompt
         ctx = self.frozen_context(("vcs_read",))
         row = {"request_id": "a" * 64, "publication_id": "b" * 64, "sha": "c" * 40,
                "workflow": "ci", "conclusion": "success", "branch": "main", "moved": 2}
-        ctx.external_check_conclusions = [row, {**row, "conclusion": "cancelled"}]
-        payload = json.loads(prompt_for(ctx))
-        self.assertEqual(payload["external_check_wake"]["conclusions"], [row])
-        # Nothing sealed: the key is absent rather than an empty list.
-        ctx.external_check_conclusions = []
-        self.assertNotIn("conclusions", json.loads(prompt_for(ctx))["external_check_wake"])
+        with patch("mizu_development.ci_conclusions.deliverable",
+                   return_value=[row, {**row, "conclusion": "cancelled"}]) as pending:
+            ctx.ephemeral = True
+            prompt, *session = session_prompt(ctx, ctx.role, ctx.run_dir)
+            self.assertEqual(session, ["full", "", None, None])
+            child = json.loads(prompt)
+            self.assertNotIn("conclusions", child["external_check_wake"])
+            pending.assert_not_called()
+            ctx.ephemeral = False
+            payload = json.loads(session_prompt(ctx, ctx.role, ctx.run_dir)[0])
+            self.assertEqual(payload["external_check_wake"]["conclusions"], [row])
 
     def test_off_wake_subject_is_only_in_explicit_ci_summary(self):
         for caps in ((), ("vcs_read",)):

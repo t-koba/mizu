@@ -925,11 +925,10 @@ class WaitResolutionTests(Fixture):
         context.role = dataclasses.replace(self.config.roles['worker'], name='reviewer')
         write_json(self.project.root / 'health/reviewer.json', {'consecutive_missing_finish': 2})
         run_dir = context.run_dir
-        with patch('mizu.unit_prompts.prompt_for', return_value='prompt'):
-            self.assertIsNone(session_prompt(context, context.role, run_dir)[3])
-            opened = self.store.get(item['id'])
-            self.store.transition(item['id'], expected_rev=opened['rev'], status='open', actor='worker')
-            rotation = session_prompt(context, context.role, run_dir)[3]
+        self.assertIsNone(session_prompt(context, context.role, run_dir)[3])
+        opened = self.store.get(item['id'])
+        self.store.transition(item['id'], expected_rev=opened['rev'], status='open', actor='worker')
+        rotation = session_prompt(context, context.role, run_dir)[3]
         self.assertIn('missing-finish', rotation['reason'])
 
     @unittest.skipIf(IS_WINDOWS, 'Projection reuse is disabled on Windows')
