@@ -216,7 +216,10 @@ queue messages (including the declared cached-CI wake queue); expired `wait`
 `wake_at`; and finally a structurally valid writer handoff for configured
 `continue`/`bounded` outcomes. A timed wait on the current snapshot wakes
 only its author, not every role sharing the workspace. Other daemons do not
-arm a timer for it. Writers do not self-admit on a no-progress
+arm a timer for it. When an observer exhausts its no-progress allowance,
+a positive backoff arms a one-shot deadline for its signals daemon. No
+new file change is needed; zero backoff leaves it parked until another wake.
+Writers do not self-admit on a no-progress
 timer: holder-only waits stay blocked but surface as holder-eligible ready rows, and a
 `next_step` requests an immediate self-continuation without a progress test.
 Repeated steps are valid. Automatic self-continuations observe the effective

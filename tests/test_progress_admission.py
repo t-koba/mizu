@@ -697,7 +697,8 @@ class ReadOnlyProgressTests(Fixture):
 
     def test_bounded_continuations_use_role_policy_and_saturating_counter(self):
         self.config.roles["reviewer"] = dataclasses.replace(
-            self.config.roles["reviewer"], progress_signals=("state",))
+            self.config.roles["reviewer"], daemon_policy="signals", no_progress_backoff_seconds=60,
+            progress_signals=("state",))
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, no_progress_continuations=1))
         self.project.config = self.config
@@ -709,6 +710,12 @@ class ReadOnlyProgressTests(Fixture):
         self.assertEqual(self.cursor()["progress"]["no_progress_count"], 2)
         self.assertEqual(self.run_observer()["skipped"], "unchanged")
         cursor = self.cursor()
+        due = dt.datetime.fromisoformat(cursor["progress"]["recorded_at"]).timestamp() + 60
+        snapshot = self.project.snapshots.get()
+        deadlines = []
+        self.assertFalse(should_run(self.project, snapshot, "reviewer", current_time=due - 1, deadlines=deadlines))
+        self.assertEqual(deadlines, [due])
+        self.assertTrue(should_run(self.project, snapshot, "reviewer", current_time=due))
         cursor["progress"]["no_progress_count"] = 101
         # The admitting wake is already the record's input signal, so this
         # unit observes unchanged input and exercises saturation, not a reset.

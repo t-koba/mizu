@@ -236,7 +236,8 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             value = _wake_rule_due(project, role_name, current_time, snapshot=snapshot,
                                    cursor=role_record if observer else None)
         elif needed == "progress_admits":
-            step, progress = self_admission(project, effective, role_name, role_record, current_time)
+            step, progress = self_admission(project, effective, role_name, role_record,
+                                            current_time, deadlines=deadlines)
             value = bool(step) or progress
         else:
             raise RuntimeError(f"scheduler evaluator requested unknown fact: {needed!r}")

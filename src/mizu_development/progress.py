@@ -197,7 +197,7 @@ def progress_projection(value: dict | None) -> dict | None:
 
 
 def progress_disposition(record: dict, config, role_name: str | None = None,
-                         current_time: float | None = None) -> str:
+                         current_time: float | None = None, *, deadlines=None) -> str:
     """Describe progress-based self-admission, not overall run readiness.
 
     Writer handoffs are validated independently of progress. Historical
@@ -231,16 +231,20 @@ def progress_disposition(record: dict, config, role_name: str | None = None,
         if backoff > 0:
             timestamp = dt.datetime.fromisoformat(value["recorded_at"]).timestamp()
             current_time = time.time() if current_time is None else current_time
-            if current_time >= timestamp + backoff:
+            due = timestamp + backoff
+            if current_time >= due:
                 return "self_admit_backoff"
+            if deadlines is not None:
+                deadlines.append(due)
         return "parked_no_progress"
     except (AttributeError, TypeError, ValueError, Denied):
         return "reevaluate"
 
 
-def progress_self_admits(record, config, role_name, current_time=None) -> bool:
+def progress_self_admits(record, config, role_name, current_time=None, *, deadlines=None) -> bool:
     """Reevaluation or missing evidence never schedules a unit."""
-    return progress_disposition(record, config, role_name, current_time).startswith("self_admit_")
+    disposition = progress_disposition(record, config, role_name, current_time, deadlines=deadlines)
+    return disposition.startswith("self_admit_")
 
 
 def no_progress_recovery_due(record: dict, config, role_name: str | None = None) -> bool:

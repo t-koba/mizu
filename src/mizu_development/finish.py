@@ -101,11 +101,11 @@ def writer_next_task(project, snapshot, role_name):
     return None
 
 
-def self_admission(project, config, role_name, record, current_time=None):
+def self_admission(project, config, role_name, record, current_time=None, *, deadlines=None):
     """Select exactly one route: publisher handoff or observer cursor progress."""
     if config.roles[role_name].workspace == "write":
         return writer_next_task(project, record, role_name), False
-    return None, progress_self_admits(record, config, role_name, current_time)
+    return None, progress_self_admits(record, config, role_name, current_time, deadlines=deadlines)
 
 
 def finish_facts(context) -> dict:
