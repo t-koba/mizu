@@ -88,33 +88,6 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
     return _writer_handoff(project, snapshot, role_name)
 
 
-def _bare_wait_work_denial(context):
-    """Apply bare-wait policy only to a complete canonical ready inventory."""
-    if "work_items_transition" not in context.role.capabilities:
-        return None
-    inventory = getattr(context, "finish_ready_inventory", None)
-    if (not isinstance(inventory, dict) or inventory.get("status") != "observed"
-            or inventory.get("coverage_complete") is not True):
-        return ("Bare writer wait refused because role-ready work inventory is unknown or "
-                "incomplete; continue or resolve the work-item read before parking")
-    total, items = inventory.get("total"), inventory.get("items")
-    if (type(total) is not int or not isinstance(items, list) or len(items) != total
-            or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
-                   or item.get("holder") not in (None, context.role.name) for item in items)):
-        return "Bare writer wait refused because role-ready work inventory is malformed"
-    if not total or context.role.ready_work_bare_wait == "allow":
-        return None
-    role_name = context.role.name
-    held = sum(item.get("holder") == role_name for item in items)
-    unheld = total - held
-    first = ", ".join(item["id"] for item in items[:3])
-    suffix = f" (+{total - 3} more)" if total > 3 else ""
-    return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {held} held "
-            f"and {unheld} unheld ready "
-            f"item(s) [{first}{suffix}]: finish with continue, or first block/defer each "
-            "ready item (held: move to blocked with a concrete wait, or to done/dropped)")
-
-
 class ContextFinishMixin:
     def _handoff_refusal(self, reason: str) -> str:
         """Name the invalid handoff and the resolved finish-effect contract."""
@@ -140,7 +113,7 @@ class ContextFinishMixin:
 
         finish.record_author_notices(self)
         self._validate_writer_handoff(finished)
-        finish.record_ready_inventory(self)
+        finish.record_parking_facts(self, finished)
 
     def _validate_writer_handoff(self, finished):
         """Require a readable parent and typed step only for a continuation."""
@@ -256,19 +229,7 @@ class ContextFinishMixin:
         # under the sealing role's current configuration. Never model-supplied.
         args = {**args, "finish_effects": effects.pin(seal)}
         if self.role.workspace == "write":
-            from mizu_development import open_pages
             self._record_writer_finish_facts(args)
-            if (seal in effects.waiting and "wait_seconds" not in args
-                    and "wait_for_check" not in args):
-                work_denial = _bare_wait_work_denial(self)
-                if work_denial is not None:
-                    raise Denied(work_denial)
-                external = reviews.bare_wait_denial(self)
-                if external is not None:
-                    raise Denied(external)
-            if args["finish_effects"]["waiting"]:
-                args["wait_liveness"] = open_pages._writer_wait_liveness(
-                    self.project, self.role, releases=releases)
         self.close_exec()
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.

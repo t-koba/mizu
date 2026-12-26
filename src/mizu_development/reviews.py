@@ -234,9 +234,6 @@ def bare_wait_denial(context):
     from . import ci_waits
     from .ci_requests import CiRequests
 
-    if "work_items_transition" not in context.role.capabilities:
-        return None
-
     def refuse(subject):
         return (f"Bare writer wait refused with {subject}: use a timed wait while external "
                 "evidence is pending or continue working")

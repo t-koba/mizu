@@ -102,7 +102,7 @@ def record_author_notices(context):
     context.parked_with_undelivered_facts = author_notices.pending_count(context.project, context.role.name)
 
 
-def record_ready_inventory(context):
+def _record_ready_inventory(context):
     """Only a complete bounded page can replace the unknown observation."""
     try:
         page = open_pages.page_ready(
@@ -124,6 +124,44 @@ def record_ready_inventory(context):
         # Anchor the next event probe to the validated finish-time empty
         # set, not the opening set whose removals were handled by this run.
         context.ready_work_signature = inventory["signature"]
+
+
+def _bare_wait_work_denial(context):
+    """Apply bare-wait policy only to a complete canonical ready inventory."""
+    inventory = context.finish_ready_inventory
+    if inventory["status"] != "observed":
+        return ("Bare writer wait refused because role-ready work inventory is unknown or "
+                "incomplete; continue or resolve the work-item read before parking")
+    total, items = inventory["total"], inventory["items"]
+    if any(not isinstance(item.get("id"), str)
+           or item.get("holder") not in (None, context.role.name) for item in items):
+        return "Bare writer wait refused because role-ready work inventory is malformed"
+    if not total or context.role.ready_work_bare_wait == "allow":
+        return None
+    role_name = context.role.name
+    held = sum(item.get("holder") == role_name for item in items)
+    unheld = total - held
+    first = ", ".join(item["id"] for item in items[:3])
+    suffix = f" (+{total - 3} more)" if total > 3 else ""
+    return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {held} held "
+            f"and {unheld} unheld ready "
+            f"item(s) [{first}{suffix}]: finish with continue, or first block/defer each "
+            "ready item (held: move to blocked with a concrete wait, or to done/dropped)")
+
+
+def record_parking_facts(context, finished):
+    """Use the seal inventory for parking decisions without another work scan."""
+    _record_ready_inventory(context)
+    if not finished["finish_effects"]["waiting"]:
+        return
+    if ("wait_seconds" not in finished and "wait_for_check" not in finished
+            and "work_items_transition" in context.role.capabilities):
+        from . import reviews
+        denial = _bare_wait_work_denial(context) or reviews.bare_wait_denial(context)
+        if denial:
+            raise Denied(denial)
+    finished["wait_liveness"] = open_pages._writer_wait_liveness(
+        context.project, context.role, releases=finished.get("release_checks", ()))
 
 
 def idle_with_open_work(snapshot: dict) -> dict:

@@ -12,6 +12,16 @@ from . import lifecycle, waits
 from .creation import MAX_ORIGIN_CHARS
 from mizu.source_refs import MAX_SOURCE_REFS, SOURCE_REF_PATTERN
 
+
+
+def parking_contract(role):
+    if role is not None and "work_items_transition" in role.capabilities:
+        requirement = ("complete" if role.ready_work_bare_wait == "allow"
+                       else "complete and empty (including unheld items)")
+        yield (f"Bare wait requires a {requirement} ready inventory, no approved publication "
+               "awaiting harvest and complete terminal evidence for dispatched CI on this code.")
+
+
 SMOKE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 32, "maxLength": 32,
                                       "pattern": "^[0-9a-f]{32}$"}, 64), uniqueItems=True)
 SOURCE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 97, "maxLength": 97,

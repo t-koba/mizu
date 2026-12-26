@@ -337,9 +337,7 @@ class BareWaitHandoffTests(Fixture):
         self.assertEqual(engine_result["finish"]["outcome"], "wait")
         self.assertTrue(check_jobs.waiting(self.project, "worker"))
 
-class BareWaitHeldItemsTests(Fixture):
-    """The default bare-wait policy refuses known ready work and unknown inventories."""
-
+class BareWaitFixture(Fixture):
     def _configure(self, policy="refuse", grant=True):
         import dataclasses
         roles = {}
@@ -350,6 +348,14 @@ class BareWaitHeldItemsTests(Fixture):
                 role, ready_work_bare_wait=policy, capabilities=caps)
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
+
+    def _bare(self, ctx):
+        return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                     "state": "Now: observed."})
+
+
+class BareWaitHeldItemsTests(BareWaitFixture):
+    """The default bare-wait policy refuses known ready work and unknown inventories."""
 
     def _doing(self, key="held"):
         item = self.project.work_items.create(
@@ -405,10 +411,6 @@ class BareWaitHeldItemsTests(Fixture):
         else:
             raise AssertionError(f"unknown seed {kind!r}")
 
-    def _bare(self, ctx):
-        return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                     "state": "Now: observed."})
-
     def test_bare_wait_matrix(self):
         from unittest.mock import patch
         cases = [
@@ -428,6 +430,10 @@ class BareWaitHeldItemsTests(Fixture):
             with self.subTest(policy=policy, grant=grant, seed=seed):
                 self.setUp()
                 self._configure(policy, grant)
+                role = self.config.roles["worker"]
+                manual, _ = finish_definition(role.finish_outcomes, config=self.config, role=role)
+                self.assertEqual("Bare wait requires" in manual, grant)
+                self.assertEqual("including unheld items" in manual, grant and policy == "refuse")
                 self._seed(seed)
                 ctx = self.context("worker")
                 if seed == "blocked_shared":
@@ -490,25 +496,10 @@ class BareWaitHeldItemsTests(Fixture):
         self.assertIsNone(ctx.finished)
 
 
-class BareWaitExternalInflightTests(Fixture):
+class BareWaitExternalInflightTests(BareWaitFixture):
     """Bare waits need a wake route or retained terminal evidence for published CI."""
 
     author_roles = ("worker",)
-
-    def _configure(self, policy="refuse", grant=True):
-        import dataclasses
-        roles = {}
-        for name, role in self.config.roles.items():
-            caps = (role.capabilities if grant else
-                    tuple(c for c in role.capabilities if c != "work_items_transition"))
-            roles[name] = dataclasses.replace(
-                role, ready_work_bare_wait=policy, capabilities=caps)
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-
-    def _bare(self, ctx):
-        return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                     "state": "Now: observed."})
 
     def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None, branch="published"):
         from mizu.distribution import public_source_identity
