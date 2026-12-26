@@ -1611,7 +1611,7 @@ nothing here specially.
   effect (daemon self-admission, no-progress policy, writer continuation,
   idle diagnostic and writer wait deadlines). It is stage-4
   userland: the runtime reads these names from configuration, not source.
-- `observation_queues.toml` declares `vcs_observations`,
+- `observation_queues.toml` declares
   `ci_wake_observations`, `ci_observations`, `ci_dispatch_observations`,
   `ci_head_state_observations` and `ci_summary_observations`: bounded queues
   for driver projections and generic wake facts. Their bodies are opaque plain

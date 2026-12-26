@@ -24,7 +24,7 @@ from mizu.config import load
 from mizu.fs import write_json
 from mizu import queue_facts
 from mizu_development.ci_opening import ci_head_state_facts, ci_summary_facts
-from mizu.errors import Denied
+from mizu.errors import ConfigError, Denied
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel.queues import allows
 from mizu_development import vcs_read_tool
@@ -40,7 +40,7 @@ CI_WAKE_QUEUE = "ci_wake_observations"
 DISPATCH_QUEUE = "ci_dispatch_observations"
 SUMMARY_DRIVER = EXAMPLE / "drivers" / "ci_summary_driver.py"
 SUMMARY_QUEUE = "ci_summary_observations"
-ALL_QUEUES = ("vcs_observations", "ci_observations", CI_WAKE_QUEUE,
+ALL_QUEUES = ("ci_observations", CI_WAKE_QUEUE,
               DISPATCH_QUEUE, HEAD_QUEUE, SUMMARY_QUEUE)
 POLICY = EXAMPLE / "policies" / "observations.md"
 README = EXAMPLE / "README.md"
@@ -83,7 +83,7 @@ class ObservationDeclaration(unittest.TestCase):
             self.assertTrue(allows(queue.write, "host"), name)
             # Source observations and cache-change events wake configured
             # workers; dispatch outcomes and prompt-time projections do not.
-            if name in ("vcs_observations", "ci_observations"):
+            if name == "ci_observations":
                 self.assertIn("role:*", queue.read)
                 self.assertEqual(queue.wake, ("role:worker",), name)
                 self.assertIsNone(queue.retain_last, name)
@@ -134,7 +134,7 @@ class ObservationDeclaration(unittest.TestCase):
             else:
                 self.assertTrue(fields["observed_at"].required)
                 self.assertFalse(fields["digest"].required)
-                expected_detail = {"vcs_observations": 16384, "ci_observations": 16384,
+                expected_detail = {"ci_observations": 16384,
                                    HEAD_QUEUE: 1048576, SUMMARY_QUEUE: 1048576}[name]
                 self.assertEqual(fields["detail"].max, expected_detail)
                 self.assertEqual(fields["digest"].type, "digest")
@@ -193,33 +193,9 @@ class ObservationDeclaration(unittest.TestCase):
             for name in ALL_QUEUES:
                 self.assertIn("host", config.queues[name].write)
 
-    def test_fragment_introduces_only_the_queues_root_key(self):
-        # The queue fragment stays declarative: no owner or command of its own.
-        data = tomllib.loads(FRAGMENT.read_text(encoding="utf-8"))
-        self.assertEqual(set(data), {"queues"})
-        self.assertNotIn("command", FRAGMENT.read_text(encoding="utf-8"))
-        # The separate driver fragment owns only the declared driver commands.
-        declared = tomllib.loads(DRIVER_FRAGMENT.read_text(encoding="utf-8"))
-        self.assertEqual(set(declared), {"drivers"})
-        self.assertEqual(declared["drivers"]["ci_costs"], {
-            "command": ["python3", "examples/development/drivers/ci_costs_driver.py"],
-            "observation_queue": "ci_observations",
-            "timeout_seconds": 20,
-            "max_bytes": 524288,
-            "diagnostic_bytes": 0})
-        self.assertEqual(declared["drivers"]["ci_head_state"], {
-            "command": ["python3", "examples/development/drivers/ci_head_state_driver.py"],
-            "observation_queue": HEAD_QUEUE,
-            "timeout_seconds": 20,
-            "max_bytes": 2097152,
-            "diagnostic_bytes": 0})
-        self.assertEqual(declared["drivers"]["ci_summary"], {
-            "command": ["python3", "examples/development/drivers/ci_summary_driver.py"],
-            "observation_queue": SUMMARY_QUEUE,
-            "timeout_seconds": 20,
-            "max_bytes": 4194304,
-            "max_value_nodes": 32768,
-            "diagnostic_bytes": 0})
+    def test_fragments_only_declare_queues_and_drivers(self):
+        for path, key in ((FRAGMENT, "queues"), (DRIVER_FRAGMENT, "drivers")):
+            self.assertEqual(set(tomllib.loads(path.read_text(encoding="utf-8"))), {key})
 
     def test_schema_bounds_are_enforced_on_host_append(self):
         queues = parse_queues(declarations())
@@ -323,6 +299,20 @@ class CostObservationAppend(unittest.TestCase):
 class GeneratedDeploymentCosts(unittest.TestCase):
     """A fresh `mizu configure` deployment serves `vcs_read ci_costs`."""
 
+    def test_fresh_config_never_enables_a_different_existing_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "drivers" / HEAD_DRIVER.name
+            target.parent.mkdir()
+            target.write_bytes(b"different program")
+            config = root / "config.toml"
+            with self.assertRaisesRegex(ConfigError, HEAD_DRIVER.name):
+                configure(config, None)
+            self.assertFalse(config.exists())
+            self.assertEqual(target.read_bytes(), b"different program")
+            target.write_bytes(HEAD_DRIVER.read_bytes())
+            self.assertEqual(configure(config, None)["status"], "created")
+
     def test_generated_config_reports_through_the_real_host_seam(self):
         with tempfile.TemporaryDirectory() as tmp:
             # configure() canonicalizes the config path before baking the
@@ -338,65 +328,16 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             config_file.write_text(text, encoding="utf-8")
             config = load(config_file)
 
-            driver = config.drivers["ci_costs"]
-            durable = config_file.parent / "drivers" / "ci_costs_driver.py"
-            self.assertEqual(driver.command, (sys.executable, str(durable)))
-            self.assertTrue(durable.is_file())
-            self.assertEqual(durable.read_bytes(), DRIVER.read_bytes())
-            self.assertFalse(durable.is_relative_to(EXAMPLE))
-            self.assertFalse(durable.is_relative_to(SOURCE_ROOT))
-            self.assertEqual(driver.observation_queue, "ci_observations")
-            self.assertTrue(all(Path(arg).is_absolute() for arg in driver.command))
-            example = tomllib.loads(DRIVER_FRAGMENT.read_text(encoding="utf-8"))["drivers"]["ci_costs"]
-            self.assertEqual((driver.observation_queue, driver.timeout_seconds,
-                              driver.max_bytes, driver.diagnostic_bytes),
-                             (example["observation_queue"], example["timeout_seconds"],
-                              example["max_bytes"], example["diagnostic_bytes"]))
-            head = config.drivers["ci_head_state"]
-            head_durable = config_file.parent / "drivers" / "ci_head_state_driver.py"
-            self.assertEqual(head.command, (sys.executable, str(head_durable)))
-            self.assertTrue(head_durable.is_file())
-            self.assertEqual(head_durable.read_bytes(), HEAD_DRIVER.read_bytes())
-            self.assertTrue(all(Path(arg).is_absolute() for arg in head.command))
-            head_example = tomllib.loads(DRIVER_FRAGMENT.read_text(encoding="utf-8"))["drivers"]["ci_head_state"]
-            self.assertEqual((head.observation_queue, head.timeout_seconds,
-                              head.max_bytes, head.diagnostic_bytes),
-                             (head_example["observation_queue"], head_example["timeout_seconds"],
-                              head_example["max_bytes"], head_example["diagnostic_bytes"]))
-            self.assertEqual(config.queues[HEAD_QUEUE],
-                             parse_queues(declarations())[HEAD_QUEUE])
-            self.assertEqual(config.queues[HEAD_QUEUE].wake, ())
-            self.assertEqual(config.queues[HEAD_QUEUE].retain_last, 1)
-            summary = config.drivers["ci_summary"]
-            summary_durable = config_file.parent / "drivers" / "ci_summary_driver.py"
-            self.assertEqual(summary.command, (sys.executable, str(summary_durable)))
-            self.assertTrue(summary_durable.is_file())
-            self.assertEqual(summary_durable.read_bytes(), SUMMARY_DRIVER.read_bytes())
-            self.assertTrue(all(Path(arg).is_absolute() for arg in summary.command))
-            summary_example = tomllib.loads(
-                DRIVER_FRAGMENT.read_text(encoding="utf-8"))["drivers"]["ci_summary"]
-            self.assertEqual((summary.observation_queue, summary.timeout_seconds,
-                              summary.max_bytes, summary.diagnostic_bytes,
-                              summary.max_value_nodes),
-                             (summary_example["observation_queue"],
-                              summary_example["timeout_seconds"],
-                              summary_example["max_bytes"],
-                              summary_example["diagnostic_bytes"],
-                              summary_example["max_value_nodes"]))
-            self.assertEqual(config.queues[SUMMARY_QUEUE],
-                             parse_queues(declarations())[SUMMARY_QUEUE])
-            self.assertEqual(config.queues[SUMMARY_QUEUE].wake, ())
-            self.assertEqual(config.queues[SUMMARY_QUEUE].retain_last, 1)
-            self.assertEqual(config.queues[SUMMARY_QUEUE].fields["detail"].max,
-                             1048576)
-
-            queue = config.queues["ci_observations"]
-            self.assertEqual(queue, parse_queues(declarations())["ci_observations"])
-            self.assertTrue(allows(queue.write, "host"))
-            self.assertIn("role:*", queue.read)
-            self.assertEqual(queue.wake, ("role:worker",))
-            self.assertIsNone(queue.retain_last)
-            self.assertEqual(queue.fields["detail"].max, 16384)
+            expected = tomllib.loads(DRIVER_FRAGMENT.read_text(encoding="utf-8"))["drivers"]
+            for name, declaration in expected.items():
+                source = SOURCE_ROOT / declaration["command"][1]
+                durable = config_file.parent / "drivers" / source.name
+                self.assertEqual(durable.read_bytes(), source.read_bytes())
+                declaration["command"] = [sys.executable, str(durable)]
+            self.assertEqual(tomllib.loads(text)["drivers"], expected)
+            for name, queue in parse_queues(declarations()).items():
+                self.assertEqual(config.queues[name], queue)
+            self.assertEqual(config.vcs["ci_wake_queue"], CI_WAKE_QUEUE)
 
             # Real config and real host seam: only the Context shell is a shim.
             project = SimpleNamespace(root=root, kernel_queues=QueueStore(root, config.queues))

@@ -204,7 +204,13 @@ body refuses after any earlier append remains durable.
 
 ### Migrating an existing configuration
 
-`mizu configure` never overwrites an existing config. Existing role-callable
+`mizu configure` never overwrites an existing config. For a new file it uses
+`examples/development/observation_queues.toml` and `observation_drivers.toml`
+with private absolute commands. If a driver copy already exists it must match
+the shipped program byte for byte. A mismatch stops creation without replacing
+the program; review and relocate the conflicting file before retrying.
+
+Existing role-callable
 driver tables must add their required `description` before the current config
 can load; there is no inferred or old-schema fallback. To keep the
 `vcs_read ci_costs` grant, the fixed `ci_head_state` rows and the opt-in
