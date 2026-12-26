@@ -254,14 +254,11 @@ acceptance tests operator-owned or review the test diff before `done`; acceptanc
 Publication through `vcs_publish` additionally requires the configured number
 of independent typed `approve` finish verdicts for the reviewed code digest,
 authorized by the `review_verdict` capability, plus the existing operator-channel
-human GO for the branch and live code digest. Policy selects either a singular
-`publication.reviewer_role` (1-of-1) or distinct named `publication.reviewers`
+human GO for the branch and live code digest. Policy selects distinct named `publication.reviewers`
 with `required_approvals` between 1 and the holder count. The host binds reviewer,
 run and reviewed snapshot; writable roles and ephemeral children cannot issue
 publication verdicts. Holders require read-only workspace and `finish`, without
-`delegate` or `vcs_publish`. Config load confers the capability on the singular
-selected role for compatibility; plural selections require existing explicit
-grants. Defaults grant/select nobody, and empty selection refuses publication
+`delegate` or `vcs_publish`. Selection requires explicit grants. Defaults grant/select nobody, and empty selection refuses publication
 even with valid human GO or an approval from an unselected holder. Missing,
 invalid, stale or rejecting evidence contributes zero, not a veto; only the
 selected holders' current digest-bound approvals count, without scan or fallback

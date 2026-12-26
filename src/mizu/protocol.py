@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from mizu_development import work_protocol
-from . import reviews
+from mizu_development import reviews
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -693,7 +693,7 @@ GRANTED_MANUALS = {
 def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict]:
     """Describe an operation using only options the receiving grants permit."""
     if name == "finish" and role is not None:
-        can_review = config is not None and reviews.authorized(config, role)
+        can_review = config is not None and reviews.authorized(role)
         return finish_definition(role.finish_outcomes, review_verdict=can_review, config=config, role=role)
     if name in work_protocol.TOOLS:
         description, schema = work_protocol.definition(name, config, role)

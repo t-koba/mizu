@@ -1190,7 +1190,7 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             skipped_references.add(path)
         if cursor is not None and "review" in cursor:
             try:
-                from .reviews import check as check_review
+                from mizu_development.reviews import check as check_review
                 live_ids.add(check_review(cursor["review"])["reviewed_snapshot"])
                 reference_field(path, cursor, "snapshot", live_ids, required=True)
                 if "review_receipt" in cursor:

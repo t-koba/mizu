@@ -57,7 +57,7 @@ class PublishFixture(Fixture):
         self.source_commit = init_publish_git(self)
         config, _ = with_caps(self, "reviewer", ["review_verdict"])
         self.config = dataclasses.replace(config, publication=dataclasses.replace(
-            config.publication, reviewer_role="reviewer"))
+            config.publication, reviewers=("reviewer",), required_approvals=1))
 
 
 def with_caps(fixture, name, extra):
@@ -80,7 +80,7 @@ def review_for_publication(fixture, config):
     roles["reviewer"] = dataclasses.replace(roles["reviewer"], on_change=False,
         capabilities=tuple(dict.fromkeys((*roles["reviewer"].capabilities, "review_verdict"))))
     review_config = dataclasses.replace(config, roles=roles, publication=dataclasses.replace(
-        config.publication, reviewer_role="reviewer"))
+        config.publication, reviewers=("reviewer",), required_approvals=1))
     def review(ctx, *_):
         ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Fixture independent review",
                               "review_verdict": "approve"})

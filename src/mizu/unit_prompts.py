@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING
 from mizu_development import open_pages, work_review, work_rows
 
 from .shared_records import ack_handle
-from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
+from . import acceptance, check_jobs, prompt_sections, reaction_rules
+from mizu_development import reviews
 from .publish_gap import publish_gap_fact
 from .head_state_observation import ci_head_state_facts
 from mizu_development.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact

@@ -1,7 +1,7 @@
 from dataclasses import replace
 import json
 
-from mizu import reviews
+from mizu_development import reviews
 from mizu.config import load
 from mizu.errors import ConfigError
 from mizu.protocol import DEFINITIONS, finish_definition, tool_definitions
@@ -14,7 +14,7 @@ class ToolEffectTests(Fixture):
         # A bound role only sees the typed verdict when a host config
         # authorizes its review seal; an unbound listing keeps the full manual.
         return finish_definition(role.finish_outcomes,
-                                 review_verdict=config is not None and reviews.authorized(config, role),
+                                 review_verdict=config is not None and reviews.authorized(role),
                                  config=config, role=role)
 
     def test_appends_verbatim_only_to_the_named_tool(self):

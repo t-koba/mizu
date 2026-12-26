@@ -20,9 +20,8 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events, held_fact_events,
-               lock_diagnostics, queue_facts, reviews, safe_point)
-from mizu_development import ci_waits
-from mizu_development import proposal_waits
+               lock_diagnostics, queue_facts, safe_point)
+from mizu_development import ci_waits, proposal_waits, reviews
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from mizu_development.ci_conclusions import consume_pending

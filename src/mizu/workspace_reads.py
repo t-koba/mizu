@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import reviews as _reviews
+from mizu_development import reviews as _reviews
 from . import vcs as _vcs
 from .errors import Busy, Denied, LimitExceeded
 from .wake_evidence import is_current_observed_cursor

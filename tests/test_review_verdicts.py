@@ -8,9 +8,10 @@ import unittest
 from support import ScriptDriver
 from test_vcs_publish import (PublishFixture, PUSH_OK, adapter_settings, approve,
                               current_digest, make_context, with_caps)
-from mizu import held_fact_events, reviews, storage, storage_runs
+from mizu import held_fact_events, storage, storage_runs
+from mizu_development import reviews
 from mizu.config import load
-from mizu.errors import ConfigError, Denied, LimitExceeded
+from mizu.errors import Denied, LimitExceeded
 from mizu.fs import read_json, write_json
 from mizu.protocol import DEFINITIONS, tool_definitions
 from mizu.publication import Publication
@@ -23,7 +24,7 @@ class ReviewVerdictTests(PublishFixture):
         super().setUp()
         config, self.publisher = with_caps(self, "worker", ["vcs_publish"])
         self.config = dataclasses.replace(
-            config, publication=dataclasses.replace(config.publication, reviewer_role="reviewer"),
+            config, publication=dataclasses.replace(config.publication, reviewers=("reviewer",), required_approvals=1),
             vcs=adapter_settings(PUSH_OK))
         roles = dict(self.config.roles)
         roles["reviewer"] = dataclasses.replace(roles["reviewer"], on_change=False)
@@ -61,7 +62,7 @@ class ReviewVerdictTests(PublishFixture):
 
     def select_quorum(self, names, required):
         self.config = dataclasses.replace(self.config, publication=dataclasses.replace(
-            self.config.publication, reviewer_role="", reviewers=names, required_approvals=required))
+            self.config.publication, reviewers=names, required_approvals=required))
         self.project.config = self.config
 
     def approvals(self):
@@ -163,7 +164,7 @@ class ReviewVerdictTests(PublishFixture):
     def test_multiple_holders_seal_independently_and_cannot_substitute_for_selected_holder(self):
         self.add_reviewers()
         self.config = dataclasses.replace(self.config,
-            publication=dataclasses.replace(self.config.publication, reviewer_role="auditor"))
+            publication=dataclasses.replace(self.config.publication, reviewers=("auditor",), required_approvals=1))
         self.project.config = self.config
         source = self.project.snapshots.get()
 
@@ -180,12 +181,12 @@ class ReviewVerdictTests(PublishFixture):
                 "run": result["run"], "reviewed_snapshot": source["id"]})
             cursor = read_json(self.project.root / "observed" / f"{name}.json")
             self.assertEqual(reviews.cursor_review(
-                self.project, self.config, name, cursor, source)[1], review)
+                self.project, name, cursor, source)[1], review)
             self.assertEqual(engine.run(self.project, name).get("skipped"), "unchanged")
             if name == "inspector":
                 self.denied()  # No scan/fallback to the other authorized holder.
                 with self.assertRaises(Denied):
-                    reviews.cursor_review(self.project, self.config, "auditor", cursor, source)
+                    reviews.cursor_review(self.project, "auditor", cursor, source)
                 write_json(self.project.root / "observed" / "auditor.json", cursor)
                 self.denied()  # Even a copied cursor cannot impersonate A.
                 self.assertFalse(_on_change_observed(cursor, source, exact_snapshot=True,
@@ -212,7 +213,7 @@ class ReviewVerdictTests(PublishFixture):
             ctx = self.context(name)
             ctx.role = dataclasses.replace(ctx.role,
                 capabilities=tuple(cap for cap in ctx.role.capabilities if cap != "review_verdict"))
-            self.assertFalse(reviews.authorized(ctx.config, ctx.role))
+            self.assertFalse(reviews.authorized(ctx.role))
             with self.assertRaises(Denied):
                 ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Not authorized",
                                       "review_verdict": "approve"})
@@ -241,7 +242,7 @@ class ReviewVerdictTests(PublishFixture):
         # Historical fact: the structurally valid receipt still reads under
         # its recorded holder identity despite the lost trust.
         self.assertEqual(reviews.cursor_review(
-            self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
+            self.project, "reviewer", cursor, source)[1], cursor["review"])
         # Readiness is current trust, not history: no authorized approval.
         self.assertEqual(self.publication_state()["cause"], "awaiting_review")
         self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"], source["id"])
@@ -262,12 +263,12 @@ class ReviewVerdictTests(PublishFixture):
         # The recorded identity still validates structurally under its own
         # name even though that holder no longer exists ...
         self.assertEqual(reviews.cursor_review(
-            self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
+            self.project, "reviewer", cursor, source)[1], cursor["review"])
         # Readiness counts currently authorized holders only.
         self.assertEqual(self.publication_state()["cause"], "awaiting_review")
         # ... but never under the new name, and never toward a new publish.
         with self.assertRaises(Denied):
-            reviews.cursor_review(self.project, self.config, "successor", cursor, source)
+            reviews.cursor_review(self.project, "successor", cursor, source)
         with self.assertRaisesRegex(Denied, "typed approval"):
             self.approvals()
         self.denied()
@@ -283,7 +284,7 @@ class ReviewVerdictTests(PublishFixture):
                 {**cursor, "review_receipt": "b" * 64}):
             with self.subTest(changed=changed):
                 with self.assertRaises(Denied):
-                    reviews.cursor_review(self.project, self.config, "reviewer", changed, source)
+                    reviews.cursor_review(self.project, "reviewer", changed, source)
         self.denied()
 
     def test_unversioned_observed_cursor_is_not_a_review(self):
@@ -292,7 +293,7 @@ class ReviewVerdictTests(PublishFixture):
         cursor = read_json(self.project.root / "observed" / "reviewer.json")
         cursor.pop("schema")
         with self.assertRaises(Denied):
-            reviews.cursor_review(self.project, self.config, "reviewer", cursor, source)
+            reviews.cursor_review(self.project, "reviewer", cursor, source)
         write_json(self.project.root / "observed" / "reviewer.json", cursor)
         self.assertEqual(self.publication_state()["cause"], "awaiting_review")
         self.assertFalse(_on_change_observed(
@@ -325,7 +326,7 @@ class ReviewVerdictTests(PublishFixture):
         del legacy["review_receipt"]
         write_json(self.project.root / "observed" / "reviewer.json", legacy)
         with self.assertRaises(Denied):
-            reviews.cursor_review(self.project, self.config, "reviewer", legacy, source)
+            reviews.cursor_review(self.project, "reviewer", legacy, source)
         self.denied()
         write_json(self.project.root / "observed" / "reviewer.json", observed)
         publication = self.publish()
@@ -427,7 +428,7 @@ class ReviewVerdictTests(PublishFixture):
         del legacy["review_receipt"]
         write_json(cursor_path, legacy)
         with self.assertRaises(Denied):
-            reviews.cursor_review(self.project, self.config, "reviewer", legacy, source)
+            reviews.cursor_review(self.project, "reviewer", legacy, source)
         stale = self.context("reviewer").handle("diff", {})
         self.assertNotEqual(stale["base_snapshot"], source["id"])
 
@@ -478,7 +479,7 @@ class ReviewVerdictTests(PublishFixture):
             self.assertNotIn("review_verdict", finish["description"])
             self.assertNotIn("A summary cannot approve", finish["description"])
         reviewer = self.config.roles["reviewer"]
-        self.assertTrue(reviews.authorized(self.config, reviewer))
+        self.assertTrue(reviews.authorized(reviewer))
         [finish] = [t for t in tool_definitions(("finish",), role=reviewer, config=self.config)
                      if t["operation"] == "finish"]
         self.assertEqual(finish["inputSchema"]["properties"]["review_verdict"],
@@ -495,7 +496,7 @@ class ReviewVerdictTests(PublishFixture):
         # Without a bound role/config the full manual and unscoped schema remain.
         self.assertEqual(tool_definitions(("finish",))[0]["inputSchema"], DEFINITIONS["finish"][1])
         open_config = dataclasses.replace(self.config, publication=dataclasses.replace(
-            self.config.publication, reviewer_role=""))
+            self.config.publication, reviewers=(), required_approvals=0))
         [finish] = [t for t in tool_definitions(("finish",), role=reviewer, config=open_config)
                     if t["operation"] == "finish"]
         self.assertIn("review_verdict", finish["inputSchema"]["properties"])
@@ -549,7 +550,7 @@ class ReviewVerdictTests(PublishFixture):
         forged = dict(cursor, code_digest=changed["code_digest"])
         write_json(cursor_path, forged)
         with self.assertRaisesRegex(Denied, "code digest"):
-            reviews.cursor_review(self.project, self.config, "reviewer", forged, changed)
+            reviews.cursor_review(self.project, "reviewer", forged, changed)
         self.denied()
         write_json(cursor_path, cursor)
 
@@ -562,13 +563,13 @@ class ReviewVerdictTests(PublishFixture):
         source = self.project.snapshots.get()
         cursor = read_json(self.project.root / "observed" / "reviewer.json")
         self.assertEqual(reviews.cursor_review(
-            self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
+            self.project, "reviewer", cursor, source)[1], cursor["review"])
         with self.assertRaisesRegex(Denied, "code digest"):
-            reviews.cursor_review(self.project, self.config, "reviewer", cursor,
+            reviews.cursor_review(self.project, "reviewer", cursor,
                                   {**source, "code_digest": "0" * 64})
         for expected_role in ("worker", "", "missing"):
             with self.assertRaises(Denied):
-                reviews.cursor_review(self.project, self.config, expected_role, cursor, source)
+                reviews.cursor_review(self.project, expected_role, cursor, source)
         for changed in (
                 {**cursor, "snapshot": "a" * 64},
                 {**cursor, "review_receipt": "b" * 64},
@@ -579,7 +580,7 @@ class ReviewVerdictTests(PublishFixture):
                 {**cursor, "review": {**cursor["review"], "verdict": "changes_requested"}}):
             with self.subTest(changed=changed):
                 with self.assertRaises(Denied):
-                    reviews.cursor_review(self.project, self.config, "reviewer", changed, source)
+                    reviews.cursor_review(self.project, "reviewer", changed, source)
 
     def test_identity_snapshot_and_authorization_are_not_caller_parameters(self):
         for name in ("worker", "searcher"):
@@ -598,10 +599,10 @@ class ReviewVerdictTests(PublishFixture):
                 ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review", "review_verdict": verdict})
         self.denied()
 
-    def test_default_closed_and_policy_rejects_writer_or_unknown_identity(self):
-        self.assertEqual(load(self.file).publication.reviewer_role, "")
+    def test_default_closed_without_review_grants(self):
+        self.assertEqual(load(self.file).publication.reviewers, ())
         closed = dataclasses.replace(self.config, roles=load(self.file).roles,
-            publication=dataclasses.replace(self.config.publication, reviewer_role=""))
+            publication=dataclasses.replace(self.config.publication, reviewers=(), required_approvals=0))
         ctx = self.context("reviewer")
         ctx.config = closed
         ctx.role = closed.roles["reviewer"]
@@ -612,13 +613,6 @@ class ReviewVerdictTests(PublishFixture):
             reviews.require_approvals(make_context(self, closed, self.publisher, review=False), current_digest(self))
         self.config = closed
         self.denied()  # Valid human GO alone never satisfies an empty review requirement.
-        original = self.file.read_text()
-        for name in ("worker", "missing", 5):
-            self.file.write_text(original + f'\n[publication]\nreviewer_role = {name!r}\n')
-            with self.assertRaises(ConfigError):
-                load(self.file)
-        self.file.write_text(original + '\n[publication]\nreviewer_role = "reviewer"\n')
-        self.assertEqual(load(self.file).publication.reviewer_role, "reviewer")
 
     def test_reviewer_identity_is_operator_policy_not_a_role_name_convention(self):
         # Transfer the grant as well as the publication selection. Merely
@@ -627,7 +621,7 @@ class ReviewVerdictTests(PublishFixture):
         roles["searcher"] = dataclasses.replace(roles["searcher"],
             capabilities=(*roles["searcher"].capabilities, "review_verdict"))
         self.config = dataclasses.replace(self.config, roles=roles, publication=dataclasses.replace(
-            self.config.publication, reviewer_role="searcher"))
+            self.config.publication, reviewers=("searcher",), required_approvals=1))
         ctx = self.context("reviewer")
         with self.assertRaises(Denied):
             ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review",

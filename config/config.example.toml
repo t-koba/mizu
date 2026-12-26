@@ -83,12 +83,13 @@ reaction_rules = [
 # evidence. Integer seconds 1..9223372036854775807 (TOML representation ceiling,
 # not a runtime-performance guarantee); defaults shown.
 # [publication]
-# Policy selects the review_verdict capability holder publication consumes.
-# Selection automatically confers the capability for existing configurations.
+# Select only roles explicitly granted review_verdict. For a single reviewer,
+# set reviewers = ["reviewer"] and required_approvals = 1.
 # Any holder must be read-only with finish, without delegate or vcs_publish.
 # Each holder checks the reviewed code digest on_change, so state-only republications need no new verdict.
 # Defaults grant/select nobody and block vcs_publish, even with human GO.
-# reviewer_role = ""
+# reviewers = []
+# required_approvals = 0
 # source_commit_timeout_seconds = 5
 
 # Local `mizu init` git-tree import command bounds. Integer seconds

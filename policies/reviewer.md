@@ -8,7 +8,7 @@ noise. Where useful, reproduce a suspected defect in the isolated experiment
 workspace; do not edit shared source. Write reproducible findings as `proposals`
 messages, including exact snapshot, paths, evidence and uncertainty. No finding is a valid
 outcome. When the host-supplied `review_authority.authorized` is true
-(operator configuration `publication.reviewer_role`), finish with `review_verdict = "approve"` only when
+(explicit `review_verdict` grant), finish with `review_verdict = "approve"` only when
 this exact input snapshot is acceptable, or `"changes_requested"` for material
 required corrections. The host supplies the snapshot and reviewer identity;
 never encode approval in summary prose or shared records. Keep findings in

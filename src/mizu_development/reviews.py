@@ -11,11 +11,11 @@ from __future__ import annotations
 import re
 import time
 
-from . import config, held_fact_events
-from .errors import Denied, LimitExceeded
-from .wake_evidence import is_current_observed_cursor
-from .fs import DIGEST, ID, loads_finite, safe_read, write_json
-from .publication import Publication
+from mizu import config, held_fact_events
+from mizu.errors import Denied, LimitExceeded
+from mizu.wake_evidence import is_current_observed_cursor
+from mizu.fs import DIGEST, ID, loads_finite, safe_read, write_json
+from mizu.publication import Publication
 
 RUN = re.compile(r"[0-9a-f]{32}\Z")
 VERDICTS = frozenset({"approve", "changes_requested"})
@@ -23,10 +23,13 @@ VERDICTS = frozenset({"approve", "changes_requested"})
 RECORD_BYTES = 4096
 
 
-def authorized(config, role) -> bool:
-    return ("review_verdict" in role.capabilities
-            and role.workspace == "read" and "finish" in role.capabilities
-            and "delegate" not in role.capabilities and "vcs_publish" not in role.capabilities)
+def eligible(workspace, capabilities) -> bool:
+    return (workspace == "read" and "finish" in capabilities
+            and "delegate" not in capabilities and "vcs_publish" not in capabilities)
+
+
+def authorized(role) -> bool:
+    return "review_verdict" in role.capabilities and eligible(role.workspace, role.capabilities)
 
 
 def check(review) -> dict:
@@ -43,7 +46,7 @@ def check(review) -> dict:
 
 
 def context_authorized(context) -> bool:
-    return authorized(context.config, context.role) and not getattr(context, "ephemeral", False)
+    return authorized(context.role) and not getattr(context, "ephemeral", False)
 
 
 def prompt(context) -> dict:
@@ -91,13 +94,7 @@ def record(context, finished):
     return receipt
 
 
-def _holder_authorized(config, holder: str) -> bool:
-    """Whether holder keeps current trust to approve a new decision."""
-    role = config.roles.get(holder)
-    return bool(holder) and role is not None and authorized(config, role)
-
-
-def cursor_review(project, config, expected_role: str, cursor, source):
+def cursor_review(project, expected_role: str, cursor, source):
     """Return the typed review validated for the source's code digest.
 
     expected_role is the host-supplied recorded holder identity (scheduled or
@@ -114,8 +111,6 @@ def cursor_review(project, config, expected_role: str, cursor, source):
     complete when its immutable snapshot and create-only run receipt both
     validate. A no-verdict observed attempt is not a review.
     """
-    # `config` stays in the signature for its established callers; what is
-    # true (structural bindings) never depends on current policy here.
     if not isinstance(expected_role, str) or not expected_role:
         raise Denied("Invalid review holder")
     if not is_current_observed_cursor(cursor) or not isinstance(source, dict):
@@ -143,24 +138,20 @@ def cursor_review(project, config, expected_role: str, cursor, source):
     return receipt, review, saved
 
 
-def _current_reviews(context, holders, *, trusted_only=False):
-    """Yield validated current receipts in configuration order, never history.
-
-    Validation is always structural and holder-independent. With trusted_only,
-    holders lacking current authorization contribute nothing; that gate
-    belongs to new decisions (require_approvals), never to reading history.
-    """
-    for holder in holders:
-        if trusted_only and not _holder_authorized(context.config, holder):
+def _current_reviews(context):
+    """Only selected, currently trusted holders count toward a new decision."""
+    for holder in context.config.publication.reviewers:
+        role = context.config.roles.get(holder)
+        if role is None or not authorized(role):
             continue
         try:
             cursor = loads_finite(safe_read(
                 context.project.root, f"observed/{holder}.json", RECORD_BYTES))
-            receipt, review, saved = cursor_review(
-                context.project, context.config, holder, cursor, context.snapshot)
+            _, review, saved = cursor_review(
+                context.project, holder, cursor, context.snapshot)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError, Denied, LimitExceeded):
             continue
-        yield receipt, review, saved
+        yield review, saved
 
 
 def publication_state(context) -> dict:
@@ -184,16 +175,16 @@ def publication_state(context) -> dict:
         except (OSError, ValueError, TypeError, AttributeError, RecursionError, Denied, LimitExceeded):
             pass  # An unavailable receipt is not proof of publication.
 
-    holders, required = config.publication_review_requirement(context.config.publication)
-    if not holders or required < 1:
+    policy = context.config.publication
+    if not policy.reviewers or policy.required_approvals < 1:
         return {**state, "cause": "review_not_configured"}
 
     approvals = set()
     rejecting_holder = None
-    for _, review, _ in _current_reviews(context, holders, trusted_only=True):
+    for review, _ in _current_reviews(context):
         if review["verdict"] == "approve":
             approvals.add(review["role"])
-            if len(approvals) >= required:
+            if len(approvals) >= policy.required_approvals:
                 return {**state, "cause": "approved_queued"}
         elif rejecting_holder is None:
             rejecting_holder = review["role"]
@@ -211,17 +202,13 @@ def require_approvals(context, code_digest) -> tuple[dict, ...]:
     independently required by the caller. Reads are bounded per selected holder;
     model arguments select neither identity, reviewed snapshot nor digest.
     """
-    holders, required = config.publication_review_requirement(context.config.publication)
+    policy = context.config.publication
     denied = "Publication requires an authorized typed approval for the reviewed code digest"
-    if not holders or required < 1:
+    if policy.required_approvals < 1 or context.snapshot["code_digest"] != code_digest:
         raise Denied(denied)
-    # Current trust gates every counted approval: a deauthorized or renamed
-    # holder's structurally valid receipt stays readable as history but can
-    # never satisfy a new publish.
-    approvals = tuple(saved for receipt, review, saved
-                      in _current_reviews(context, holders, trusted_only=True)
-                      if (review["verdict"] == "approve" and receipt["code_digest"] == code_digest
-                          and context.snapshot["code_digest"] == code_digest))
-    if len(approvals) < required:
+    # cursor_review already binds every receipt to the context digest.
+    approvals = tuple(saved for review, saved in _current_reviews(context)
+                      if review["verdict"] == "approve")
+    if len(approvals) < policy.required_approvals:
         raise Denied(denied)
     return approvals

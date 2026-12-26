@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from mizu_development import vcs_approval
 
-from . import held_fact_events, reviews
+from . import held_fact_events
+from mizu_development import reviews
 from . import vcs as _vcs
 from .errors import Denied, MizuError
 from .fs import lock

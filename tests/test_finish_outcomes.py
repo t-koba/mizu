@@ -666,7 +666,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_approved_queued_matrix(self):
         from unittest.mock import patch
-        from mizu import reviews
+        from mizu_development import reviews
         cases = [
             # A publication_ci wait reports receipt but does not wake its holder.
             ("refuse", None), ("refuse", "publication_ci"),
@@ -688,7 +688,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_approved_queued_timed_and_reader_park(self):
         from unittest.mock import patch
-        from mizu import reviews
+        from mizu_development import reviews
         self._configure("refuse", True)
         self._select_branch()
         with patch.object(reviews, "publication_state",

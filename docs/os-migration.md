@@ -127,6 +127,10 @@ Wait grammar, registration, validation and readiness (transferred):
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.
 
+- Typed verdicts and publication readiness: `mizu_development.reviews`
+  validates host-sealed receipts and counts only selected, currently trusted
+  holders. Role grants and the publication quorum are independent.
+
 - Human publication and merge approvals: `mizu_development.vcs_approval`
   interprets the operator's `GO <branch>` message, exact tree digest and
   merge endpoints. The queue provides a bounded, non-consuming lookup of

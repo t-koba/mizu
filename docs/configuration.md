@@ -3034,22 +3034,16 @@ review verdicts; it is a modifier of `finish`, not a callable tool. Any role nam
 may hold it, provided the role has `workspace = "read"` and `finish`, and lacks
 both `delegate` and `vcs_publish`. Every holder is validated at config load.
 Publication policy selects the holders whose exact approvals count, with no
-scan or fallback to unselected holders or older receipts. There are two mutually
-exclusive selections:
+scan or fallback to unselected holders or older receipts.
 
-- `[publication].reviewer_role` (default `""`) selects one existing eligible role,
-  requiring its approval (1-of-1). Config load automatically confers
-  `review_verdict` on that role before validating holders; existing singular
-  configurations need no new explicit grant.
-- `[publication].reviewers` (default `[]`) is an ordered list of distinct,
-  nonempty role names. Each must already have an explicit `review_verdict`
-  capability and the independent shape above; selection does not grant it.
-  `required_approvals` (default `0`) must be an integer from 1 through the number
-  of selected holders. Booleans, floats and strings are not integers. A nonzero
-  threshold without plural selection is invalid, as is combining a nonempty
-  plural selection with `reviewer_role`.
+`[publication].reviewers` (default `[]`) is an ordered list of distinct,
+nonempty role names. Each must already have an explicit `review_verdict`
+capability and the independent shape above; selection does not grant it.
+With reviewers selected, `required_approvals` must be an integer from 1
+through the number of selected holders. With no reviewers it must be 0
+(the default).
 
-For plural selection, at least `required_approvals` distinct selected holders
+At least `required_approvals` distinct selected holders
 must approve the captured code digest of the reviewed input. A missing,
 malformed, stale, unauthorized or non-approve cursor contributes zero, not a
 veto: two approvals and one `changes_requested` satisfy 2-of-3. Copying another
@@ -3063,11 +3057,12 @@ approvals. Publication is always explicitly writer-requested: satisfying GO and
 the approval requirement permits a `vcs_publish` call but never initiates one.
 The host provides no automatic publication trigger, timer, polling, cadence
 policy, or predicate selecting which branches or paths may publish; those are
-outside this product's scope. For a singular selection:
+outside this product's scope. For one reviewer, grant the role `review_verdict` and set:
 
 ```toml
 [publication]
-reviewer_role = "reviewer"
+reviewers = ["reviewer"]
+required_approvals = 1
 ```
 
 Alternatively, after explicitly granting each named role `review_verdict`:

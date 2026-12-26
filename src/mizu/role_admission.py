@@ -12,9 +12,8 @@ import time
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events, held_fact_events,
-               queue_facts, reviews)
-from mizu_development import ci_waits
-from mizu_development import proposal_waits
+               queue_facts)
+from mizu_development import ci_waits, proposal_waits, reviews
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -68,7 +67,7 @@ def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
         if exact_snapshot:
             if project is None or config is None or not role_name:
                 return False
-            reviews.cursor_review(project, config, role_name, cursor, snapshot)
+            reviews.cursor_review(project, role_name, cursor, snapshot)
             return True
         current = snapshot.get("code_digest")
         if not isinstance(current, str) or not current:

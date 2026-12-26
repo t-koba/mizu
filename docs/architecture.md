@@ -956,13 +956,12 @@ role-name convention. Holders are read-only roles with `finish`, without
 Every holder's `on_change` completion validates a typed receipt for the reviewed
 code digest and host-bound role/run identity, keeping the reviewed input snapshot
 as evidence.
-`publication.reviewer_role` is policy selecting which holder's observed cursor
-publication consumes; it neither scans other holders nor falls back to older
-approvals. Config load automatically confers the capability on that selected
-role for compatibility, then validates every holder. Defaults grant/select
-nobody and refuse publication. A selected holder's typed `approve` receipt,
-code-digest binding, and the independent human `GO <branch>` bound to
-the code digest are all required; findings and prose never authorize publication.
+`publication.reviewers` selects explicitly granted holders in order.
+`mizu_development.reviews` checks their current cursors for exact-digest
+approvals, never scanning unselected holders or falling back to older receipts.
+Publication requires the configured `required_approvals` quorum and an
+independent human `GO <branch>` bound to the code digest. Defaults grant and
+select nobody; findings and prose never authorize publication.
 
 ### Externally recorded publication receipts
 

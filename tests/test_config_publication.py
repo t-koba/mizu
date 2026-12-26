@@ -3,13 +3,13 @@ import dataclasses
 import json
 
 from support import Fixture
-from mizu.config import PublicationPolicy, TOML_INTEGER_MAX, load, publication_review_requirement
+from mizu.config import PublicationPolicy, TOML_INTEGER_MAX, load
 from mizu.errors import ConfigError
 
 
 class PublicationConfigTests(Fixture):
     def test_default_and_range(self):
-        expected = {'source_commit_timeout_seconds': 5, 'reviewer_role': '',
+        expected = {'source_commit_timeout_seconds': 5,
                     'reviewers': (), 'required_approvals': 0}
         self.assertEqual(dataclasses.asdict(self.config.publication), expected)
         self.assertEqual(dataclasses.asdict(PublicationPolicy()), expected)
@@ -29,24 +29,9 @@ class PublicationConfigTests(Fixture):
         self.file.write_text(original + '\n[publication]\n')
         self.assertEqual(load(self.file).publication, PublicationPolicy())
 
-    def test_review_defaults_and_legacy_policy_confer_capability(self):
-        self.assertEqual(self.config.publication.reviewer_role, "")
-        self.assertEqual(publication_review_requirement(self.config.publication), ((), 0))
+    def test_no_default_review_grants(self):
         self.assertFalse(any("review_verdict" in role.capabilities
                              for role in self.config.roles.values()))
-        original = self.file.read_text()
-        for name in ("reviewer", "searcher"):
-            with self.subTest(name=name):
-                self.file.write_text(original + f'\n[publication]\nreviewer_role = "{name}"\n')
-                config = load(self.file)
-                self.assertEqual(publication_review_requirement(config.publication), ((name,), 1))
-                self.assertEqual(config.roles[name].capabilities,
-                                 (*self.config.roles[name].capabilities, "review_verdict"))
-                self.assertEqual([role.name for role in config.roles.values()
-                                  if "review_verdict" in role.capabilities], [name])
-        self.file.write_text(original + '\n[publication]\nreviewer_role = "absent"\n')
-        with self.assertRaisesRegex(ConfigError, 'publication.reviewer_role.*review_verdict'):
-            load(self.file)
 
     def test_plural_reviewers_parse_and_include_without_implicit_grants(self):
         original = self.file.read_text()
@@ -72,8 +57,6 @@ capabilities = ["finish", "review_verdict"]
                 config = load(self.file)
                 self.assertEqual(config.publication, PublicationPolicy(
                     reviewers=("inspector", "auditor"), required_approvals=2))
-                self.assertEqual(publication_review_requirement(config.publication),
-                                 (("inspector", "auditor"), 2))
                 self.assertEqual([name for name, role in config.roles.items()
                                   if "review_verdict" in role.capabilities], ["auditor", "inspector"])
 
@@ -88,7 +71,6 @@ capabilities = ["finish", "review_verdict"]
             'reviewers = ["auditor", "auditor"]\nrequired_approvals = 1',
             'reviewers = ["absent"]\nrequired_approvals = 1',
             'reviewers = ["reviewer"]\nrequired_approvals = 1',  # no implicit grant
-            'reviewers = ["auditor"]\nrequired_approvals = 1\nreviewer_role = "reviewer"',
             'reviewers = ["auditor"]',  # default zero is not a quorum
         ]
         invalid += [f'reviewers = ["auditor"]\nrequired_approvals = {value}'
@@ -97,18 +79,6 @@ capabilities = ["finish", "review_verdict"]
         for policy in invalid:
             with self.subTest(policy=policy):
                 self.file.write_text(original + holder + '\n[publication]\n' + policy + '\n')
-                with self.assertRaisesRegex(ConfigError, r'publication\.'):
-                    load(self.file)
-        for workspace, caps in (
-                ("write", ["finish", "review_verdict"]),
-                ("read", ["review_verdict"]),
-                ("read", ["finish", "review_verdict", "delegate"]),
-                ("read", ["finish", "review_verdict", "vcs_publish"])):
-            with self.subTest(workspace=workspace, caps=caps):
-                bad_holder = holder.replace('workspace = "read"', f'workspace = "{workspace}"').replace(
-                    '["finish", "review_verdict"]', json.dumps(caps))
-                self.file.write_text(original + bad_holder + '\n[publication]\n'
-                                     'reviewers = ["auditor"]\nrequired_approvals = 1\n')
                 with self.assertRaisesRegex(ConfigError, r'publication\.'):
                     load(self.file)
 
@@ -126,10 +96,9 @@ capabilities = ["finish", "review_verdict"]
                 if workspace == "read" and caps == ["finish", "review_verdict"]:
                     config = load(self.file)
                     self.assertIn("review_verdict", config.roles["auditor"].capabilities)
-                    self.assertEqual(config.publication.reviewer_role, "")
                     # Explicitly selecting an existing holder is idempotent.
                     self.file.write_text(self.file.read_text() +
-                        '\n[publication]\nreviewer_role = "auditor"\n')
+                        '\n[publication]\nreviewers = ["auditor"]\nrequired_approvals = 1\n')
                     self.assertEqual(load(self.file).roles["auditor"], config.roles["auditor"])
                 else:
                     with self.assertRaisesRegex(ConfigError, 'review_verdict'):
