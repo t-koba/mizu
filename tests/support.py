@@ -274,7 +274,7 @@ def host_child_cost() -> float:
     return time.monotonic() - started
 
 
-def bind_delegation_fixture(store):
+def bind_delegation_fixture(store, authority_digest='b' * 64):
     """Bind fake resources for gate tests; NOT process/OCI cleanup evidence."""
     if not hasattr(os, 'getuid'):
         raise unittest.SkipTest('User-manager binding fixture requires a POSIX uid')
@@ -284,7 +284,8 @@ def bind_delegation_fixture(store):
     from mizu.delegation_jobs import user_cgroup
     unit = 'mizu-delegation-' + reservation['run_id'] + '.service'
     binding = store.runner_bind(reservation['id'], reservation['token'], str(directory),
-                                {'unit': unit, 'cgroup': user_cgroup(unit)}, [], authority_digest='b' * 64)
+                                {'unit': unit, 'cgroup': user_cgroup(unit)}, [],
+                                authority_digest=authority_digest)
     return {'binding': binding, 'scope_clean': True, 'containers_absent': []}
 
 

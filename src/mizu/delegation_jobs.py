@@ -309,6 +309,11 @@ def _effect_result(intent, phase, result):
         raise Denied('Invalid delegation effect identity result')
 
 
+def _inprocess(job, run_id):
+    if job['run_id'] != run_id or job['intent'] is not None or job['binding'] is not None:
+        raise Denied('Delegation is not the expected in-process job')
+
+
 def _bound(job):
     binding = job['binding']
     if (binding is None
@@ -1065,9 +1070,8 @@ class DelegationJobs:
             state = self._load()
             job = self._runner(state, job_id, token)
             self._authority(job, authority_digest)
-            if (job['run_id'] != run_id or job['status'] != 'queued'
-                    or job['intent'] is not None or job['binding'] is not None
-                    or job['execution'] is not None):
+            _inprocess(job, run_id)
+            if job['status'] != 'queued' or job['execution'] is not None:
                 raise Denied('Delegation is not an unclaimed in-process job')
             job['status'] = 'running'
             self._save(state)
@@ -1076,22 +1080,20 @@ class DelegationJobs:
         """Hand back only after the trusted in-process runner proves teardown.
 
         ``probe`` is trusted supervisor code, never model input: it inspects
-        the live child thread, every channel it spawned and their process
-        groups while this store lock is held. Caller-supplied booleans cannot
-        satisfy the exact proof schema. A failed or interrupted proof leaves
-        the reservation held; a repeated exact call after handback is a
-        terminal-owner read, not a second execution.
+        the child thread, channels and process groups under the store lock.
+        The ledger independently excludes external resources. Failed or
+        interrupted proof leaves the reservation held.
         """
         _text(result, MAX_RESULT_BYTES)
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
-            if (job['run_id'] != run_id or job['status'] != 'running'
-                    or job['execution'] is None):
+            _inprocess(job, run_id)
+            if job['status'] != 'running' or job['execution'] is None:
                 raise Denied('Delegation execution is not terminal for in-process handback')
             proof = probe()
             expected = {'thread_done': True, 'drivers_quiescent': True,
-                        'process_groups_absent': True, 'no_external_resources': True}
+                        'process_groups_absent': True}
             if (type(proof) is not dict or set(proof) != {*expected, 'directory'}
                     or any(proof[key] is not True for key in expected)
                     or canonical(proof['directory']) != canonical(
@@ -1100,7 +1102,7 @@ class DelegationJobs:
             self._terminal(state, job, result, job['execution'])
             self._save(state)
 
-    def runner_finished(self, job_id, token, outcome):
+    def runner_finished(self, job_id, token, outcome, *, inprocess_run=None):
         """Report terminal execution, NOT teardown. Reservation remains held.
 
         A supervisor may report failed/cancelled without launch for a queued
@@ -1111,6 +1113,8 @@ class DelegationJobs:
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
+            if inprocess_run is not None:
+                _inprocess(job, inprocess_run)
             if job['intent'] is not None and job['intent']['recovering']:
                 raise Denied('Delegation provisioning recovery is fenced')
             if job['execution'] is not None:

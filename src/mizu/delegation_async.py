@@ -42,7 +42,6 @@ class _Child:
     done: threading.Event = field(default_factory=threading.Event)
     context: object | None = None
     guard: contextlib.ExitStack | None = None
-    external_resources: bool = True
 
     def proof(self):
         """Recompute teardown facts; never accept caller assertions."""
@@ -51,7 +50,6 @@ class _Child:
             'thread_done': self.done.is_set(),
             'drivers_quiescent': all(channel.quiescent is True for channel in channels),
             'process_groups_absent': all(_group_absent(channel.process.pid) for channel in channels),
-            'no_external_resources': self.external_resources is False,
             'directory': _directory_identity(str(self.run_dir)),
         }
 
@@ -79,10 +77,9 @@ def _clear_gate(parent, job_id: str) -> None:
 def _abort(child: _Child, parent, reason: str) -> None:
     """Seal a never-launched reservation and remove its transient run tree."""
     child.done.set()
-    child.external_resources = False
     sealed = False
     try:
-        child.store.runner_finished(child.job_id, child.token, 'failed')
+        child.store.runner_finished(child.job_id, child.token, 'failed', inprocess_run=child.run_id)
         child.store.runner_quiescent_inprocess(child.job_id, child.token,
             canonical({'error': reason, 'status': 'interrupted'}).decode('utf-8'),
             run_id=child.run_id, probe=child.proof)
@@ -126,7 +123,6 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
         child_start(parent, run_dir, identity, live=True)
         store.runner_claim_inprocess(job_id, child.token,
                                      authority_digest=fresh['authority_digest'], run_id=run_id)
-        child.external_resources = False
         # Thread.start can raise after creating the thread. Until it returns
         # successfully the thread has no authority to touch the workspace.
         launch = threading.Lock()
@@ -165,7 +161,7 @@ def _bounded_result(record: dict) -> tuple[dict, str]:
 def _seal(parent, child: _Child, record: dict, outcome: str) -> None:
     record, result = _bounded_result(record)
     try:
-        child.store.runner_finished(child.job_id, child.token, outcome)
+        child.store.runner_finished(child.job_id, child.token, outcome, inprocess_run=child.run_id)
         child.store.runner_quiescent_inprocess(child.job_id, child.token, result,
                                                run_id=child.run_id, probe=child.proof)
     except Denied:

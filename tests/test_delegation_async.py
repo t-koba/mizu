@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture
+from support import Fixture, bind_delegation_fixture
 from mizu import delegation_async
 from mizu.admission import role_exclusion
 from mizu.delegation_jobs import DelegationJobs, digest
@@ -500,6 +500,24 @@ Engine(config, driver=Driver()).run(project, 'worker')
 
         self.assertEqual(self.run_parent(work)['status'], 'completed')
         self.assertIsNone(DelegationJobs(self.project.root).reservation())
+
+    def test_external_binding_before_claim_prevents_abort_handback(self):
+        claim = DelegationJobs.runner_claim_inprocess
+        def bind_first(store, *args, **kwargs):
+            bind_delegation_fixture(store, kwargs['authority_digest'])
+            return claim(store, *args, **kwargs)
+
+        def work(ctx, *_):
+            with patch.object(DelegationJobs, 'runner_claim_inprocess', bind_first), self.assertRaises(Denied):
+                ctx.handle('delegate', {'role': 'helper', 'request': self.task, 'async_mode': True})
+            job = DelegationJobs(self.project.root).reservation()
+            self.assertIsNotNone(job)
+            self.assertIsNotNone(job['binding'])
+            self.assertIsNone(job['execution'])
+            self.assertTrue((ctx.run_dir.parent / job['run_id']).is_dir())
+
+        with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
+            self.run_parent(work)
 
     def test_lost_thread_start_ack_cannot_run_after_failed_handback(self):
         started = []

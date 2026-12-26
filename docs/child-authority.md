@@ -90,7 +90,10 @@ integration must use the shared resolver to supply a freshly resolved matching
 resolution or launch and never infers authority from the current snapshot or
 saved hash. Saved resource identities and provisioning intents (with an
 explicit nullable `podman_pin`) remain recovery evidence, not permission to
-replay; uncertain cleanup retains the hold. Earlier ledger versions remain
+replay; uncertain cleanup retains the hold. In-process claim, execution report
+(including launch failure) and handback each require the exact run and no
+external intent or binding under the ledger lock. Local teardown cannot clear
+an external reservation. Earlier ledger versions remain
 refused without modification, as before. Neither
 a matching digest nor a synthetic fixture's bind/claim closes the gaps below.
 
