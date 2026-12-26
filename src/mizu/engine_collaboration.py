@@ -23,12 +23,15 @@ def child_directory(parent, run_id=None):
     return directory
 
 
-def child_start(parent, role, snap, run_dir, *, live):
+def child_identity(parent, role, snap, run_dir):
+    return {"run": run_dir.name, "parent_run": parent.run_dir.name,
+            "role": role.name, "snapshot": snap["id"], "profile": role.profile}
+
+
+def child_start(parent, run_dir, identity, *, live):
     from .runtime import now, write_json
 
-    attempt = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-               "role": role.name, "snapshot": snap["id"], "profile": role.profile,
-               "started_at": now()}
+    attempt = {**identity, "started_at": now()}
     if live:
         attempt.update(delegation=True, workspace=str(parent.workspace))
     write_json(run_dir / "started.json", attempt)
@@ -160,13 +163,13 @@ class EngineCollaborationMixin:
         return result
 
     def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
-                        *, started=False, context_sink=None) -> tuple[dict, str]:
+                        *, identity=None, context_sink=None) -> tuple[dict, str]:
         """Return the delivery record and the independent child execution outcome."""
         from .errors import MizuError
         from .runtime import now, write_json
 
         result = self._run_child(parent, role, task, snap, run_dir, live=True,
-                                 context_sink=context_sink, started=started)
+                                 context_sink=context_sink, identity=identity)
         if "error" in result:
             return result, "failed"
         record = {"task": task, **{k: result[k] for k in (
@@ -181,7 +184,7 @@ class EngineCollaborationMixin:
         return record, "succeeded"
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live,
-                   started=False, context_sink=None):
+                   identity=None, context_sink=None):
         """Execute one admitted child. Only the live-tree caller lends write authority."""
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
                               DrainYieldExceeded, RequestYieldExceeded,
@@ -191,22 +194,19 @@ class EngineCollaborationMixin:
 
         workspace = parent.workspace if live else run_dir / "input"
         kind = "Delegation" if live else "Consultation"
-        identity = {"run": run_dir.name, "parent_run": parent.run_dir.name,
-                    "role": role.name, "snapshot": snap["id"],
-                    "profile": role.profile}
         ctx = None
         try:
-            # Async launch already recorded the exclusively created run with
-            # its validated profile before claiming the reservation.
-            if not started:
-                attempt = child_start(parent, role, snap, run_dir, live=live)
+            # Async launch passes the identity it recorded before runner claim.
+            if identity is None:
+                identity = child_identity(parent, role, snap, run_dir)
+                attempt = child_start(parent, run_dir, identity, live=live)
                 if role.selector:
                     # Fresh captures identify files, not published routing
                     # recommendations. A reservation pins its own source.
                     route = snap if parent._reservation_view is not None else parent.snapshot
                     role = self._child_profile(parent.project, role, route)
-                    identity["profile"] = role.profile
                     write_json(run_dir / "started.json", {**attempt, "profile": role.profile})
+                    identity["profile"] = role.profile
             if not live:
                 parent.project.snapshots.materialize(snap, workspace, durable=False)
             driver = self.resolve(role.profile)

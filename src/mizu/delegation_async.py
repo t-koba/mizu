@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
-from .engine_collaboration import child_directory, child_start, delegate_guard, observe_child
+from .engine_collaboration import child_directory, child_identity, child_start, delegate_guard, observe_child
 from .errors import Denied
 from .fs import canonical, digest, loads_finite
 
@@ -139,7 +139,8 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
     try:
         fresh, role = engine._resolve_delegation_request(parent.project, owner, reservation['request'])
         child.guard = delegate_guard(parent, role)
-        child_start(parent, role, snap, run_dir, live=True)
+        identity = child_identity(parent, role, snap, run_dir)
+        child_start(parent, run_dir, identity, live=True)
         store.runner_claim_inprocess(job_id, child.token,
                                      authority_digest=fresh['authority_digest'], run_id=run_id)
         child.external_resources = False
@@ -152,7 +153,7 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
                 if not admitted:
                     return
             with engine.config.runtime_policy():
-                _run(engine, parent, child, role, snap)
+                _run(engine, parent, child, role, snap, identity)
 
         with launch:
             try:
@@ -191,14 +192,14 @@ def _seal(parent, child: _Child, record: dict, outcome: str) -> None:
     observe_child(parent, record, job_id=child.job_id)
 
 
-def _run(engine, parent, child: _Child, role, snap: dict) -> None:
+def _run(engine, parent, child: _Child, role, snap: dict, identity: dict) -> None:
     try:
         def capture(ctx):
             child.context = ctx
         with child.guard:
             record, outcome = engine._delegate_child(
                 parent, role, child.task, snap, child.run_dir,
-                context_sink=capture, started=True)
+                context_sink=capture, identity=identity)
     except BaseException as exc:
         outcome = 'failed'
         record = {'task': child.task, 'role': role.name, 'run': child.run_id,
