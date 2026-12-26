@@ -59,9 +59,6 @@ class DelegationJobTests(unittest.TestCase):
         self.assertIsNone(tombstone['intent'])
         self.assertIsNone(tombstone['request'])
         self.assertLess(len(canonical(tombstone)), 600)
-        self.assertEqual(jobs._INTENT_NULL_OVERHEAD, 14)
-        self.assertEqual(jobs.MAX_STATE_BYTES,
-                         1024 * 1024 + jobs.MAX_BINDING_BYTES + 14 * jobs.MAX_JOBS + 86)
 
     def complete(self, text='Retained child evidence'):
         job_id, token = self.runner()
@@ -954,41 +951,21 @@ class DelegationJobTests(unittest.TestCase):
                     reservation['id'], reservation['token'], str(directory), scope,
                     {**base, 'name': 'valid-name', 'marker': 'c' * 32})
 
-    def test_authority_digest_overhead_preserves_active_ledger_capacity(self):
-        self.start()
-        bound = loads_finite(self.path.read_text())
-        unbound = copy.deepcopy(bound)
-        del unbound['jobs'][unbound['active']]['request']['authority_digest']
-        delta = len(canonical(bound)) - len(canonical(unbound))
-        self.assertEqual(delta, 86)
-        self.assertEqual(jobs._AUTHORITY_DIGEST_OVERHEAD, delta)
-        # Exactly one active allowance, not one per retained tombstone.
-        self.assertEqual(jobs.MAX_STATE_BYTES,
-                         1024 * 1024 + jobs.MAX_BINDING_BYTES
-                         + jobs._INTENT_NULL_OVERHEAD * jobs.MAX_JOBS + delta)
-        self.complete()
-        self.assert_tombstone(loads_finite(self.path.read_text())['jobs'][bound['active']])
-
-    def test_intent_null_overhead_preserves_tombstone_capacity(self):
-        # Schema v5 retains one explicit intent field in every job. Terminal
-        # tombstones carry `"intent":null` (14 bytes: comma + `"intent":null`),
-        # so the ledger ceiling adds exactly that per-record overhead to keep
-        # the prior 1024-tombstone capacity.
-        self.assertEqual(jobs._INTENT_NULL_OVERHEAD, len(b',\"intent\":null'))
-        self.assertEqual(jobs.MAX_STATE_BYTES,
-                         1024 * 1024 + jobs.MAX_BINDING_BYTES + 14 * jobs.MAX_JOBS + 86)
-        base = {'owner': 'w', 'key': 'k', 'request_digest': 'a' * 64, 'status': 'terminal',
-                'token': None, 'run_id': 'b' * 32, 'execution': 'failed', 'request': None,
-                'result': None, 'result_digest': 'c' * 64, 'binding': None}
-        from mizu.fs import canonical as _canon
-        without = dict(base)
-        with_intent = dict(base, intent=None)
-        self.assertEqual(len(_canon(with_intent)) - len(_canon(without)), 14)
-        # A full tombstone stays well under the per-record budget and the new
-        # ceiling still admits 1024 minimal tombstones plus the active allowance.
-        self.assertLess(len(_canon(with_intent)), 600)
-        self.assertLessEqual(1024 * len(_canon(with_intent)) + jobs.MAX_BINDING_BYTES,
-                             jobs.MAX_STATE_BYTES)
+    def test_full_history_allows_escaped_result_and_next_active_request(self):
+        owner = 'w' * 63
+        first = self.start('a' * 63, owner)
+        result = '\x01' * jobs.MAX_RESULT_BYTES
+        self.complete(result)
+        state = loads_finite(self.path.read_text())
+        terminal = state['jobs'][first]
+        for n in range(1, jobs.MAX_JOBS - 1):
+            key = f'{n:063d}'
+            state['jobs'][jobs._identity(owner, key)] = dict(
+                terminal, key=key, run_id=f'{n:032x}', result=None)
+        self.path.write_bytes(canonical(state))
+        self.request['task'] = '\x01' * 21000
+        self.start('z' * 63, owner)
+        self.assertEqual(self.store.result(owner, first)['result'], result)
 
     def test_claimed_then_cancelled_preparation_can_never_use_prelaunch_proof(self):
         credentials, intent = self.prepare()

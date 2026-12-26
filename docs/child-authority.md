@@ -58,12 +58,9 @@ The private schema-v5 request is `{role, task, profile, source_snapshot,
 authority_digest}` with a resolved profile and digest. The resolved profile
 and digest are part of the exact request
 fingerprint committed atomically with the queued reservation. Only the digest,
-not its configuration projection, is retained. The 128 KiB request bound is
-unchanged. The ledger ceiling adds exactly 86 canonical UTF-8 bytes for the
-single active request (comma, quoted `authority_digest` key, colon, quoted
-64-hex value), preserving prior active-ledger capacity. Terminal handback clears
-the request, so this allowance does not accumulate in tombstones. No other
-caps change. The parent gate remains only
+not its configuration projection, is retained. The 128 KiB request includes the digest and is
+cleared at handback. Only the latest result (up to 128 KiB) is retained.
+The parent gate remains only
 `{id, owner, status, request: {source_snapshot}}`: no task, token or authority
 digest. Re-resolution occurs on each admitted retry; only the same resolved
 request/key is accepted, including after an uncertain commit acknowledgement.

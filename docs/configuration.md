@@ -2329,12 +2329,12 @@ Schema v5 requires digest-bearing requests `{role, task, profile,
 source_snapshot, authority_digest}` with a resolved profile. Only valid requests and
 tombstones support exact retry. Before installation, settle outstanding jobs
 under their original authority; never supply missing evidence from current
-settings. The request bound is 128 KiB. The ledger ceiling is
-1 MiB + 8 KiB active binding/intent inventory + 14 bytes per job for the explicit
-intent field + exactly 86 bytes for the single active request's authority digest
-(comma + quoted key + colon + quoted 64-hex value, canonical UTF-8). This preserves
-prior active-ledger capacity; terminal handback clears requests, so the
-authority-digest allowance does not accumulate in tombstones. V5 adds
+settings. The active request and the latest terminal result each have a
+128 KiB UTF-8 bound. This accommodates even fully JSON-escaped task and answer
+text. Larger records (such as error evidence) return a bounded refusal.
+The ledger reserves space for 1,024 job envelopes, one active request and
+8 KiB resource inventory, and one result including its outer JSON escaping.
+V5 adds
 `intent.attempts` for submit/create/start inside the same 8 KiB inventory bound:
 not-issued, issued/ambiguous, or completed with the exact unit/container ID,
 with durable submit-first/create-after-submit/start-after-submit-create-bind-claim

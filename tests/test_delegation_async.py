@@ -161,6 +161,8 @@ class AsyncDelegationTests(Fixture):
 
     def test_async_start_is_prompt_join_is_pending_then_exact_and_idempotent(self):
         started, release = threading.Event(), threading.Event()
+        self.task = "調" * 8000
+        answer = "\x01" * 12000
         seen = {}
         script = self.project.workspace / 'script'
         script.write_bytes(b'aaa old')
@@ -182,7 +184,7 @@ class AsyncDelegationTests(Fixture):
                     ctx.handle('edit', edit)
                 if not release.wait(5):
                     raise AssertionError('child release timed out')
-                ctx.handle('finish', {"summary": 'Async child done'})
+                ctx.handle('finish', {"summary": answer})
                 return
             began = time.monotonic()
             seen['snapshot'] = ctx.snapshot['id']
@@ -193,12 +195,14 @@ class AsyncDelegationTests(Fixture):
             self.assertTrue(started.wait(5))
             seen['pending'] = ctx.handle('delegate_join', {'job_id': accepted['id']})
             release.set()
-            seen['result'] = _join_until_terminal(ctx, accepted['id'])
-            seen['again'] = ctx.handle('delegate_join', {'job_id': accepted['id']})
+            for key in ('result', 'again'):
+                page = _join_until_terminal(ctx, accepted['id'])
+                chunks = [page['page']]
+                while page['next_offset'] is not None:
+                    page = ctx.handle('result_read', {'cursor': page['cursor'], 'offset': page['next_offset']})
+                    chunks.append(page['page'])
+                seen[key] = json.loads(''.join(chunks))
 
-        release.set()  # overwritten by the parent only after the pending join
-        started.clear()
-        release.clear()
         result = self.run_parent(work)
         self.assertEqual(result['status'], 'completed')
         accepted = seen['accepted']
@@ -216,7 +220,7 @@ class AsyncDelegationTests(Fixture):
         self.assertEqual(seen['edit']['content_id'], digest(script.read_bytes()))
         if os.name == 'posix':
             self.assertEqual(script.stat().st_mode & 0o7777, 0o755)
-        self.assertEqual(seen['result']['answer'], 'Async child done')
+        self.assertEqual(seen['result']['answer'], answer)
         self.assertEqual(seen['result']['task'], self.task)
         self.assertEqual(seen['result']['role'], 'helper')
         self.assertEqual(seen['result']['snapshot'], seen['snapshot'])

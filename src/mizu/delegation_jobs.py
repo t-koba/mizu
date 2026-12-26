@@ -51,16 +51,12 @@ matching resolved authority digest, even for an already saved resource binding.
 The host must resolve the same effective inputs before comparison; copying a stored digest is
 not validation. Matching configuration still grants no execution rights.
 Requests are bounded to 128 KiB canonical UTF-8 (task <= 65536 UTF-8 bytes),
-results to 32 KiB UTF-8, and the ledger to 1 MiB plus 14 bytes per job for the
-explicit intent field plus one maximum active binding/intent inventory and
-86 bytes for the active request authority_digest. Terminal handback clears the
-request. At most one job is active, so these active allowances do not accumulate
-across history. Only the latest terminal result is retained; old
+results to 128 KiB UTF-8. The ledger covers all job envelopes, one active
+request and binding/intent inventory, and one JSON-escaped retained result.
+Terminal handback clears the request. Only the latest terminal result is retained; old
 jobs retain small identity/status/result-digest tombstones indefinitely. The
 1024-job history cap is shared project-state capacity policy: exhaustion refuses
-new starts rather than forgetting a key. The private Engine reservation handoff
-has no runner or model-visible configuration path, so defer an operator setting
-until async delegation is integrated instead of exposing an inert option. The
+new starts rather than forgetting a key. The
 byte ceilings and schema are private format/safety limits, not scheduling policy.
 
 Every mutation uses a dedicated file lock and one fsynced atomic replacement.
@@ -107,17 +103,15 @@ MAX_JOBS = 1024
 # persisted Podman identity pin; handback clears it. The pin shares this allowance:
 # a few KiB of file-identity/info facts plus the sub-KiB fixture intent still fits.
 MAX_BINDING_BYTES = 8192
-# Every job carries an explicit `"intent":null` (14 serialized bytes: comma +
-# `"intent":null`) even in terminal tombstones, so the 1024-tombstone ceiling
-# preserves the prior capacity above the 1 MiB base.
-_INTENT_NULL_OVERHEAD = 14
-# Only the single active request carries this field: comma + quoted key +
-# colon + quoted 64-hex digest. Terminal handback clears the request.
-_AUTHORITY_DIGEST_OVERHEAD = 86
-MAX_STATE_BYTES = (1024 * 1024 + MAX_BINDING_BYTES + _INTENT_NULL_OVERHEAD * MAX_JOBS
-                   + _AUTHORITY_DIGEST_OVERHEAD)
 MAX_REQUEST_BYTES = 128 * 1024
-MAX_RESULT_BYTES = 32768
+# A tool task and answer can take six JSON bytes per character (8k + 12k
+# characters), plus bounded role/profile, identities and status fields.
+MAX_RESULT_BYTES = 128 * 1024
+# Fixed ASCII job fields including the map key fit in 640 bytes per job;
+# 128 covers the version, active ID and outer framing. The request and
+# inventory are embedded objects, but the result is itself a JSON string.
+MAX_STATE_BYTES = (128 + 640 * MAX_JOBS + MAX_BINDING_BYTES
+                   + MAX_REQUEST_BYTES + 6 * MAX_RESULT_BYTES)
 MAX_TASK_BYTES = 65536
 _STATES = {'queued', 'running', 'cancel-requested', 'terminal'}
 _OUTCOMES = {'succeeded', 'failed', 'cancelled'}

@@ -168,15 +168,11 @@ sandbox_containers = "One-shot and persistent exec write command-start evidence 
 job_store = """
 DelegationJobs schema v5 stores a nullable single-container provisioning intent beside the
 supervisor-only directory/resource binding. Both share the 8 KiB
-active-inventory allowance plus 14 bytes per job for the explicit intent field
-and clear atomically on terminal handback; older
-ledger versions are refused, not migrated or reset. Within v5, the required
-request authority_digest participates in the exact immutable request fingerprint;
-New bindings/claims require an explicit matching resolved digest. The ledger
-ceiling adds exactly 86 canonical UTF-8 bytes for authority_digest in the single
-active request (comma + quoted key + colon + quoted 64-hex value); terminal
-handback clears requests, so no per-tombstone allowance is added. All other caps
-are unchanged. The module documents the contract.
+active-inventory allowance and clear atomically on terminal handback; older
+ledger versions are refused, not migrated or reset. The required authority_digest
+participates in the immutable request fingerprint. New bindings/claims require
+an explicit matching resolved digest. The ledger accounts for one active
+request and one retained result (128 KiB each), including outer JSON escaping.
 The synthetic fixture persists a bounded safe name, UID, run-id marker,
 immutable image ID and expected inspection config before Podman create; only the
 persisted intent is recovery authority and the marker alone pins run_id. The
