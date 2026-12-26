@@ -22,7 +22,7 @@ from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
-                       continues, progress_self_admits, validate_next_step, validate_progress, validate_ready_inventory)
+                       handoff_step, progress_self_admits, validate_progress, validate_ready_inventory)
 
 
 #: Progress records keep their ``obligations_digest`` field: the digest of an
@@ -98,10 +98,10 @@ def committed_handoff(project, role):
 
 def writer_next_task(project, snapshot, role):
     """Only the author's pinned effect and typed step count, never progress or prose."""
+    if "next_step" not in snapshot:
+        return None
     try:
-        if not continues(role, snapshot):
-            return None
-        step = validate_next_step(snapshot.get("next_step"))
+        step = handoff_step(role, snapshot)
     except Denied:
         return None
     parent = snapshot.get("parent")

@@ -1531,6 +1531,9 @@ drain/deadline wrap-up and model arguments never create intents.
    exclusions, create the immutable seal. For an unbounded continuation
    (default `continue`), the host passes `yielded_by=(role, run)` to `Snapshots.publish`. A new intent
    requires a role-selectable outcome with the pinned continuation effect.
+   Development handoff policy checks selectability only at commitment: later
+   changes to outcome names or effects do not reinterpret the seal. Admission
+   still requires its author to be an authorized writer.
    Its `started.json` must name the writer and current input snapshot; the
    new snapshot must name that source run and current parent. Re-publishing the
    current snapshot cannot add a successor. Mismatched starts, terminal results

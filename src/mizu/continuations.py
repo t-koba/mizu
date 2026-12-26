@@ -12,7 +12,7 @@ from datetime import datetime
 
 from .errors import Denied, Busy
 from .snapshot import pointer_at
-from mizu_development.progress import continues, matches_seal, requires_successor
+from mizu_development.progress import handoff_step, matches_seal, requires_successor
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 MAX_PENDING = 64
@@ -108,10 +108,10 @@ def publication_metadata(store, rows, snapshot, yielded_by):
     if yielded_by is not None:
         role, source = yielded_by
         if (not _matches(ID, role) or not _matches(_RUN, source)
-                or snapshot.get("run") != source or not snapshot.get("parent")
-                or not continues(store.config.roles.get(role), snapshot)
-                or snapshot["outcome"] not in store.config.roles[role].finish_outcomes):
-            raise Denied("Continuation requires a new writer continuation seal")
+                or snapshot.get("run") != source or snapshot.get("author") != role
+                or not snapshot.get("parent")):
+            raise Denied("Continuation source binding mismatch")
+        handoff_step(store.config.roles.get(role), snapshot, publishing=True)
         if len(rows) >= MAX_PENDING:
             raise Busy("Continuation registry is full")
         chain = [row for row in rows if row["role"] == role]
@@ -146,12 +146,13 @@ def bind(store, expected, role):
         if row != identity(expected):
             return None
         seal = store.get(row["snapshot"])
-        if seal.get("run") != row["source_run"] or not continues(role, seal):
+        if seal.get("run") != row["source_run"]:
             raise Denied("Continuation seal binding mismatch")
+        step = handoff_step(role, seal)
         current = store._history_at(pointer)[-1]
         if current != seal["id"]:
             store.get(current)  # Also validate the later manifest before recovery.
-        return {**row, "current_snapshot": current, "next_step": seal.get("next_step")}
+        return {**row, "current_snapshot": current, "next_step": step}
 
 
 def identity(row):

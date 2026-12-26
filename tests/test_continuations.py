@@ -152,6 +152,12 @@ class ContinuationTests(ContinuationFixture):
         source, snapshot = self.seal("again")
         self.publish_yield(source, snapshot)
         self.assertEqual(c.ready(self.store, "worker")["source_run"], source)
+        # The admitted writer no longer offers "again". Its already
+        # committed obligation survives the change in selectable outcomes.
+        self.store.config = self.config
+        with self.admitted(self.engine, self.project) as bound:
+            self.assertEqual(bound["source_run"], source)
+            self.assertIsNone(bound["next_step"])
 
     def test_publication_requires_enabled_writer_and_declared_outcome(self):
         source, snapshot = self.seal()

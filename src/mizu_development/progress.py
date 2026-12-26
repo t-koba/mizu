@@ -65,10 +65,17 @@ def requires_successor(finish) -> bool:
     return "bound" not in finish and recorded_finish_effects(finish)["continuation"]
 
 
-def continues(owner, record):
-    """A continuation belongs to its sealing writer, not the workspace."""
-    return (owner is not None and owner.workspace == "write" and record.get("author") == owner.name
-            and recorded_finish_effects(record)["continuation"])
+def handoff_step(owner, record, *, publishing=False) -> str | None:
+    """Authorize the sealing writer using pinned effects, not today's effect map.
+
+    Only a new commitment needs the outcome still selectable. Host yields
+    can carry no step; ordinary self-admission requires a concrete task.
+    """
+    if (owner is None or owner.workspace != "write" or record.get("author") != owner.name
+            or not recorded_finish_effects(record)["continuation"]
+            or (publishing and record["outcome"] not in owner.finish_outcomes)):
+        raise Denied("Continuation requires a writer continuation seal")
+    return validate_next_step(record["next_step"]) if "next_step" in record else None
 
 
 def carries_handoff(role, outcomes, effects) -> bool:
