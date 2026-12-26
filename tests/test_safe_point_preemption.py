@@ -317,6 +317,13 @@ class SafePointPreemptionTests(Fixture):
             real_guard(project.snapshots, 'worker')
         self.assertEqual(safe_point.read(project.snapshots), marker)
         write_json(intent, original)
+        start = intent.with_name('started.json')
+        writer = read_json(start)
+        write_json(start, {**writer, 'parent_run': 'a' * 32})
+        with self.assertRaises(Denied):
+            real_guard(project.snapshots, 'worker')
+        self.assertEqual(safe_point.read(project.snapshots), marker)
+        write_json(start, writer)
         worker = dataclasses.replace(config.roles['worker'], finish_outcomes=('wait',),
                                      outcome_effects={'continuation': ()})
         config = dataclasses.replace(config, roles={**config.roles, 'worker': worker})

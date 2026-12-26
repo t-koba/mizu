@@ -94,6 +94,17 @@ def _metadata(rows):
     return {"continuations": {"version": 2, "entries": rows}} if rows else {}
 
 
+def require_writer_start(store, run, role, base, predecessor=None):
+    """A child start cannot prove ownership of a writer seal or fence."""
+    if predecessor is not None:
+        _, started = _started(store, predecessor)
+    else:
+        started = read_json(store.root / "runs" / run / "started.json", None, max_bytes=RUN_BYTES)
+    if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != run
+            or started.get("role") != role or started.get("snapshot") != base):
+        raise Denied("Publication requires an exact started writer")
+
+
 def publication_metadata(store, pointer, snapshot, yielded_by):
     """Under publication.lock, commit a successor only with its new source seal.
 
@@ -112,16 +123,9 @@ def publication_metadata(store, pointer, snapshot, yielded_by):
         if len(rows) >= MAX_PENDING:
             raise Busy("Continuation registry is full")
         chain = [row for row in rows if row["role"] == role]
-        if chain:
-            parent = chain[0]
-            if len(chain) >= MAX_PER_ROLE or parent["successor"] != source:
-                raise Busy("Writer already has a pending continuation")
-            _, started = _started(store, parent)
-        else:
-            started = read_json(store.root / "runs" / source / "started.json", None, max_bytes=RUN_BYTES)
-        if (not isinstance(started, dict) or "parent_run" in started or started.get("run") != source
-                or started.get("role") != role or started.get("snapshot") != snapshot["parent"]):
-            raise Denied("Continuation requires an exact started writer")
+        if chain and (len(chain) >= MAX_PER_ROLE or chain[0]["successor"] != source):
+            raise Busy("Writer already has a pending continuation")
+        require_writer_start(store, source, role, snapshot["parent"], chain[0] if chain else None)
         directory = store.root / "runs" / source
         result, error = _writer_records(directory)
         if (error is not None

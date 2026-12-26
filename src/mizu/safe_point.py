@@ -56,13 +56,9 @@ def _current(store, pointer):
 
 def _target(store, row):
     target = store.get(row['snapshot'])
-    started = read_json(store.root / 'runs' / row['run'] / 'started.json', None,
-                        max_bytes=continuations.RUN_BYTES)
     finish = read_json(store.root / 'runs' / row['run'] / 'finish-intent.json', None,
                        max_bytes=continuations.RUN_BYTES)
-    if (not isinstance(started, dict) or started.get('run') != row['run']
-            or started.get('role') != row['role'] or started.get('snapshot') != row['base']
-            or not matches_seal(target, finish)
+    if (not matches_seal(target, finish)
             or target.get('author') != row['role']
             or target.get('run') != row['run'] or target.get('parent') != row['base']):
         raise Denied('Safe-point seal binding mismatch')
@@ -72,11 +68,7 @@ def _target(store, row):
 def _inspect(store, row, pointer):
     current = _current(store, pointer)
     for run in {row['source_run'], row['run']}:
-        started = read_json(store.root / 'runs' / run / 'started.json', None,
-                            max_bytes=continuations.RUN_BYTES)
-        if (not isinstance(started, dict) or started.get('run') != run
-                or started.get('role') != row['role'] or started.get('snapshot') != row['base']):
-            raise Denied('Safe-point source execution is unconfirmed')
+        continuations.require_writer_start(store, run, row['role'], row['base'])
     rows = continuations.entries(pointer)
     if row['snapshot'] == current['id']:
         required = _target(store, row)
@@ -170,6 +162,7 @@ def target(store, run, snapshot):
         row = read(store)
         if row is None or row['run'] != run or row['snapshot'] is not None:
             raise Denied('Safe-point publication lost its workspace fence')
+        continuations.require_writer_start(store, run, row['role'], row['base'])
         candidate = {**row, 'snapshot': snapshot}
         _target(store, candidate)
         write_json(store.root / NAME, candidate)

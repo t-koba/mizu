@@ -1990,7 +1990,9 @@ After the checkpoint claim succeeds, a seal or publication failure leaves that f
 original run's terminal evidence is retained. If stop, authority, or a deadline
 wins before the claim succeeds, the host removes only that unsealed marker and
 keeps the existing path. Ordinary failures outside this optional handoff do not
-create the fence. Recovery compares the recorded finish with its snapshot,
+create the fence. Recovery requires matching writer starts for the source and
+any current finish-only attempt; a child start cannot release the fence.
+It compares the recorded finish with its snapshot,
 including summary, state, outcome, pinned effects and the exact `next_step`
 (or its absence). A mismatch cannot clear the fence or settle a successor.
 
