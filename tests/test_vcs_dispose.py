@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import ANY, patch
 
 from support import Fixture
-from mizu import vcs
+from mizu_development import vcs
 from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir

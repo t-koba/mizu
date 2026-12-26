@@ -7,7 +7,7 @@ from pathlib import Path
 
 from support import Fixture, with_vcs_wait_driver
 from mizu_development import vcs_reads
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import Denied
 from mizu.fs import read_json
 from mizu_development.vcs_proposal_poll import poll_proposals
@@ -406,7 +406,7 @@ class ProposalPollingTests(Fixture):
         config = with_vcs_wait_driver(
             base, command=(sys.executable, "-c", code), updates=base.vcs)
         self.project.config = config
-        with mock.patch("mizu.vcs.invoke",
+        with mock.patch("mizu_development.vcs.invoke",
                         side_effect=AssertionError("direct VCS transport used")):
             event = poll_proposals(config, self.project, {}, now=0, interval=15)
         self.assertTrue(event["ok"], event)

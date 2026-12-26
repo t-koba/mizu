@@ -15,7 +15,7 @@ registration, refusal cleanup and opening settlement share the request lock.
 from __future__ import annotations
 
 from mizu.errors import Denied, MizuError
-from mizu.vcs import check_branch
+from mizu_development.vcs import check_branch
 from .ci_dispatch import validate_ci_request
 from mizu.fs import identifier, is_digest, lock, read_json, write_json
 

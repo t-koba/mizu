@@ -4,7 +4,9 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-_OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+from mizu.errors import Denied
+from .vcs import SHA, check_branch
+
 _REPO = re.compile(r"[0-9a-f]{64}\Z")
 _REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}\Z")
 SCHEMA = 1
@@ -21,8 +23,6 @@ _BOUND_FIELDS = _FIELDS | EXPECTED_FIELDS
 TARGET_VERSION_MIN = 1
 TARGET_VERSION_MAX = 1073741824
 TARGET_REF_PREFIX = "refs/heads/"
-TARGET_BRANCH_MAX = 256
-TARGET_REF_MAX = len(TARGET_REF_PREFIX) + TARGET_BRANCH_MAX
 TARGET_REMOTE_MAX = 256
 _TARGET_FIELDS = {"repository", "remote", "target_ref", "version"}
 
@@ -66,11 +66,11 @@ def _valid_remote(value) -> bool:
 
 def _valid_target_ref(value) -> bool:
     """Accept a full refs/heads name with Git's unsafe ref forms excluded."""
-    if (not isinstance(value, str) or not value.startswith(TARGET_REF_PREFIX)
-            or len(value) > TARGET_REF_MAX):
+    if not isinstance(value, str) or not value.startswith(TARGET_REF_PREFIX):
         return False
-    branch = value[len(TARGET_REF_PREFIX):]
-    if not branch or len(branch) > TARGET_BRANCH_MAX:
+    try:
+        branch = check_branch(value[len(TARGET_REF_PREFIX):])
+    except Denied:
         return False
     if (branch == "@" or ".." in branch or "@{" in branch
             or branch.endswith(".")):
@@ -78,15 +78,7 @@ def _valid_target_ref(value) -> bool:
     for component in branch.split("/"):
         if not component or component.startswith(".") or component.endswith(".lock"):
             return False
-    for char in branch:
-        code = ord(char)
-        if (code <= 0x20 or 0x7F <= code <= 0x9F
-                or char in "~^:?*[\\"
-                or char in "\u200b\u200c\u200d\u200e\u200f"
-                "\u202a\u202b\u202c\u202d\u202e"
-                "\u2066\u2067\u2068\u2069\ufeff"):
-            return False
-    return True
+    return not any(char in " ~^?*[" for char in branch)
 
 
 def check_target(value):
@@ -111,12 +103,12 @@ def _check_common(value, published_oid):
     """Validate shared immutable observation fields after their shape is known."""
     bases = value["merge_bases"]
     if (not isinstance(bases, list) or len(bases) != 1
-            or not isinstance(bases[0], str) or not _OID.fullmatch(bases[0])):
+            or not isinstance(bases[0], str) or not SHA.fullmatch(bases[0])):
         return None
     for key in ("target_oid", "published_oid"):
-        if not isinstance(value[key], str) or not _OID.fullmatch(value[key]):
+        if not isinstance(value[key], str) or not SHA.fullmatch(value[key]):
             return None
-    if (not isinstance(published_oid, str) or not _OID.fullmatch(published_oid)
+    if (not isinstance(published_oid, str) or not SHA.fullmatch(published_oid)
             or len(value["target_oid"]) != len(value["published_oid"])
             or len(bases[0]) != len(value["published_oid"])
             or value["published_oid"] != published_oid

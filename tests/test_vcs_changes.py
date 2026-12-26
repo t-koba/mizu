@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from support import Fixture
 from mizu_development import vcs_reads
-from mizu import vcs
+from mizu_development import vcs
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 

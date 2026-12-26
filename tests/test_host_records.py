@@ -101,7 +101,7 @@ class HostRecordTests(CiWaitFixture):
         item = self.block(actor='reviewer')
         self.assertFalse(_role_events_due(self.project, 'reviewer'))
         result = self.write()
-        with patch('mizu.vcs.invoke', side_effect=AssertionError('No provider call')):
+        with patch('mizu_development.vcs.invoke', side_effect=AssertionError('No provider call')):
             self.assertTrue(_role_events_due(self.project, 'reviewer'))
             self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
             context = self.delivery_context('reviewer')

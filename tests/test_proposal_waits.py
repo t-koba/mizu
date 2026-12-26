@@ -5,7 +5,8 @@ import uuid
 from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age, with_vcs_wait_driver
-from mizu import delivery_settlement, vcs
+from mizu import delivery_settlement
+from mizu_development import vcs
 from mizu_development import proposal_waits
 from mizu_development import open_pages, wait_resolutions, waits
 from mizu.distribution import public_source_identity

@@ -32,7 +32,7 @@ import json
 import re
 from pathlib import Path
 
-from mizu import vcs as _vcs
+from mizu_development import vcs as _vcs
 from mizu_development.vcs_proposals import check_id, check_repo
 from mizu_development import ci_waits as _ci_waits
 from mizu.errors import Denied

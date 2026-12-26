@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mizu_development import reviews as _reviews
-from . import vcs as _vcs
+from mizu_development import vcs as _vcs
 from .errors import Busy, Denied, LimitExceeded
 from .wake_evidence import _role_cursor
 from .fs import (DIGEST, READ_PAGE_CHARS, digest, page, relative_parts, safe_read)

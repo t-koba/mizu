@@ -8,7 +8,8 @@ from support import Fixture
 import test_vcs_dispose as dispose
 from test_vcs_publish import init_publish_git, review_for_publication
 from mizu.publication import Publication
-from mizu import fs, vcs
+from mizu import fs
+from mizu_development import vcs
 from mizu.errors import Denied
 from mizu.process import Result
 from mizu.runtime import write_json

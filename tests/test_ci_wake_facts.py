@@ -214,7 +214,7 @@ class CiWakeFactTests(Fixture):
                               for name in stored}}
         # Automatic target selection gets a complete live-ref inventory; stale
         # summaries disappear with the failure observation that referenced them.
-        with patch("mizu.vcs.list_refs", return_value=["main", "release"]):
+        with patch("mizu_development.vcs.list_refs", return_value=["main", "release"]):
             event = poll_ci(self.config, self.project, state, now=1000, interval=15,
                             reader=lambda *args: {"checks": [
                                 {"sha": SHA_B, "check": "new", "state": "failure"}]})

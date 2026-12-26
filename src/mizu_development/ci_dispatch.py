@@ -11,11 +11,11 @@ import re
 
 from mizu import host_drivers
 from mizu_development import vcs_responses
+from .vcs import SHA
 from mizu.errors import Denied
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_text_diagnostic
 
 DRIVER = "ci_dispatch"
-_SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
 
 #: At most eight workflows per CI request.
 MAX_CI_WORKFLOWS = 8
@@ -137,7 +137,7 @@ def _ci_runs_via(driver, op, publication_id, sha, requests, *, invoke, cancel,
 
 def validate_ci_request(sha, workflows) -> None:
     """Validate the exact commit and workflow set for a CI request."""
-    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Denied("Invalid published sha for a CI request")
     if (not isinstance(workflows, list) or not workflows
             or len(workflows) > MAX_CI_WORKFLOWS
@@ -167,7 +167,7 @@ def validate_ci_runs(runs, sha, workflows) -> list[dict]:
         if (not isinstance(run, str) or not run or len(run) > 128
                 or "\n" in run or "\x00" in run):
             raise Denied("Invalid CI run identity")
-        if not isinstance(head_sha, str) or not _SHA.fullmatch(head_sha):
+        if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
             raise Denied("Invalid CI run head sha")
         if head_sha != sha:
             # The exact published commit is the whole point of the request.

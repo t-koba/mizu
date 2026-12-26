@@ -53,13 +53,13 @@ from pathlib import Path
 
 from . import process
 from mizu_development import lineage as lineage_module
+from mizu_development.vcs import SHA, check_branch
 from .config import PublicationEvidence
 from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
 from .fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,
                  lock as kernel_lock, mkdir, safe_read, sync_dir, write_json)
 
-SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
 RECORD_BYTES = 8192
 #: Opaque cursor format of the newest-first receipt listing.
 MAX_LISTING_CURSOR_CHARS = 128
@@ -520,7 +520,6 @@ def _external_record(record, publication_id: str) -> dict:
         raise Denied(f"Invalid external publication identity: {publication_id}") from exc
     if computed != publication_id:
         raise Denied(f"Invalid external publication identity: {publication_id}")
-    from .vcs import check_branch
     check_branch(record["branch"])
     if (not isinstance(record["published_sha"], str)
             or not SHA.fullmatch(record["published_sha"])):
@@ -542,7 +541,6 @@ def _external_record(record, publication_id: str) -> dict:
 
 def _check_product_binding(record, publication_id, *, receipt=False):
     """Validate a product intent, or a self-bound receipt if intent is absent."""
-    from .vcs import check_branch
     from mizu_development.vcs_branches import PUBLISH_OPS
     schema = record.get("schema")
     label = "receipt" if receipt else "intent"
@@ -701,7 +699,6 @@ def _history_matches_entry(entry: dict, index_entry: dict) -> bool:
 
 def _validate_history_fields(entry: dict) -> None:
     """Validate summary and lineage fields of one history record."""
-    from .vcs import check_branch
     from mizu_development.vcs_branches import PUBLISH_OPS
     kind = entry["kind"]
     op = entry["op"]
@@ -799,7 +796,6 @@ class Publication:
         binds the projection; the projection digest is never a code digest.
         Failure: ``Denied``.
         """
-        from .vcs import check_branch
         from mizu_development.vcs_branches import PUBLISH_OPS
         check_branch(branch)
         if op not in PUBLISH_OPS:
@@ -1056,7 +1052,6 @@ class Publication:
         for invalid input or a conflicting receipt.
         """
         policy = policy if policy is not None else PublicationEvidence()
-        from .vcs import check_branch
         check_branch(branch)
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied("Invalid published SHA for external publication")
@@ -1267,7 +1262,6 @@ class Publication:
     def _validate_entries(entries):
         if not isinstance(entries, list):
             raise Denied("Invalid publication key index")
-        from .vcs import check_branch
         fields = _KEY_ENTRY_FIELDS
         entry_ids = {}
         for entry in entries:
@@ -1306,7 +1300,6 @@ class Publication:
 
     @classmethod
     def _validate_key_index(cls, value):
-        from .vcs import check_branch
         if (set(value) != {"schema", "stamp", "entries", "keys", "incomplete"}
                 or type(value["incomplete"]) is not bool):
             raise Denied("Invalid publication key index")
@@ -2304,7 +2297,6 @@ class Publication:
                                           or not SHA.fullmatch(published_sha)):
             raise Denied("Invalid published SHA for publication listing")
         if branch is not None:
-            from .vcs import check_branch
             check_branch(branch)
         store = cls._receipt_store(project_root)
         try:
@@ -2374,7 +2366,6 @@ class Publication:
         A stale, incomplete or corrupt inventory is not proof of absence.
         """
         policy = policy if policy is not None else PublicationEvidence()
-        from .vcs import check_branch
         check_branch(branch)
         if not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest):
             raise Denied("Invalid code digest for publication listing")

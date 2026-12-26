@@ -9,7 +9,7 @@ imports runtime.
 """
 from __future__ import annotations
 
-from mizu import vcs as _vcs
+from mizu_development import vcs as _vcs
 from mizu_development.ci_observation import (ci_cache_limits, _clean_ci_failures,
                              _clean_ci_successes, _clean_ci_check_summaries,
                              _clean_ci_head_coverage, _valid_ci_run,
@@ -176,7 +176,7 @@ def _exact_head_coverage(data, branch, checks, polled_at):
             or data.get("cursor") is not None):
         return None
     sha = data.get("sha")
-    if (not isinstance(sha, str) or not _vcs._SHA.fullmatch(sha)
+    if (not isinstance(sha, str) or not _vcs.SHA.fullmatch(sha)
             or any(row.get("sha") != sha for row in checks)
             or any(row.get("state") not in ("success", "failure") for row in checks)):
         return None

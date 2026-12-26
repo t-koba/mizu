@@ -505,7 +505,7 @@ class ExternalPublicationTests(Fixture):
         record = self.record()
         config, role = with_caps(self, "worker", ["vcs_read"])
         ctx = make_context(self, config, role)
-        with patch("mizu.vcs.invoke") as reader:
+        with patch("mizu_development.vcs.invoke") as reader:
             out = ctx.handle("vcs_read", {"op": "publications"})
         reader.assert_not_called()
         self.assertEqual(out["op"], "publications")
@@ -938,7 +938,7 @@ class ExternalLineageTests(Fixture):
         # With a configured target the missing receipt stays receipt_missing_or_invalid.
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         expected = self.target()
         config, role = with_caps(self, "worker", ["vcs_read"])
@@ -966,7 +966,7 @@ class ExternalLineageTests(Fixture):
     def test_external_lineage_status_ready_and_stale(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         expected = self.target()
         record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()),
@@ -1010,7 +1010,7 @@ class ExternalLineageTests(Fixture):
     def test_malformed_external_lineage_keeps_ci_status(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         expected = self.target()
         record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()),
@@ -1189,7 +1189,7 @@ class LineageTargetExternalTests(Fixture):
     def test_configured_main_binds_and_readies(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         expected = self.target()
         record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()),
@@ -1214,7 +1214,7 @@ class LineageTargetExternalTests(Fixture):
     def test_configured_release_ref_readies(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         expected = self.target(target_ref="refs/heads/release-1")
         fact = self.fact(target_ref="refs/heads/release-1")
@@ -1236,7 +1236,7 @@ class LineageTargetExternalTests(Fixture):
     def test_missing_descriptor_leaves_unconfigured(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         record = Publication.record_external(self.root, **self.base_args())
         self.assertEqual(record["schema"], 3)
@@ -1259,7 +1259,7 @@ class LineageTargetExternalTests(Fixture):
     def test_wrong_repository_and_ref_are_invalid(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         expected = self.target()
         record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()),
@@ -1281,7 +1281,7 @@ class LineageTargetExternalTests(Fixture):
     def test_descriptor_change_makes_prior_stale(self):
         import dataclasses, json, sys
         from unittest.mock import patch
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.process import Result
         old = self.target()
         record = Publication.record_external(self.root, **self.base_args(lineage=self.fact()),

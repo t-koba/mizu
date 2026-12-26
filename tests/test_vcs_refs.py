@@ -4,7 +4,7 @@ import os
 import unittest
 
 from support import Fixture
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import Denied
 from mizu.fs import digest
 
@@ -180,7 +180,7 @@ class VcsRefInjectionTests(Fixture):
         self.assertEqual(result["text"], SHA_A)
 
     def test_read_refuses_workspace_collision_for_nonregular_entries(self):
-        from mizu import vcs as _vcs
+        from mizu_development import vcs as _vcs
         _vcs.inject_refs(self.project.root, {"main": SHA_A})
         worker = self.context("worker")
         collision = self.project.workspace / "refs/remotes/upstream/main"

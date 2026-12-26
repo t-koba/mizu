@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from support import Fixture
 from mizu_development import vcs_reads
-from mizu import vcs
+from mizu_development import vcs
 from mizu.config import load
 from mizu_development.vcs_settings import DEFAULT_ARTIFACT_FULL_READ_CHARS, MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes
 from mizu_development import vcs_proposals

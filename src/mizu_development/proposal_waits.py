@@ -25,7 +25,7 @@ from mizu.smoke_refs import validate_refs
 from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
-from mizu import vcs
+from mizu_development import vcs
 from mizu_development import vcs_responses
 
 KIND = "proposal_merged"

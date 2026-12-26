@@ -29,7 +29,8 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from mizu_development import work_replay, work_view
     from mizu_development import work_writer
 
-from mizu import acceptance, host_records, vcs
+from mizu import acceptance, host_records
+from mizu_development import vcs
 from mizu_development import vcs_responses
 from mizu_development import proposal_waits
 from mizu_development import work_history as work_items

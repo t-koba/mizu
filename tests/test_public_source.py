@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from mizu_development import vcs_branches
 from support import Fixture
-from mizu import vcs
+from mizu_development import vcs
 from mizu.distribution import (
     PUBLIC_SOURCE_ALGORITHM, PUBLIC_SOURCE_SCHEMA, is_public_source_path,
     public_projection, public_source_digest, public_source_identity,

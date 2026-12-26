@@ -28,7 +28,7 @@ from mizu.config import CiRequestEvidence
 from mizu.errors import Denied, LimitExceeded, MizuError
 from mizu.fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_MAX
-from mizu.vcs import check_branch
+from mizu_development.vcs import check_branch
 from mizu_development.vcs_responses import parse_status_runs
 from mizu_development.ci_dispatch import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
                                           MAX_CI_WORKFLOWS, validate_ci_request, validate_ci_runs)

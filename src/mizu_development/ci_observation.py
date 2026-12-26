@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import math
 
-from mizu.errors import ConfigError
+from mizu.errors import ConfigError, Denied
+from .vcs import SHA, check_branch, _reject_terminal_controls
 from mizu.fs import read_json
 from .vcs_settings import (DEFAULT_CI_CACHE_MAX_BRANCHES, DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
                            MAX_CI_CACHE_ROWS, MAX_CI_WAKE_EXTRA_BRANCHES, cache_limits, wake_branches)
@@ -58,12 +59,9 @@ def _valid_ci_run(value) -> str | None:
     try:
         if not isinstance(value, str) or not value or len(value) > 128:
             return None
-        if "\n" in value or "\x00" in value:
-            return None
-        from mizu.vcs import _reject_terminal_controls as _reject_controls
-        _reject_controls(value, "Invalid CI run identity")
+        _reject_terminal_controls(value, "Invalid CI run identity")
         return value
-    except Exception:
+    except Denied:
         return None
 
 
@@ -79,11 +77,6 @@ def _clean_ci_failures(value, config=None, *, live_branches=None, defer_branch_c
     if not isinstance(value, dict):
         return {}
     out: dict = {}
-    try:
-        from mizu.vcs import check_branch as _check_branch
-        from mizu.vcs import _SHA as _sha_re
-    except Exception:
-        return {}
     max_branches, max_checks = ci_cache_limits(config)
     if defer_branch_cap:
         # Until a complete ref inventory is available, retain old branches up
@@ -102,7 +95,7 @@ def _clean_ci_failures(value, config=None, *, live_branches=None, defer_branch_c
             break
         rows = value[branch]
         try:
-            _check_branch(branch)
+            check_branch(branch)
         except Exception:
             continue
         if not isinstance(rows, list):
@@ -118,7 +111,7 @@ def _clean_ci_failures(value, config=None, *, live_branches=None, defer_branch_c
             sha = entry.get("sha")
             check = entry.get("check")
             try:
-                if not isinstance(sha, str) or not _sha_re.fullmatch(sha):
+                if not isinstance(sha, str) or not SHA.fullmatch(sha):
                     continue
                 if (not isinstance(check, str) or not check
                         or len(check) > 256 or "\n" in check or "\x00" in check):
@@ -150,7 +143,6 @@ def _clean_ci_check_summaries(value, config=None, *, live_branches=None) -> dict
     as failures; this mapping contains no history or check/run identities.
     """
     from mizu_development.vcs_responses import MAX_CHECKS
-    from mizu.vcs import _SHA, check_branch
     if not isinstance(value, dict):
         return {}
     max_branches, max_checks = ci_cache_limits(config)
@@ -172,7 +164,7 @@ def _clean_ci_check_summaries(value, config=None, *, live_branches=None) -> dict
                 sha = row.get("sha")
                 count = row.get("non_passing_checks")
                 incomplete = row.get("may_be_incomplete")
-                if (not isinstance(sha, str) or not _SHA.fullmatch(sha)
+                if (not isinstance(sha, str) or not SHA.fullmatch(sha)
                         or type(count) is not int or not 1 <= count <= MAX_CHECKS
                         or type(incomplete) is not bool or sha in kept):
                     raise ValueError("Invalid CI check summary")
@@ -196,7 +188,6 @@ def _clean_ci_head_coverage(value, config=None, *, live_branches=None,
     """
     if not isinstance(value, dict):
         return {}
-    from mizu.vcs import _SHA, check_branch
     interval = None
     if now is not None:
         from mizu_development.vcs_poll_policy import vcs_poll_interval
@@ -224,7 +215,7 @@ def _clean_ci_head_coverage(value, config=None, *, live_branches=None,
             if type(row) is not dict or set(row) != {"sha", "polled_at"}:
                 continue
             sha, polled_at = row["sha"], row["polled_at"]
-            if (not isinstance(sha, str) or not _SHA.fullmatch(sha)
+            if (not isinstance(sha, str) or not SHA.fullmatch(sha)
                     or type(polled_at) not in (int, float)
                     or not math.isfinite(polled_at)):
                 continue
@@ -277,9 +268,8 @@ def _ci_failures_projection(raw, *, limit=MAX_CI_FAILURES, branches=None, config
         if branches is not None:
             if not isinstance(branches, tuple) or len(branches) > MAX_CI_WAKE_BRANCHES:
                 return [], None
-            from mizu.vcs import check_branch as _check_branch
             try:
-                wanted = {_check_branch(item) for item in branches}
+                wanted = {check_branch(item) for item in branches}
             except Exception:
                 return [], None
             # Probe only the configured keys; unrelated raw rows cannot consume
@@ -304,8 +294,7 @@ def _ci_failures_projection(raw, *, limit=MAX_CI_FAILURES, branches=None, config
             # _clean_ci_successes has already checked the citation syntax;
             # revalidate at projection boundary before rendering it.
             try:
-                from mizu.vcs import check_branch as _check_branch
-                citation = _check_branch(success_branch)
+                citation = check_branch(success_branch)
                 if any(character.isspace() for character in citation):
                     continue
             except Exception:

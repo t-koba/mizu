@@ -5,7 +5,7 @@ import re
 
 from mizu.errors import Denied
 from mizu.fs import DIGEST
-from mizu.vcs import _SHA, check_branch
+from mizu_development.vcs import SHA, check_branch
 from .vcs_proposals import check_id
 
 #: Approval body line binding an approval to the exact pushed tree.
@@ -97,7 +97,7 @@ def require_go_approval(project, branch: str, code_digest: str,
         check_id(endpoints.get("id"))
         for _key in ("sha", "base"):
             if (not isinstance(endpoints.get(_key), str)
-                    or not _SHA.fullmatch(endpoints[_key])):
+                    or not SHA.fullmatch(endpoints[_key])):
                 raise Denied(f"Invalid merge proposal {_key} for publication approval")
     if not queue:
         raise Denied("Publication approval requires vcs.approval_queue")

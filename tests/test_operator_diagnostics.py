@@ -4,7 +4,8 @@ import sys
 import unittest
 
 from support import Fixture
-from mizu import materialize, vcs
+from mizu import materialize
+from mizu_development import vcs
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.process import Result, adapter_failure_diagnostic

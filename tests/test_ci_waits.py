@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 
 from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
                      with_vcs_wait_driver)
-from mizu import acceptance, delivery_settlement, vcs
+from mizu import acceptance, delivery_settlement
+from mizu_development import vcs
 from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu.config import PublicationEvidence
@@ -647,7 +648,7 @@ class CiWaitTests(CiWaitFixture):
                            if state in (None, "missing") else
                            checks if state in ("success", "cancelled") else [])
         self.clock += 30
-        with patch("mizu.vcs.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
+        with patch("mizu_development.vcs.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
             data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
         self.assertNotIn("runs", data)
         with patch("mizu.host_drivers.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
@@ -1265,7 +1266,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(result["observed"], 0)
         self.assertEqual(adapter.call_args.args[2], {"op": "status", "branch": "published", "sha": SHA})
         # Existing exact-SHA tool behavior remains filtered.
-        with patch("mizu.vcs.invoke", return_value={"checks": rows}):
+        with patch("mizu_development.vcs.invoke", return_value={"checks": rows}):
             data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
         self.assertEqual(len(data["checks"]), 2)
 

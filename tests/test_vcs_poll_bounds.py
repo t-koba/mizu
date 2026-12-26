@@ -3,7 +3,7 @@ import dataclasses
 import unittest
 
 from support import Fixture, with_vcs_wait_driver
-from mizu import vcs
+from mizu_development import vcs
 from mizu.config import load
 from mizu.errors import Busy, ConfigError
 from mizu.fs import lock

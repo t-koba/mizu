@@ -8,7 +8,8 @@ from unittest.mock import patch
 from mizu_development import open_pages
 from support import Fixture, bind_delivery, forget_work_view
 from mizu_development import vcs_reads
-from mizu import acceptance, check_jobs, vcs
+from mizu import acceptance, check_jobs
+from mizu_development import vcs
 from mizu_development import ci_acceptance
 from mizu.cli import execute, parser
 from mizu.distribution import public_source_identity

@@ -1,24 +1,22 @@
 """Development-owned CI status and proposal response schemas and read boundary.
 
-The kernel keeps the generic VCS adapter transport (``mizu.vcs.invoke``) and
-shared text/SHA/path validation. This module owns the status-run/check and
+The kernel supplies bounded JSON exchange. Development policy owns the
+adapter and shared text/SHA/path validation. This module owns the status-run/check and
 proposal response shapes, exact-SHA filtering, strict wait metadata, proposal
 observation facts and the single status/proposal read boundary built on
-``mizu.vcs.invoke``. Acquisition uses ``vcs_proposals.acquire``.
+``mizu_development.vcs.invoke``. Acquisition uses ``vcs_proposals.acquire``.
 """
 from __future__ import annotations
 
 import datetime as dt
 
 from mizu_development import lineage
-from mizu import vcs as _vcs
+from mizu_development import vcs as _vcs
 from mizu.errors import Denied
 from .vcs_proposals import check_id, check_repo
 from mizu.fs import DIGEST, canonical, digest, read_json
 
-_SHA = _vcs._SHA
-_reject_terminal_controls = _vcs._reject_terminal_controls
-check_branch = _vcs.check_branch
+from .vcs import SHA, _reject_terminal_controls, check_branch
 _short_branch_name = _vcs._short_branch_name
 
 #: Tool-schema maximum opaque proposal-pagination cursor characters.
@@ -83,7 +81,7 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
         request["branch"] = branch
     sha = params.get("sha")
     if sha is not None:
-        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Denied("Invalid VCS sha filter")
         request["sha"] = sha
     expected = None
@@ -231,7 +229,7 @@ def parse_status_runs(data: dict, *, expected=None) -> list:
         validate_ci_utf8(run)
         seen.add(run)
         sha = row["sha"]
-        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Denied("Invalid CI run sha")
         status = row["status"]
         if status not in ("queued", "in_progress", "completed"):
@@ -304,7 +302,7 @@ def parse_status_checks(data: dict) -> list:
         if (not isinstance(state, str) or not state or len(state) > 64):
             raise Denied("Invalid CI check state")
         _reject_terminal_controls(state, "Invalid CI check state")
-        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Denied("Invalid VCS sha for CI check")
         if not isinstance(url, str) or len(url) > 4096:
             raise Denied("Invalid CI log URL")
@@ -387,7 +385,7 @@ def _check_endpoint(value) -> dict:
     repo = check_repo(value.get("repo"))
     check_branch(value.get("ref"))
     sha = value.get("sha")
-    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Denied("Invalid VCS sha for proposal endpoint")
     return {"repo": repo, "ref": value["ref"], "sha": sha}
 
@@ -415,7 +413,7 @@ def _check_review(value) -> dict:
     if verdict not in REVIEW_VERDICTS:
         raise Denied("Invalid VCS proposal review verdict")
     sha = value.get("sha")
-    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Denied("Invalid VCS sha for proposal review")
     return {"reviewer": reviewer, "verdict": verdict, "sha": sha}
 

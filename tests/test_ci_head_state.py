@@ -534,7 +534,7 @@ class CiHeadStateTests(Fixture):
                 path.name for path in self.project.root.glob("vcs-*.json")}
 
         before = evidence_files()
-        with patch("mizu.vcs.invoke") as invoke, \
+        with patch("mizu_development.vcs.invoke") as invoke, \
                 patch("mizu_development.ci_dispatch.request_runs_via") as dispatch, \
                 patch("mizu_development.ci_requests.CiRequests.mark_dispatch") as mark:
             self.facts()

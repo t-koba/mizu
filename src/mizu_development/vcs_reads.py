@@ -4,10 +4,10 @@ from __future__ import annotations
 import hashlib
 import re
 
-from mizu import vcs
+from mizu_development import vcs
 from .vcs_settings import DEFAULT_ARTIFACT_FULL_READ_CHARS, MAX_ARTIFACT_PAGE_BYTES, artifact_page_bytes
 from mizu.errors import Denied
-from mizu.vcs import _SHA, _reject_terminal_controls, check_branch
+from mizu_development.vcs import SHA, _reject_terminal_controls, check_branch
 from . import vcs_proposals, vcs_responses
 
 #: Read-only adapter operations served by ``vcs_read``. Publishing
@@ -188,7 +188,7 @@ def parse_artifacts(data: dict, *, branch: str, sha=None,
             raise Denied("Invalid VCS artifact size")
         content_digest = entry.get("digest", None)
         if content_digest is not None and (
-                not isinstance(content_digest, str) or not _SHA.fullmatch(content_digest)):
+                not isinstance(content_digest, str) or not SHA.fullmatch(content_digest)):
             raise Denied("Invalid VCS artifact digest")
         out.append({"artifact": name, "size": size, "digest": content_digest})
     return {"artifacts": out, "next_cursor": cursor}
@@ -260,7 +260,7 @@ def parse_artifact(data: dict, *, name: str, offset: int = 0, limit=None,
     if data["artifact"] != name:
         raise Denied("Artifact content must match the requested file")
     for key in ("digest", "page_digest"):
-        if not isinstance(data[key], str) or not _SHA.fullmatch(data[key]):
+        if not isinstance(data[key], str) or not SHA.fullmatch(data[key]):
             raise Denied("Invalid VCS artifact content digest")
     content = data["content"]
     if (not isinstance(content, str)
@@ -314,7 +314,7 @@ def parse_ci_reachability(data: dict, *, sha: str) -> dict:
     adapter answer, never a local inference. Failure: ``Denied`` on any
     other shape; no fallback or inferred answer.
     """
-    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Denied("Invalid CI reachability revision")
     if (not isinstance(data, dict)
             or set(data) not in ({"sha", "answer", "reason"}, {"sha", "answer"})):
@@ -342,7 +342,7 @@ def ci_reachable(settings: dict, sha: str) -> dict:
     ``timeout_seconds``/``max_bytes`` bounds; no retries. Failure: ``Denied``
     on an invalid revision, an unconfigured adapter or a malformed reply.
     """
-    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Denied("Invalid CI reachability revision")
     data = vcs.invoke(settings, {"op": CI_REACHABILITY_OP, "sha": sha})
     return parse_ci_reachability(data, sha=sha)
@@ -411,7 +411,7 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     request["branch"] = branch
     sha = params.get("sha")
     if sha is not None:
-        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Denied("Invalid VCS sha filter")
         request["sha"] = sha
     if op == "artifacts":

@@ -74,7 +74,7 @@ def _normalize_ci_wake_branches(branches) -> tuple[str, ...]:
         if (not isinstance(branches, (tuple, list)) or not branches
                 or len(branches) > MAX_CI_WAKE_BRANCHES):
             return ()
-        from mizu.vcs import check_branch
+        from mizu_development.vcs import check_branch
         result = set()
         for value in branches:
             branch = check_branch(value)

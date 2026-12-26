@@ -8,7 +8,8 @@ import test_ci_waits as existing
 
 from test_ci_waits import CiWaitFixture, SHA
 from mizu_development import vcs_reads
-from mizu import publication, vcs
+from mizu import publication
+from mizu_development import vcs
 from mizu_development import ci_waits
 from mizu.errors import Denied
 from mizu.fs import read_json

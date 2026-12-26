@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from support import Fixture
 from mizu_development import vcs_reads
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import Denied
 from mizu_development import vcs_responses
 from mizu_development.ci_polling import poll_ci
@@ -81,7 +81,7 @@ class CiLogSelectorTests(Fixture):
         invalid = (None, False, 1, [], {}, "", "x" * 257, "ci\r", "ci\n",
                    "ci\x00", "ci\t", "ci\x1b[2K", "ci\x7f", "ci\x85",
                    "ci\u202e", "ci\u200b")
-        with patch("mizu.vcs.invoke") as invoke:
+        with patch("mizu_development.vcs.invoke") as invoke:
             for check in invalid:
                 with self.subTest(check=check):
                     args = {"op": "log", "branch": "main", "sha": SHA_A, "check": check}
@@ -97,7 +97,7 @@ class CiLogSelectorTests(Fixture):
     def test_selector_rejected_on_every_other_read_op(self):
         from mizu.protocol import DEFINITIONS
         ops = DEFINITIONS["vcs_read"][1]["properties"]["op"]["enum"]
-        with patch("mizu.vcs.invoke") as invoke:
+        with patch("mizu_development.vcs.invoke") as invoke:
             for op in ops:
                 if op == "log":
                     continue
@@ -113,7 +113,7 @@ class CiLogSelectorTests(Fixture):
         invalid_branches = [{"sha": SHA_A}, {"branch": "../main", "sha": SHA_A},
                             {"branch": "", "sha": SHA_A}]
         invalid_shas = ("", "HEAD", "a" * 39, "a" * 41, "z" * 40, 1)
-        with patch("mizu.vcs.invoke") as invoke:
+        with patch("mizu_development.vcs.invoke") as invoke:
             for params in invalid_branches:
                 for selector in ({}, {"check": "unit"}):
                     args = {"op": "log", **params, **selector}
@@ -1025,7 +1025,7 @@ class CiFailureProjectionTests(Fixture):
 
     def test_pruning_deleted_branch_is_not_reported_as_truncation(self):
         import dataclasses
-        from mizu import vcs
+        from mizu_development import vcs
         config = dataclasses.replace(self.config, vcs=adapter_settings(
             status_code({"checks": []})))
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -1251,7 +1251,7 @@ class CiCacheRetentionTests(Fixture):
                 with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
                       patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
                       patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
-                      patch("mizu.vcs.list_refs", side_effect=error),
+                      patch("mizu_development.vcs.list_refs", side_effect=error),
                       patch("mizu_development.vcs_responses.read_via") as reader):
                     event, = poll_project_vcs(config, self.project, state,
                                               now=15.0, interval=15.0)
@@ -1293,7 +1293,7 @@ class CiCacheRetentionTests(Fixture):
         with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
               patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
               patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
-              patch("mizu.vcs.list_refs",
+              patch("mizu_development.vcs.list_refs",
                     side_effect=AssertionError("not-due poll must not read refs")),
               patch("mizu_development.vcs_responses.read_via",
                     side_effect=AssertionError("not-due poll must not call the adapter"))):
@@ -1427,7 +1427,7 @@ class CiNondeterminismTests(Fixture):
         self.assertEqual(len(state["successes"]), 128)
 
     def test_poll_project_persists_last_ci_poll_outcome(self):
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.fs import read_json
 
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -1452,7 +1452,7 @@ class CiNondeterminismTests(Fixture):
         self.assertIs(read_json(self.project.root / "vcs-poll.json", {})["last_poll_ok"], False)
 
     def test_cross_poll_success_survives_refresh_and_project_persistence(self):
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu.fs import read_json
         from mizu_development.ci_observation import current_ci_failures
         vcs.inject_refs(self.project.root, {"passed": SHA_A, "failed": SHA_B})
@@ -1506,7 +1506,7 @@ class CiNondeterminismTests(Fixture):
                 with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
                       patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
                       patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
-                      patch("mizu.vcs.list_refs",
+                      patch("mizu_development.vcs.list_refs",
                             side_effect=AssertionError("stale daemon must not poll CI")),
                       patch("mizu_development.vcs_responses.read_via",
                             side_effect=AssertionError("stale daemon must not call the adapter"))):

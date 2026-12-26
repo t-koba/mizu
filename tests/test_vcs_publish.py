@@ -11,7 +11,7 @@ import uuid
 from mizu_development import vcs_branches
 from support import Fixture, ScriptDriver, set_project_target
 from mizu_development import vcs_reads
-from mizu import vcs
+from mizu_development import vcs
 from mizu_development import vcs_approval
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest, lock, mkdir, write_json

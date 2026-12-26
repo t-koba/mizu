@@ -4,7 +4,7 @@ from mizu.errors import ConfigError, Denied
 from mizu.fs import MAX_FRAME
 from mizu.kernel.queues import allows
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
-from mizu.vcs import check_branch
+from mizu_development.vcs import check_branch
 from .vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS, POLL_CALL_TIMEOUT_CAP,
                               POLL_FETCH_TIMEOUT_CAP)
 

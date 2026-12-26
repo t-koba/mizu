@@ -2712,8 +2712,8 @@ Grants, handler semantics, retries and evidence requirements do not change.
 
 ## VCS (upstream sync, M1 step 5: grant-gated `sync` refresh plus daemon periodic fetch)
 
-Configures the operator-owned upstream-sync adapter. `src/mizu/vcs.py`
-(`invoke`/`fetch_refs`, plus host-side `inject_refs`/`list_refs`/`read_ref`)
+Configures the operator-owned upstream-sync adapter. `src/mizu_development/vcs.py`
+(`invoke`, plus host-side `inject_refs`/`list_refs`/`read_ref`)
 implements the single-invocation contract and read-only ref injection.
 The runtime dispatches granted VCS operations directly to the installed
 `mizu_development` handlers: `vcs_read_tool` for evidence and adapter reads,
@@ -2723,7 +2723,7 @@ workspace access, process execution and durable receipt storage.
 `src/mizu_development/vcs_responses.py` owns the CI status-run/check and
 proposal response schemas, exact-SHA/wait metadata filtering, proposal
 observation facts and the single status/proposal read boundary built on
-`mizu.vcs.invoke`; `mizu_development.vcs_reads` routes adapter reads and validates the remaining read
+`mizu_development.vcs.invoke`; `mizu_development.vcs_reads` routes adapter reads and validates the remaining read
 operations. `src/mizu_development/ci_requests.py` owns the durable CI
 workflow-attempt ledger and its bounded local reads. `mizu_development.ci_polling`,
 `vcs_proposal_poll` and `vcs_poll_state` own periodic CI/proposal polling and
@@ -3657,10 +3657,6 @@ fallback to a whole read. These integrity checks do not authenticate source
 content: results and retained evidence remain `external-untrusted`. Supporting
 this response schema and codepoint-boundary rejection is the operator adapter's
 responsibility; this read-side API does not modify or deploy that adapter.
-
-The shipped `mizu_development.vcs_responses` policy owns the `status` and
-`proposals` response contracts and their read boundary over generic
-`mizu.vcs.invoke`; `mizu_development.vcs_reads` routes adapter reads and validates the remaining read ops.
 
 `status` responses are normalized to `{op, branch, checks: [{check, state, sha, url?, run?, started_at?, completed_at?, job_seconds?, group?, namespace?, attempt?, terminal?}], trust}` (at most 1024 checks; `check` 1-256 chars, `state` 1-64 chars, `sha` 40/64 hex, `url` max 4096 chars, optional `run` 1-128 chars without newlines/NUL as the opaque adapter run identity, stable per CI run across polls; omit `run` when the adapter cannot report it, in which case wake stays sha-keyed; optional `started_at`/`completed_at` timezone-aware ISO 8601 timestamps of at most 64 chars, which carry when a check started and completed so the job time of a run is derivable from the rows without a project-specific reporter; omit them when the provider cannot report them; when both times are present the completion must not precede the start (the comparison is on the parsed instants, so the same instants in another offset are accepted), an out-of-order pair is `Denied` for the whole response rather than a silently dropped row, and a row carrying both times also carries the derived `job_seconds` (at most seven days), which the product recomputes and never takes from the provider), an optional boolean `terminal` declaring whether the adapter knows the check has concluded (`true` settles an exact CI wait on this row, `false` keeps it unresolved, and an absent value leaves the product's legacy conclusion vocabulary in charge, since `state` is opaque adapter vocabulary)); malformed shapes are `Denied`. `log`/`comments` pass through with `trust: external-untrusted`. Artifact listing pages follow the scope/cursor contract above; `artifact` responses are normalized to `{op, branch, sha?, artifact, digest, content, size, offset, next_offset, page_digest, trust}` (see the byte-page contract above; whole-file reads remain available with the configured character cap (524288 by default)). Results stay `external-untrusted`; an unconfigured adapter fails closed as today, and any role holding `vcs_read` with a visible workspace may use both ops. `proposals` responses are normalized to `{op, branch?, proposals: [{id, state, head, base, draft, mergeable?, checks?, reviews?, url?}], complete?, cursor?, trust}` (at most 256 proposals; `id` 1-128 chars, `state` `open`/`closed`/`merged`, endpoints live `{repo, ref, sha}` or explicit tombstones `{deleted: true, repo, ref}` for removed forks, `draft` bool, `mergeable` bool or unknown, CI check rows reused with each row keeping its own tested sha (rollup checks may run on a merge commit rather than the head sha, so the adapter omits rather than misattaches them), `reviews` at most 64 `{reviewer, verdict, sha}` rows (`approved`/`changes_requested`/`dismissed`, each bound to the exact revision reviewed; absent means unknown, never none), `url` max 4096 chars). The envelope may carry `complete` (bool) and an opaque `cursor` (max 256 chars) for truncated enumerations: callers resume with the cursor, observation flows on partial evidence, and safe mutation stays blocked while required evidence is unavailable. A missing or truncated row never implies terminal disposition; only a reported `state` does. Proposal observations are appended as messages to the configured `[vcs] observation_queue` by `mizu_development.vcs_responses.record_proposal_state`: its id is derived from the proposal id and rendered facts, so identical facts append nothing while changed head/base/check/state facts append a new message. The body carries facts only, never per-run log URLs. Check details use a fixed 16-KiB UTF-8 budget; oversized sets retain a failure-first bounded preview plus a deterministic SHA-256 over all normalized check name/state/SHA facts, so omitted rows still trigger revisions and can be queried through `vcs_read proposals`. Missing rows in even a complete enumeration never imply closed, merged, or any other terminal state; only an explicit validated row can revise an existing record.
 The daemon's private branch-head cache also accepts optional raw `status`

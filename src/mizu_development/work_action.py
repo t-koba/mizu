@@ -16,7 +16,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance, vcs
+from mizu import acceptance
+from mizu_development import vcs
 from mizu_development import vcs_responses
 from mizu_development import ci_waits
 from mizu_development import proposal_waits

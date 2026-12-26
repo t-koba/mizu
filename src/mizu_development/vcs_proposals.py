@@ -1,8 +1,8 @@
 """Pinned external proposal content and disposition through the host VCS transport."""
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
-from mizu.vcs import _SHA, _reject_terminal_controls, check_branch
+from mizu_development.vcs import SHA, _reject_terminal_controls, check_branch
 
 MAX_ACQUIRE_CONTENT = 524288
 
@@ -36,7 +36,7 @@ def acquire(settings: dict, params: dict, *, cancel=lambda: False) -> dict:
         raise Denied("Invalid VCS acquisition parameters")
     proposal_id = check_id(params.get("id"))
     acquire_sha = params.get("sha")
-    if not isinstance(acquire_sha, str) or not _SHA.fullmatch(acquire_sha):
+    if not isinstance(acquire_sha, str) or not SHA.fullmatch(acquire_sha):
         raise Denied("Invalid VCS sha for acquisition")
     scope = params.get("scope")
     if scope not in ("head", "full"):
@@ -45,7 +45,7 @@ def acquire(settings: dict, params: dict, *, cancel=lambda: False) -> dict:
     if scope == "head":
         if base_sha is not None:
             raise Denied("Head acquisition binds no base revision")
-    elif base_sha is not None and (not isinstance(base_sha, str) or not _SHA.fullmatch(base_sha)):
+    elif base_sha is not None and (not isinstance(base_sha, str) or not SHA.fullmatch(base_sha)):
         raise Denied("Invalid VCS base sha for acquisition")
     request = {"op": "acquire", "id": proposal_id, "sha": acquire_sha, "scope": scope}
     if base_sha is not None:
@@ -59,7 +59,7 @@ def acquire(settings: dict, params: dict, *, cancel=lambda: False) -> dict:
     if any(data[key] != request[key] for key in keys & request.keys()):
         raise Denied("Acquired content must match the requested proposal revision and scope")
     bound = data.get("base_sha")
-    if scope == "full" and (not isinstance(bound, str) or not _SHA.fullmatch(bound)):
+    if scope == "full" and (not isinstance(bound, str) or not SHA.fullmatch(bound)):
         raise Denied("Invalid VCS base sha for acquisition")
     content = data["content"]
     if not isinstance(content, str) or len(content) > MAX_ACQUIRE_CONTENT:
@@ -115,7 +115,7 @@ def close_if_adopted_via(settings: dict, pins: dict, *, cancel=lambda: False,
         raise Denied("Conditional close requires the exact proposal and target pins")
     check_id(pins["id"])
     for key in ("head_sha", "base_sha", "target_sha"):
-        if not isinstance(pins.get(key), str) or not _SHA.fullmatch(pins[key]):
+        if not isinstance(pins.get(key), str) or not SHA.fullmatch(pins[key]):
             raise Denied(f"Invalid {key} for conditional close")
     check_repo(pins.get("target_repo"))
     check_branch(pins.get("target_ref"))
@@ -202,9 +202,9 @@ def dispose_via(settings: dict, op: str, proposal_id: str, expected_sha,
     if not isinstance(settings, dict) or settings.get(grant) is not True:
         raise Denied(f"Proposal {op} is not granted in VCS configuration")
     check_id(proposal_id)
-    if not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha):
+    if not isinstance(expected_sha, str) or not SHA.fullmatch(expected_sha):
         raise Denied("Invalid expected proposal sha")
-    if not isinstance(base_sha, str) or not _SHA.fullmatch(base_sha):
+    if not isinstance(base_sha, str) or not SHA.fullmatch(base_sha):
         raise Denied("Invalid expected proposal base")
     check_branch(target)
     data = vcs.invoke(settings, {"op": op, "id": proposal_id, "sha": expected_sha,

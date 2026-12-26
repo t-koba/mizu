@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from mizu_development import vcs_reads
-from mizu import vcs
+from mizu_development import vcs
 from mizu_development import ci_waits
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu_development.ci_requests import CiRequests, request_id
@@ -64,7 +64,7 @@ class ReachabilityValidatorTests(TestCase):
     def test_query_is_internal_one_adapter_call_and_not_a_role_op(self):
         settings = {"command": ["adapter"], "timeout_seconds": 5, "max_bytes": 1024}
         response = {"sha": SHA, "answer": "no", "reason": REASON}
-        with patch("mizu.vcs.invoke", return_value=response) as invoke:
+        with patch("mizu_development.vcs.invoke", return_value=response) as invoke:
             result = vcs_reads.ci_reachable(settings, SHA)
         self.assertEqual(result, {"answer": "no", "reason": REASON})
         invoke.assert_called_once_with(settings, {"op": "ci_reachable", "sha": SHA})
@@ -127,8 +127,8 @@ class UnreachableCiWaitTests(CiWaitFixture):
         with self.answered("no", REASON):
             self.assertEqual(self.live()["state"], "impossible")
             self.assertEqual(self.live()["reason"], REASON)
-        for inventory in (patch("mizu.vcs.list_refs", side_effect=OSError("unreadable")),
-                          patch("mizu.vcs.list_refs", return_value=["../escape"])):
+        for inventory in (patch("mizu_development.vcs.list_refs", side_effect=OSError("unreadable")),
+                          patch("mizu_development.vcs.list_refs", return_value=["../escape"])):
             with inventory:
                 with self.answered("no", REASON):
                     self.assertEqual(self.live()["state"], "impossible")

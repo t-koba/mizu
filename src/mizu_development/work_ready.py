@@ -7,6 +7,7 @@ import heapq
 import re
 
 from mizu.fs import is_digest
+from .vcs import SHA
 from mizu_development.work_records import (
     DIGEST,
     MAX_TITLE,
@@ -20,7 +21,7 @@ from mizu_development.work_records import (
 )
 from mizu_development.work_wait_shapes import validate_code_change_wait
 from mizu_development.work_object_waits import current_object_target, exact_work_reader, object_wait_target
-from mizu_development import work_records, work_replay, work_view
+from mizu_development import vcs, work_records, work_replay, work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 132
@@ -32,9 +33,7 @@ _HOST_RECORD = re.compile("host/[a-z][a-z0-9_-]{0,62}/" + DIGEST.pattern)
 
 def _validate_ci_wait(wait):
     """Validate a stored receipt-pinned ``ci`` wait in normalized form."""
-    from mizu import vcs
     from mizu_development import ci_waits
-    from mizu.publication import SHA
     from mizu.smoke_refs import validate_refs
 
     # Runtime wait validation strips, validates and reattaches this outer field
@@ -108,7 +107,6 @@ def _ci_verdict(wait, evidence):
 
 def _validate_publication_ci_wait(wait):
     """Validate the outer stored ``publication_ci`` wait, including smoke refs."""
-    from mizu import vcs
     from mizu_development import ci_waits
     from mizu.smoke_refs import validate_refs
 
@@ -182,7 +180,6 @@ def _publication_outcome_is_exact(wait, row, record):
 
 def _validate_proposal_merged_wait(wait):
     """Validate the exact normalized stored ``proposal_merged`` wait shape."""
-    from mizu import vcs
     from mizu_development import vcs_responses
     from mizu.smoke_refs import validate_refs
 
@@ -246,7 +243,6 @@ def _proposal_merged_verdict(wait, row, evidence, *, local_report, event=None):
             or proposal.get("id") != wait["proposal_id"]
             or proposal.get("head") != wait["head"] or proposal.get("base") != wait["base"]):
         return None
-    from mizu import vcs
     from mizu_development import vcs_responses
     state = proposal.get("state")
     if not isinstance(state, str) or state not in vcs_responses.PROPOSAL_STATES:
@@ -320,7 +316,6 @@ def _publication_ci_exact_verdict(wait, row, evidence):
         return "pending"
     if (state == "published" and evidence["receipt_matches"] == 1
             and isinstance(receipt, dict) and isinstance(status, dict) and outcome is None):
-        from mizu.publication import SHA
         if (not is_digest(receipt.get("publication_id"))
                 or receipt.get("branch") != wait["branch"]
                 or receipt.get("code_digest") != wait["code_digest"]
@@ -356,7 +351,6 @@ def _descendant_candidate_verdict(wait, candidate):
     must carry the mandatory ``snapshot_id`` equal to the candidate snapshot
     id.
     """
-    from mizu.publication import SHA
     if (not isinstance(candidate, dict) or set(candidate) != _DESCENDANT_CANDIDATE_FIELDS):
         return None
     snapshot = candidate.get("snapshot")
@@ -1234,7 +1228,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             raise ConversionError(
                 "ready-work publication_ci waits require a positive descendant budget")
         try:
-            from mizu import vcs
             vcs.check_branch(publication_ci_branch)
         except Exception as exc:
             raise ConversionError("invalid ready-work publication_ci branch policy") from exc

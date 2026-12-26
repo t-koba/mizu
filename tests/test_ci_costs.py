@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import ci_binding, Fixture
-from mizu import vcs
+from mizu_development import vcs
 
 DRIVER = (Path(__file__).resolve().parents[1] / "examples" / "development"
           / "drivers" / "ci_costs_driver.py")
@@ -316,7 +316,7 @@ class CostReadTests(Fixture):
     def test_real_receipt_path_status_evidence_and_dispatch_utc_day(self):
         self.dispatch()
         self.dispatch(("lint", "docs"))  # two singleton markers sharing one batch id
-        with patch("mizu.vcs.invoke", return_value={"checks": [check()]}) as provider:
+        with patch("mizu_development.vcs.invoke", return_value={"checks": [check()]}) as provider:
             out = self.ctx.handle("vcs_read", {"op": "ci_costs"})
         self.assertEqual(provider.call_count, 1)
         params = provider.call_args.args[1]
@@ -338,7 +338,7 @@ class CostReadTests(Fixture):
 
     def test_no_provider_calls_from_count_listing_or_invalid_receipt(self):
         self.dispatch(publication=PUB, resolved=False)
-        with patch("mizu.vcs.invoke", side_effect=AssertionError("no provider")):
+        with patch("mizu_development.vcs.invoke", side_effect=AssertionError("no provider")):
             counts = self.ctx.handle("vcs_read", {"op": "ci_requests"})
             out = self.ctx.handle("vcs_read", {"op": "ci_costs"})
         self.assertEqual(counts["total"], 1)
@@ -347,7 +347,7 @@ class CostReadTests(Fixture):
 
     def test_malformed_status_is_unavailable_without_erasing_dispatch(self):
         self.dispatch()
-        with patch("mizu.vcs.invoke", return_value={"checks": [check(attempt=0)]}):
+        with patch("mizu_development.vcs.invoke", return_value={"checks": [check(attempt=0)]}):
             out = self.ctx.handle("vcs_read", {"op": "ci_costs"})
         self.assertEqual(out["total"], 1)
         self.assertIsNone(out["observed_wall_seconds"])
@@ -356,7 +356,7 @@ class CostReadTests(Fixture):
     def test_pagination_and_bounded_status_calls(self):
         for i in range(10):
             self.dispatch((f"workflow-{i}",))
-        with patch("mizu.vcs.invoke", return_value={"checks": [check()]}) as provider:
+        with patch("mizu_development.vcs.invoke", return_value={"checks": [check()]}) as provider:
             first = self.ctx.handle("vcs_read", {"op": "ci_costs"})
             second = self.ctx.handle("vcs_read", {"op": "ci_costs", "limit": 2, "offset": 8})
         self.assertEqual(provider.call_count, 2)  # one receipt per page
@@ -383,7 +383,7 @@ class CostReadTests(Fixture):
             self.ctx.config = dataclasses.replace(self.config, ci_requests=policy)
             for op in ("ci_requests", "ci_costs"):
                 with self.subTest(policy=policy, op=op), patch(
-                        "mizu.vcs.invoke", return_value={"checks": [check()]}):
+                        "mizu_development.vcs.invoke", return_value={"checks": [check()]}):
                     out = self.ctx.handle("vcs_read", {"op": op})
                     self.assertEqual(out["total"], total)
                     self.assertEqual(out["scan_stopped"], total < 3 or unknown)
@@ -416,7 +416,7 @@ class CostReadTests(Fixture):
         self.assertEqual(sum(call.args[1]["op"] == "status" for call in read.call_args_list), 8)
 
     def test_bounds_and_op_specific_arguments_fail_closed(self):
-        with patch("mizu.vcs.invoke", side_effect=AssertionError("no provider")):
+        with patch("mizu_development.vcs.invoke", side_effect=AssertionError("no provider")):
             for args in ({"limit": 0}, {"limit": 9}, {"limit": True}, {"offset": -1},
                          {"offset": 1000}, {"offset": 1.0}, {"branch": "published"}):
                 with self.subTest(args=args), self.assertRaises(Denied):

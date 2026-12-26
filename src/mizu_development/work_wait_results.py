@@ -8,7 +8,7 @@ from functools import partial
 
 from mizu_development import lifecycle, work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
-from mizu import vcs
+from mizu_development import vcs
 from mizu_development import vcs_responses
 from mizu_development import ci_waits
 from mizu.errors import Denied, MizuError
@@ -18,7 +18,8 @@ from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
 from mizu.message_acks import Source
-from mizu.publication import KEY_INDEX_DIR, KEY_INDEX_FILE, Publication, SHA
+from mizu.publication import KEY_INDEX_DIR, KEY_INDEX_FILE, Publication
+from .vcs import SHA
 
 QUEUE = "work_wait_results"
 ACK_QUEUE = "work_wait_result_acks"

@@ -121,8 +121,8 @@ Wait grammar, registration, validation and readiness (transferred):
 - VCS response boundary: CI status-run/check and proposal response parsing
   (including embedded proposal check rows), exact-SHA/wait metadata filtering,
   proposal observation facts and the single status/proposal read boundary moved
-  to `mizu_development.vcs_responses` over the generic `mizu.vcs.invoke`
-  transport. `mizu_development.vcs_reads` routes adapter reads and validates the remaining read operations.
+  to `mizu_development.vcs_responses` over `mizu_development.vcs.invoke`
+  and the kernel’s bounded JSON exchange. `mizu_development.vcs_reads` routes adapter reads and validates the remaining read operations.
   The CI/proposal polling policies and persisted poll-state merge moved with
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.

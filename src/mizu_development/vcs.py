@@ -32,10 +32,10 @@ import re
 import stat
 from pathlib import Path
 
-from .errors import Denied
-from .fs import atomic_write, relative_parts, safe_read
-from .kernel.drivers import exchange
-from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, run
+from mizu.errors import Denied
+from mizu.fs import atomic_write, relative_parts, safe_read
+from mizu.kernel.drivers import exchange
+from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, run
 
 #: Virtual tool prefix for injected upstream refs. Model ``files``/``read``
 #: paths use this prefix; on disk the store lives outside the product
@@ -52,7 +52,7 @@ MAX_REFS = 4096
 #: Ref file content bound for reads (a hex sha plus newline is far smaller).
 REF_CONTENT_MAX = 4096
 
-_SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
+SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
 
 #: Forge-controlled strings are rendered into terminals and message bodies,
 #: so terminal-escape and bidi controls must fail closed at ingestion (see
@@ -98,7 +98,7 @@ def invoke(settings: dict, request: dict, *, cancel=lambda: False,
 
 
 def validate_refs(refs) -> dict:
-    """Validate a ``{name: sha}`` mapping shared by fetch and injection.
+    """Validate a ``{name: sha}`` mapping before injection.
 
     Schema: names are ``refs/remotes/upstream/``-relative paths (nonempty,
     at most 512 chars, no NUL/newlines/backslashes/colons, no empty/``.``/
@@ -114,7 +114,7 @@ def validate_refs(refs) -> dict:
         # before injection prunes anything from the previous view.
         if any(name[:i] in refs for i, char in enumerate(name) if char == "/"):
             raise Denied("Conflicting VCS ref paths")
-        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Denied("Invalid VCS ref digest")
     return dict(refs)
 
@@ -129,17 +129,6 @@ def _check_ref_name(name) -> None:
         raise Denied("Invalid VCS ref name")
     if any(part in ("", ".", "..") for part in name.split("/")):
         raise Denied("Invalid VCS ref name")
-
-
-def fetch_refs(settings: dict, *, cancel=lambda: False) -> dict:
-    """Fetch upstream refs via ``{"op": "fetch"}`` and validate the shape.
-
-    Schema: response ``{"refs": {name: sha}}`` validated by
-    ``validate_refs``. Bounds: at most 4096 refs. Trust: refs are
-    external-untrusted until merged and verified. Failure: ``Denied``.
-    """
-    data = invoke(settings, {"op": "fetch"}, cancel=cancel)
-    return {"refs": validate_refs(data.get("refs")), "trust": "external-untrusted"}
 
 
 def _store_base(project_root: Path) -> Path:
@@ -327,7 +316,7 @@ def read_ref(project_root: Path, name: str) -> str:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise Denied("Invalid upstream ref content") from exc
-    if not _SHA.fullmatch(text.strip()):
+    if not SHA.fullmatch(text.strip()):
         raise Denied("Invalid upstream ref content")
     return text.strip()
 

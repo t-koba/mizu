@@ -2,10 +2,10 @@
 import datetime as dt
 
 from mizu_development import lineage
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import Denied
 from mizu.fs import DIGEST
-from mizu.vcs import _SHA, _check_ref_name, _short_branch_name, check_branch
+from mizu_development.vcs import SHA, _check_ref_name, _short_branch_name, check_branch
 from .vcs_proposals import check_id
 
 PUBLISH_OPS = frozenset({"push", "pr"})
@@ -59,7 +59,7 @@ def publish_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     if not isinstance(publication_id, str) or not DIGEST.fullmatch(publication_id):
         raise Denied("Invalid publication ID")
     source_commit = params.get("source_commit")
-    if not isinstance(source_commit, str) or not _SHA.fullmatch(source_commit):
+    if not isinstance(source_commit, str) or not SHA.fullmatch(source_commit):
         raise Denied("Invalid source commit for publication")
     expected = lineage.check_target(settings.get("lineage_target"))
     lineage_request = {"op": op, "branch": branch, "digest": code_digest,
@@ -85,7 +85,7 @@ def publish_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     if data.get("publication_id") != publication_id:
         raise Denied("VCS adapter must confirm the publication ID")
     published_sha = data.get("published_sha")
-    if not isinstance(published_sha, str) or not _SHA.fullmatch(published_sha):
+    if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
         raise Denied("VCS adapter must return an exact published_sha")
     observed = lineage.observe(data.get("lineage"), published_sha, started,
                                dt.datetime.now(dt.timezone.utc), expected)
@@ -177,7 +177,7 @@ def retire_via(settings: dict, branch, expected_sha, *, cancel=lambda: False,
     if not isinstance(settings, dict) or settings.get("retire_grant") is not True:
         raise Denied("Branch retirement is not granted in VCS configuration")
     check_branch(branch)
-    if not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha):
+    if not isinstance(expected_sha, str) or not SHA.fullmatch(expected_sha):
         raise Denied("Invalid expected branch sha")
     classification = classify_branch(
         branch, owned_prefixes=settings.get("owned_prefixes", ()),

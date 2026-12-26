@@ -26,7 +26,7 @@ def vcs_settings(command=None, timeout=5):
 
 class AdapterCancelForwardingTests(unittest.TestCase):
     def test_vcs_invoke_forwards_cancel(self):
-        from mizu import vcs
+        from mizu_development import vcs
         with patch.object(vcs, "run", boom):
             with self.assertRaises(Sentinel):
                 vcs.invoke(vcs_settings(), {"op": "status"}, cancel=lambda: True)
@@ -43,7 +43,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
             self.assertTrue(boom.kwargs["cancel"]())
 
     def test_read_via_forwards_cancel(self):
-        from mizu import vcs
+        from mizu_development import vcs
         from mizu_development import vcs_responses
         for read in (
             lambda: vcs_reads.read_via(vcs_settings(), "log", {"branch": "main"},
@@ -57,10 +57,9 @@ class AdapterCancelForwardingTests(unittest.TestCase):
                 self.assertTrue(boom.kwargs["cancel"]())
 
     def test_mutating_helpers_forward_cancel(self):
-        from mizu import vcs
+        from mizu_development import vcs
         sha = "a" * 40
         cases = [
-            (vcs.fetch_refs, (vcs_settings(),), {}),
             (vcs_branches.retire_via, (vcs_settings(), "mizu/main", sha),
              {"retire_grant": True, "owned_prefixes": ["mizu/"]}),
             (vcs_proposals.dispose_via, (vcs_settings(), "close", "pr-1", sha, sha, "main"), {"close_grant": True}),
@@ -76,7 +75,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
                     self.assertTrue(boom.kwargs["cancel"]())
 
     def test_close_if_adopted_forwards_cancel(self):
-        from mizu import vcs
+        from mizu_development import vcs
         pins = {"id": "pr-1", "head_sha": "a" * 40, "base_sha": "b" * 40,
                 "target_repo": "forge:owner/repo", "target_ref": "main",
                 "target_sha": "c" * 40}
@@ -88,7 +87,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
             self.assertTrue(boom.kwargs["cancel"]())
 
     def test_publish_via_forwards_cancel(self):
-        from mizu import vcs
+        from mizu_development import vcs
         settings = vcs_settings()
         with patch.object(vcs, "run", boom):
             with self.assertRaises(Sentinel):

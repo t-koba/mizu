@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import ConfigError, Denied
 from mizu.runtime import Engine, check_consult_role
 from mizu_development.vcs_upstream_poll import refresh_upstream
@@ -88,10 +88,13 @@ class VcsSyncTests(Fixture):
 
     def test_sync_reports_host_errors_without_a_success_receipt(self):
         ctx = self._synced_context()
-        with patch.object(vcs, "fetch_refs", side_effect=OSError("fetch failed")) as fetch:
+        with patch.object(vcs, "invoke", side_effect=OSError("fetch failed")) as fetch:
             with self.assertRaisesRegex(Denied, "Upstream sync is unavailable: fetch failed"):
                 ctx.handle("sync", {})
             self.assertEqual(fetch.call_args.kwargs["cancel"], ctx.tools_cancelled)
+        with patch.object(vcs, "invoke", return_value={"refs": "bad"}):
+            with self.assertRaisesRegex(Denied, "refs object"):
+                ctx.handle("sync", {})
         with patch.object(vcs, "inject_refs", side_effect=OSError("inject failed")):
             with self.assertRaisesRegex(Denied, "Upstream refs are unavailable: inject failed"):
                 ctx.handle("sync", {})

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 from support import Fixture
-from mizu import vcs
+from mizu_development import vcs
 from mizu.errors import Denied
 
 
@@ -18,12 +18,6 @@ class VcsAdapterTests(Fixture):
         out = vcs.invoke(settings([sys.executable, "-c", code]), {"op": "fetch"})
         self.assertEqual(out, {"refs": {}})
 
-    def test_fetch_refs_validates_shape(self):
-        good = "import sys,json; json.load(sys.stdin); print(json.dumps({'refs': {'main': '%s'}}))" % ("a" * 40)
-        self.assertEqual(vcs.fetch_refs(settings([sys.executable, "-c", good]))["refs"], {"main": "a" * 40})
-        bad = "import sys,json; json.load(sys.stdin); print(json.dumps({'refs': 'bad'}))"
-        with self.assertRaises(Denied):
-            vcs.fetch_refs(settings([sys.executable, "-c", bad]))
         wrong = "import sys,json; json.load(sys.stdin); print(json.dumps([1,2]))"
         with self.assertRaises(Denied):
             vcs.invoke(settings([sys.executable, "-c", wrong]), {"op": "fetch"})

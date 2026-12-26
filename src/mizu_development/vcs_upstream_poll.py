@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from mizu.errors import Denied
-from mizu import vcs as _vcs
+from mizu_development import vcs as _vcs
 from mizu.fs import now as now_iso, write_json
 from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                               vcs_default_branch, vcs_poll_fetch_timeout)
@@ -11,7 +11,7 @@ from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
 def _refresh(settings, project, *, cancel=lambda: False) -> dict:
     """One trusted fetch and injection; neither path edits the worktree."""
     try:
-        refs = _vcs.fetch_refs(settings, cancel=cancel)["refs"]
+        refs = _vcs.invoke(settings, {"op": "fetch"}, cancel=cancel).get("refs")
     except OSError as exc:
         raise Denied(f"Upstream sync is unavailable: {exc}") from exc
     try:

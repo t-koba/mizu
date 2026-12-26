@@ -26,7 +26,8 @@ from mizu.protocol import tool_definitions
 from mizu.project import Project
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
-from mizu import host_drivers, vcs
+from mizu import host_drivers
+from mizu_development import vcs
 from mizu_development import ci_dispatch
 from mizu.process import adapter_text_diagnostic
 from mizu.runtime import Context, Engine
@@ -542,7 +543,7 @@ class CiRequestTests(PublicationFixture):
         path = store._seek_path(pub)
         path.unlink()
         with patch.object(CiRequests, "_rows", side_effect=AssertionError("shared scan")), \
-                patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+                patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             for damaged in (False, True):
                 if damaged:
                     path.write_bytes(b"{}")
@@ -560,7 +561,7 @@ class CiRequestTests(PublicationFixture):
         ctx = self.context(runs())
         store = CiRequests(self.project.root)
         pub = self.receipt["publication_id"]
-        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+        with patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             with patch.object(ctx, "config", dataclasses.replace(
                     ctx.config, ci_requests=CiRequestEvidence(record_limit=1))):
                 with self.assertRaisesRegex(Denied, "record limit"):
@@ -841,9 +842,9 @@ class CiRequestTests(PublicationFixture):
         for method, op in ((ci_dispatch.request_runs_via, "request_runs"),
                            (ci_dispatch.reconcile_runs_via, "reconcile_runs")):
             settings = adapter_settings({})
-            with patch("mizu.vcs.invoke", return_value={**envelope, "outcomes": [run, refused]}) as invoke:
+            with patch("mizu_development.vcs.invoke", return_value={**envelope, "outcomes": [run, refused]}) as invoke:
                 result = ci_call(method, settings, publication, SHA, calls)
-            with patch("mizu.vcs.invoke") as adapter, self.assertRaises(Denied):
+            with patch("mizu_development.vcs.invoke") as adapter, self.assertRaises(Denied):
                 ci_call(method, settings, publication, SHA,
                         [calls[0], {**calls[1], "request_id": calls[0]["request_id"]}])
             adapter.assert_not_called()
@@ -863,7 +864,7 @@ class CiRequestTests(PublicationFixture):
                     [{**run, "run": {**run["run"], "run_id": "\ud800"}}],
                 )),
             ):
-                with self.subTest(op=op, response=bad), patch("mizu.vcs.invoke", return_value=bad):
+                with self.subTest(op=op, response=bad), patch("mizu_development.vcs.invoke", return_value=bad):
                     with self.assertRaises(Denied):
                         ci_call(method, settings, publication, SHA, calls)
 
@@ -872,7 +873,7 @@ class CiRequestTests(PublicationFixture):
         calls = [{"workflow": w, "request_id": request_id(publication, SHA, [w]), "attempt": 1}
                  for w in map(str, range(9))]
         settings = adapter_settings({})
-        with patch("mizu.vcs.invoke") as invoke, self.assertRaises(Denied):
+        with patch("mizu_development.vcs.invoke") as invoke, self.assertRaises(Denied):
             ci_call(ci_dispatch.request_runs_via, settings, publication, SHA, calls)
         invoke.assert_not_called()
 
@@ -882,7 +883,7 @@ class CiRequestTests(PublicationFixture):
         response = {"publication_id": publication, "sha": SHA, "outcomes": [
             {**call, "outcome": "not_dispatched", "reason_code": "provider_rejected",
              "diagnostic": "abcdefgh"}]}
-        with patch("mizu.vcs.invoke", return_value=response):
+        with patch("mizu_development.vcs.invoke", return_value=response):
             result, = ci_call(ci_dispatch.request_runs_via,
                              adapter_settings({}, diagnostic_bytes=4), publication, SHA, [call])
             hidden, = ci_call(ci_dispatch.request_runs_via,
@@ -891,7 +892,7 @@ class CiRequestTests(PublicationFixture):
                          "\nAdapter diagnostic (external-untrusted; CI driver; tail capped at 4 bytes):\nefgh")
         self.assertNotIn("diagnostic", hidden)
         response["outcomes"][0]["diagnostic"] = ["bad"]
-        with patch("mizu.vcs.invoke", return_value=response), self.assertRaisesRegex(Denied, "diagnostic"):
+        with patch("mizu_development.vcs.invoke", return_value=response), self.assertRaisesRegex(Denied, "diagnostic"):
             ci_call(ci_dispatch.request_runs_via, adapter_settings({}, diagnostic_bytes=8),
                     publication, SHA, [call])
 
@@ -1158,7 +1159,7 @@ class CiRequestTests(PublicationFixture):
             return original(path, value, exclusive=exclusive)
 
         with patch("mizu_development.ci_requests.write_json", side_effect=faulty), \
-                patch("mizu.vcs.run") as adapter:
+                patch("mizu_development.vcs.run") as adapter:
             with self.assertRaises(OSError):
                 self.request(self.context({"runs": [ci_run, lint_run]}),
                              workflows=workflows)
@@ -1180,7 +1181,7 @@ class CiRequestTests(PublicationFixture):
         proof = store._seek_path(publication)
         saved = proof.read_bytes()
         proof.unlink()
-        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+        with patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             with self.assertRaisesRegex(Denied, "Missing CI request seek proof"):
                 self.request(self.context({}), workflows=workflows)
         self.assertEqual(read_json(journal_path), journal)
@@ -1189,7 +1190,7 @@ class CiRequestTests(PublicationFixture):
         # Recovery would spend; only committed replay is read-only.
         tight = self.context({})
         tight.config = dataclasses.replace(tight.config, ci_requests=CiRequestEvidence(record_limit=1))
-        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+        with patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             with self.assertRaisesRegex(Denied, "record limit"):
                 self.request(tight, workflows)
         self.assertEqual(read_json(journal_path), journal)
@@ -1199,7 +1200,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual({run["workflow"]: run for run in result["runs"]},
                          {"ci": ci_run, "lint": lint_run})
         self.assertFalse(journal_path.exists())
-        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+        with patch("mizu_development.vcs.run", side_effect=AssertionError("adapter called")):
             replay = self.request(tight, workflows)
         self.assertTrue(replay["replayed"])
         self.assertEqual(replay["runs"], result["runs"])
@@ -1237,7 +1238,7 @@ class CiRequestTests(PublicationFixture):
                     return result
 
                 with patch("mizu_development.ci_requests.write_json", side_effect=crash_after_intent):
-                    with patch("mizu.vcs.run",
+                    with patch("mizu_development.vcs.run",
                                side_effect=lambda *args, **kwargs: os._exit(99)):
                         self.request(self.context({"runs": [ci_run, lint_run]}),
                                      workflows=workflows)
@@ -1251,7 +1252,7 @@ class CiRequestTests(PublicationFixture):
         self.assertTrue(all(not store._path(identity, "dispatch").exists()
                             for identity in identities))
 
-        with patch("mizu.vcs.run") as adapter:
+        with patch("mizu_development.vcs.run") as adapter:
             with self.assertRaisesRegex(Denied, "reservation is still pending"):
                 self.request(self.context({"runs": [ci_run]}), workflows=("ci",))
         adapter.assert_not_called()
@@ -1296,7 +1297,7 @@ class CiRequestTests(PublicationFixture):
                     return original(path, value, exclusive=exclusive)
 
                 with patch("mizu_development.ci_requests.write_json", side_effect=faulty):
-                    with patch("mizu.vcs.run",
+                    with patch("mizu_development.vcs.run",
                                side_effect=lambda *args, **kwargs: os._exit(99)):
                         self.request(self.context({"runs": [ci_run, lint_run]}),
                                      workflows=workflows)
@@ -1323,7 +1324,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual({identity for identity, _ in entries}, {ci_id, lint_id})
         # Neither a partial replay nor an orphan outcome on the missing sibling
         # can invoke the provider or consume the reservation.
-        with patch("mizu.vcs.run") as adapter:
+        with patch("mizu_development.vcs.run") as adapter:
             with self.assertRaisesRegex(Denied, "pending"):
                 self.request(self.context({}), workflows=("ci",))
             orphan = store._path(lint_id, "request")
@@ -1372,7 +1373,7 @@ class CiRequestTests(PublicationFixture):
             try:
                 with patch.object(CiRequests, "_reserve_commit_locked",
                                   side_effect=lambda *args, **kwargs: os._exit(91)):
-                    with patch("mizu.vcs.run",
+                    with patch("mizu_development.vcs.run",
                                side_effect=lambda *args, **kwargs: os._exit(99)):
                         self.request(self.context({"runs": [ci_run, lint_run]}),
                                      workflows=workflows)
@@ -1492,7 +1493,7 @@ class CiRequestTests(PublicationFixture):
             self.assertTrue(invalid)
             with self.assertRaises(Denied):
                 store.recover_uncommitted(batch, template)
-            with patch("mizu.vcs.run") as adapter:
+            with patch("mizu_development.vcs.run") as adapter:
                 with self.assertRaises(Denied):
                     self.request(self.context({"runs": [ci_run, lint_run]}),
                                  workflows=workflows)
@@ -1517,7 +1518,7 @@ class CiRequestTests(PublicationFixture):
                 adapter.assert_not_called()
         bad_markers = [dict(marker_lint, request_id=ci_id)]
         journal_path.write_bytes(canonical({**journal, "markers": bad_markers}))
-        with patch("mizu.vcs.run") as adapter:
+        with patch("mizu_development.vcs.run") as adapter:
             with self.assertRaises(Denied):
                 store.recover_uncommitted(batch, template)
             with self.assertRaises(Denied):
@@ -1585,7 +1586,7 @@ class CiRequestTests(PublicationFixture):
         # The seek entry still witnesses a dispatch even if both files vanish.
         record.unlink()
         store._path(identity, "dispatch").unlink()
-        with patch("mizu.vcs.run") as adapter:
+        with patch("mizu_development.vcs.run") as adapter:
             with self.assertRaisesRegex(Denied, "indexed CI dispatch marker"):
                 self.request(self.context({}), workflows=("ci", "lint"))
         adapter.assert_not_called()

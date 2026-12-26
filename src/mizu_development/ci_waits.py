@@ -15,7 +15,7 @@ import uuid
 from time import time
 
 from mizu_development import lineage
-from mizu import vcs
+from mizu_development import vcs
 from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_BYTES, CiRequests
@@ -26,7 +26,8 @@ from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
                              _token, complete_selected, validate_selected,
                              wait_page_bytes as _page_bytes)
-from mizu.publication import Publication, SHA
+from mizu.publication import Publication
+from .vcs import SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from . import vcs_reads
 from mizu_development.vcs_responses import MAX_CHECKS, check_ci_name, parse_status_checks, parse_status_runs
@@ -96,9 +97,8 @@ def normalize_publication(value, *, snapshots, branch=None, stored=False):
             or value.get("kind") != "publication_ci"):
         raise Denied("Invalid work-item publication CI wait fields")
     _check_names(value["checks"])
-    from mizu.vcs import check_branch
     pinned_branch = value["branch"] if stored else branch
-    check_branch(pinned_branch)
+    vcs.check_branch(pinned_branch)
     try:
         snapshot = snapshots.binding(value["snapshot_id"])
     except (Denied, OSError, ValueError) as exc:
@@ -1609,7 +1609,6 @@ class _Enrollment:
 
 def _change_page(config, state, limit, changes_reader):
     """One bounded page or its durable drain; no opaque cursor arithmetic."""
-    from mizu.vcs import check_branch
     from .vcs_reads import check_artifacts_cursor, parse_ci_status_subject, read_changes_or_none
     from mizu_development.vcs_poll_policy import capped_vcs_settings, vcs_poll_status_timeout
     cursor = state.get("ci_changes_cursor")
@@ -1626,17 +1625,16 @@ def _change_page(config, state, limit, changes_reader):
         if not isinstance(branches, list) or len(branches) > limit:
             raise Denied("Invalid pending CI branches")
         for branch in branches:
-            check_branch(branch)
+            vcs.check_branch(branch)
         after = pending["after"]
         if after != []:
             if (not isinstance(after, list) or len(after) != 2
                     or not all(isinstance(part, str) for part in after)):
                 raise Denied("Invalid pending CI target")
-            check_branch(after[0])
+            vcs.check_branch(after[0])
             if after[0] not in branches:
                 raise Denied("Pending CI target is outside invalidated branches")
-            from mizu.vcs import _SHA
-            if not _SHA.fullmatch(after[1]):
+            if not SHA.fullmatch(after[1]):
                 raise Denied("Invalid pending CI SHA")
         return pending
     params = {"limit": limit}

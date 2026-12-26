@@ -22,7 +22,7 @@ from .fs import DIGEST, ID, PREVIEW_BYTES, PRIVATE_EVIDENCE_TREES, atomic_write,
 from .distribution import is_private_name
 from .startup import HOST_STATE_FILES
 from .snapshot_manifest import decoded_path_limit, file_member_limit, read_manifest
-from .vcs import REF_PREFIX
+from mizu_development.vcs import REF_PREFIX
 
 
 def _validate_record_fields(record: dict) -> None:
