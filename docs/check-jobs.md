@@ -32,12 +32,36 @@ it holds `check_job`. Child results contain no job list. Each durable demand
 belongs to its submitting role, including a subscription to another role’s
 reusable execution. Only that owner can read its result and logs.
 
-Before upgrading, drain check jobs, stop all writers and take a backup.
-In retained `check-jobs/<id>/job.json` records, remove the redundant `producer_role` field only after confirming
-it equals `role`; stop on a mismatch. Keep job IDs and completed request
-digests unchanged. Rebuild and verify the derived check index with
-`mizu work-items PROJECT --audit --repair` and then `--audit` before restart.
-New cache requests use version 2 with a single owner.
+### Offline conversion to one owner
+
+1. On the producing version, stop submissions, drain all jobs (including
+   shared executions), resolve cleanup failures and stop all writers. Back up
+   the project. Run `mizu work-items PROJECT --audit` and reconcile any
+   corruption or divergence before conversion. Work on a copy, including
+   when restoring a backup.
+2. Validate each retained `check-jobs/<id>/job.json` against its directory ID
+   and the audited record. Use regular single-link files under real directories
+   only. Check the role names and run ID against the producing format. A record
+   without `producer_role` needs no edit. If it equals `role`, it is redundant.
+   **Different names can be a delegated submission**: `role` is the parent
+   owner; `producer_role` identifies the child that submitted the demand.
+   Check `runs/<run>/started.json` for that run, child role, `delegation: true`
+   and a distinct `parent_run` whose start matches that parent ID and owner.
+   For a subscription check its own run, not the shared execution's run.
+   If retention retired the runs, use the original audited job from a trusted
+   pre-upgrade backup as the ownership record. Never infer an owner from
+   current grants. Stop on conflicting or unverified evidence.
+3. Preserve the original records in the protected backup for provenance.
+   Atomically rewrite each affected job, removing **only** `producer_role`.
+   Verify against the backup that `role`, `run`, job ID, request digest,
+   subscription links and all other values are unchanged. Leave command
+   evidence, receipts and run records untouched. New cache requests use
+   version 2 with a single owner; never recompute historical IDs.
+4. On the new version rebuild the derived index with
+   `mizu work-items PROJECT --audit --repair`, then repeat `--audit`. Require
+   consistent, corruption-free results and the same job inventory before
+   switching over. On failure keep the original project offline and correct
+   the copy or restore the whole backup with the producing version.
 
 ## Opt-in disk-backed experiment scratch
 
