@@ -13,10 +13,24 @@ Stop all writers and take a backup. In each project's `runs/<run>/`, rename
 bytes. Require a regular single-link file in a real run directory, matching
 `run`, `parent_run`, `role` and `snapshot` in `started.json`. Stop on unsafe
 paths, conflicting envelopes or an existing destination; never overwrite.
-Only runs still containing a source name need conversion on restart. Leave
-parent references, interrupted runs and already converted records intact.
-Verify that no source names remain and compare usage totals on the same run
-set before resuming. The runtime reads only the current names.
+Leave interrupted runs' error envelopes and current records intact.
+
+On the offline copy also convert each parent’s `consultations/*.json` and
+`delegations/*.json` into `children/<id>.json` (fresh unique ID per file).
+Apply the same path checks, including real source and destination directories.
+Keep `snapshot`; set `request` from `question` or `task` respectively. Use
+`answers` in original order for consultations and a one-element list containing
+the delegation record for delegations. Project each entry to `run`, `role`,
+`profile`, `status` and `bound` where present. Require a run ID and verify each
+link against the child start (parent, run, snapshot and role); never infer a
+missing status or create links from prose. Keep original payloads in the
+protected backup. Stop on malformed, missing or conflicting evidence.
+
+Write files atomically with owner-only access. Compare per-parent record
+counts, snapshot IDs and ordered child lists against the originals before
+removing old directories. On interruption restart from the backup. Verify
+that no source names remain and compare usage totals on the same run set
+before switching over or pruning. The runtime reads only the current names.
 
 ### Finish-only unit health metric
 

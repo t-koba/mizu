@@ -133,7 +133,7 @@ class UsageTests(Fixture):
         model = {"provider": "acme", "model": "m2", "requests": 2,
                  "usage": [usage_value], "usage_observations": [
                      {"provider": "acme", "model": "m2", "usage": usage_value}]}
-        write_json(run_dir / "consultations" / "question.json", {"request": "q", "answers": [{"run": "child", "model": model}]})
+        write_json(run_dir / "children" / "question.json", {"request": "q", "answers": [{"run": "child", "model": model}]})
         child = self.project.root / "runs" / "child"
         mkdir(child)
         write_json(child / "child.json", {"run": "child", "parent_run": run_dir.name,

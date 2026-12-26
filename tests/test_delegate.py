@@ -203,7 +203,7 @@ class DelegateTests(Fixture):
         self.assertEqual(delegation["answer"], "child saw marker")
         self.assertEqual(delegation["activity"]["schema"], 1)
         self.assertGreaterEqual(delegation["activity"]["elapsed_seconds"], 0.0)
-        parent_records = list((runs / result["run"] / "delegations").glob("*.json"))
+        parent_records = list((runs / result["run"] / "children").glob("*.json"))
         self.assertEqual(len(parent_records), 1)
 
     def test_delegated_overspend_coerces_parent_seal(self):
@@ -603,6 +603,8 @@ class DelegateTests(Fixture):
                 self.assertNotIn("activity", response)
                 stored = read_json(self.project.root / "runs" / response["run"] / "error.json")
                 self.assertTrue(stored["error"].endswith("tail"))
+                link, = (ctx.run_dir / "children").glob("*.json")
+                self.assertEqual(read_json(link)["answers"][0]["run"], response["run"])
                 ctx.handle("finish", {"outcome": "continue", "summary": "child error: " + response["error"],
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
             else:
@@ -700,7 +702,7 @@ class DelegateTests(Fixture):
                 seen = {}
                 def failing_write(path, value):
                     if (path.name == filename or
-                            (filename == "parent-reference" and path.parent.name == "delegations")):
+                            (filename == "parent-reference" and path.parent.name == "children")):
                         raise OSError("child result storage failed")
                     write_json(path, value)
                 def callback(ctx, *_):

@@ -329,8 +329,8 @@ class CompletedRunRetentionTests(Fixture):
 
     def test_parent_side_links_and_pin_anywhere_keep_whole_component(self):
         a, b, c = [self.run_record() for _ in range(3)]
-        write_json(self.project.root / "runs" / a / "consultations" / "one.json", {"answers": [{"run": b}]})
-        write_json(self.project.root / "runs" / b / "delegations" / "one.json", {"run": c})
+        write_json(self.project.root / "runs" / a / "children" / "one.json", {"answers": [{"run": b}]})
+        write_json(self.project.root / "runs" / b / "children" / "one.json", {"answers": [{"run": c}]})
         write_json(self.project.root / "active" / "worker.json", {"run": c})
         self.assertEqual(self.candidates(), set())
         (self.project.root / "active" / "worker.json").unlink()
@@ -358,7 +358,7 @@ class CompletedRunRetentionTests(Fixture):
 
     def test_bad_nested_link_is_incomplete_and_systemic_io_propagates(self):
         old = self.run_record()
-        write_json(self.project.root / "runs" / old / "consultations" / "one.json", {"answers": [{"run": None}]})
+        write_json(self.project.root / "runs" / old / "children" / "one.json", {"answers": [{"run": None}]})
         self.assertFalse(prune(self.project)["run_retention"]["complete"])
         with self.assertRaises(Denied):
             prune(self.project, apply=True)
@@ -392,7 +392,7 @@ class CompletedRunRetentionTests(Fixture):
         names = {self.run_record() for _ in range(3)}
         for run in names:
             for index in range(2):
-                write_json(self.project.root / "runs" / run / "consultations" / f"{index}.json",
+                write_json(self.project.root / "runs" / run / "children" / f"{index}.json",
                            {"answers": []})
         with mock.patch.object(runs, "MAX_ENTRIES", 5):
             for _ in range(10):
@@ -528,8 +528,8 @@ class CompletedRunRetentionTests(Fixture):
     def test_missing_linked_member_refuses_unrelated_deletion(self):
         parent, free = self.run_record(), self.run_record()
         missing = uuid.uuid4().hex
-        link = self.project.root / "runs" / parent / "delegations" / "one.json"
-        write_json(link, {"run": missing})
+        link = self.project.root / "runs" / parent / "children" / "one.json"
+        write_json(link, {"answers": [{"run": missing}]})
         self.assert_refused_without_deletion([parent, free])
         link.unlink()
         self.change(parent, "started.json", parent_run=missing)

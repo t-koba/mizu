@@ -366,7 +366,7 @@ def _source_archive_inventory(project, scan, live_refs):
 
 
 JOURNAL = "maintenance/run-retention"
-JOURNAL_VERSION = 2
+JOURNAL_VERSION = 3
 #: One carried run is one record: it is read under the same 64 MiB bound as
 #: every other managed record. Exceeding it drops that entry only (the cache
 #: is rebuilt by a later pass), never blocks deletion.
@@ -520,25 +520,22 @@ def _run_facts(scan, directory, clock):
     for record in (started, *records.values()):
         if record and "parent_run" in record:
             refs.append(record["parent_run"])
-    for name in ("consultations", "delegations"):
-        listed = False
-        for path in scan.each(directory / name):
-            if not listed:
-                seen(directory / name)
-                listed = True
+    children = directory / "children"
+    try:
+        seen(children)  # Even an empty directory can gain a link between passes.
+    except FileNotFoundError:
+        pass
+    else:
+        for path in scan.each(children):
             # One record is one step: a run may keep any number of them.
-            record = Scan(directory).record(path)
+            answers = Scan(directory).record(path).get("answers")
             seen(path)
-            if name == "delegations":
-                refs.append(record.get("run"))
-            else:
-                answers = record.get("answers")
-                if not isinstance(answers, list):
-                    raise Denied("Malformed consultation links")
-                for answer in answers:
-                    if not isinstance(answer, dict):
-                        raise Denied("Malformed consultation link")
-                    refs.append(answer.get("run"))
+            if not isinstance(answers, list):
+                raise Denied("Malformed child links")
+            for answer in answers:
+                if not isinstance(answer, dict):
+                    raise Denied("Malformed child link")
+                refs.append(answer.get("run"))
     terminal = _terminal(directory.name, started, records, clock)
     return {"refs": refs, "terminal": terminal,
             "stamp": _stamp(started["started_at"]) if terminal else None,

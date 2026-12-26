@@ -72,6 +72,16 @@ def child_reply(result: dict) -> dict:
     return reply
 
 
+def record_children(parent: Context, request: str, results: list[dict]):
+    """Cite all returned children, including failures, without copying their text."""
+    from .runtime import write_json
+
+    links = [{k: r[k] for k in ("run", "role", "profile", "status", "bound") if k in r}
+             for r in results]
+    write_json(parent.run_dir / "children" / f"{uuid.uuid4().hex}.json",
+               {"snapshot": results[0]["snapshot"], "request": request, "answers": links})
+
+
 def observe_child(parent: Context, result: dict, *, job_id=None):
     """Report only the caller-visible result, never task, state or error details."""
     if not parent.role.child_queue:
@@ -98,7 +108,7 @@ class EngineCollaborationMixin:
 
     def consult(self, parent: Context, args: dict) -> dict:
         from .runtime import (DEFINITIONS, Denied,
-                              delegation_gates, validate, write_json)
+                              delegation_gates, validate)
 
         # Direct callers must pass the same fence as Context dispatch.
         validate(args, DEFINITIONS["consult"][1])
@@ -134,13 +144,11 @@ class EngineCollaborationMixin:
 
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, roles))
-        record = {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
-                  "answers": [{k: r[k] for k in ("run", "role", "profile", "error", "error_truncated") if k in r}
-                              for r in results]}
-        write_json(parent.run_dir / "consultations" / f"{uuid.uuid4().hex}.json", record)
+        record_children(parent, args["request"], results)
         for result in results:
             observe_child(parent, result)
-        return {**record, "answers": results}
+        return {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
+                "answers": results}
 
     def delegate(self, parent: Context, args: dict) -> dict:
         from .runtime import DEFINITIONS, Denied, delegation_gates, validate
@@ -175,21 +183,18 @@ class EngineCollaborationMixin:
                         *, identity=None, context_sink=None) -> tuple[dict, str]:
         """Return the delivery record and the independent child execution outcome."""
         from .errors import MizuError
-        from .runtime import write_json
 
         result = self._run_child(parent, role, task, snap, run_dir, live=True,
                                  context_sink=context_sink, identity=identity)
-        if "error" in result:
-            return result, "failed"
-        record = {"task": task, **result}
+        outcome = "failed" if "error" in result else "succeeded"
         try:
-            write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
+            record_children(parent, task, [result])
         except (MizuError, OSError, TypeError, ValueError) as exc:
             # Delivery failed, not execution. Keep the one child terminal
             # record (including usage) and do not report a delivered answer.
             return child_reply({**result, "status": "interrupted", "error": str(exc),
-                                "bound": None}), "succeeded"
-        return record, "succeeded"
+                                "bound": None}), outcome
+        return (result if outcome == "failed" else {"task": task, **result}), outcome
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live,
                    identity=None, context_sink=None):

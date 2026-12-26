@@ -1153,10 +1153,9 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         for name in ("started.json", *RUN_RECORDS, "prompt_projection.json"):
             reference_dict(run_dir / name, "snapshot", run_ids)
         # Parent-held records remain citations even if a child directory is absent.
-        for name in ("consultations", "delegations"):
-            for child in reference_children(run_dir / name):
-                if child.suffix == ".json":
-                    reference_dict(child, "snapshot", run_ids, required=True, must_exist=True)
+        for child in reference_children(run_dir / "children"):
+            if child.suffix == ".json":
+                reference_dict(child, "snapshot", run_ids, required=True, must_exist=True)
     artifact_ids: set[str] = set()
     artifacts_dir = root / "artifacts"
     artifact_children = reference_children(artifacts_dir)

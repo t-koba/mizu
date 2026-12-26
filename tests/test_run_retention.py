@@ -121,11 +121,11 @@ class RunRetentionTests(Fixture):
         self._run_with_logs("run0", 1)
         self.assertTrue(prune(self.project, apply=True)["run_retention"]["complete"])
         run = self.project.root / "runs" / "run0"
-        (run / "consultations").mkdir()
-        write_json(run / "consultations" / "one.json", {"answers": [{"run": "0" * 32}]})
+        (run / "children").mkdir()
+        write_json(run / "children" / "one.json", {"answers": [{"run": "0" * 32}]})
         with self.assertRaises(Denied):
             prune(self.project, apply=True)
-        (run / "consultations" / "one.json").unlink()
+        (run / "children" / "one.json").unlink()
         self.assertTrue(prune(self.project, apply=True)["run_retention"]["complete"])
 
     def test_capacity_bound_converges_across_passes(self):

@@ -229,8 +229,7 @@ class ChildSlotTests(Fixture):
                             getattr(engine, operation)(parent, self.args(operation))
                     capture.assert_not_called()
                 self.assertEqual(driver.calls, [])
-                self.assertFalse((parent.run_dir / "consultations").exists())
-                self.assertFalse((parent.run_dir / "delegations").exists())
+                self.assertFalse((parent.run_dir / "children").exists())
 
     def test_failed_caller_clears_lease_and_releases_slot(self):
         config = self.configured()

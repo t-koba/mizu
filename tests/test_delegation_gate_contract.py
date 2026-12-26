@@ -187,7 +187,7 @@ class DelegationGateContractTests(Fixture):
             path.write_bytes(original)
             for operation in (close, capture, create, execute, preview):
                 operation.assert_not_called()
-        self.assertFalse((self.ctx.run_dir / "consultations").exists())
+        self.assertFalse((self.ctx.run_dir / "children").exists())
 
     def test_ordinary_consult_still_closes_and_captures_live_workspace(self):
         self.ctx._reservation_view = None
