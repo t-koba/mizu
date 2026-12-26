@@ -170,7 +170,7 @@ class EngineCollaborationMixin:
         if "error" in result:
             return result, "failed"
         record = {"task": task, **{k: result[k] for k in (
-            "role", "run", "snapshot", "profile", "answer", "status", "bound", "check_jobs") if k in result}}
+            "role", "run", "snapshot", "profile", "answer", "status", "bound") if k in result}}
         try:
             write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
         except (MizuError, OSError, TypeError, ValueError) as exc:
@@ -186,7 +186,7 @@ class EngineCollaborationMixin:
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
                               DrainYieldExceeded, RequestYieldExceeded,
                               RunDeadlineExceeded, ToolYieldExceeded, Context,
-                              check_jobs, cleanup, container_runtime, now,
+                              cleanup, container_runtime, now,
                               prompt_for, write_json)
 
         workspace = parent.workspace if live else run_dir / "input"
@@ -236,9 +236,6 @@ class EngineCollaborationMixin:
                       "answer": ctx.finished["summary"], "model": model, **ctx.run_evidence()}
             if "bound" in ctx.finished:
                 result.update(status="bounded", bound=ctx.finished["bound"])
-            if live:
-                result["check_jobs"] = [j for j in check_jobs.list_jobs(parent.project, parent.role.name)
-                                        if j["run"] == run_dir.name]
             write_json(run_dir / "child.json", result)
             return result
         except Exception as exc:

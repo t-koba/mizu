@@ -850,12 +850,10 @@ def _delivered_summary(context, job_id, owner):
 
 
 def _demand_owner(context):
-    """Resolve the role owning a check demand and require its authority."""
-    receiver = getattr(context, 'spend_role', None) if getattr(context, 'delegated_child', False) else None
-    owner = receiver.name if receiver is not None else context.role.name
-    if receiver is not None and 'check_job' not in receiver.capabilities:
-        raise Denied('Delegated checks require check_job on the receiving parent')
-    return owner
+    """Only a top-level role can own a durable subscription."""
+    if context.ephemeral or 'check_job' not in context.role.capabilities:
+        raise Denied('Check jobs require a top-level check_job grant')
+    return context.role.name
 
 
 def _check_role(project, role):
@@ -886,7 +884,7 @@ def _subscribe(context, original, *, purpose=None, request=None, request_id=None
     already_delivered = (original.get('status') == 'completed'
                          and original.get('passed') is True)
     job = {**original, 'id': job_id, 'shared_job': original['id'], 'role': owner,
-           'producer_role': context.role.name, 'run': context.run_dir.name,
+           'run': context.run_dir.name,
            'created_at': now(), 'acknowledged': already_delivered}
     job.pop('cache_request', None)
     job.pop('request_sequence', None)
@@ -1105,7 +1103,7 @@ def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _
     # Run-local identity remains the fallback when observed inputs cannot be shared.
     env_bounds = _configured_input_bounds(project)
     env = environment(project, bounds=env_bounds)
-    request_identity = {'version': 1, 'owner': owner, 'producer': context.role.name,
+    request_identity = {'version': 2, 'owner': owner,
                         'run': context.run_dir.name, 'source': capture['code_digest'],
                         'execution': execution_key(context.config), 'commands': job_commands,
                         'kind': 'verify', 'environment': env, 'fresh': fresh,
@@ -1153,7 +1151,7 @@ def _request_slot(demand: _Demand):
         # bounds, owner, source or configuration cannot coalesce with an
         # unrelated demand. The request identity survives binding/start.
         if (record.get('cache_request') != cache_request
-                or record.get('role') != owner or record.get('producer_role') != context.role.name
+                or record.get('role') != owner
                 or record.get('run') != context.run_dir.name
                 or record.get('code_digest') != capture['code_digest']
                 or record.get('execution') != request_identity['execution']
@@ -1314,7 +1312,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                         with contextlib.suppress(OSError, Denied):
                             write_json(directory / PENDING_IDENTITY_NAME, {'files': applied},
                                        durable=False)
-                job = {'id': job_id, 'role': owner, 'producer_role': context.role.name, 'run': context.run_dir.name,
+                job = {'id': job_id, 'role': owner, 'run': context.run_dir.name,
                        'kind': identity['kind'],
                        'code_digest': capture['code_digest'], 'execution': identity['execution'],
                        'commands': job_commands, 'status': 'queued', 'created_at': now(),
@@ -1603,7 +1601,7 @@ def result(context, job_id, *, steered=None):
     project = context.project
     with lock(project.root / 'locks/check-jobs.lock'):
         job = read(project, job_id)
-    if context.role.name not in (job['role'], job.get('producer_role')):
+    if context.role.name != job['role']:
         raise Denied('Check job belongs to another role')
     output = summary(job, project, viewer=context.role.name)
     if job['status'] not in TERMINAL_WAKE_STATUSES:
@@ -1643,7 +1641,7 @@ def result(context, job_id, *, steered=None):
 
 def logs(context, job_id, evidence_id=None, *, offset=0, limit=8192, content_id=None):
     job = read(context.project, job_id)
-    if context.role.name not in (job['role'], job.get('producer_role')):
+    if context.role.name != job['role']:
         raise Denied('Check job belongs to another role')
     owner = _evidence_owner(job, job_id)
     if evidence_id is None:
@@ -2010,10 +2008,8 @@ def _execute(project, job, stop, sandbox_factory, slot):
 
 
 def _execute_prepare(project, job, cancel_requested, finalize, refuse):
-    role = project.config.roles.get(job.get('producer_role', job['role']))
-    receiver = project.config.roles.get(job['role'])
-    if (role is None or receiver is None or 'check_job' not in receiver.capabilities or 'check_job' not in role.capabilities
-            or job['kind'] not in role.capabilities):
+    role = _check_role(project, job['role'])
+    if role is None or job['kind'] not in role.capabilities:
         return refuse('Check authority withdrawn')
     # Verification cache inputs bind at execution start under the caller's
     # check-cache.lock (held by _run_one across _execute), never at enqueue.

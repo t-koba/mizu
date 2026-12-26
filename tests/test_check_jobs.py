@@ -981,18 +981,6 @@ class JobTests(CheckJobFixture):
             self.assertEqual(self.run_job()['status'], 'interrupted')
         self.assertFalse(FakeSandbox.calls)
 
-    def test_delegated_check_is_delivered_to_parent_role(self):
-        parent = self.context()
-        child = self.context('reviewer', spend_from=parent)
-        child.role = dataclasses.replace(child.role, capabilities=(*child.role.capabilities, 'experiment'))
-        self.project.config.roles['reviewer'] = child.role
-        job = check_jobs.submit(child, 'test -f /workspace/app.py')
-        self.assertEqual(job['role'], 'worker')
-        self.run_job()
-        self.assertTrue(check_jobs.pending(self.project, 'worker'))
-        self.assertFalse(check_jobs.pending(self.project, 'reviewer'))
-        self.assertEqual(check_jobs.result(parent, job['id'])['status'], 'completed')
-
     def test_matching_async_acceptance_can_complete_a_later_unit(self):
         ctx, job = self.submit()
         self.run_job()

@@ -26,7 +26,10 @@ class CIAcceptanceTests(Fixture):
 
     def setUp(self):
         super().setUp()
+        worker = self.config.roles['worker']
         self.config = dataclasses.replace(self.config,
+            roles={**self.config.roles, 'worker': dataclasses.replace(
+                worker, capabilities=(*worker.capabilities, 'check_job'))},
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
         self.project.config = self.config
         self.snapshot = self.project.snapshots.get()

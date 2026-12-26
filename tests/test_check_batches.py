@@ -241,20 +241,6 @@ class BatchOwnershipTests(BatchFixture):
         with self.assertRaises(Denied):
             check_jobs.logs(other, job["id"])
 
-    def test_delegated_batch_is_delivered_to_parent(self):
-        parent = self.context()
-        child = self.context("reviewer", spend_from=parent)
-        child.role = dataclasses.replace(
-            child.role, capabilities=(*child.role.capabilities, "experiment"))
-        self.project.config.roles["reviewer"] = child.role
-        job = check_jobs.submit(child, commands=["echo a", "echo b"])
-        self.assertEqual(job["role"], "worker")
-        self.run_job()
-        self.assertEqual([c[1] for c in BatchSandbox.calls], ["echo a", "echo b"])
-        self.assertTrue(check_jobs.pending(self.project, "worker"))
-        self.assertFalse(check_jobs.pending(self.project, "reviewer"))
-        self.assertEqual(check_jobs.result(parent, job["id"])["status"], "completed")
-
     def test_purpose_replaces_earlier_batch(self):
         ctx = self.context()
         first = check_jobs.submit(ctx, commands=["echo a"], purpose="batch")

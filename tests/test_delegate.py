@@ -90,7 +90,8 @@ class DelegateTests(Fixture):
 
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
-                ctx.handle("delegate", {"role": "helper", "task": "Check delegated grants"})
+                result = ctx.handle("delegate", {"role": "helper", "task": "Check delegated grants"})
+                self.assertNotIn("check_jobs", result)
                 ctx.handle("finish", {"outcome": "continue", "summary": "Root sealed",
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
                 return
@@ -98,6 +99,8 @@ class DelegateTests(Fixture):
             seen["tools"] = ctx.driver_capabilities
             with self.assertRaises(Denied):
                 ctx.handle("check_job", {"action": "start", "script": "true"})
+            with self.assertRaises(Denied):
+                check_jobs.submit(ctx, "true", kind="exec")
             ctx.handle("finish", {"summary": "Child sealed"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")

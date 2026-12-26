@@ -28,7 +28,16 @@ result, child `exec`, `experiment` and `verify` routes run synchronously when
 the corresponding grants are present, and no role-owned asynchronous job or
 standalone check-job wake can outlive the caller-owned delegation. The caller
 keeps whatever capabilities it already had, including its own waiting path when
-it holds `check_job`.
+it holds `check_job`. Child results contain no job list. Each durable demand
+belongs to its submitting role, including a subscription to another role’s
+reusable execution. Only that owner can read its result and logs.
+
+Before upgrading, drain check jobs, stop all writers and take a backup.
+In retained `check-jobs/<id>/job.json` records, remove the redundant `producer_role` field only after confirming
+it equals `role`; stop on a mismatch. Keep job IDs and completed request
+digests unchanged. Rebuild and verify the derived check index with
+`mizu work-items PROJECT --audit --repair` and then `--audit` before restart.
+New cache requests use version 2 with a single owner.
 
 ## Opt-in disk-backed experiment scratch
 
@@ -438,10 +447,6 @@ The tests use fake sandbox commands for lifecycle invariants; they are not proof
 of actual rootless container isolation. Runtime isolation must be smoke-tested
 separately before production rollout.
 
-Delegated checks are delivered to the parent role and returned in the delegation
-result, so an ephemeral implementation child does not become an unwakeable owner.
-The producer and receiving parent must both retain the explicit capability.
-
 If container removal fails, the compute slot is quarantined rather than silently
 reused while an orphan may still consume resources. `mizu check-jobs PROJECT
 --recover` clears that reservation only after successful cleanup; the old job
@@ -549,7 +554,7 @@ access.
 
 Cache fingerprinting and the reuse/enqueue decision hold `check-cache.lock` before
 queue exclusion; hashing never holds `check-jobs.lock`. Configured-cache verify
-requests carry a stable, versioned demand identity covering owner and producer,
+requests carry a stable, versioned demand identity covering the owning role,
 run, source, commands, execution, environment, input bounds, cache paths, reuse
 policy and fresh mode. An identical same-run request coalesces only with its
 own unresolved queued or running demand, including after binding or start; its
