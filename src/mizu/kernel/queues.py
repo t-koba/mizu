@@ -63,7 +63,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
-from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier,
+from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier, path_present,
                   loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
                   safe_read_info, safe_read_stream, sync_dir)
 from ..source_refs import parse_source_ref
@@ -1094,7 +1094,7 @@ class QueueStore:
     def _index(self, queue: str, filename: str, label: str, *, create: bool):
         """Open one queue-owned SQLite file under the queue lock, never following links."""
         path = self.root / self._relative(queue, filename)
-        if not create and not self._present(path):
+        if not create and not path_present(path):
             yield None
             return
         self._retire_directory(path.parent.parent)
@@ -1389,7 +1389,7 @@ class QueueStore:
                 for seq in range(covered + 1, target + 1):
                     if seq <= retention.seq:
                         continue
-                    if not self._present(self._body_path(queue, seq)):
+                    if not path_present(self._body_path(queue, seq)):
                         self._author_absent(queue, seq)
                         continue
                     if self._replaced_by(queue, seq) is not None:
@@ -1636,7 +1636,7 @@ class QueueStore:
                 pointer = self._id_pointer(message_id)
                 if (pointer is not None and (pointer["queue"], pointer["seq"]) == (queue, seq)
                         and self._last_operation(pointer) == stop
-                        and not self._present(self._body_path(queue, seq))):
+                        and not path_present(self._body_path(queue, seq))):
                     self._queue_tombstone(queue, seq, message_id)
                 stop += 1
             if stop == first:
@@ -1673,16 +1673,8 @@ class QueueStore:
             raise Denied("Conflicting replacement dependency")
         self._unlink_synced(path)
 
-    @staticmethod
-    def _present(path: Path) -> bool:
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            return False
-        return True
-
     def _replacement_holds(self, message_id: str) -> bool:
-        return any(self._present(self._replacement_link(message_id, direction))
+        return any(path_present(self._replacement_link(message_id, direction))
                    for direction in ("previous", "next"))
 
     @staticmethod
@@ -1714,7 +1706,7 @@ class QueueStore:
         name = f"{seq:020d}.json"
         phase = self._dead_phase(queue)
         active = self._dead_directory(queue, phase) / name
-        self._write_once(active if self._present(active) else self._dead_directory(queue, 1 - phase) / name,
+        self._write_once(active if path_present(active) else self._dead_directory(queue, 1 - phase) / name,
                          {"id": message_id})
 
     def _tombstone_eligible(self, message_id: str, pointer: dict, state: dict,
@@ -1731,7 +1723,7 @@ class QueueStore:
               or (referrers[0].get("id"), referrers[0].get("queue"),
                   referrers[0].get("seq")) != releasing):
             return False
-        if (self._present(self._body_path(queue, seq))
+        if (path_present(self._body_path(queue, seq))
                 or self._retire_pending(message_id)
                 or any((target := self._id_pointer(ref)) is not None
                        and (target["queue"], target["seq"]) == (ref_queue, ref_seq)
@@ -1755,7 +1747,7 @@ class QueueStore:
         if not self._tombstone_eligible(message_id, pointer, state):
             return False
         removed_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
-        if self._present(removed_path):
+        if path_present(removed_path):
             if seq > self._retained(queue):
                 # _record_pruned advances the content token before its marker;
                 # that also precedes removing this tombstone fact.
@@ -1851,7 +1843,7 @@ class QueueStore:
 
     def _check_history_intent(self, queue):
         if (self._independent_history.get() != (self.root, queue)
-                and self._present(self.root / "queues/intent.json")):
+                and path_present(self.root / "queues/intent.json")):
             raise Denied("Pending queue operation")
 
     def _history(self, queue: str) -> tuple[int, int] | None:
@@ -1913,7 +1905,7 @@ class QueueStore:
                     if not 1 <= seq <= head:
                         raise Denied(error)
                     if seq > prefix:
-                        if any(self._present(directory / other / entry.name)
+                        if any(path_present(directory / other / entry.name)
                                for other in kinds[:index]):
                             raise Denied(error)
                         covered += 1
@@ -2050,7 +2042,7 @@ class QueueStore:
 
     def _message(self, queue: str, seq: int) -> dict | None:
         path = self._body_path(queue, seq)
-        if not self._present(path):
+        if not path_present(path):
             return None
         message = self._read_json(path.relative_to(self.root).as_posix())
         if (not isinstance(message, Mapping) or message.get("queue") != queue
@@ -2113,7 +2105,7 @@ class QueueStore:
 
     def _removed_record_present(self, queue: str, seq: int) -> bool:
         """Distinguish an absent removal fact from a present corrupt one."""
-        return self._present(self.root / self._relative(queue, "removed", f"{seq:020d}.json"))
+        return path_present(self.root / self._relative(queue, "removed", f"{seq:020d}.json"))
 
     @staticmethod
     def _removal_binding(message: Mapping) -> dict:
@@ -2361,7 +2353,7 @@ class QueueStore:
 
     def _refs_to(self, message_id: str) -> list[dict]:
         name = self._relative("refs", message_id, "to.json")
-        if not self._present(self.root / name):
+        if not path_present(self.root / name):
             return []
         try:
             entries = loads_finite(safe_read(self.root, name, MAX_MESSAGE_BYTES),
@@ -2535,7 +2527,7 @@ class QueueStore:
         declaration = self.queues.get(queue)
         citing = declaration and declaration.receipt_refs
         before = None
-        if citing and (seq != 1 or self._present(path.parent)):
+        if citing and (seq != 1 or path_present(path.parent)):
             before = self._citation_stamp(declaration, seq - 1)
         atomic_write(path, canonical(message), exclusive=True)
         for ref in message["refs"]:
@@ -2582,7 +2574,7 @@ class QueueStore:
             raise Denied("Queue removal intent does not match its id pointer")
 
         fact_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
-        if self._present(fact_path):
+        if path_present(fact_path):
             if self._removed(queue, seq) != removed:
                 raise Denied("Conflicting queue removal fact")
         elif live is None:
@@ -2957,7 +2949,7 @@ class QueueStore:
 
     def _notice_entries(self, directory: Path) -> list[Path] | None:
         """Validated entries of one bounded notice directory, or None when absent."""
-        if not self._present(directory):
+        if not path_present(directory):
             return None
         if directory.is_symlink() or not directory.is_dir():
             raise Denied("Corrupt notice directory")
@@ -3034,7 +3026,7 @@ class QueueStore:
                 entries = self._notice_entries(parent)
                 if entries is None:
                     mkdir(parent)
-                elif len(entries) >= DELIVERY_MAX_PRINCIPALS and not self._present(path):
+                elif len(entries) >= DELIVERY_MAX_PRINCIPALS and not path_present(path):
                     raise Denied("Notice directory exceeds its bound")
             except Denied:
                 raise
@@ -3554,7 +3546,7 @@ class QueueStore:
         queue, seq = pointer["queue"], pointer["seq"]
         declaration = self._decl(queue)
         if not allows(declaration.read, actor):
-            if self._present(self._body_path(queue, seq)):
+            if path_present(self._body_path(queue, seq)):
                 self._grant(queue, actor, write=False)
             raise Denied(f"No message {message_id}")
         self._maintain_operations(declaration, stamp)
@@ -3799,7 +3791,7 @@ class QueueStore:
         # An empty record needs no staged write: create/unlink changes the
         # phase atomically, and either phase still searches both buckets.
         name = self._relative("retire-phase.bin")
-        if not self._present(self.root / name):
+        if not path_present(self.root / name):
             return False
         try:
             if safe_read(self.root, name, 0) == b"":
@@ -3809,14 +3801,14 @@ class QueueStore:
         raise Denied("Corrupt retirement phase")
 
     def _retire_pending(self, message_id: str) -> bool:
-        return any(self._present(directory / f"{message_id}.json")
+        return any(path_present(directory / f"{message_id}.json")
                    for directory in self._retire_directories())
 
     def _retire_path(self, message_id: str) -> Path:
         first, second, conflict = (directory / f"{message_id}.json"
                                    for directory in self._retire_directories())
-        existing = [path for path in (first, second) if self._present(path)]
-        if len(existing) > 1 or self._present(conflict):
+        existing = [path for path in (first, second) if path_present(path)]
+        if len(existing) > 1 or path_present(conflict):
             raise Denied("Conflicting retirement intents")
         if existing:
             return existing[0]
@@ -3836,7 +3828,7 @@ class QueueStore:
         path = self._retire_path(message_id)
         value = {"id": message_id, "queue": queue, "seq": seq, "id_generated": id_generated,
                  "refs": refs, "pruned": pruned, **({"replaces": replaces} if replaces is not None else {})}
-        if not self._present(path):
+        if not path_present(path):
             self._write_once(path, value)
         else:
             stored = self._read_retire_intent(path)
@@ -3847,7 +3839,7 @@ class QueueStore:
                 # of the same live body, converting its pointer to a tombstone.
                 explicit = (not pruned and stored["pruned"]
                             and {**stored, "pruned": False, "id_generated": False} == value
-                            and self._present(self._body_path(queue, seq))
+                            and path_present(self._body_path(queue, seq))
                             and (self._removed(queue, seq) or {}).get("id") == message_id)
                 if not explicit:
                     raise Denied("Conflicting retirement intent")
@@ -4001,7 +3993,7 @@ class QueueStore:
         for name in names:
             path, other, conflict = (directory / name for directory in (active, deferred, conflicts))
             staging = name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
-            if not staging and (self._present(other) or self._present(conflict)):
+            if not staging and (path_present(other) or path_present(conflict)):
                 # Conflicting copies cannot license cleanup. Preserve each
                 # unresolved copy outside both scan buckets so they never
                 # starve independent intents; the canonical conflict path
@@ -4012,7 +4004,7 @@ class QueueStore:
                 self._replay_retirement(path)
             except (Denied, LimitExceeded, ValueError, RecursionError):
                 pass  # unsafe state licenses no further cleanup
-            if not self._present(path):
+            if not path_present(path):
                 continue
             self._rotate_retirement(path, other, conflicts)
         return len(names)
@@ -4028,8 +4020,8 @@ class QueueStore:
                 return conflicts / (path.stem + ".evidence-" + token + ".json")
             return conflicts / ("evidence-" + token) / path.name
 
-        if self._present(destination):
-            if not self._present(conflict_path):
+        if path_present(destination):
+            if not path_present(conflict_path):
                 destination = conflict_path
             else:
                 destination = evidence_copy()
@@ -4041,7 +4033,7 @@ class QueueStore:
             # Another durable copy appeared after the presence check.
             # Preserve this copy under a fresh name instead of replacing
             # either one or pinning the bounded scan head.
-            if not self._present(conflict_path):
+            if not path_present(conflict_path):
                 destination = conflict_path
             else:
                 destination = evidence_copy()
@@ -4096,7 +4088,7 @@ class QueueStore:
     def _remove_message(self, queue: str, seq: int, message: Mapping, *,
                         pruned: bool = True) -> None:
         """Record exact evidence before unlink and keep dependent cleanup replayable."""
-        if seq > self._retention(queue).seq and self._present(self._body_path(queue, seq)):
+        if seq > self._retention(queue).seq and path_present(self._body_path(queue, seq)):
             # Bump before the retire intent and body/marker mutations so a
             # crash can only leave a spurious advance, never a hidden change.
             # Below-prefix bodies are invisible to sequence scans and skip it.
@@ -4134,7 +4126,7 @@ class QueueStore:
         citing = declaration and declaration.receipt_refs
         before = self._citation_stamp(declaration, self._stored_head(queue)) if citing else None
         self._unlink_synced(self._body_path(queue, seq))
-        if citing or self._present(self.root / self._relative(queue, "citations.sqlite3")):
+        if citing or path_present(self.root / self._relative(queue, "citations.sqlite3")):
             self._update_citations(declaration, message, before, append=False)
         if covered:
             # Count retention can leave a referenced body below the prefix.

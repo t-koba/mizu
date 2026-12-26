@@ -27,7 +27,7 @@ from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_
 from .run_records import RUN_RECORDS
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
-                 canonical, digest, identifier, lock, mkdir, now, read_json,
+                 canonical, digest, identifier, lock, mkdir, now, path_present, read_json,
                  reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
 from . import acceptance, lock_diagnostics
 from .project import (Project, _check_project_paths, _directory_identity,
@@ -130,9 +130,8 @@ def _check_member(name):
 
 
 def check_retired_paths(root):
-    from mizu_development.work_history import _present
     for name in _RETIRED_MEMBERS:
-        if _present(root / name):
+        if path_present(root / name):
             _check_member(name)
 
 

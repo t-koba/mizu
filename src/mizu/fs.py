@@ -146,6 +146,15 @@ def identifier(value: str) -> str:
 MTIME_HINT_STEP_NS = 1_000_000_000  # exceeds coarse filesystem timestamp granularity
 
 
+def path_present(path: Path) -> bool:
+    """Count dangling links as present; propagate inspection errors other than absence."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def mkdir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
 

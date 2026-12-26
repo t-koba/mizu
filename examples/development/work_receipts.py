@@ -40,13 +40,13 @@ from mizu_development import work_notices  # noqa: E402
 from mizu_development import notices  # noqa: E402
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
-from mizu.fs import (PREVIEW_BYTES, canonical, lock,  # noqa: E402
+from mizu.fs import (PREVIEW_BYTES, canonical, lock, path_present,  # noqa: E402
                      reuse_owned_locks, safe_read, sync_dir, write_json)
 from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.storage import check_retired_paths  # noqa: E402
-from mizu_development.work_history import HISTORY_QUEUE, _directory, _present  # noqa: E402
+from mizu_development.work_history import HISTORY_QUEUE, _directory  # noqa: E402
 
 
 def _unique(pairs):
@@ -126,7 +126,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
         _directory(root / "locks")
         absent = []
         for path in locks:
-            if _present(path):
+            if path_present(path):
                 stack.enter_context(lock(path, blocking=False, create=False))
             else:
                 absent.append(path)
@@ -146,7 +146,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
                 pending = intent["message"]
                 if (not apply or intent.get("id_generated") is not False or "id" not in pending
                         or "operation" not in intent or intent.get("legacy")
-                        or pending["queue"] not in routes or not _present(marker)
+                        or pending["queue"] not in routes or not path_present(marker)
                         or safe_read(root, marker.name, PREVIEW_BYTES) != canonical(queues._fingerprint(pending))):
                     raise Denied("Queue mutation awaits recovery")
             result, count, messages = _scan(items, queues, routes, heads, item, apply, pending,
@@ -154,7 +154,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
         # A fresh project may not have used either store yet. Never create a
         # lock for diagnostics; refuse a concurrent first writer instead.
         for path in absent:
-            if _present(path):
+            if path_present(path):
                 raise Denied("Project changed during scan; retry")
             if apply:
                 stack.enter_context(lock(path, blocking=False))
@@ -170,7 +170,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
                 continue
             write_json(marker, queues._fingerprint(work_notices._request(name, mid, body)))
             queues.append(name, body, "host", id=mid)
-        if _present(marker):
+        if path_present(marker):
             marker.unlink()
             sync_dir(root)
         for name, mid, body in messages:

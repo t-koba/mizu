@@ -1,6 +1,6 @@
 """Replanning evidence only. Queue delivery and wake remain independent."""
 from mizu.errors import Denied
-from mizu.fs import DIGEST, canonical, digest, now
+from mizu.fs import DIGEST, canonical, digest, now, path_present
 from mizu.prompt_sections import included
 from mizu.kernel.queues import INTEGER_LIMIT, NAME, QueueStore, _id, _instant, allows
 
@@ -75,7 +75,7 @@ def _target(queues, wait):
     if history is None or seq > history[0]:
         raise Denied("Incomplete queue-reply target history")
     if (queues._replaced_by(name, seq) is not None or queues._proven_gap(name, seq)
-            or (seq <= history[1] and not queues._present(queues._body_path(name, seq)))):
+            or (seq <= history[1] and not path_present(queues._body_path(name, seq)))):
         return None
     message = queues._retained_row(name, seq)
     if message["id"] != mid:

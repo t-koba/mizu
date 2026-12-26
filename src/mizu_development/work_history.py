@@ -27,7 +27,7 @@ from mizu_development import (completion, creation, history_fields,
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock,
+from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock, path_present,
                  can_reuse_lock, shared_lock)
 from mizu.kernel import Queue, QueueField, QueueStore
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
@@ -85,7 +85,7 @@ def _queue_read_stable(root: Path, *, blocking=True):
     """
     path = root / "locks" / "queues.lock"
     # Replaying an object proof may follow another chain inside the writer.
-    if not can_reuse_lock(path) and _present(path):
+    if not can_reuse_lock(path) and path_present(path):
         with shared_lock(path, create=False, blocking=blocking):
             yield
     else:
@@ -93,9 +93,9 @@ def _queue_read_stable(root: Path, *, blocking=True):
 
 
 def _check_source(root, queues):
-    if HISTORY_QUEUE in queues or _present(root / "queues" / HISTORY_QUEUE):
+    if HISTORY_QUEUE in queues or path_present(root / "queues" / HISTORY_QUEUE):
         _history_decl(queues)
-    elif _present(root / "queues/intent.json"):
+    elif path_present(root / "queues/intent.json"):
         # The first durable append intent may precede its queue directory.
         intent = QueueStore(root, queues)._retention_json(
             "queues/intent.json", "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
@@ -243,14 +243,6 @@ def _directory(path) -> bool:
     return True
 
 
-def _present(path) -> bool:
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return False
-    return True
-
-
 def replay_settings(config, queues=None):
     return dict(vcs=config.vcs, queues=config.queues if queues is None else queues,
                 roles=config.roles, completion_evidence=config.completion_evidence,
@@ -296,7 +288,7 @@ class WorkItems:
 
     def _recover_history(self) -> None:
         self.check_source()
-        if _present(self.root / "queues/intent.json"):
+        if path_present(self.root / "queues/intent.json"):
             with QueueStore(self.root, self.queues)._locked():
                 pass
 

@@ -62,7 +62,7 @@ import sqlite3
 from typing import Iterator, Mapping
 
 from ..errors import Busy, Denied
-from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
+from ..fs import atomic_write, canonical, digest, loads_finite, now, path_present, safe_read
 from . import query as engine
 from .queues import (MAX_MESSAGE_BYTES, QueueField, QueueStore,
                      _AuthorKeys, _QueryKeys, _Retention, _instant, allows)
@@ -303,7 +303,7 @@ class _SequenceSource:
         row.update(seq=seq, queue=self.queue, removed=False, pruned=False)
         for name in self.body_fields:
             row[f"body.{name}"] = None
-        if not self.store._present(self.store._body_path(self.queue, seq)):
+        if not path_present(self.store._body_path(self.queue, seq)):
             fact = _removal_fact(self.store, self.queue, seq)
             if fact is not None:
                 row.update(id=fact["id"], removed=True, removed_by=fact["by"],

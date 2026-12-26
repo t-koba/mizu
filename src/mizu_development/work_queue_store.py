@@ -466,7 +466,7 @@ class QueueWorkStore(WorkItems):
         jobs = None
         if "check_jobs" in self._ledger.domains:
             with lock(self.root / "locks" / "check-jobs.lock"):
-                jobs = check_job_index.audit(self._ledger, repair=repair)
+                jobs = check_job_index.audit(self._ledger, repair=repair, sample_limit=work_bounds.MAX_PAGE_ROWS)
         return {"items": count + len(errors), "index": "history",
                 "consistent": not errors and (jobs is None or jobs["consistent"]),
                 "repaired": repaired or bool(jobs and jobs["repaired"]),
