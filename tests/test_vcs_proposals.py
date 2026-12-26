@@ -514,17 +514,18 @@ class ProposalPollingTests(Fixture):
                                          now=78.0, interval=15.0, reader=fail))
         self.assertEqual(len(calls), 1)
 
-    def test_recording_failure_keeps_page_cursor_for_retry(self):
+    def test_conflicting_queue_identity_does_not_advance_page(self):
         state = {"proposal_cursor": "old-token"}
-        with mock.patch("mizu_development.vcs_responses.record_proposal_state",
-                        side_effect=Denied("recording unavailable")):
-            event = poll_proposals(
-                self._config(), self.project, state, now=1.0, interval=15.0,
-                reader=lambda settings, op, params: {
-                    "proposals": [proposal()], "complete": False,
-                    "cursor": "new-token"})
+        row = proposal()
+        self.project.kernel_queues.append_generic(
+            OBSERVATION_QUEUE, {"title": "Other", "body": "Unrelated"},
+            "role:worker", id=vcs_responses.proposal_message_id(row))
+        event = poll_proposals(
+            self._config(), self.project, state, now=1.0, interval=15.0,
+            reader=lambda settings, op, params: {
+                "proposals": [row], "complete": False, "cursor": "new-token"})
         self.assertFalse(event["ok"])
-        self.assertIn("recording unavailable", event["error"])
+        self.assertEqual(event["recorded"], 0)
         self.assertEqual(state["proposal_cursor"], "old-token")
 
     def test_poll_state_write_failure_is_visible_for_proposal_tick(self):

@@ -2660,11 +2660,19 @@ class QueueStore:
                          "replace the latest version")
         return target
 
-    def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
-               id=None, replaces=None, now=None, _expected_ref=None, _expected_tail=None,
-               _expected_referrers=None) -> dict:
+    def append(self, queue: str, body: Mapping, actor: str, **options) -> dict:
+        """Return the message or exact retry receipt from append_with_status."""
+        return self.append_with_status(queue, body, actor, **options)[0]
+
+    def append_with_status(self, queue: str, body: Mapping, actor: str, *, refs=None,
+                           deliver_at=None, id=None, replaces=None, now=None,
+                           _expected_ref=None, _expected_tail=None,
+                           _expected_referrers=None) -> tuple[dict, bool]:
         """Append one message; ``replaces`` names an earlier message of the same
         author in the same queue that this one replaces (a rewrite or a withdrawal).
+
+        Return the message or receipt and whether this call inserted it.
+        Exact retries of both live and retired messages return False.
 
         A replaced message is no longer delivered to a reader that has not
         received it; every read of it carries ``replaced_by``. Only the latest
@@ -2705,12 +2713,12 @@ class QueueStore:
             request = {"queue": queue, "author": actor, "id": id, "body": values,
                        "refs": list(ref_ids), "deliver_at": deliver_at, "replaces": replaces}
             if id is not None and self._message_by_id(id) is not None:
-                return self._retry_append(request)
+                return self._retry_append(request), False
             remaining = self._maintain_operations(declaration, stamp)
             if id is not None:
                 retry = self._retry_append(request)
                 if retry is not None:
-                    return retry
+                    return retry, False
             if declaration.retain_last is not None and (deliver is not None or ref_ids):
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
@@ -2742,7 +2750,7 @@ class QueueStore:
             }))
             self._recover()
             self._maintain_retention(declaration, stamp, remaining)
-            return message
+            return message, True
 
     def append_generic(self, queue: str, body: Mapping, actor: str, *, refs=None,
                        deliver_at=None, id=None, replaces=None, now=None) -> dict:

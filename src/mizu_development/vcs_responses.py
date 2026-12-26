@@ -583,19 +583,9 @@ def record_proposal_state(project, proposal: dict, *, enumeration_complete: bool
     message_id = _proposal_message_id(row["id"], title, body)
     store = project.kernel_queues
     queue = project.config.vcs["observation_queue"]
-    try:
-        existing = store._message_by_id(message_id)
-    except Denied:
-        existing = None
-    if existing is not None:
-        return {"id": message_id, "changed": False}
-    try:
-        store.append(queue, {"title": title, "body": body}, "host", id=message_id)
-    except Denied:
-        if store._id_pointer(message_id) is not None:
-            return {"id": message_id, "changed": False}  # removed by retention
-        raise
-    return {"id": message_id, "changed": True}
+    _, inserted = store.append_with_status(
+        queue, {"title": title, "body": body}, "host", id=message_id)
+    return {"id": message_id, "changed": inserted}
 
 
 def live_proposal_refs(project, branch: str) -> list:

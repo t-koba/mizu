@@ -3054,7 +3054,9 @@ poll-state persistence failures emit a bounded `proposal_poll` event with
 `ok: false`, advance the proposal timestamp where state storage permits, and
 keep the prior cursor so a page can be retried.
 Successful rows go through `record_proposal_state` (message IDs derived from
-the exact facts, no-op on identical facts, a new message on changed facts). A
+the exact facts). Only an exact host append retry in the configured queue
+counts as unchanged, while the message or its operation receipt survives.
+A conflicting ID fails the page without advancing its cursor. A
 complete enumeration publishes the bounded proposal-id to message-id inventory
 before any row write and clears the cursor; a partial page never changes it.
 That inventory is the only registration source for an exact `proposal_merged`
