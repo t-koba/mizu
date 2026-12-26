@@ -412,9 +412,11 @@ without an effect report, so they never set the tool signal themselves: a
 read-only native call cannot keep a unit productive. A native tool that changes
 the workspace shows up as the code signal when that unit's workspace is captured.
 The free-text `state` signal remains opt-in; a paraphrase alone is not progress
-under the default. Input means a changed inbox or operator
-wake generation, or consumed decision/wait events; the separate message signal
-covers newly consumed queue messages, including cached-CI notifications. A
+under the default. Input means a changed operator wake generation or failure/wait events.
+The message signal requires a first delivery fact for the role from a handed
+opening body or consuming read, including a due reference. Pending counts,
+trimmed stubs, replay and uncertain delivery never qualify. Queue writes and
+removals are tool operations, not incoming messages. A
 role's own expired wait deadline re-admits it but is not new input, because
 without an observation the unit learned nothing. Persistent pending obligations
 and cached red CI state without a new queue delivery do not count repeatedly:

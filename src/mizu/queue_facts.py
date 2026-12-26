@@ -80,8 +80,8 @@ def next_delivery_at(project, role_name: str) -> float | None:
     return min(deadlines) if deadlines else None
 
 
-def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> bool:
-    """Record deliveries for shown bodies and report new body-delivery progress.
+def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> bool | None:
+    """Record deliveries for shown bodies and report new delivery (None if uncertain).
 
     ``rows`` is the queues projection actually serialized into the dispatched
     opening, including referred bodies embedded by ``_with_thread``. Only
@@ -111,7 +111,8 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> boo
             except (Denied, OSError, ValueError):
                 # A handed body with an unsettled fact leaves progress uncertain;
                 # do not suppress another pending stub's wake on that basis.
-                body_progress = True
+                if not body_progress:
+                    body_progress = None
         refers = message.get("refers")
         if isinstance(refers, list):
             for referred in refers:

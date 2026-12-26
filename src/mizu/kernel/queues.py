@@ -2855,8 +2855,10 @@ class QueueStore:
         return dict(stored)
 
     def _write_delivery(self, queue: str, seq: int, actor: str, unit: str, at: str, *,
-                        replay: bool = False, message=None) -> dict:
-        """Create one fact inside the lock; the first writer's bytes win."""
+                        replay: bool = False, message=None, new_deliveries=None) -> dict:
+        """First write wins. Consuming reads may collect new (queue, seq) pairs
+        under the same lock, at most one per returned body, without rereads.
+        """
         _delivery_unit(unit)
         at = _instant(at, "delivery time").isoformat(timespec="seconds")
         existing = self._delivery(queue, seq, actor)
@@ -2890,6 +2892,8 @@ class QueueStore:
                     pass
         except (Denied, ValueError, RecursionError, OSError):
             pass
+        if new_deliveries is not None:
+            new_deliveries.append((queue, seq))
         return record
 
     def _notice_dir(self, queue: str, seq: int) -> Path:
@@ -3240,7 +3244,7 @@ class QueueStore:
         return None
 
     def read(self, queue: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
-             unit=None, now=None) -> dict:
+             unit=None, now=None, new_deliveries=None) -> dict:
         """Return one page of messages, recording delivery for the rows returned.
 
         ``cursor`` is only a page position; without it the scan starts at the
@@ -3308,7 +3312,8 @@ class QueueStore:
                     continue
                 if unit is not None:
                     self._write_delivery(declaration.name, candidate, actor, unit,
-                                         stamp.isoformat(timespec="seconds"), message=message)
+                                         stamp.isoformat(timespec="seconds"), message=message,
+                                         new_deliveries=new_deliveries)
                 rows.append(self._view(message))
             self._maintain_retention(declaration, stamp, remaining)
             return {"messages": rows, "next": seq, "head": head,
@@ -3571,7 +3576,7 @@ class QueueStore:
             raise Denied(f"No message {message_id}")
         return message
 
-    def message(self, id: str, actor: str, *, unit=None, now=None,
+    def message(self, id: str, actor: str, *, unit=None, now=None, new_deliveries=None,
                 no_recovery: bool = False) -> dict:
         """Resolve one readable, due message, optionally recording its delivery.
 
@@ -3600,7 +3605,8 @@ class QueueStore:
                 raise Denied("Message is not due yet")
             if unit is not None:
                 self._write_delivery(message["queue"], message["seq"], actor, unit,
-                                     stamp.isoformat(timespec="seconds"), message=message)
+                                     stamp.isoformat(timespec="seconds"), message=message,
+                                     new_deliveries=new_deliveries)
             return self._view(message)
 
     def peek_ref(self, id: str, actor: str, *, max_bytes: int, now=None) -> dict:
@@ -3657,7 +3663,7 @@ class QueueStore:
                     "record_bytes": len(raw), "size_refused": False, "due": due}
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
-             unit=None, now=None) -> dict:
+             unit=None, now=None, new_deliveries=None) -> dict:
         """List readable references to ``id``, or those ``id`` refers to.
 
         Pending references stay discoverable, but their bodies are withheld
@@ -3708,7 +3714,8 @@ class QueueStore:
                     continue
                 if unit is not None:
                     self._write_delivery(referred["queue"], referred["seq"], actor, unit,
-                                         stamp.isoformat(timespec="seconds"), message=referred)
+                                         stamp.isoformat(timespec="seconds"), message=referred,
+                                         new_deliveries=new_deliveries)
                 rows.append(self._view(referred))
             more = head is not None and last is not None and last < head
             return {"messages": rows, "next": last, "head": head, "more": more}

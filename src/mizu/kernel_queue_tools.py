@@ -34,12 +34,18 @@ def queue_write(context, args: dict) -> dict:
         args["queue"], args["body"], _actor(context), **options)
 
 
+def _consume(context, read, args):
+    """Count first delivery facts from this locked read, never history replay."""
+    created = []
+    result = read(actor=_actor(context), unit=context.run_dir.name, new_deliveries=created, **args)
+    if created:
+        context.progress_message = True
+    return result
+
+
 def queue_read(context, args: dict) -> dict:
     _gate(context, "queue_read", args)
-    options = {"cursor": args.get("cursor"), "unit": context.run_dir.name}
-    if "limit" in args:
-        options["limit"] = args["limit"]
-    return context.project.kernel_queues.read(args["queue"], _actor(context), **options)
+    return _consume(context, context.project.kernel_queues.read, args)
 
 
 def queue_query(context, args: dict) -> dict:
@@ -50,17 +56,12 @@ def queue_query(context, args: dict) -> dict:
 
 def message_read(context, args: dict) -> dict:
     _gate(context, "message_read", args)
-    return context.project.kernel_queues.message(
-        args["id"], _actor(context), unit=context.run_dir.name)
+    return _consume(context, context.project.kernel_queues.message, args)
 
 
 def message_refs(context, args: dict) -> dict:
     _gate(context, "message_refs", args)
-    options = {"cursor": args.get("cursor"), "unit": context.run_dir.name}
-    if "limit" in args:
-        options["limit"] = args["limit"]
-    return context.project.kernel_queues.refs(
-        args["id"], args["direction"], _actor(context), **options)
+    return _consume(context, context.project.kernel_queues.refs, args)
 
 
 def queue_remove(context, args: dict) -> dict:

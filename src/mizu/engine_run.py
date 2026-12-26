@@ -448,19 +448,20 @@ class EngineRunMixin:
                                 message_tokens, queues, failures, results, deliveries) -> None:
         """Credit the opening prompt's deliveries once the handoff boundary is reached."""
         context.message_acks.delivered.update(message_tokens)
-        body_progress = False
         try:
             body_progress = queue_facts.deliver_opening(
                 project, role_name, queues, context.run_dir.name)
         except (Denied, OSError, ValueError):
             # Settlement failed partway through; preserve wake
             # eligibility rather than infer that the handoff made no progress.
-            body_progress = True
+            body_progress = None
+        if body_progress:
+            context.progress_message = True
         try:
             queue_facts.record_prompt_notices(
                 project, role_name, queues,
                 getattr(context, "_prompt_budget_notice_bindings", {}),
-                context.run_dir.name, body_progress=body_progress)
+                context.run_dir.name, body_progress=body_progress is not False)
         except (Denied, OSError, ValueError):
             pass
         try:

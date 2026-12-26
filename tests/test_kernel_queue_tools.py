@@ -459,6 +459,7 @@ class QueueTools(QueueToolsFixture):
     def test_end_to_end_actor_binding_and_bounded_pages(self):
         ctx = self.granted()
         first = ctx.handle("queue_write", {"queue": "notes", "body": {"title": "one"}})
+        self.assertFalse(ctx.progress_message)
         self.assertEqual(first["author"], "role:worker")
         self.assertEqual(first["seq"], 1)
         retry = ctx.handle("queue_write", {"queue": "notes", "body": {"title": "one"},
@@ -478,6 +479,10 @@ class QueueTools(QueueToolsFixture):
         self.assertTrue(page["more"])
         self.assertTrue(store.delivered("notes", second["seq"], "role:worker"))
         self.assertEqual(self.delivery_unit("notes", second["seq"]), ctx.run_dir.name)
+        self.assertTrue(ctx.progress_message)
+        replay = self.granted()
+        replay.handle("message_read", {"id": second["id"]})
+        self.assertFalse(replay.progress_message)
         rest = ctx.handle("queue_read", {"queue": "notes", "cursor": page["next"], "limit": 1})
         self.assertEqual([item["id"] for item in rest["messages"]], [third["id"]])
         self.assertTrue(store.delivered("notes", third["seq"], "role:worker"))

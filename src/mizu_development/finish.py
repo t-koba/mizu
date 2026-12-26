@@ -178,7 +178,7 @@ class WakeBase:
         # Only delivered facts and operator wakes count as input. Expiring
         # our own timer must not reset the no-progress streak.
         context.role_cursor = self.record
-        context.progress_input = (bool(context.queues or context.failure_events or context.wait_events)
+        context.progress_input = (bool(context.failure_events or context.wait_events)
                                   or self.operator_woke({"wake_generation": context.wake_generation}))
 
     def completion_cursor(self, context, snapshot, receipt, effects, at, deadline):

@@ -510,8 +510,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 result = self.dispatch(operation, arguments)
                 if operation != "finish" and not _is_observational_operation(operation, arguments, result):
                     self.progress_tool = True
-                if operation in ("queue_write", "queue_remove"):
-                    self.progress_message = True
                 self.tool_admission_exception = None
                 bounded_result = tool_results.bounded(self, operation, arguments, result)
                 if "input_history" in self.role.capabilities:

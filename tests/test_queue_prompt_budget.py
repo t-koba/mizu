@@ -263,6 +263,9 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         second = self.dispatch(driver, event_trigger=True)
         self.assertNotIn("skipped", second)
         self.assertEqual(len(prompts), 2)
+        signals = self.project.snapshots.get()["progress"]["signals"]
+        self.assertTrue(signals["message"])
+        self.assertFalse(signals["input"])
         second_messages = json.loads(prompts[-1])["queues"][0]["messages"]
         self.assertEqual([message["id"] for message in second_messages], [stubs[0]["id"]])
         self.assertIn("body", second_messages[0])
@@ -425,6 +428,8 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertEqual(json.loads(prompts[-1])["queues"][0]["messages"][0].get("body_omitted"),
                          "prompt_budget")
         self.assertFalse(queue_facts.due(self.project, "worker"))
+        signals = self.project.snapshots.get()["progress"]["signals"]
+        self.assertFalse(signals["message"] or signals["input"])
         notice_path = self.store._notice_path("notes", second["seq"], "role:worker")
         raw = json.loads(notice_path.read_text())
         raw["body_digest"] = "0" * 64
