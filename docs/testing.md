@@ -428,19 +428,11 @@ Retained-manifest tests cover exact bindings, replay, corruption refusal, and
 eviction/reclaim; they do not preserve prior schemas. No real external CI or
 deployment is asserted by these offline tests.
 
-### Shared smoke retention (synthetic only)
+### Live probe (synthetic only)
 
-`PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_smoke*.py' -q`
-checks the paid-probe caps with fake engines and the shared lifecycle without
-calling a provider. `test_smoke_retention.py` constructs disposable pairs and
-project record stores to cover atomic publication and member identity,
-cross-project typed pins, exact work-item revisions, inherited task seeds,
-blocked waits, active versus terminal owners, missing/malformed/oversized/linked
-metadata, scan caps, strict age boundaries and zero, busy coordination, immutable
-previews, pending rollback, committed partial-deletion recovery, and honest
-partial I/O failure. Legacy flat outputs and the fixed probe policy must survive
-apply unchanged. These tests are not live-provider or installed-state evidence;
-never run paid smoke as part of offline acceptance.
+`test_smoke_probe.py` checks spend caps, private scratch cleanup and the
+read/finish challenge with an offline driver. Never run a paid probe as part
+of offline acceptance.
 
 ### Internal continuation protocol
 

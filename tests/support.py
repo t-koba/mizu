@@ -628,21 +628,3 @@ def finish_with_event_acks(context, prompt, profile=None):
                               "state": "Next step is explicit.",
                               "next_step": "Continue the remaining work",
                               "ack_events": delivered_ack_tokens(prompt)})
-
-
-def seed_pair(data, key, report, project):
-    """Seed a retained smoke bundle without running a paid probe."""
-    from mizu.fs import canonical, digest, write_json
-    from mizu.smoke_retention import project_identity
-    pair = data / 'validation' / 'pairs' / key
-    pair.mkdir(parents=True)
-    if project:
-        project.rename(pair / 'project')
-    result = {**report, 'smoke_id': key, 'pair': str(pair)}
-    raw = canonical(result)
-    (pair / 'report.json').write_bytes(raw)
-    write_json(pair / 'manifest.json', {
-        'version': 1, 'smoke_id': key, 'status': report['status'], 'completed_at': report['time'],
-        'report': {'sha256': digest(raw), 'bytes': len(raw)},
-        'project': project_identity(pair / 'project') if project else None})
-    return result

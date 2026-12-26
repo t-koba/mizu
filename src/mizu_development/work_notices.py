@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from mizu.errors import Denied
 from mizu.fs import DIGEST, canonical, digest, safe_read, sync_dir, write_json
 from mizu.kernel.queues import AckSource, QueueStore
-from mizu.smoke_refs import record_lock
+from mizu.fs import record_lock
 
 from . import notices
 from .creation import ITEM_ID

@@ -2,16 +2,13 @@ import io
 import shutil
 from pathlib import Path
 import tarfile
-import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
-from support import seed_pair
 from support import Fixture, bind_delivery
-from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.errors import Denied, LimitExceeded
 from mizu.project import Project
 from mizu.storage import backup, prune, restore
-from mizu import storage, smoke_retention as retention
+from mizu import storage
 from mizu.fs import canonical, digest, held
 from mizu.web import Web
 
@@ -214,164 +211,10 @@ class RestoreTests(Fixture):
         self.assertFalse(held(self.config.data / 'locks' / f"init-{result['project']}.lock"))
         # A fresh project name must not leave a fresh permanent lock file.
         new_locks = set((self.config.data / 'locks').iterdir()) - locks
-        self.assertEqual(new_locks - {self.config.data / 'locks' / 'smoke-retention.lock'},
+        self.assertEqual(new_locks,
                          {self.config.data / 'locks' / 'init-restore-preflight.lock'})
         restored = restore(self.config, 'restored', archive)
         self.assertEqual(restored['checkpoint'], saved['checkpoint'])
-
-    def test_restore_stage_is_invisible_to_active_retention(self):
-        self.project.set_control(paused=True)
-        archive = self.root / 'saved.tar.gz'
-        backup(self.project, archive)
-        data = self.config.data
-        staging = data / 'staging/projects'
-        original = storage.acceptance.audit
-        (data / 'validation').mkdir()
-        for fail in (False, True):
-            with self.subTest(fail=fail):
-                name = f'restored-{int(fail)}'
-                active = set((data / 'projects').iterdir())
-                smoke_id = str(int(fail) + 1) * 32
-                seed_pair(data, smoke_id,
-                                  {'status': 'pass', 'time': '2000-01-01T00:00:00+00:00'}, None)
-                paused, release = threading.Event(), threading.Event()
-
-                def audit(stage):
-                    original(stage)
-                    self.assertEqual(stage.parent, staging)
-                    self.assertTrue(held(data / 'locks' / f'init-{name}.lock'))
-                    paused.set()
-                    self.assertTrue(release.wait(10), 'Stage was not released')
-                    if fail:
-                        raise Denied('Injected restore failure')
-
-                with patch.object(storage.acceptance, 'audit', side_effect=audit), \
-                     patch.object(storage, 'sync_dir', wraps=storage.sync_dir) as sync, \
-                     ThreadPoolExecutor(max_workers=2) as pool:
-                    future = pool.submit(restore, self.config, name, archive)
-                    try:
-                        self.assertTrue(paused.wait(5), 'Restore did not pause')
-                        self.assertEqual(set((data / 'projects').iterdir()), active)
-                        self.assertEqual(len(list(staging.glob('.restore-*'))), 1)
-                        result = pool.submit(retention.run, data, apply=True).result(timeout=5)
-                        self.assertTrue(result['complete'])
-                        self.assertEqual(result['retired'], [smoke_id])
-                        self.assertFalse(future.done())
-                    finally:
-                        release.set()
-                    if fail:
-                        with self.assertRaises(Denied):
-                            future.result(timeout=5)
-                        self.assertFalse((data / 'projects' / name).exists())
-                        sync.assert_not_called()
-                    else:
-                        self.assertFalse(future.result(timeout=5)['armed'])
-                        restored = Project(self.config, name)
-                        self.addCleanup(restored.close)
-                        self.assertTrue(restored.control()['paused'])
-                        self.assertEqual((restored.workspace / 'app.py').read_bytes(), b'VALUE = 2\n')
-                        self.assertEqual(restored.snapshots.get()['outcome'], 'wait')
-                        self.assertEqual([call.args[0] for call in sync.call_args_list],
-                                         [staging, data / 'projects'])
-                self.assertEqual(list(staging.iterdir()), [])
-                self.assertTrue(all(not p.name.startswith('.') for p in (data / 'projects').iterdir()))
-
-    def _backup_with_smoke_reference(self, smoke_id):
-        data = self.config.data
-        (data / 'validation').mkdir(parents=True, exist_ok=True)
-        seed_pair(data, smoke_id, {'status': 'pass',
-                          'time': '2000-01-01T00:00:00+00:00'}, None)
-        self.project.set_control(paused=True)
-        self.project.work_items.create(idempotency_key='pinned', title='Pinned restore',
-                                       actor='worker', smoke_refs=[smoke_id])
-        archive = self.root / f'{smoke_id}.tar.gz'
-        backup(self.project, archive)
-        self.project.close()
-        shutil.rmtree(self.project.root)
-        return archive
-
-    def test_restore_publication_holds_admission_against_pending_rename(self):
-        smoke_id = 'd' * 32
-        archive = self._backup_with_smoke_reference(smoke_id)
-        data = self.config.data
-        pair = data / 'validation' / 'pairs' / smoke_id
-        expected = retention.project_identity(pair)
-        destination = data / 'projects' / 'restored'
-        reached, release = threading.Event(), threading.Event()
-        original_rename = storage.os.rename
-
-        def pause_publication(source, target):
-            if Path(target) == destination:
-                reached.set()
-                if not release.wait(10):
-                    raise AssertionError('restore publication was not released')
-            return original_rename(source, target)
-
-        with patch.object(storage.os, 'rename', side_effect=pause_publication):
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(restore, self.config, 'restored', archive)
-                try:
-                    self.assertTrue(reached.wait(10), 'restore did not reach publication')
-                    with self.assertRaises(Busy):
-                        retention.admit_retirement_candidates(data, {smoke_id: expected})
-                    self.assertTrue(pair.is_dir())
-                    self.assertFalse((data / 'validation' / 'quarantine' /
-                                      f'{smoke_id}.pending').exists())
-                finally:
-                    release.set()
-                future.result(timeout=10)
-
-        restored = Project(self.config, 'restored')
-        self.addCleanup(restored.close)
-        metadata = retention.Metadata(data)
-        manifest = retention.read_pair(metadata, smoke_id)
-        self.assertEqual(retention.collect_refs(metadata, {smoke_id: manifest},
-                                               roots=[restored.root]), {smoke_id})
-
-    def test_restore_fails_fast_and_cleans_stage_when_admission_is_busy(self):
-        smoke_id = 'e' * 32
-        archive = self._backup_with_smoke_reference(smoke_id)
-        data = self.config.data
-        destination = data / 'projects' / 'busy-restore'
-        staging = data / 'staging' / 'projects'
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with retention.shared_lock(data):
-                future = pool.submit(restore, self.config, 'busy-restore', archive)
-                with self.assertRaises(Busy):
-                    future.result(timeout=5)
-        self.assertFalse(destination.exists())
-        self.assertEqual(list(staging.glob('.restore-*')), [])
-
-    def test_pending_admission_first_refuses_restore_and_crash_recovers_pair(self):
-        smoke_id = 'f' * 32
-        archive = self._backup_with_smoke_reference(smoke_id)
-        data = self.config.data
-        pair = data / 'validation' / 'pairs' / smoke_id
-        expected = retention.project_identity(pair)
-        original_sync = retention.sync_dir
-
-        def interrupt_after_move(path):
-            if Path(path) == pair.parent:
-                raise OSError('synthetic crash after pending rename')
-            return original_sync(path)
-
-        with patch.object(retention, 'sync_dir', side_effect=interrupt_after_move):
-            with self.assertRaises(OSError):
-                retention.admit_retirement_candidates(data, {smoke_id: expected})
-        pending = data / 'validation' / 'quarantine' / f'{smoke_id}.pending'
-        self.assertTrue(pending.is_dir())
-        self.assertFalse(pair.exists())
-        with self.assertRaises(Denied):
-            restore(self.config, 'restored', archive)
-        self.assertFalse((data / 'projects' / 'restored').exists())
-        self.assertEqual(list((data / 'staging' / 'projects').glob('.restore-*')), [])
-
-        result = retention.run(data, apply=True)
-        self.assertTrue(result['complete'])
-        self.assertEqual(result['recovered'], [smoke_id])
-        self.assertEqual(result['retired'], [])
-        self.assertTrue(pair.is_dir())
-        self.assertFalse(pending.exists())
 
     def test_restore_checks_filesystem_before_creation_and_publication(self):
         self.project.set_control(paused=True)
@@ -482,6 +325,27 @@ class RestoreTests(Fixture):
         self.addCleanup(restored.close)
         self.assertEqual(restored.work_items.get(item["id"]), completed)
         self.assertTrue((restored.root / "snapshots" / f"{snapshot['id']}.json").is_file())
+
+    def test_unresolved_ownership_prevents_open_and_backup(self):
+        self.project.set_control(paused=True)
+        (self.project.root / "smoke-ownership.json").touch()
+        with self.assertRaises(Denied):
+            Project(self.config, self.project.name)
+        with self.assertRaises(Denied):
+            backup(self.project, self.root / "frozen.tar.gz")
+
+    def test_restore_refuses_unconverted_work_history_before_publication(self):
+        from support import corrupt_history_record
+        item = self.project.work_items.create(
+            idempotency_key="old", title="Old record", actor="worker")["record"]["work_item"]
+        corrupt_history_record(self.project, item["id"], 1, lambda record: {
+            **record, "work_item": {**item, "smoke_refs": ["a" * 32]}})
+        self.project.set_control(paused=True)
+        archive = self.root / "old.tar.gz"
+        backup(self.project, archive)
+        with self.assertRaisesRegex(Denied, "seed fields"):
+            restore(self.config, "restored", archive)
+        self.assertFalse((self.project.root.parent / "restored").exists())
 
     def malicious(self, name, kind=None):
         archive = self.root / 'malicious.tar.gz'

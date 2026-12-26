@@ -78,7 +78,7 @@ def create(context, args: dict) -> dict:
             "expected_rev": 1, "status": "doing"})
     fields = {
         "take": take, "title": args["title"], "origin": args.get("origin"),
-        "smoke_refs": args.get("smoke_refs"), "source_refs": args.get("source_refs"),
+        "source_refs": args.get("source_refs"),
         **({"description": args["description"]} if "description" in args else {}),
         **({"scope": args["scope"]} if "scope" in args else {})}
     return store.create(
@@ -132,7 +132,7 @@ def _transition(context, args):
         args["id"], expected_rev=args["expected_rev"], status=args["status"],
         actor=context.role.name, reason=args.get("reason"), wait=args.get("wait"),
         evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
-        scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
+        scope=args.get("scope"),
         source_refs=args.get("source_refs"))
 
 

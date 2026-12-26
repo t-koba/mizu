@@ -163,9 +163,6 @@ class DirectWorkItemTests(Fixture):
         changed = copy.deepcopy(record)
         changed["work_item"]["origin"] = "bad\x00origin"
         mutations.append(changed)
-        changed = copy.deepcopy(record)
-        changed["requested_smoke_refs"] = None
-        mutations.append(changed)
         for changed in mutations:
             corrupt_history_record(self.project, item_id, 1, record=changed)
             for read in (lambda: self.store.get(item_id), self.store.page_open,

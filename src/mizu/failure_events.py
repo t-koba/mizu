@@ -28,7 +28,7 @@ from .errors import Denied
 from .fs import canonical, digest, identifier, mkdir, now, read_json, write_json
 from .run_health import (FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES,
                          MAX_FAILURE_GENERATION, MAX_UNIT_CHARS, read_failure_event)
-from .smoke_refs import record_lock
+from .fs import record_lock
 
 SOURCE = FAILURE_EVENT_KIND
 SCHEMA = 3

@@ -6,7 +6,6 @@ import hashlib
 import re
 
 from mizu.errors import Denied
-from mizu.smoke_refs import validate_refs
 from mizu.source_refs import validate_source_refs
 from mizu.fs import canonical, identifier, now
 from . import waits
@@ -52,11 +51,9 @@ def validate_seed(seed, *, imported=False, actor=None) -> dict:
         raise Denied("Invalid work-item seed fields")
     blocked = imported and "wait" in seed
     held = not imported and actor is not None and seed.get("status") == "doing"
-    fields = seed.keys() - {"description", "scope", "smoke_refs", "source_refs"}
+    fields = seed.keys() - {"description", "scope", "source_refs"}
     if blocked:
         fields.remove("wait")
-    if "smoke_refs" in seed:
-        validate_refs(seed["smoke_refs"])
     if "source_refs" in seed:
         validate_source_refs(seed["source_refs"])
     if fields != SEED_FIELDS:
@@ -83,14 +80,12 @@ def validate_seed(seed, *, imported=False, actor=None) -> dict:
 
 
 def make_seed(item_id: str, title: str, origin, stamp: str, *, holder=None,
-              description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, smoke_refs=None, source_refs=None) -> dict:
+              description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, source_refs=None) -> dict:
     # Absence is part of the immutable v1 shape, not a null description or a
     # null scope: a seed states a scope only when one was given.
     seed = {"id": item_id, "title": title, "origin": origin,
             "status": "doing" if holder else "open", "rev": 1, "holder": holder,
             "created_at": stamp, "updated_at": stamp}
-    if smoke_refs is not None:
-        seed["smoke_refs"] = smoke_refs
     if source_refs is not None:
         seed["source_refs"] = source_refs
     if description is not DESCRIPTION_UNSET:
@@ -123,13 +118,13 @@ def validate_record(item_id: str, record: dict) -> dict:
     return record
 
 
-def direct(item_id, existing, *, actor, idempotency_key, title, origin, description, scope, smoke_refs, source_refs, holder=None):
+def direct(item_id, existing, *, actor, idempotency_key, title, origin, description, scope, source_refs, holder=None):
     """Build a direct record or match its original seed, never a later revision."""
     if existing is not None and existing["kind"] != "direct":
         raise Denied("Conflicting work-item creation retry")
     stamp = now() if existing is None else existing["work_item"]["created_at"]
     seed = make_seed(item_id, title, origin, stamp, holder=holder, description=description, scope=scope,
-                     smoke_refs=smoke_refs, source_refs=source_refs)
+                     source_refs=source_refs)
     record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
               "work_item": seed}
     if existing is not None and existing != record:

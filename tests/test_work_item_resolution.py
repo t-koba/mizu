@@ -474,13 +474,6 @@ class WaitResolutionTests(Fixture):
             self.assertEqual(self.reconcile(), 1)
         self.assertEqual(self.store.get(item['id']), item)
 
-    def test_handoff_prevents_automatic_wait_resolution(self):
-        item = self.block()
-        self.snapshot()
-        (self.project.root / 'smoke-ownership.json').touch()
-        self.reconcile()
-        self.assertEqual(self.store.get(item['id']), item)
-
     def test_read_projections_and_tool_reads_do_not_resolve(self):
         item = self.block()
         self.snapshot()
@@ -1309,7 +1302,7 @@ class WaitResolutionTests(Fixture):
             self.assertEqual((resumed['holder'], resumed['wait']), ('worker', None))
             self.assertNotIn('wait_resolution', resumed)
             pinned = self.store.transition(item['id'], expected_rev=resumed['rev'], status='doing',
-                                           actor='worker', wait={'kind': 'code_change', 'smoke_refs': []})
+                                           actor='worker', wait={'kind': 'code_change'})
             self.assertEqual(pinned['wait']['digest'], self.baseline['code_digest'])
         with patch.object(self.project.snapshots, 'get', return_value={'code_digest': 'bad'}):
             with self.assertRaisesRegex(Denied, 'published snapshot baseline'):

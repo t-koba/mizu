@@ -66,7 +66,7 @@ Transferred (shipped runtime, authoritative):
   (capability, the `completion_evidence.reopen_roles` allowlist, reason
   validation and record construction), and the host keeps only the atomic
   write point: `QueueWorkStore.append_successor` runs the same locked CAS,
-  recorded-contract replay, live-pair and liveness checks and immutable
+  recorded-contract replay, liveness checks and immutable
   append as every other transition. The shipped policy writes the record and
   the host appends it at that point, so no role needs driver access.
 
@@ -96,7 +96,7 @@ Wait grammar, registration, validation and readiness (transferred):
   (`mizu_development.object_waits`): it normalizes the exact subject, checks
   dependency cycles and replays terminal proofs against the recorded revision;
   the kernel keeps only the work-item store it queries.
-  Fresh waits are registered by one `waits.register` call (smoke pins,
+  Fresh waits are registered by one `waits.register` call (
   VCS polling gates, receipt/snapshot pinning, subscription check and
   object cycle check); stored waits by one `waits.stored` call (receipt,
   snapshot and history replay; retired or unsupported stored waits fail
@@ -259,8 +259,7 @@ Work creation, successors and completion evidence (transferred):
   and validates direct and imported creation records. Exact retries use the
   original timestamp and return the stored record after host history replay.
   Seed origins are opaque strings or null; stored JSON-object origins are
-  refused until converted offline. Imported blocked seeds remain readable. The host
-  checks smoke pins for new writes under the record lock.
+  refused until converted offline. Imported blocked seeds remain readable.
 
 - `mizu_development.lifecycle` owns the status vocabulary (kernel wait,
   retention, admission and request code reads its holding and terminal sets
@@ -285,7 +284,7 @@ Work creation, successors and completion evidence (transferred):
   and acknowledgements. `mizu_development.work_notices` owns live intent recovery,
   publication and withdrawal. Unrelated transitions skip notice planning.
 - `mizu_development.work_history.WorkItems` retains history replay and reads; `QueueWorkStore` owns the
-  write point, retaining locking, CAS, pre-lock CI queries, smoke pins and CI
+  write point, retaining locking, CAS, pre-lock CI queries, and CI
   cleanup. The host supplies snapshot and receipt reads, retention and
   effective verification callbacks.
   The shipped policy is release-linked, not loaded from a managed workspace.
@@ -298,8 +297,8 @@ discards it and rebuilds from the records under the record lock).
 `QueueWorkStore._transition_cas` is the shared host write point - manual
 transitions, wait resolutions and exhaustion retirement all reach it: the
 shipped development policy builds the record, and the host re-reads the head,
-enforces the exact revision CAS, replays the recorded contract, checks live
-pairs and liveness, and appends. So what the store still owns is serialization
+enforces the exact revision CAS, replays the recorded contract, checks
+liveness, and appends. So what the store still owns is serialization
 and lost-race reporting, not durability.
 
 Mapping each store step onto queue facts:

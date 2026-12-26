@@ -14,7 +14,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
-from support import seed_pair
 from support import Fixture, bind_delegation_fixture, seed_terminal_delegation_fixture
 from mizu import fs as fs_module
 from mizu import project as lifecycle
@@ -577,58 +576,6 @@ class ProjectStagingTests(Fixture):
     def initialize(self, name='staged'):
         return lifecycle.initialize(self.config, name, self.root / 'source',
                                     self.goal, ['worker'], [])
-
-    def test_initialization_stage_is_invisible_to_active_retention(self):
-        from mizu import smoke_retention as retention
-        data = self.config.data
-        staging = data / 'staging/projects'
-        original = lifecycle._import_plain_directory
-        (data / 'validation').mkdir()
-        for fail in (False, True):
-            with self.subTest(fail=fail):
-                name = f'staged-{int(fail)}'
-                active = set((data / 'projects').iterdir())
-                smoke_id = str(int(fail) + 1) * 32
-                seed_pair(data, smoke_id,
-                                  {'status': 'pass', 'time': '2000-01-01T00:00:00+00:00'}, None)
-                paused, release = threading.Event(), threading.Event()
-
-                def capture(source, workspace, stage, *args, **kwargs):
-                    original(source, workspace, stage, *args, **kwargs)
-                    self.assertEqual(stage.parent, staging)
-                    self.assertTrue(held(data / 'locks' / f'init-{name}.lock'))
-                    paused.set()
-                    self.assertTrue(release.wait(10), 'Stage was not released')
-                    if fail:
-                        raise Denied('Injected import failure')
-
-                with patch.object(lifecycle, '_import_plain_directory', side_effect=capture), \
-                     patch.object(lifecycle, 'sync_dir', wraps=lifecycle.sync_dir) as sync, \
-                     ThreadPoolExecutor(max_workers=2) as pool:
-                    future = pool.submit(self.initialize, name)
-                    try:
-                        self.assertTrue(paused.wait(5), 'Import did not pause')
-                        self.assertEqual(set((data / 'projects').iterdir()), active)
-                        self.assertEqual(len(list(staging.glob('.init-*'))), 1)
-                        result = pool.submit(retention.run, data, apply=True).result(timeout=5)
-                        self.assertTrue(result['complete'])
-                        self.assertEqual(result['retired'], [smoke_id])
-                        self.assertFalse(future.done())
-                    finally:
-                        release.set()
-                    if fail:
-                        with self.assertRaises(Denied):
-                            future.result(timeout=5)
-                        self.assertFalse((data / 'projects' / name).exists())
-                        sync.assert_not_called()
-                    else:
-                        project = future.result(timeout=5)
-                        self.assertEqual((project.workspace / 'app.py').read_bytes(), b'VALUE = 2\n')
-                        self.assertEqual(project.snapshots.get()['outcome'], 'wait')
-                        self.assertEqual([call.args[0] for call in sync.call_args_list],
-                                         [staging, data / 'projects'])
-                self.assertEqual(list(staging.iterdir()), [])
-                self.assertTrue(all(not p.name.startswith('.') for p in (data / 'projects').iterdir()))
 
     def test_publication_parents_refuse_non_directories_and_symlinks(self):
         data = self.config.data

@@ -36,7 +36,7 @@ PURPOSE_PREFIXES = {
     "work_items_create": "Create self-directed or split-off work, open by default.",
     "work_items_reopen": "Challenge a done item by reopening it so it can be claimed and closed again.",
     "work_items_transition": (
-        "Move a work item to a new state or update scope, smoke pins or delivery in place."),
+        "Move a work item to a new state or update scope, source pins or delivery in place."),
     "child": "Run a self-contained request in a child unit.",
     "delegate_join": "Join one opted-in async delegation by its exact durable job id.",
     "report": "Stage a Markdown report as your unit's artifact; staging does not publish it.",

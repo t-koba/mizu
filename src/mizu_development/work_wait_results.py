@@ -748,7 +748,7 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                                 clock: Callable[[], str], limit: int,
                                 on_error: Callable[[], None] | None) -> list[dict]:
     """Append pre-read observations only while their exact native wait is current."""
-    from mizu.smoke_refs import record_lock
+    from mizu.fs import record_lock
 
     work_store = project.work_items
     item_id, revision = item.get("id"), item.get("rev")

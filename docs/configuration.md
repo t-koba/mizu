@@ -231,7 +231,7 @@ replaying a held seed never claims the item again.
 
 Supply a stable `idempotency_key` (1–128 characters) and `title` (1–200), optionally
 `description` (1–4000 characters with at least one non-whitespace character),
-`scope`, `smoke_refs`, `source_refs` and/or an opaque `origin` (a nonblank string of at most 512
+`scope`, `source_refs` and/or an opaque `origin` (a nonblank string of at most 512
 characters, or null). Description text is immutable and preserved exactly,
 including whitespace; explicit null is invalid. Omitting description preserves
 the v1 seed shape; supplying it uses the v2 field set. Both remain readable and
@@ -589,12 +589,6 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `run_retention_days` | Completed, unreferenced per-project run-component retention (default 31 days; 0 keeps indefinitely; integer 0–3,650). Uses validated `started_at`, not mtime; whole connected components expire only when every member is terminal and strictly older than the window. See the retention contract below |
 | `snapshot_retention_days` | Automatic retention for unreferenced snapshot manifests and superseded immutable history generations (default 31 days; integer 0–3,650; 0 disables snapshot GC). The current pointer/history window and durable citations never expire by this clock. See [automatic snapshot retention](#automatic-snapshot-retention) |
 | `automatic_prune_interval_seconds` | Shared per-project cadence for automatic run pruning and snapshot GC at safe execution boundaries (default 86,400 seconds / one day; integer 0–2,678,400; 0 disables both automatic passes while manual commands stay available). No background timer; busy contention does not consume the cadence. Latest bounded result: `maintenance/automatic-prune.json`. Run pruning still uses `prune(project, apply=True, keep_artifacts=0)`; count-based artifact deletion is never enabled implicitly. |
-| `smoke_retention_projects` | Shared smoke-retention scan budget for project roots (1–9,223,372,036,854,775,807; default 5,000). A bounded synthetic scan measured ~0.6 ms per root; lower it for a smaller host or project set |
-| `smoke_retention_pairs` | Shared smoke-retention scan budget for published-plus-pending pairs and quarantine entries, each (1–9,223,372,036,854,775,807; default 5,000). Report payload reads are validated separately, charged to the report-byte budget and not charged to the metadata budget |
-| `smoke_retention_refs` | Shared smoke-retention scan budget for live reference occurrences (1–9,223,372,036,854,775,807; default 20,000); exceeding it refuses the whole expiry apply |
-| `smoke_retention_entries` | Shared smoke-retention scan budget for metadata entries plus record reads, including empty directories (1–9,223,372,036,854,775,807; default 100,000). Enumeration is bounded before sorting |
-| `smoke_retention_metadata_bytes` | Shared smoke-retention scan budget for cumulative reference, manifest, policy and audit metadata bytes (1–9,223,372,036,854,775,807; default 67,108,864 / 64 MiB). Report payloads are charged to the separate report-byte budget |
-| `smoke_retention_report_bytes` | Shared smoke-retention scan budget for distinct report payload paths read (1–9,223,372,036,854,775,807; default 83,886,080,000 / 80,000 MiB, equivalent to 5,000 reports at the 16 MiB per-report safety cap). A scan can legally read up to 5,000 published-plus-pending reports and up to 5,000 quarantine reports, so this deliberately smaller aggregate budget may refuse a scan before the full entry bounds; exhaustion refuses expiry. A measured scan read near-16 MiB reports at about 11.5 s/GiB; lower it for histories with large reports |
 | `event_log_compress_days` | Compress per-run engine logs and bounded dispatch measurements (`*-events.jsonl`, `diagnostics.txt`, `dispatch-attempts.json`) at or beyond N days old to `.gz` (0 disables; 0–3,650; default 7) |
 | `event_log_retention_days` | Drop those raw/compressed logs and dispatch measurements at or beyond M days old (0 disables; 0–3,650; default 31). Lifecycle records are not candidates for this log clock; whole runs use `run_retention_days`. Snapshot/object GC uses `snapshot_retention_days`, not this log clock; sessions and permanent ledgers are never pruned |
 | `event_stream_bytes` | Per-run engine event-stream retention in bytes (1 MiB–256 MiB; default 4 MiB). Bytes past the budget are dropped from `*-events.jsonl` with an explicit `*-events-truncated.json` marker while parsing and the run continue, so diagnostic volume can never discard sealed work. The per-record transport bound stays fixed mechanism |
@@ -643,9 +637,7 @@ code 75, and timeouts, admission, systemd and retry behavior are unchanged.
 Each observation has exactly `lock`, `phase`, `operation`, `stage`, `outcome`,
 `local_ms`, `kernel_ms`, and `hold_ms`:
 
-- `lock`: `shared-smoke`, `retention-apply`, or `project-record`, selected
-  only for `smoke-retention.lock`, `smoke-retention-apply.lock`, or
-  `records.lock`; paths are never exported.
+- `lock`: `project-record` for `records.lock`; paths are never exported.
 - `phase`: `pre-admission-startup`, `editor-ingestion`,
   `pre-admission-dispatch`, `admission`, or `post-admission`. The latter starts
   once execution admission owns the dispatch locks, before later guards, run
@@ -710,7 +702,7 @@ All limits are positive integers except the string settings `failure_pause_scope
 same nonblocking exclusions: workspace, sorted configured **and existing** role
 locks, editor-ingest, then project records. A busy lock refuses immediately. Pause is
 **not** required for prune; backup and snapshot/object reclamation still require
-pause. This changes no scheduling, admission, delivery or shared smoke policy.
+pause. This changes no scheduling, admission or delivery.
 
 `[limits].run_retention_days = 31` expires only complete run components. `0`
 disables new run expiry. Archive cleanup still runs, but a cited receipt stays
@@ -859,7 +851,6 @@ raw/`.gz` logs older than `event_log_retention_days`, and expired shared web cac
 (`[web] cache_seconds`, `retrieved_epoch` or mtime fallback). These clocks use
 file mtime unless stated; gzip preserves it. They do not expire lifecycle records
 individually. Keeping a run component does not disable its log/input cleanup.
-No shared smoke artifacts are candidates.
 
 ### Automatic run retention
 
@@ -871,7 +862,7 @@ there is no background timer. On due the
 storage-owned `maintain_automatic_prune` calls the existing
 `prune(project, apply=True, keep_artifacts=0)`, so count-based artifact deletion
 is never enabled implicitly, the no-pause exclusions and reference scan are
-reused unchanged, and shared smoke bundles are untouched. The independent
+reused unchanged. The independent
 snapshot-retention pass then runs under the same due check (below). A refused
 run-prune scan still performs reference-independent cleanup (event-log
 compression and removal) but leaves snapshots untouched as well.
@@ -956,7 +947,7 @@ snapshots, objects, paths_sha256}` (counts and digest of ordered relative delete
 paths), `{status: disabled}`, or `{status: refused, error, reason}` / `unavailable`.
 There is no unbounded path list or new append-only GC ledger. As with existing
 maintenance, process cancellation releases locks; failed result writes may leave
-no new cadence record. Run and shared-smoke retention policies are unchanged.
+no new cadence record. Run retention policy is unchanged.
 
 Snapshot retention reads pin a regular, non-hardlinked file with the same
 no-follow/stability checks as other safe reads. Each scan recomputes the goal,
@@ -1127,101 +1118,6 @@ Sparse bins still mean fewer than five observations. No retries, telemetry write
 scheduling changes or historical-completeness claims result from these
 settings. See [operations](operations.md#bounded-scheduler-cache-evidence-host-only)
 for privacy, coverage and timeout semantics.
-
-## Shared smoke retention
-
-This policy belongs to `data_dir`, not a project or config overlay. The only
-setter is the operator CLI `mizu smoke-retention --set-days N`; no model tool or
-project-level override exists. `validation/retention-policy.json`, when present,
-is an exact JSON object `{"version":1,"days":31}` (at most 1 KiB). Both values
-are integers, not booleans; version is exactly 1 and days is 0–36,500. Absence
-means 31 days; 0 keeps indefinitely. Unsafe/malformed policy refuses, including
-setter requests (repair is an explicit operator action, not silent replacement).
-
-Retained `validation/pairs/<id>/manifest.json` is at most 4 KiB, exact version-1
-fields: `version`, `smoke_id` (full 128-bit lowercase hex), `status` (`pass` or
-`fail`), timezone-aware `completed_at`, `report` (`sha256`, `bytes`), and `project`
-(null or the moved directory's `device`/`inode` identity). `report.json` is bounded
-to 16 MiB, preserves the smoke result, and must agree on ID/status/completion.
-The manifest binds its exact bytes; missing, additional, linked, changed or
-contradictory members refuse expiry. Project payload contents are not parsed as
-reference metadata. Legacy flat pairs and the fixed probe policy are excluded.
-
-`smoke_refs` is an optional array of at most 64 unique exact 32-lowercase-hex IDs
-on a WorkItem seed/current state or structured wait. Project/owner identity is
-the containing record's identity, never a path supplied by a model. Revision
-CAS, owner identity and pair existence are checked by the host. Seeded WorkItems
-copy refs into their own immutable creation record. Audit/history keeps IDs
-after owner termination without pinning payload. Current blocked waits own
-separate refs and lose them on replacement/consumption or owner termination.
-A changed WorkItem ref list may be recorded as a same-status CAS revision.
-A direct creation that inherits extra refs stores `requested_smoke_refs` (the
-original optional request, null for omission) beside its seed. This provenance
-field is not a pin; it preserves exact retry identity after the origin changes.
-
-`source_refs` is an optional array of at most 64 unique exact
-`<run>:<fetch_receipt_id>` addresses. It is retention metadata, not an access
-capability: a reader still needs `fetch_receipt_sources = "any"` for another
-run, and the producer role must remain configured. Only nonterminal WorkItems
-and current retained queue bodies with declared `source_ref` fields keep a
-receipt live. During prune, Mizu moves only the cited receipt directory to the
-source archive, preserving its address and fetched bytes without pinning other
-run contents. After the last live citation ends, the next prune removes that
-archived receipt. Before moving a local receipt, prune validates its exact
-record, producer stamp, and payload digest. Archive metadata and shape are checked
-by retention; replay also hashes the body and denies bytes that do not match the
-receipt. Missing, unsafe, or mismatched metadata/shape makes the bounded scan
-incomplete and refuses deletion. A validated restore writes `source-scope.json`
-so these exact run-scoped receipt identities remain valid at the new root; later
-backups preserve that marker. The marker changes scope validation only, not the
-reader's per-role grant. Writers of typed references must be trusted because
-citations retain storage.
-
-The shared `data_dir` smoke-retention scan is linear in the project roots,
-metadata records and report payload bytes it traverses. A bounded synthetic
-run at the former constants measured about 0.6 ms per root, 0.6 ms per record
-read, and 4.8 KiB retained per work-item record in the parsed-record cache; 500
-and 5,000 one-KiB pair reports took 0.25 s and 2.8 s. A second run read
-near-16 MiB reports at about 11.5 s/GiB warm (33.5 MB in 0.41 s, 67.1 MB in
-0.77 s, 100.6 MB in 1.12 s). Those dimensions are host/history policy, so they
-live in `[limits]` and the defaults preserve the former constants and the
-former implicit report bound:
-
-| Dimension | Former constant | `[limits]` default |
-|---|---:|---:|
-| Project roots | `MAX_PROJECTS` | 5,000 |
-| Published-plus-pending pairs and quarantine entries (each) | `MAX_PAIRS` | 5,000 |
-| Live reference occurrences | `MAX_REFS` | 20,000 |
-| Metadata entries plus record reads | `MAX_ENTRIES` | 100,000 |
-| Cumulative metadata bytes | `MAX_METADATA` | 64 MiB |
-| Cumulative report payload bytes | 5,000 pairs × 16 MiB (implicit) | 80,000 MiB |
-
-Each key accepts `1` through the TOML signed-64-bit maximum. The former literal
-is a default, not an eventual maximum: an operator with a larger host or
-history may raise it, and a smaller host may lower it. The smoke-retention
-command uses the loaded budgets across the whole data directory. Role
-execution does not scan or expire shared smoke evidence.
-
-Fixed bounds remain: each metadata record is at most 128 KiB (`MAX_RECORD`, a
-per-record safety read bound); the stored expiry age is validated at 0–36,500
-days (`MAX_DAYS`, a data-dir policy validation maximum); and the maintenance
-audit keeps at most 128 events (`AUDIT_LIMIT`, the bound of its validated
-record read; a larger history is not part of the maintenance-audit contract).
-The pair manifest (4 KiB), policy file (1 KiB), report payload (16 MiB), and
-per-WorkItem directory (260 entries, derived from the existing 256-revision
-history bound plus its record files) are individual record/history bounds,
-not scan-budget settings.
-Enumeration is bounded before sorting; no links are followed. Linked metadata,
-unknown schemas, missing live owners/pairs and exhausted budgets refuse the
-entire new-expiry apply. With expiry enabled, scans validate report
-contents and digests even for fresh pairs. Payload reads are charged
-to the report-byte budget and not charged to the metadata budget. Scans do not
-take project workspace/role locks. Apply serializes on the apply lock;
-dry-run is strictly read-only and never performs recovery. With 0 days, only
-policy, audit and recognized quarantine recovery are examined.
-
-See [operations](operations.md#shared-smoke-evidence-retention) for commands,
-quarantine recovery, partial-failure results and bounded maintenance audit.
 
 ## Editor search
 
@@ -4218,7 +4114,7 @@ subscription and exact proof. Every new blocked wait registration, automatic
 or manual, stores `{wait_request:{...}}` in `record`. The request contains
 `id`, `rev`, `title`, `origin`, `created_at`, `updated_at`, `from`, `actor`,
 original `holder`, `reason`, `blocked_since`, `scope`, `delivery`, the exact
-registered `wait` and any `description` and `smoke_refs`. Policy restores
+registered `wait` and any `description` and `source_refs`. Policy restores
 blocked status and transition destination, delivery schema 1 and null
 completion fields without reading another slot. The expanded revision must
 fit 128 KiB. Doing waits and blocks without waits remain full revisions.
@@ -4249,7 +4145,7 @@ suppress other wakes. Supported resolutions are:
   lets a sole writer act on its own pending wait.
 - `snapshot_identity`: the current published snapshot id differs from the
   stored `snapshot_id`, even when the code digest is unchanged. As with
-  `code_change`, supply only the kind (plus optional `smoke_refs`); the host
+  `code_change`, supply only the kind; the host
   captures the baseline under the publication lock.
 - `publication_ci`: a retained, strict descendant of both the bound delivery
   snapshot and the pinned wait snapshot has a different code digest from both,
@@ -4295,12 +4191,12 @@ A later transition withdraws the superseded notice and its acknowledgement;
 the proof remains in history. See the [stopped upgrade](operations.md#wait-resolution-delivery-upgrade).
 
 An automatic blocked-to-open revision clears the active wait but retains its
-original holder, scope, delivery, and item smoke references. Only that holder
+original holder, scope, delivery, and source references. Only that holder
 can act on the held-open item or see it as role-eligible ready work; ordinary
 model-authored `open` transitions still release the holder (including an
 explicit held-open-to-open release without a scope change), and `open` seeds stay
 unheld. The immutable `wait_resolution` member records `wait_rev`, SHA-256
-`wait_digest` of the canonical prior wait (including any wait smoke references),
+`wait_digest` of the canonical prior wait,
 `kind` (`due` or `superseded`), `resolved_at` (the event's UTC seconds timestamp),
 and `evidence` (exact `snapshot_id`/`code_digest`, plus `publication_id` and
 canonical `receipt_digest` for supersession; for object resolution, immutable

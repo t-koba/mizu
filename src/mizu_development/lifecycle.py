@@ -38,7 +38,7 @@ def expand_request(message, item_id, ordinal):
         return message
     request = message["wait_request"]
     if (set(message) != {"wait_request"} or not isinstance(request, dict)
-            or request.keys() - {"description", "smoke_refs", "source_refs"} != _REQUEST_FIELDS
+            or request.keys() - {"description", "source_refs"} != _REQUEST_FIELDS
             or request["id"] != item_id or type(request["rev"]) is not int
             or request["rev"] != ordinal or ordinal < 2 or request["from"] not in ("open", "doing", "blocked")
             or not isinstance(request["wait"], dict) or not isinstance(request["wait"].get("kind"), str)):
@@ -51,7 +51,7 @@ def expand_request(message, item_id, ordinal):
 
 
 def successor(current, status, actor, holder, reason, *, stamp=None):
-    """Inherit descriptive fields, delivery and smoke pins, not one-shot evidence."""
+    """Inherit descriptive fields, delivery and source pins, not one-shot evidence."""
     record = {**current, "rev": current["rev"] + 1, "status": status,
               "updated_at": now() if stamp is None else stamp, "actor": actor, "holder": holder, "reason": reason,
               "transition": {"from": current["status"], "to": status},
@@ -88,7 +88,7 @@ def _completion_inputs(store, actor, status, snapshot_id, evidence):
 
 
 def complete(store, current, record, *, item_id, actor, status, wait, snapshot_id,
-             scope, smoke_refs, source_refs, evidence):
+             scope, source_refs, evidence):
     """Apply host-side effects to a planned successor against the locked head."""
     policy, contract, binding_request = _completion_inputs(store, actor, status, snapshot_id, evidence)
     registered = None
@@ -101,8 +101,6 @@ def complete(store, current, record, *, item_id, actor, status, wait, snapshot_i
     completion.attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request)
     if scope is not None:
         record["scope"] = scope
-    if smoke_refs is not None:
-        record["smoke_refs"] = smoke_refs
     if source_refs is not None:
         record["source_refs"] = source_refs
     if status == "blocked" and registered is not None:
@@ -112,7 +110,7 @@ def complete(store, current, record, *, item_id, actor, status, wait, snapshot_i
     return record
 
 
-def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs,
+def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope,
            source_refs, evidence, base=None):
     """Plan the publication guard before locking; build only against locked history."""
     policy, contract, binding_request = _completion_inputs(store, actor, status, snapshot_id, evidence)
@@ -124,11 +122,11 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
                   if base is None else base(current))
         return complete(store, current, record, item_id=item_id, actor=actor, status=status,
                         wait=wait, snapshot_id=snapshot_id, scope=scope,
-                        smoke_refs=smoke_refs, source_refs=source_refs, evidence=evidence)
+                        source_refs=source_refs, evidence=evidence)
 
     def request_retirement(expected_rev):
         req = retirement_request(item_id, expected_rev, status, actor, reason)
-        if any(value is not None for value in (wait, snapshot_id, scope, smoke_refs, source_refs)):
+        if any(value is not None for value in (wait, snapshot_id, scope, source_refs)):
             raise Denied("Retirement cannot change scope, evidence, references or waits")
         return req
 
@@ -207,12 +205,10 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
 
     if "blocked_since" not in record:
         raise Denied("Work-item transition is missing required blocked_since")
-    fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "source_refs", "description", "wait_resolution", "reopen"}
+    fields = record.keys() - completion.COMPLETION_FIELDS - {"source_refs", "description", "wait_resolution", "reopen"}
     if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
         raise Denied("Invalid work-item transition fields")
     completion.validate_fields(record, previous_status=previous["status"])
-    if "smoke_refs" in previous and "smoke_refs" not in record:
-        raise Denied("A transition cannot remove its smoke reference field")
     if "source_refs" in previous and "source_refs" not in record:
         raise Denied("A transition cannot remove its source reference field")
     if "source_refs" in record:
@@ -246,10 +242,7 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
     scope_changed = record_scope != previous_scope
     wait_changed = (status == previous["status"] == "doing"
                     and (record.get("wait") or None) != (previous.get("wait") or None))
-    refs_changed = (record.get("smoke_refs", []) != previous.get("smoke_refs", [])
-                    or record.get("source_refs", []) != previous.get("source_refs", [])
-                    or (record.get("wait") or {}).get("smoke_refs", []) !=
-                       (previous.get("wait") or {}).get("smoke_refs", []))
+    refs_changed = record.get("source_refs", []) != previous.get("source_refs", [])
     binding = completion.validate_delivery(
         store, previous, record, verify_snapshots=verify_snapshots)
     release = (status == previous["status"] == "open" and previous["holder"] is not None

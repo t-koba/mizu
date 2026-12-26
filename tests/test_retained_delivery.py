@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from mizu_development import lifecycle
 from support import Fixture
-from mizu import acceptance, smoke_retention
+from mizu import acceptance
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock
 from support import corrupt_history_record, history_message_path, remove_history_message
@@ -96,8 +96,6 @@ class RetainedDeliveryTests(Fixture):
         with patch("mizu.acceptance._current_scope", return_value=scope):
             completed = self.step("done", snapshot_id=snapshot["id"])
         self.assertEqual(completed["verification"], proof)
-        metadata = smoke_retention.Metadata(self.config.data)
-        self.assertEqual(smoke_retention.collect_refs(metadata, {}), set())
 
     def test_late_receipt_projection_is_pinned_not_reselected_on_replay(self):
         snapshot = self.snapshot(embedded=False)
@@ -227,7 +225,7 @@ class RetainedDeliveryTests(Fixture):
             paths.append(path.name)
             return lock(path, **kwargs)
         with patch("mizu_development.work_queue_store.lock", side_effect=track), \
-                patch("mizu.smoke_refs.lock", side_effect=track):
+                patch("mizu.fs.lock", side_effect=track):
             self.bind(snapshot)
         self.assertEqual(paths, ["publication.lock", "records.lock", "queues.lock"])
         paths.clear()

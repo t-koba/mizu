@@ -41,7 +41,7 @@ DEFAULT_RESTORE_MEMBER_COUNT = 100000
 
 #: Project members covered by backup/restore (plus backup.json on restore).
 MEMBERS = (
-    "smoke-ownership.json", "source-scope.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
+    "source-scope.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
     "snapshots", "objects",
     "histories", "queues",
     "work-notices-intent.json",
@@ -121,17 +121,17 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
         yield
 
 
-_RETIRED_RECEIPTS = ("work-item-receipts", "work-item-receipts.backup")
+_RETIRED_MEMBERS = ("work-item-receipts", "work-item-receipts.backup", "smoke-ownership.json")
 
 
 def _check_member(name):
-    if name in _RETIRED_RECEIPTS:
+    if name in _RETIRED_MEMBERS:
         raise Denied(f"Retired {name}; preserve separately and rewrite externally before proceeding")
 
 
-def check_receipt_paths(root):
+def check_retired_paths(root):
     from mizu_development.work_history import _present
-    for name in _RETIRED_RECEIPTS:
+    for name in _RETIRED_MEMBERS:
         if _present(root / name):
             _check_member(name)
 
@@ -147,7 +147,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
     # mutable worktree. A separate sealed snapshot captures uncommitted work.
     with quiescent(project, source_refs=True):
         # Never silently omit pre-conversion records from a queue-only archive.
-        check_receipt_paths(project.root)
+        check_retired_paths(project.root)
         project.work_items.check_source()
         invalid = acceptance.recover_producers(project, include_runs=True)
         if invalid:
@@ -197,7 +197,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         if len(parts) >= 3 and parts[0] == "runs" and parts[2] in ("input", "controller"):
                             return None
                         protected = (parts and parts[0] in {
-                            "smoke-ownership.json", "source-scope.json", "runs", "source-receipts", "shared-records",
+                            "source-scope.json", "runs", "source-receipts", "shared-records",
                             "shared-record-receipts", "delivery-settlements", "maintenance"})
                         if protected:
                             source = project.root.joinpath(*parts)
@@ -221,12 +221,9 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                             continue
                         path = project.root / child
                         try:
-                            mode = path.lstat().st_mode
+                            path.lstat()
                         except FileNotFoundError:
                             continue
-                        # tarfile skips sockets before calling the filter.
-                        if child == "smoke-ownership.json" and not stat.S_ISREG(mode):
-                            raise Denied("Backup refused: invalid smoke ownership file")
                         archive.add(path, arcname=child, recursive=True, filter=safe)
                     if role_state_present:
                         directory_info = tarfile.TarInfo("role-state/")
@@ -538,7 +535,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
     interruption recovery live in storage_runs and docs/configuration.md.
     Existing log clocks use mtime (gzip preserves it); artifact count and web
     TTL policies are unchanged. Snapshots, objects, permanent ledgers and
-    sessions are not candidates. No shared smoke artifacts are handled here.
+    sessions are not candidates.
 
     Every invocation recomputes under workspace, sorted role, editor-ingest,
     record exclusions, nonblocking and without pause. Apply refuses run removal on an
@@ -743,7 +740,7 @@ def maintain_automatic_prune(project: Project) -> dict:
     validated ``prune(project, apply=True, keep_artifacts=0)`` under its
     nonblocking no-pause exclusions, so count-based artifact deletion is never
     enabled implicitly. Snapshot GC then uses its separate retention policy;
-    shared smoke bundles are untouched.
+    probe output is not managed.
     The latest bounded result is retained in
     ``maintenance/automatic-prune.json``. Busy acquisition does not consume the
     cadence. Incomplete scans, malformed references and I/O failures are
@@ -1683,7 +1680,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
 
     ``locks`` stays with the caller so the init-project lock also covers
     publication (restore) or stage disposal (preflight). ``finalize`` runs
-    under the shared admission lock after all validation; only restore
+    after all validation; only restore
     supplies one, to publish the stage under its final project name.
     """
     identifier(name)
@@ -1768,12 +1765,16 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    "wake_generation": uuid.uuid4().hex, "reason": "Restored checkpoint; operator review required"})
         atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
         store.publish(checkpoint)
-        from .smoke_retention import restore_admission
+        from mizu_development.work_history import WorkItems
+        items = WorkItems(stage, store, queues=config.queues, vcs=config.vcs,
+                          record_kinds=config.record_kinds, roles=config.roles,
+                          completion_evidence=config.completion_evidence,
+                          publication_evidence=config.publication_evidence)
+        for item_id, revisions in items.revision_sets(name_limit=max_members):
+            items._get(item_id, history_revisions=revisions)
         _check_project_paths(identities)
-        with restore_admission(config, stage):
-            _check_project_paths(identities)
-            if finalize is not None:
-                finalize(parent, stage)
+        if finalize is not None:
+            finalize(parent, stage)
     except BaseException:
         _discard_project_stage(stage, identities)
         raise

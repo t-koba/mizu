@@ -1206,3 +1206,8 @@ def text_preview(value: str, maximum: int = 8192) -> tuple[str, bool]:
     """UTF-8 byte preview with explicit truncation; full evidence stays on disk."""
     raw = value.encode('utf-8')
     return raw[:maximum].decode('utf-8', 'ignore'), len(raw) > maximum
+
+
+def record_lock(root: Path, *, blocking: bool = True):
+    """Serialize writes to one project's records."""
+    return lock(root / "locks" / "records.lock", blocking=blocking)

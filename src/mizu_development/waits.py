@@ -12,7 +12,6 @@ from functools import cache
 from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
                          MissingPublicationPrerequisite, MissingPublicationReceipt)
 from mizu.fs import canonical, digest, now
-from mizu.smoke_refs import validate_refs
 from . import published_waits, queue_reply_waits
 
 #: All evaluated wait kinds, in tool-schema order.
@@ -55,18 +54,8 @@ def visible_to_role(item, role_name) -> bool:
         item["status"] == "blocked" and item.get("holder") is None)
 
 
-def split_wait(wait):
-    """Keep independent smoke pins out of strict request validators."""
-    if not isinstance(wait, dict):
-        raise Denied("Unsupported wait; expected a structured wait")
-    if "smoke_refs" not in wait:
-        return wait, {}
-    raw = wait.copy()
-    return raw, {"smoke_refs": validate_refs(raw.pop("smoke_refs"))}
-
-
 def stored(store, value, *, item=None) -> dict:
-    """Validate a current stored wait, with smoke pins reattached.
+    """Validate a current stored wait.
 
     ``store`` is the owning WorkItems (or None for storeless seed checks).
     Kinds that need receipts, snapshots or history require a store and raise
@@ -87,8 +76,9 @@ def register(store, wait, *, item_id: str, actor=None, holder=None, status=None)
     return _normalize(store, wait, stored=False, item_id=item_id, actor=actor, holder=holder, status=status)
 
 
-def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=None):
-    raw, pins = split_wait(wait)
+def _normalize(store, raw, *, stored, item_id, actor=None, holder=None, status=None):
+    if not isinstance(raw, dict):
+        raise Denied("Unsupported wait; expected a structured wait")
     kind = raw.get("kind")
     if kind not in KINDS:
         raise Denied("Unsupported wait kind")
@@ -124,7 +114,7 @@ def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=
                 branch=None if stored else store.vcs.get("ci_branch"))
         else:
             result = ci_waits.normalize(store.root, raw, stored=stored)
-    return {**result, **pins}
+    return result
 
 
 def needs_publication_lock(wait) -> bool:

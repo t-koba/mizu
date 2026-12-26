@@ -25,7 +25,6 @@ from pathlib import Path
 from mizu_development import (completion, creation, history_fields,
                               lifecycle, waits, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
-from mizu.smoke_refs import validate_refs
 from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock,
@@ -390,8 +389,6 @@ class WorkItems:
             record = self._history_record(item_id, ordinal, current)
             if record is None:
                 raise Denied("Gapped work-item history")
-            if "smoke_refs" in record:
-                validate_refs(record["smoke_refs"])
             lifecycle.validate_transition(
                 self, current, record, verify_snapshots=verify_snapshots,
                 allow_missing_proof=True)

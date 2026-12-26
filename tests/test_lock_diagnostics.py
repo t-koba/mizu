@@ -10,8 +10,7 @@ from mizu import cli, fs, lock_diagnostics as diagnostics
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, SnapshotConflict
 from mizu.runtime import Engine
-from mizu.smoke_refs import record_lock, shared_lock
-from mizu.smoke_retention import retention_apply_lock
+from mizu.fs import record_lock
 
 
 class LockDiagnosticsTests(Fixture):
@@ -40,7 +39,7 @@ class LockDiagnosticsTests(Fixture):
         for row in summary["observations"]:
             self.assertEqual(set(row), {"lock", "phase", "operation", "stage", "outcome",
                                         "local_ms", "kernel_ms", "hold_ms"})
-            self.assertIn(row["lock"], {"shared-smoke", "project-record", "retention-apply"})
+            self.assertEqual(row["lock"], "project-record")
             self.assertIn(row["phase"], {"pre-admission-startup", "editor-ingestion",
                                        "pre-admission-dispatch", "admission", "post-admission"})
             self.assertIn(row["operation"], {"record", "read", "list", "page", "write"})
@@ -129,8 +128,6 @@ class LockDiagnosticsTests(Fixture):
     def test_cli_acquisition_and_body_failures_keep_code_and_do_not_replay(self):
         self.enable()
         for mode, expected_stage, expected_outcome in (
-                ("shared-local", "local-acquire", "blocking-io-error"),
-                ("shared-kernel", "kernel-acquire", "blocking-io-error"),
                 ("local", "local-acquire", "blocking-io-error"),
                 ("kernel", "kernel-acquire", "blocking-io-error"),
                 ("busy", "body", "busy"),
@@ -142,14 +139,13 @@ class LockDiagnosticsTests(Fixture):
                 kernels = []
 
                 def local(key, **kwargs):
-                    target = "smoke-retention.lock" if mode == "shared-local" else "records.lock"
-                    if mode in ("local", "shared-local") and key.endswith(target):
+                    if mode == "local" and key.endswith("records.lock"):
                         raise BlockingIOError("sensitive-error")
                     return original_local(key, **kwargs)
 
                 def kernel(fd, **kwargs):
                     kernels.append(fd)
-                    if (mode == "kernel" and len(kernels) == 1) or (mode == "shared-kernel" and len(kernels) == 1):
+                    if mode == "kernel" and len(kernels) == 1:
                         raise BlockingIOError("sensitive-error")
                     return original_kernel(fd, **kwargs)
 
@@ -157,9 +153,7 @@ class LockDiagnosticsTests(Fixture):
                     calls.append(1)
                     with patch.object(fs, "_acquire_local", side_effect=local), \
                             patch.object(fs._platform, "lock_fd", side_effect=kernel):
-                        boundary = (shared_lock(store.root.parent.parent)
-                                    if mode.startswith("shared-") else record_lock(store.root))
-                        with diagnostics.operation("write"), boundary:
+                        with diagnostics.operation("write"), record_lock(store.root):
                             effects.append("sensitive-record")
                             with (self.root / "effect").open("a") as stream:
                                 stream.write("effect\n")
@@ -180,25 +174,10 @@ class LockDiagnosticsTests(Fixture):
                     self.assertFalse((self.root / "effect").exists())
                 self.assertEqual(set(self.project.root.glob("runs/*")), before)
                 rows = self.summary(err)["observations"]
-                if mode.startswith("shared-"):
-                    shared = rows[-1]
-                    self.assertEqual((shared["lock"], shared["stage"], shared["outcome"]),
-                                     ("shared-smoke", expected_stage, expected_outcome))
-                    self.assertFalse(any(r["lock"] == "project-record" and r["phase"] == "editor-ingestion" for r in rows))
-                    continue
                 project = [r for r in rows if r["lock"] == "project-record" and r["phase"] == "editor-ingestion"][-1]
                 self.assertEqual((project["stage"], project["outcome"]), (expected_stage, expected_outcome))
-                self.assertFalse(any(r["lock"] == "shared-smoke" for r in rows))
                 self.assertEqual(project["operation"], "write")
                 self.assertEqual(json.loads(err.splitlines()[-1])["type"], "Busy")
-
-    def test_retention_apply_lock_has_a_fixed_diagnostic_label(self):
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err), diagnostics.collect(True):
-            with diagnostics.operation("write"), retention_apply_lock(self.config.data):
-                pass
-        observations = self.summary(err.getvalue())["observations"]
-        self.assertIn("retention-apply", [row["lock"] for row in observations])
 
     def test_cli_success_dispatch_and_disabled_output_parity(self):
         def dispatch(engine, project, *args, **kwargs):
@@ -217,7 +196,6 @@ class LockDiagnosticsTests(Fixture):
         startup_writes = [r for r in rows if r["phase"] == "pre-admission-startup"
                           and r["operation"] == "write"]
         self.assertTrue(any(r["lock"] == "project-record" for r in startup_writes))
-        self.assertTrue(any(r["lock"] == "shared-smoke" for r in startup_writes))
         self.assertEqual((rows[-1]["phase"], rows[-1]["outcome"]),
                          ("pre-admission-dispatch", "success"))
 

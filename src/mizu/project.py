@@ -77,6 +77,12 @@ class ProjectSettings:
                  _smoke_root: Path | None = None):
         self.config, self.name = config, identifier(name)
         self.root = _project_root(config, name, _smoke_root)
+        try:
+            (self.root / "smoke-ownership.json").lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise Denied("Unresolved work ownership; complete offline conversion first")
         if _smoke_root is not None:
             _directory_identity(self.root.parent)
             _directory_identity(self.root)
@@ -319,31 +325,9 @@ class Project(ProjectSettings):
         # when this snapshot was created.
         from mizu_development.finish import idle_with_open_work
         idle_diagnostic = idle_with_open_work(snapshot)
-        try:
-            self.work_items.require_writes_allowed()
-        except Denied:
-            # Even an unsafe marker freezes native work. Do not present it as current:
-            # work items live in work_history, so read the blocked work from its replay.
-            from mizu_development.work_queue_store import QueueWorkStore
-            queue_store = QueueWorkStore(self)
-            blocked = open_pages.blocked_liveness(
-                queue_store, writer_roles=wait_writer_roles(self.config, self.roles))
-            # The marker proves native is frozen, not that work_history holds every
-            # record: label the page queue-only so its coverage is not read as global,
-            # but keep the scan's own failure or unknown diagnostic.
-            blocked["coverage_complete"] = False
-            if not blocked.get("diagnostic"):
-                blocked["diagnostic"] = "queue_only"
-            work_status = {
-                "native_source": {"status": "frozen"},
-                "blocked_work": blocked,
-                # The work-order plan is separate stored state, not native
-                # work: its freshness stays readable and fails closed on its own.
-                "work_order": self.work_order_status()}
-        else:
-            work_status = {"blocked_work": open_pages.blocked_liveness(
-                self.work_items, writer_roles=wait_writer_roles(self.config, self.roles)),
-                "work_order": self.work_order_status()}
+        work_status = {"blocked_work": open_pages.blocked_liveness(
+            self.work_items, writer_roles=wait_writer_roles(self.config, self.roles)),
+            "work_order": self.work_order_status()}
         try:
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(
@@ -713,8 +697,17 @@ def _project_root(config: Config, name: str, smoke_root: Path | None) -> Path:
         return config.data / "projects" / name
     if name != smoke_root.name:
         raise Denied("Smoke project name must match its isolated root")
-    from .smoke_retention import scratch_root
-    scratch_root(config.data, name.removeprefix("smoke-"), smoke_root)
+    import re
+    scratch = smoke_root.parent.parent
+    key = name.removeprefix("smoke-")
+    if (not re.fullmatch(r"smoke-[a-f0-9]{32}", name)
+            or not re.fullmatch(key + r"(?:-[a-z0-9_]+)?", scratch.name)
+            or scratch.parent != config.data / "validation" / "smoke-runs"
+            or smoke_root.parent.name != "projects"):
+        raise Denied("Smoke project must match the isolated smoke scratch layout")
+    identifier(scratch.name)
+    for path in (config.data, config.data / "validation", scratch.parent, scratch):
+        _directory_identity(path)
     return smoke_root
 
 

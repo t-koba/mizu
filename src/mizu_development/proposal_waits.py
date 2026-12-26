@@ -21,7 +21,6 @@ from mizu_development.publication import Publication
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
                              _token,
                              wait_page_bytes as _page_bytes)
-from mizu.smoke_refs import validate_refs
 from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
@@ -161,13 +160,12 @@ def _validate(subject, payload):
     identifier(subject["holder"])
     wait = payload["wait"]
     if (not isinstance(wait, dict)
-            or set(wait) - {"smoke_refs"} != FIELDS | {"head", "base"}
+            or set(wait) != FIELDS | {"head", "base"}
             or wait.get("kind") != KIND
             or not isinstance(wait.get("publication_id"), str)
             or not DIGEST.fullmatch(wait["publication_id"])):
         raise Denied("Invalid proposal merge binding")
     _proposal_id(wait["proposal_id"])
-    validate_refs(wait.get("smoke_refs", []))
     for key in ("head", "base"):
         if set(vcs_responses._check_endpoint(wait[key])) != {"repo", "ref", "sha"}:
             raise Denied("Unpinned proposal merge endpoint")

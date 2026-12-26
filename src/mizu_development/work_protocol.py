@@ -24,8 +24,6 @@ def parking_contract(role) -> str:
             "A bare wait specifies neither a deadline nor a check.\n\n")
 
 
-SMOKE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 32, "maxLength": 32,
-                                      "pattern": "^[0-9a-f]{32}$"}, 64), uniqueItems=True)
 SOURCE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 97, "maxLength": 97,
                                       "pattern": SOURCE_REF_PATTERN}, MAX_SOURCE_REFS), uniqueItems=True)
 
@@ -38,7 +36,6 @@ NOTE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
 #: binds reply_target_v1 at registration and stored validation checks them.
 WORK_ITEM_WAIT_SCHEMA = obj({
     "kind": {"type": "string", "enum": list(waits.KINDS)},
-    "smoke_refs": SMOKE_REFS_SCHEMA,
     "subject": obj({"type": {"type": "string", "enum": ["work_item"]}, "id": text(256)},
                    ("type", "id")),
     "publication_id": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64},
@@ -127,14 +124,14 @@ ITEM_TOOLS = {
                           "First write returns created:true; retries return the original seed with "
                           "created:false even after transitions. Scope is inherited until changed. "
                           "Read by ID for full descriptions. origin stores a reference such as a message "
-                          "or parent item ID verbatim. While nonterminal, smoke_refs pins smoke evidence "
-                          "and source_refs pins only exact run:receipt fetch receipts, not other run "
+                          "or parent item ID verbatim. While nonterminal, "
+                          "source_refs pins only exact run:receipt fetch receipts, not other run "
                           "evidence. Pins grant no read access." + TAKE_TEXT,
                           obj({"idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
                                "take": {"type": "boolean"},
                                "description": NOTE_SCHEMA,
-                               "scope": NOTE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,
+                               "scope": NOTE_SCHEMA,
                                "source_refs": SOURCE_REFS_SCHEMA,
                                "origin": {"type": "string", "minLength": 1, "maxLength": MAX_ORIGIN_CHARS,
                                           "pattern": "[\\s\\S]*\\S[\\s\\S]*"}},
@@ -152,16 +149,16 @@ ITEM_TOOLS = {
                                      "expected_rev": {"type": "integer", "minimum": 1},
                                      "reason": {"type": "string", "minLength": 1, "maxLength": 4000}},
                                     ("id", "expected_rev", "reason"))),
-    "work_items_transition": ("Move a work item to a new state or update scope, smoke pins or delivery in place. "
+    "work_items_transition": ("Move a work item to a new state or update scope, source pins or delivery in place. "
                               "Returns a revision receipt, not the full record. Transitions are audited under your role; terminal "
                               "changes may wake subscribers but do not assign or schedule work.\n\n"
                               "Use current expected_rev; re-read if stale. "
                               "Only its holder can transition an automatically reopened item; moving to open releases the holder. "
                               "Drops need a nonempty reason. At revision 256, only retirement as dropped is allowed: "
-                              "omit scope, evidence, wait, snapshot_id, smoke_refs and source_refs. "
+                              "omit scope, evidence, wait, snapshot_id, and source_refs. "
                               "Retirement is separate from completion and revision; same-actor retries "
                               "replay it, conflicts fail.\n\n"
-                              "Omit scope/smoke_refs/source_refs to inherit; pass [] to release pins. "
+                              "Omit scope/source_refs to inherit; pass [] to release pins. "
                               "Pin replacement can be same-status. Doing-to-doing can register a wait "
                               "without losing delivery.\n\n"
                               "Done follows your role's rule (dropped rule when correcting a drop). "
@@ -212,7 +209,7 @@ ITEM_TOOLS = {
                                     "status": {"type": "string", "enum": list(lifecycle.STATUSES)},
                                     "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                                     "wait": WORK_ITEM_WAIT_SCHEMA,
-                                    "scope": NOTE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,
+                                    "scope": NOTE_SCHEMA,
                                     "source_refs": SOURCE_REFS_SCHEMA,
                                     "evidence": {"type": "object", "additionalProperties": True},
                                     "snapshot_id": SNAPSHOT},

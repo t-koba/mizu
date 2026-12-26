@@ -359,7 +359,7 @@ new snapshot-write locking layer or changed publication authorization. Unlink
 histories before manifests before unused objects; interruption leaves extra data
 for a later rescan, not deleted retained dependencies. A bounded result joins
 `maintenance/automatic-prune.json`; GC failures never fail requested work. Run
-and shared-smoke retention are independent and unchanged. See
+retention is independent. See
 [configuration](configuration.md#automatic-snapshot-retention) for the exact
 root/age/result contract and outbox lock permissions.
 
@@ -588,8 +588,7 @@ links still fail closed. Delivery is an explicit same-status `doing` revision ca
 It validates the exact immutable manifest and retained published membership
 under the snapshot store's `locks/publication.lock`
 then `records.lock`, holding both through append. Published waits pin the current
-code digest (`code_change`) or snapshot id (`snapshot_identity`) the same way,
-including waits carrying `smoke_refs`;
+code digest (`code_change`) or snapshot id (`snapshot_identity`) the same way;
 a malformed baseline fails closed. `Snapshots.publish` takes only
 the publication lock, never the records lock. Thus eviction either precedes the
 binding and refuses it, or follows a committed binding, and a publish cannot slip

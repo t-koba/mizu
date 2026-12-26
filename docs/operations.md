@@ -364,8 +364,7 @@ instead of starting over and a history larger than one pass converges. The full 
 completion are recorded under `maintenance/`. Interrupted quarantine staging is restored before
 the next apply rescan; committed quarantine deletion resumes instead. Dry-run
 only reports leftovers. See [the retention contract](configuration.md#operator-invoked-run-retention)
-for bounds, exact typed fields and interruption semantics. Shared smoke evidence has a separate data-dir-owned lifecycle (below); project
-run retention never prunes it.
+for bounds, exact typed fields and interruption semantics.
 
 `[limits].snapshot_retention_days` defaults to 31 (integer 0–3650; 0 disables
 snapshot GC only). At the same due boundary, without pause, GC keeps `current.json`,
@@ -415,7 +414,7 @@ an already-expired ID cannot resurrect its project manifest. See the
 and age semantics.
 
 
-### Shared smoke evidence retention
+### Live smoke evidence
 
 `mizu smoke --live --role consult` requires explicit paid-probe consent.
 It tests the configured engine with a read-only role and a random file challenge
@@ -428,81 +427,34 @@ the command keeps no report or project. After interruption, inspect abandoned
 `data_dir/validation/smoke-runs/` scratch offline before removal. Never follow
 links or delete a directory belonging to an active probe.
 
-The following commands govern **previously retained bundles only**:
+**Before upgrading an installation that retained smoke bundles:**
 
-```sh
-mizu smoke-retention                 # project-free, read-only advisory preview
-mizu smoke-retention --set-days 31   # operator CLI only; one shared data-dir policy
-mizu smoke-retention --set-days 0    # keep indefinitely (recovery still available)
-mizu smoke-retention --apply        # bounded pending-first scan, then retire
-```
+1. Stop every writer and expiry process sharing the data directory. Back up
+   the whole directory privately, not just project archives. Resolve pending
+   quarantine and interrupted handoffs with the previous release. Do not
+   restart with `smoke-ownership.json` present: project opening and backup
+   refuse that marker. Establish a single complete work history first. If ownership,
+   recovery or verification is uncertain, keep the installation offline.
+2. Validate original histories and pair manifests in place (including report
+   digest and project identity). Inventory the union of item and wait
+   `smoke_refs` for each nonterminal head by project, item ID and revision.
+   Transfer custody of the bundles and inventory to private operator storage;
+   verify the copies before removing originals. Keep live evidence until the
+   corresponding owners release it. Preserve original histories, audit records
+   and bundle mappings for historical references and rollback. Mizu neither
+   expires nor restores this external evidence.
+3. On a copy, follow [work-history conversion](#work-history-queue-current-only).
+   Remove `smoke_refs` from seeds, transitions and waits, including compact
+   requests. Record pin-only changes as distinct scope updates referencing
+   the archived inventory; carry the updated scope through inherited revisions.
+   Preserve all other pins, revision numbers and wait conditions. Rebind
+   affected proofs and verify the converted histories and active owners before
+   switching. If a bound or invariant prevents faithful conversion, stop.
+4. Remove `[limits]` keys `automatic_smoke_retention_interval_seconds` and
+   `smoke_retention_*`, and any scheduled `smoke-retention` commands. Retire
+   obsolete validation policy files and cadence state offline. Convert old
+   backups under the same procedure before using them on this release.
 
-No project pause is needed. Sweeps serialize on the nonblocking
-`data_dir/locks/smoke-retention-apply.lock`. The shared
-`data_dir/locks/smoke-retention.lock` remains a short admission gate for
-policy changes, restore publication, pending admission, rollback,
-and irreversible commit; the full project scan never holds it. Apply snapshots
-policy and pair identities under that gate, moves age-qualified candidates to
-`.pending` under the same gate, then checks every project under its nonblocking
-lifecycle lock followed by its project record lock. One shared reference counter
-and the configured metadata/report/entry bounds cover the complete scan. A busy
-project lock or incomplete scan restores admitted pairs before returning; if
-rollback itself is contended, normal quarantine recovery handles the pending
-state on the next apply. Pinned candidates return to `pairs`; only unpinned
-candidates cross the `.committed` boundary, one at a time, after a fresh policy
-check. Reference-bearing record writes validate and commit under only their
-project lock: a write already in progress makes retention return `Busy`, while
-a later write sees a pending/missing pair and refuses. Restore keeps the shared
-gate through restored-reference validation and root publication.
-
-Only explicit `mizu smoke-retention --apply` expires shared evidence. Preview
-is read-only and advisory; apply recomputes the plan and recovers quarantine.
-Output lists sample up to 100 IDs with full counts and digests. Role runs do
-not trigger a scan. On upgrade remove `automatic_smoke_retention_interval_seconds`
-from `[limits]` and discard the obsolete `data_dir/maintenance/automatic-smoke-retention.json`
-cadence record. Schedule the command separately if periodic expiry is needed.
-
-Work writes, smoke retention and restore refuse project roots marked with
-`smoke-ownership.json`, including unsafe marker entries. Do not remove a
-marker to bypass this refusal. Isolate disposable fixtures from managed data.
-Before dropping any queue declaration, stop writers and verify that no live
-pin, reference or outstanding request relies on its contents. Archive retained
-evidence and reconcile any outstanding work against `work_history` offline.
-
-Only nonterminal WorkItems/waits with explicit
-`smoke_refs` pin bundles. Attach
-IDs with the WorkItem create/transition/wait APIs. Omitting refs on a WorkItem
-transition inherits the item's pins; `[]` releases
-its item-level pins. A blocked wait carries its own refs.
-Terminal owner history retains the IDs but no longer retains the payload. A
-path, prose citation, or provider/VCS run ID is **not** a pin. Restore validates
-imported live refs under the same lock before exposing the new project; the final
-admission lock is nonblocking, so contention returns `Busy` and discards the staged
-project without publishing it. Retry restore after contention clears. Backups do
-not include shared smoke payloads, so restore requires those pairs to exist.
-
-Apply refuses all new retirement on unsafe, unreadable, missing, malformed,
-unknown or over-bound relevant metadata in any project. Only complete terminal
-pass/fail pairs strictly older than the window expire. `0` skips the new expiry
-scan, not recognized quarantine recovery. Whole directories move atomically to
-`validation/quarantine/<id>.pending`; pending means rollback to `pairs/<id>`.
-Renaming to `<id>.committed` commits deletion. Recovery validates the retained
-manifest and any remaining known members; deletion keeps that manifest until
-last, so unknown or unmarked contents fail closed. A fully removed bundle with
-an empty committed directory is also recoverable. Dry-run only reports these
-states.
-Partial I/O failure returns `complete:false`, the error class and the IDs that
-actually completed; it stops before later pairs. Retry apply after resolving
-the fault. `validation/retention-audit.json` retains the latest 128 successful
-pair-level deletion/recovery events, never a success for a partial deletion.
-Project audit/history is unaffected and permanent.
-
-Legacy flat `validation/smoke-<16-hex>.json` and `.project` files are inert:
-current readers and pair retention do not consume them, migrate them, infer
-citations from them, or expire them. Archive or remove these old files outside
-Mizu if desired; only current `validation/pairs/<smoke_id>/` bundles participate
-in retention. The obsolete `validation/smoke-probe-policy.md` can be removed offline. See [configuration](configuration.md#shared-smoke-retention) for
-current schemas and bounds.
 
 `--keep-artifacts N` は最新の成果物を含め N 件を保持します。`[web] cache_seconds` を過ぎた共有 web-cache（`data_dir/web-cache/*.json`）の期限切れエントリも候補となり、次回 fetch で再取得されるため削除は安全に再試行できます。セッション（`sessions/`）は監査証跡として保持され、削除対象になりません（`mizu storage` で件数・バイト数を報告）。削除ログは `maintenance/prune-*.json` に記録され、バックアップ対象となります。
 
@@ -791,8 +743,7 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    `{text}` message on the holder's
    [independent reminder queue](configuration.md#work-item-reminders) with
    `deliver_at` equal to `at` (including offset). Identify the item and
-   revision in the text. Verify delivery routing and preserve the union of
-   item and wait smoke pins on the item before clearing `wait` in the
+   revision in the text. Verify delivery routing before clearing `wait` in the
    translated revision. Also clear a stored `outside_fact`, removed kind
    (`insight_decided`, `dependency`, `record_closed`), non-work-item
    `object_resolved` subject or unbound `queue_reply` below; replace one with a
@@ -810,8 +761,7 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    plus lifted fields. Preserve existing queue identities, order, references,
    timestamps and expiry; recompute affected operation fingerprints.
 3. **Translate logical records.** Creation is `{kind: "direct", actor,
-   idempotency_key, work_item}` or `{kind: "imported", work_item}`. Preserve
-   seed `smoke_refs`, not obsolete `requested_smoke_refs` metadata. Seed
+   idempotency_key, work_item}` or `{kind: "imported", work_item}`. Seed
    `description` and `scope` are optional; description presence and text
    are immutable. Seed `origin` is null or a nonblank string of at most 512
    characters; an old JSON object is refused. Translate it to its canonical
@@ -1001,7 +951,7 @@ The stage-2 deletion removed decisions, but thousands of deployed work items
 were originally seeded from them. Live seeds are ordinal-1 records in
 `queues/work_history`, never hand-written `work-items/` files: a `direct` seed
 is created through `work_items_create` (`title`, `idempotency_key`, optional
-`take` for a self-held `doing` seed, opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`/`source_refs`),
+`take` for a self-held `doing` seed, opaque `origin` of at most 512 characters, `description`/`scope`/`source_refs`),
 and an `imported` seed (`kind: "imported"`) is host-written queue history
 installed with the translated queue. Product
 readers then validate and replay the seed exactly like any other; the origin
@@ -1011,7 +961,7 @@ An imported ordinal-1 `record` contains exactly two keys:
 `kind` (the literal string `imported`) and `work_item` (the revision-1 seed).
 The seed carries `id`, `title`, `origin`, `status`, `rev`, `holder`,
 `created_at`, and `updated_at`, and may additionally carry `description`,
-`scope`, `smoke_refs`, `source_refs`, and (when it starts `blocked`) `wait`. `id` is `wi_`
+`scope`, `source_refs`, and (when it starts `blocked`) `wait`. `id` is `wi_`
 plus 32 lowercase hex characters and must equal the queue body’s `item`; `rev` is
 `1`; `holder` is null; `created_at` and `updated_at` are the same
 timezone-aware ISO-8601 timestamp; `origin` is null or a nonblank opaque string
@@ -1071,7 +1021,7 @@ unbound `queue_reply` is refused by replay and audit rather than kept inert.
 With the project paused and writers stopped, rewrite each affected history
 record externally before restarting, following
 [work-history conversion](#work-history-queue-current-only): clear the wait,
-preserving smoke pins and staging reminders for an active deadline, or replace
+staging reminders for an active deadline, or replace
 it with a validated current wait when the item still needs that condition.
 Then rebuild the derived index and verify a consistent `--audit`. Bound
 `queue_reply` requests replay from their recorded host binding without
@@ -1912,8 +1862,8 @@ The ordinary immutable chain is capped at **256 revisions including its seed**.
 The final ordinary CAS (255 to 256) still works. A nonterminal item at 256 may
 only leave the ledger through an explicit `work_items_transition` to `dropped`,
 with `expected_rev: 256` and a required nonblank reason (1–4000 characters).
-Omit `scope`, `snapshot_id`, `wait`, `smoke_refs` and `source_refs`: retirement cannot set scope, delivery/verification evidence, waits or item-level reference lists. As with an ordinary drop, terminal status releases those
-smoke and source references from live retention while preserving their history. This
+Omit `scope`, `snapshot_id`, `wait`, and `source_refs`: retirement cannot set scope, delivery/verification evidence, waits or item-level reference lists. As with an ordinary drop, terminal status releases those
+source references from live retention while preserving their history. This
 is **not completion**, cannot create revision 257, and permits no later
 reopening/correction. Already terminal
 ordinary chains cannot be retired again. Unfinished scope still needs an explicit owner/replanning decision; retirement never infers delivery.

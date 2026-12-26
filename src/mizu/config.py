@@ -88,22 +88,6 @@ MAX_USAGE_RUNS_SCANNED = MAX_USAGE_POLICY_COUNT - 1
 DEFAULT_QUEUE_OBSERVATIONS = 8
 MAX_QUEUE_OBSERVATIONS = 100
 
-#: Shared smoke-retention scan budgets. A bounded synthetic scan measured
-#: ~0.6 ms per project root and per metadata record, and ~4.8 KiB retained
-#: per record in the parsed-record cache, so the project/record
-#: dimensions are host/history policy. The defaults preserve the former
-#: module literals; ranges use the TOML signed-64-bit format bound.
-DEFAULT_SMOKE_RETENTION_PROJECTS = 5000
-DEFAULT_SMOKE_RETENTION_PAIRS = 5000
-DEFAULT_SMOKE_RETENTION_REFS = 20000
-DEFAULT_SMOKE_RETENTION_ENTRIES = 100000
-DEFAULT_SMOKE_RETENTION_METADATA_BYTES = 64 * 1024 * 1024
-#: Aggregate report payload per shared sweep; the former implicit bound was
-#: the default pair count times the 16 MiB per-report safety cap. A measured
-#: sweep read 16 MiB reports at about 11.5 s/GiB, so this default preserves
-#: the existing ~15-minute worst case while letting the operator lower it.
-DEFAULT_SMOKE_RETENTION_REPORT_BYTES = 5000 * 16 * 1024 * 1024
-
 MAX_RESOURCES = 64
 #: Protocol wait bound mirrored in protocol.finish.wait_seconds; keep both at 86400.
 MAX_WAIT_SECONDS = 86400
@@ -585,17 +569,6 @@ class Limits:
     #: run/snapshot retention at safe execution boundaries; 0 disables both automatic
     #: passes while manual ``mizu prune`` and ``mizu storage`` stay available (0–2678400; default 86400).
     automatic_prune_interval_seconds: int = 86400
-    #: Shared smoke-retention scan budgets. The scan traverses the
-    #: machine-wide data dir, so its project, pair, reference, entry,
-    #: metadata-byte and report-byte ceilings are host/history policy, not
-    #: format limits.
-    #: Defaults preserve the former literals; 1 is the smallest budget.
-    smoke_retention_projects: int = DEFAULT_SMOKE_RETENTION_PROJECTS
-    smoke_retention_pairs: int = DEFAULT_SMOKE_RETENTION_PAIRS
-    smoke_retention_refs: int = DEFAULT_SMOKE_RETENTION_REFS
-    smoke_retention_entries: int = DEFAULT_SMOKE_RETENTION_ENTRIES
-    smoke_retention_metadata_bytes: int = DEFAULT_SMOKE_RETENTION_METADATA_BYTES
-    smoke_retention_report_bytes: int = DEFAULT_SMOKE_RETENTION_REPORT_BYTES
     #: Operator-selected retention (days) for per-run diagnostics and dispatch
     #: measurements (``*-events.jsonl``, ``diagnostics.txt``, and
     #: ``dispatch-attempts.json``). Files older than
@@ -654,12 +627,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "run_retention_scan_runs": (1, MAX_STORAGE_RUN_ENTRIES),
                  "host_record_reference_scan_entries": (1, TOML_INTEGER_MAX),
                  "retention_days": (0, 3650), "run_retention_days": (0, 3650), "snapshot_retention_days": (0, 3650), "automatic_prune_interval_seconds": (0, 2678400),
-                 "smoke_retention_projects": (1, TOML_INTEGER_MAX),
-                 "smoke_retention_pairs": (1, TOML_INTEGER_MAX),
-                 "smoke_retention_refs": (1, TOML_INTEGER_MAX),
-                 "smoke_retention_entries": (1, TOML_INTEGER_MAX),
-                 "smoke_retention_metadata_bytes": (1, TOML_INTEGER_MAX),
-                 "smoke_retention_report_bytes": (1, TOML_INTEGER_MAX),
                  "queue_opening_messages": (0, 64),
                  "queue_opening_ref_bytes": (0, 16777216),
                  "work_items_prompt": (1, 100),

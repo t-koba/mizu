@@ -6,7 +6,6 @@ import hashlib
 import os
 from unittest.mock import patch
 
-from support import seed_pair
 from support import (Fixture, corrupt_history_record, fill_history, forget_work_view, history_message_path,
                      history_record, remove_history_message)
 from mizu_development import closed_pages, lifecycle, open_pages, work_notices
@@ -39,17 +38,17 @@ class RetirementTests(Fixture):
                                      reason=kwargs.pop("reason", "Retire exhausted tracking; not completion"),
                                      **kwargs)
 
-    def exhaust(self, *, blocked=False, smoke_refs=None, source_refs=None, revisions=None):
+    def exhaust(self, *, blocked=False, source_refs=None, revisions=None):
         if revisions is None:
             revisions = MAX_REVISIONS
         # Bulk-write valid ordinary history, then exercise the selected final CAS.
-        first = self.change("doing", expected_rev=1, smoke_refs=smoke_refs, source_refs=source_refs)
-        if smoke_refs:
-            self.assertEqual(first["smoke_refs"], smoke_refs)
+        first = self.change("doing", expected_rev=1, source_refs=source_refs)
+        if source_refs:
+            self.assertEqual(first["source_refs"], source_refs)
         snapshot = self.project.snapshots.get()
         template = self.change("doing", expected_rev=2, snapshot_id=snapshot["id"])
-        if smoke_refs:
-            self.assertEqual(template["smoke_refs"], smoke_refs)
+        if source_refs:
+            self.assertEqual(template["source_refs"], source_refs)
         fill_history(self.project.work_items, template, revisions)
         if blocked:
             self.last = self.change("blocked", expected_rev=revisions - 1,
@@ -61,13 +60,6 @@ class RetirementTests(Fixture):
         self.assertEqual(self.store.get(self.item_id), self.last)
         self.assertIsNone(self.retirement())
         return self.last
-
-    def test_handoff_refuses_retirement(self):
-        self.exhaust()
-        (self.project.root / "smoke-ownership.json").touch()
-        with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
-            self.change()
-        self.assertIsNone(self.retirement())
 
     def test_retirement_reason_character_edges(self):
         request = lifecycle.retirement_request
@@ -146,7 +138,7 @@ class RetirementTests(Fixture):
         self.assertTrue(all(r == expected for r in results))
         for changes in ({"reason": "Different"}, {"actor": "reviewer"}, {"expected_rev": 255},
                         {"status": "done"}, {"status": "open"}, {"status": "doing"},
-                        {"scope": self.last["scope"]}, {"smoke_refs": []}, {"reason": None}):
+                        {"scope": self.last["scope"]}, {"reason": None}):
             with self.subTest(changes=changes), self.assertRaises(Denied):
                 self.change(**changes)
         self.assertEqual(self.tree(), frozen)
@@ -341,26 +333,18 @@ class RetirementTests(Fixture):
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
 
-    def test_retired_exhausted_item_releases_smoke_pins_like_dropped(self):
-        from mizu import smoke_retention, storage_runs
-        from mizu.fs import now
-        smoke_id = "a" * 32
+    def test_retired_exhausted_item_releases_source_pins_like_dropped(self):
+        from mizu import storage_runs
         address = f"{'a' * 32}:{'b' * 64}"
-        data = self.project.config.data
-        seed_pair(data, smoke_id, {"status": "pass", "time": now(),
-                                                 "result": {"synthetic": True}}, None)
-        self.exhaust(smoke_refs=[smoke_id], source_refs=[address])
-        self.assertEqual(self.last["smoke_refs"], [smoke_id])
+        self.exhaust(source_refs=[address])
         self.assertEqual(self.last["source_refs"], [address])
         # A small owner cap must not count the item's retained revision rows.
         with patch.object(storage_runs, "MAX_ENTRIES", 8):
             self.assertIn(address, storage_runs._live_source_refs(self.project))
-        # The live exhausted item pins its refs through the read-only inventory.
-        self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
         # The read-only inventory performs no recovery or writes.
         with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
                 patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
-            self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
+            self.assertIn(address, storage_runs._live_source_refs(self.project))
         retired = self.change()
         self.assertEqual(retired["status"], "dropped")
         self.assertIsNone(retired["holder"])
@@ -377,16 +361,11 @@ class RetirementTests(Fixture):
         # After retirement the effective dropped state pins nothing, read-only.
         with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
                 patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
-            self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
-        self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
-        self.assertNotIn(address, storage_runs._live_source_refs(self.project))
+            self.assertNotIn(address, storage_runs._live_source_refs(self.project))
         # An ordinary dropped item carrying the same refs releases identically.
         other = self.store.create(idempotency_key="ordinary-pin", title="Ordinary",
-                                  actor="worker", smoke_refs=[smoke_id],
-                                  source_refs=[address])["record"]["work_item"]
-        self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
+                                  actor="worker", source_refs=[address])["record"]["work_item"]
         self.assertIn(address, storage_runs._live_source_refs(self.project))
         self.store.transition(other["id"], expected_rev=1, status="dropped",
                               actor="worker", reason="Not needed")
-        self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
         self.assertNotIn(address, storage_runs._live_source_refs(self.project))

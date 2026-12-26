@@ -22,10 +22,10 @@ from mizu.config import wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest, identifier, lock, reuse_owned_locks
 from mizu.kernel import QueueStore
-from mizu.smoke_refs import record_lock, require_pairs
+from mizu.fs import record_lock
 from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
                              MAX_REVISIONS, WorkItems, _event_bound, _history_decl, _link,
-                             _pointer, _predecessors, _present, history_id)
+                             _pointer, _predecessors, history_id)
 from mizu_development import (ci_dispatch, closed_index, creation, history_fields, lifecycle, notices, open_pages, waits,
                               work_bounds, work_current_view, work_notices, work_rows)
 from mizu_development.wait_resolutions import reduce_message
@@ -91,8 +91,8 @@ class QueueWorkStore(WorkItems):
     def history(self, item_id, *, retirement=None, verify_snapshots=True):
         """Each validated revision of one item, from its own history chain.
 
-        The chain walk reads the history queue alone; the replay, smoke-ref
-        checks and retirement binding are the writer's own routine, so reads
+        The chain walk reads the history queue alone; the replay
+        and retirement binding are the writer's own routine, so reads
         and writes validate identically.
         """
         revisions = self._history_revisions(item_id)
@@ -267,7 +267,7 @@ class QueueWorkStore(WorkItems):
 
     def create(self, *, idempotency_key, title, actor, origin=None,
                description=creation.DESCRIPTION_UNSET, scope=creation.SCOPE_UNSET,
-               smoke_refs=None, source_refs=None, take=False) -> dict:
+               source_refs=None, take=False) -> dict:
         item_id = creation.create_id(actor, idempotency_key)
         if type(take) is not bool:
             raise Denied("Work-item take must be boolean")
@@ -279,23 +279,15 @@ class QueueWorkStore(WorkItems):
             record = creation.direct(
                 item_id, existing, actor=actor, holder=holder, idempotency_key=idempotency_key,
                 title=title, origin=origin, description=description, scope=scope,
-                smoke_refs=smoke_refs, source_refs=source_refs)
+                source_refs=source_refs)
             if existing is not None:
                 self._validate_seed_replay(record["work_item"])
                 return {"record": record, "created": False}
-            if smoke_refs is not None:
-                require_pairs(self.root, smoke_refs)
             with commit:
                 self._append_history(item_id, 1, record)
             return {"record": record, "created": True}
 
-    def require_writes_allowed(self):
-        # Selection belongs to retention. Even a broken marker excludes native writes.
-        if _present(self.root / "smoke-ownership.json"):
-            raise Denied("Smoke ownership marker prohibits native work-item writes")
-
     def committing(self, item_ids):
-        self.require_writes_allowed()
         _history_decl(self.queues)
         self._recover_history()
         return self._commit_history(item_ids)
@@ -341,7 +333,7 @@ class QueueWorkStore(WorkItems):
         The shipped development policy owns the record's meaning and its
         operation checks; this host write point re-reads the head under the
         record lock, enforces the exact revision CAS, replays the recorded
-        contract, checks live pairs and liveness, and appends the immutable
+        contract, checks liveness, and appends the immutable
         event with its publication.
         """
         return self._transition_cas(item_id, expected_rev, build, publication=publication)
@@ -392,7 +384,6 @@ class QueueWorkStore(WorkItems):
                 message, record = lifecycle.retire(current, request, state)
                 replay = state["record"] is not None
                 if not replay:
-                    require_pairs(self.root, current.get("smoke_refs", []))
                     self._append_transition(current, record, commit, HISTORY_RETIREMENT_ORDINAL, message)
             else:
                 blocked_waiter = {}
@@ -407,10 +398,6 @@ class QueueWorkStore(WorkItems):
                 record = reduce_message(message, lambda: current, item_id, expected_rev + 1)
                 lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
                                                  status=record["status"], reason=record["reason"])
-                if record.get("smoke_refs") is not None:
-                    require_pairs(self.root, record["smoke_refs"])
-                if record["wait"] is not None:
-                    require_pairs(self.root, record["wait"].get("smoke_refs", []))
                 self._commit_transition(current, record, commit, message=message)
             retire_waiter(current, replay=replay)
             for waiter in superseded_waits:
@@ -418,7 +405,7 @@ class QueueWorkStore(WorkItems):
             return record
 
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,
-                   wait=None, snapshot_id=None, scope=None, smoke_refs=None,
+                   wait=None, snapshot_id=None, scope=None,
                    source_refs=None, evidence=None) -> dict:
         """Append one immutable CAS event; terminal metadata wakes subscribers.
 
@@ -441,7 +428,7 @@ class QueueWorkStore(WorkItems):
         """
         build, publication, retirement = lifecycle.manual(
             self, item_id, status=status, actor=actor, reason=reason, wait=wait,
-            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs,
+            snapshot_id=snapshot_id, scope=scope,
             source_refs=source_refs, evidence=evidence)
 
         return self._transition_cas(

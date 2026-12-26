@@ -52,13 +52,6 @@ class LimitsIntegerConfigTests(Fixture):
         ("project_goal_bytes", 65536, (1, MAX_PROJECT_GOAL_BYTES)),
         ("run_retention_scan_runs", 5000, (1, MAX_STORAGE_RUN_ENTRIES)),
         ("host_record_reference_scan_entries", 5000, (1, TOML_INTEGER_MAX)),
-        ("smoke_retention_projects", 5000, (1, TOML_INTEGER_MAX)),
-        ("smoke_retention_pairs", 5000, (1, TOML_INTEGER_MAX)),
-        ("smoke_retention_refs", 20000, (1, TOML_INTEGER_MAX)),
-        ("smoke_retention_entries", 100000, (1, TOML_INTEGER_MAX)),
-        ("smoke_retention_metadata_bytes", 64 * 1024 * 1024, (1, TOML_INTEGER_MAX)),
-        ("smoke_retention_report_bytes", 5000 * 16 * 1024 * 1024,
-         (1, TOML_INTEGER_MAX)),
     )
 
     def test_field_defaults_ranges_and_strict_integers(self):

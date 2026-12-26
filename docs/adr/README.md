@@ -851,10 +851,8 @@ terminal history.
 Live probes return results directly. Each invocation owns its own scratch
 project and fixed policy, so concurrent probes do not overwrite one another
 and unrelated role runs never need to collect probe output. The operator
-selects where to save evidence and when to delete it. For retained shared
-bundles, a project cannot decide expiry alone: explicit maintenance checks
-live pins across projects before retiring any candidate. See
-[operations](../operations.md#shared-smoke-evidence-retention).
+selects where to save evidence and when to delete it. See
+[operations](../operations.md#live-smoke-evidence) for offline conversion.
 
 ## ADR-052 — Project-local check reuse is explicit and input-bound
 
