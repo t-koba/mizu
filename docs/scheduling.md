@@ -1547,9 +1547,11 @@ drain/deadline wrap-up and model arguments never create intents.
    as committed execution: exact run, writer and input snapshot, with a
    timezone-aware start (at most 32 characters) no later than validation. The
    new snapshot must name that source run and current parent. Re-publishing the
-   current snapshot cannot add a successor. Mismatched starts, terminal results
-   and source errors are refused. Recovery checks the same obligation from
-   the sealed effects and bound evidence. Removing a writer cannot waive
+   current snapshot cannot add a successor. The source must have a lone
+   prepared result matching the snapshot and its finish. Both start and result
+   must identify the same pending predecessor, or neither may name one if
+   there is none. Missing evidence, terminal results and errors are refused.
+   Recovery checks the same obligation from the sealed effects and bound evidence. Removing a writer cannot waive
    a missing commitment or authorize that writer to execute again.
 2. Publication adds the `committed` successor in **the same atomic `current.json` replacement** that commits
    the snapshot/history pointer. A prepared result, existing manifest or

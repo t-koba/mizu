@@ -44,7 +44,17 @@ class ContinuationFixture(Fixture):
             goal=current["goal"], state="state", run=source, outcome=outcome,
             summary="yield", author=role, parent=current["id"],
             next_step=next_step)
+        self.prepare(snapshot)
         return source, snapshot
+
+    def prepare(self, snapshot, parent=None):
+        finish = {k: snapshot[k] for k in ("outcome", "summary", "state", "finish_effects", "next_step")
+                  if k in snapshot}
+        result = {"run": snapshot["run"], "role": snapshot["author"], "status": "prepared",
+                  "finished_at": now(), "snapshot": snapshot["id"], "finish": finish}
+        if parent:
+            result["continuation"] = identity(parent)
+        write_json(self.store.root / "runs" / snapshot["run"] / "result.json", result)
 
     def publish_yield(self, source, snapshot, role="worker"):
         self.store.publish(snapshot, yielded_by=(role, source))
@@ -194,7 +204,7 @@ class ContinuationTests(ContinuationFixture):
         self.assertIsNone(ready(self.store, "worker"))
         self.assertEqual(PendingUnits(snapshot_module.pointer_at(self.store.root)).rows, [])
 
-    def test_terminal_source_cannot_publish_continuation(self):
+    def test_only_prepared_source_can_publish_continuation(self):
         source, snapshot = self.seal()
         directory = self.store.root / "runs" / source
         write_json(directory / "error.json", {
@@ -203,6 +213,9 @@ class ContinuationTests(ContinuationFixture):
         with self.assertRaises(Denied):
             self.publish_yield(source, snapshot)
         (directory / "error.json").unlink()
+        (directory / "result.json").unlink()
+        with self.assertRaises(Denied):
+            self.publish_yield(source, snapshot)
         write_json(directory / "result.json", {
             "run": source, "role": "worker", "status": "completed",
             "finished_at": now()})
@@ -790,9 +803,13 @@ class ChainedContinuationTests(ContinuationFixture):
 
     def next_seal(self, parent):
         current = self.store.get()
-        return self.store.create(self.store.capture_files(self.project.workspace),
+        seal = self.store.create(self.store.capture_files(self.project.workspace),
             goal=current["goal"], state="state", run=parent["successor"],
             outcome="continue", summary="next yield", author="worker", parent=current["id"])
+
+        if "source_run" in parent:
+            self.prepare(seal, parent)
+        return seal
 
     def publish_child(self, parent, seal):
         self.store.publish(seal, yielded_by=("worker", parent["successor"]))
@@ -801,14 +818,11 @@ class ChainedContinuationTests(ContinuationFixture):
     def child(self, parent, *, commit=True):
         seal = self.next_seal(parent)
         return (self.publish_child(parent, seal) if commit else None), seal
-    def terminal(self, parent, seal):
-        result = {"run": parent["successor"], "role": "worker", "status": "completed",
-                  "finished_at": "2020-01-01T00:00:01+00:00",
-                  "snapshot": seal["id"],
-                  "continuation": identity(parent)}
-        result["finish"] = {"outcome": "continue", "summary": "next yield", "state": "state",
-                            "finish_effects": seal["finish_effects"]}
-        write_json(self.store.root / "runs" / parent["successor"] / "result.json", result)
+
+    def terminal(self, parent):
+        path = self.store.root / "runs" / parent["successor"] / "result.json"
+        result = {**read_json(path), "status": "completed"}
+        write_json(path, result)
         return result
 
     def rows(self, store=None):
@@ -841,7 +855,7 @@ class ChainedContinuationTests(ContinuationFixture):
         self.reverse_rows()
         self.assertFalse(c.settle(self.store, parent))
         self.assertEqual(identity(ready(self.store, "worker")), identity(parent))
-        self.terminal(parent, seal)
+        self.terminal(parent)
         directory = self.store.root / "runs" / child["successor"]
         with self.assertRaises(Denied):
             c.recover(self.store, child)
@@ -862,7 +876,7 @@ class ChainedContinuationTests(ContinuationFixture):
     def test_malformed_parent_terminal_cannot_expose_child(self):
         parent = self.running_parent()
         _, seal = self.child(parent)
-        result = self.terminal(parent, seal)
+        result = self.terminal(parent)
         path = self.store.root / "runs" / parent["successor"] / "result.json"
         pointer = snapshot_module.pointer_at(self.store.root)
         for changed in ({"run": uuid.uuid4().hex}, {"snapshot": "a" * 64},
@@ -876,7 +890,7 @@ class ChainedContinuationTests(ContinuationFixture):
     def test_settlement_faults_before_and_after_commit_restart_without_child_loss(self):
         parent = self.running_parent()
         child, seal = self.child(parent)
-        self.terminal(parent, seal)
+        self.terminal(parent)
         original = snapshot_module.pointer_at(self.store.root)
         broken = {**original, "snapshot": parent["snapshot"]}
         write_json(self.store.root / "current.json", broken)
@@ -905,6 +919,13 @@ class ChainedContinuationTests(ContinuationFixture):
         parent = self.running_parent()
         seal = self.next_seal(parent)
         original = snapshot_module.pointer_at(self.store.root)
+        path = self.store.root / "runs" / parent["successor"] / "result.json"
+        prepared = read_json(path)
+        write_json(path, {**prepared, "continuation": {}})
+        with self.assertRaises(Denied):
+            self.publish_child(parent, seal)
+        self.assertEqual(snapshot_module.pointer_at(self.store.root), original)
+        write_json(path, prepared)
         with patch.object(snapshot_module, "publish_pointer", side_effect=OSError("before replacement")):
             with self.assertRaises(OSError):
                 self.store.publish(seal, yielded_by=("worker", parent["successor"]))
@@ -1052,7 +1073,7 @@ class ChainedContinuationTests(ContinuationFixture):
     def test_parent_retirement_allows_the_next_bounded_pair(self):
         parent = self.running_parent()
         child, seal = self.child(parent)
-        self.terminal(parent, seal)
+        self.terminal(parent)
         self.assertTrue(c.settle(self.store, parent))
         with self.admitted(self.engine, self.project) as reserved:
             engine_admission.start_unit(self.store, reserved, {
@@ -1063,14 +1084,14 @@ class ChainedContinuationTests(ContinuationFixture):
         self.assertEqual(identity(ready(self.store, "worker")), identity(child))
         # Even an old-parent settlement replay must not consume either new row.
         self.assertTrue(c.settle(self.store, parent))
-        self.terminal(reserved, next_seal)
+        self.terminal(reserved)
         self.assertTrue(c.settle(self.store, reserved))
         self.assertEqual(ready(self.store, "worker"), grandchild)
 
     def test_chain_retention_pins_both_seals_and_all_three_run_identities(self):
         parent = self.running_parent()
         child, seal = self.child(parent)
-        self.terminal(parent, seal)
+        self.terminal(parent)
         write_json(self.store.root / "runs" / parent["source_run"] / "result.json", {
             "run": parent["source_run"], "role": "worker", "snapshot": parent["snapshot"],
             "status": "completed", "finished_at": "2020-01-01T00:00:01+00:00",

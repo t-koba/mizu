@@ -12,7 +12,7 @@ from .errors import Denied
 from .pending_units import PendingUnits, identity
 from .snapshot import pointer_at
 from .run_records import RUN_BYTES, RUN_ID, require_unit_start, valid_envelopes, writer_start
-from mizu_development.progress import handoff_step, matches_seal, requires_successor
+from mizu_development.progress import authorize_handoff, handoff_step, matches_seal
 from .fs import DIGEST, ID, canonical, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 
@@ -33,20 +33,22 @@ def publication_metadata(store, pending, snapshot, yielded_by):
                 or snapshot.get("run") != source or snapshot.get("author") != role
                 or not snapshot.get("parent")):
             raise Denied("Continuation source binding mismatch")
-        handoff_step(store.config.roles.get(role), snapshot, publishing=True)
         root = pending.roots.get(role)
         pending = pending.extended(role, source, snapshot["id"])
         directory, started = writer_start(store, source, role, snapshot["parent"])
-        if root and started.get("continuation") != root:
+
+        def bound(record):
+            return "continuation" not in record if root is None else record.get("continuation") == root
+
+        if not bound(started):
             raise Denied("Continuation start binding mismatch")
         result, error = _writer_records(directory)
-        if (error is not None
-                or (result is not None and (
-                    not valid_envelopes(source, started, {"result.json": result}, time.time(), prepared=True)
-                    or result.get("snapshot") != snapshot["id"]
-                    or not matches_seal(snapshot, result.get("finish"))
-                    or not requires_successor(result["finish"])))):
-            raise Denied("Continuation source is terminal or mismatched")
+        if (error is not None or result is None
+                or not valid_envelopes(source, started, {"result.json": result}, time.time(), prepared=True)
+                or result.get("snapshot") != snapshot["id"]
+                or not bound(result)):
+            raise Denied("Continuation requires an exact prepared source")
+        authorize_handoff(store.config.roles.get(role), snapshot, result["finish"])
     return pending.metadata()
 
 
