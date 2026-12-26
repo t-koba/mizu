@@ -93,9 +93,8 @@ class EngineExecutionMixin:
         try:
             driver = driver_for(context.config, profile, self._drivers)
             result = self._dispatch(context, driver,
-                "This is a finish-only seal phase for the completed work unit. "
-                "Call mizu_finish exactly once with an accurate outcome, summary and retained state. "
-                "Do no further work; no operation may follow the seal.", profile=profile)
+                "Checkpoint: one finish-only turn. The unit remains unsealed until "
+                "mizu_finish succeeds. A seal ends tool access.", profile=profile)
             context.check_deadlines(wrap_up=True)
             if context._checkpoint_seal_error is not None:
                 raise context._checkpoint_seal_error
@@ -251,22 +250,16 @@ class EngineExecutionMixin:
                         raise ProtocolError("Terminal turn left an active model-request deadline")
                     context.check_deadlines()
                     used += 1
-                    did_tool_work = bool(context.tool_count or context.engine_tool_invocations)
-                    if did_tool_work:
-                        followup_prompt = (
-                            "The prior turn returned normally without calling mizu_finish. "
-                            "This work unit remains open. For the rest of this work unit only: "
-                            "do not repeat the work or call any other tool; "
-                            "call mizu_finish now with the required fields. No action may follow the seal.")
+                    followup_role = base_role
+                    if context.tool_count or context.engine_tool_invocations:
+                        activity = "Prior tool activity; role grant reduced to mizu_finish."
                         followup_role = dataclasses.replace(base_role, capabilities=("finish",),
                                                             engine_tools=(), selector="")
                     else:
-                        followup_prompt = (
-                            "The prior turn returned normally without calling mizu_finish or any tool. "
-                            "This work unit has not started. Begin the requested work using the original "
-                            "goal and state in this session, use your granted tools as needed, and then "
-                            "call mizu_finish with the required fields. No action may follow the seal.")
-                        followup_role = base_role
+                        activity = "No recorded tool activity; role grant unchanged."
+                    followup_prompt = (
+                        f"Follow-up {used}/{configured}: the prior turn returned normally without "
+                        f"a seal. {activity} A successful mizu_finish seals this unit and ends tool access.")
                     context.missing_finish_evidence = {
                         "configured_followups": configured, "used_followups": used,
                         "exhausted": False, "sealed": False,

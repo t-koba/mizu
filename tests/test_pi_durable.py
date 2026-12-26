@@ -261,8 +261,7 @@ class PolicyTests(Fixture):
             if len(dispatches) > 1:
                 did_tool_work = bool(context.tool_count or context.engine_tool_invocations)
                 if did_tool_work:
-                    self.assertIn("For the rest of this work unit only:", cfg["prompt"])
-                    self.assertIn("call mizu_finish now", cfg["prompt"])
+                    self.assertIn("role grant reduced to mizu_finish", cfg["prompt"])
                     self.assertEqual([t["operation"] for t in cfg["tools"]],
                                      ["finish", "snapshot_note_read"])
                     self.assertEqual([t["operation"] for t in bridge["tools"]],

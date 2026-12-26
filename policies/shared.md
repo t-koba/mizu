@@ -25,6 +25,10 @@ success evidence is bounded and may be absent or pruned.
 
 ## Work-unit boundary
 
+End each unit with `mizu_finish`. If a follow-up reports no tool activity
+and unchanged grants, continue the original task. In a finish-only turn or
+safe-point recovery, report the actual outcome without repeating the work.
+
 Record the actual result and evidence, not only intentions. Do not manufacture
 work. When state is requested, summarize the result, unresolved questions, and
 next useful action; refer to stored records instead of copying full reports.
