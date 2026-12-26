@@ -2205,7 +2205,10 @@ Consultation requires `workspace = "read"` and only observation grants plus
 `check_job` (including cancellation or acknowledgement of that role's jobs),
 `delegate` or `delegate_join`, or grants to execute commands, edit shared
 records or publish. The shared gate (`runtime.check_consult_role`, also used
-by `smoke --live`) checks all answering roles before inference.
+by `smoke --live`) checks all answering roles before input capture. Fan-out
+uses those validated roles, not a fresh lookup in each thread. Consultation
+and delegation both derive answer-only roles; only delegation borrows the
+caller’s workspace mode.
 How answers are combined is worker judgment under policy, never a mechanism
 vote: the runtime records answers without ranking them.
 

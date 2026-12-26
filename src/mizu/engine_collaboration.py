@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +9,15 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
+
+
+def _capture_input(parent: Context, kind: str):
+    """Only for admitted callers with no outstanding workspace loan."""
+    parent.close_exec()
+    store = parent.project.snapshots
+    return store.create(store.capture_files(parent.workspace), goal=parent.goal,
+                        state=parent.snapshot["state"], run=parent.run_dir.name,
+                        outcome="wait", summary=f"{kind} input")
 
 
 def observe_child(parent: Context, result: dict, *, job_id=None):
@@ -29,19 +37,13 @@ def observe_child(parent: Context, result: dict, *, job_id=None):
 
 class EngineCollaborationMixin:
     def consult(self, parent: Context, args: dict) -> dict:
-        from .runtime import (Busy, ConfigError, DEFINITIONS, Denied, check_consult_role,
+        from .runtime import (Busy, DEFINITIONS, Denied,
                               delegation_gates, text_preview, validate, write_json)
 
         # Direct callers must pass the same fence as Context dispatch.
         validate(args, DEFINITIONS["consult"][1])
         delegation_gates.check_access(parent._reservation_view, parent.role.name,
                                       parent.snapshot, "consult", args)
-        # The child unit takes its model from each answering role's own
-        # profile or selector, exactly as a scheduled run of that role would:
-        # fixed profiles run directly, selector roles resolve through a
-        # bounded preview (no routing consumption, no classifier inference),
-        # so retry/on_error/fallback apply with no new mechanism and the model
-        # is stated once on the role instead of twice (role plus allowlist).
         if args.get("roles") is not None and args.get("role"):
             raise Denied("Consultation takes roles or role, not both")
         if args.get("roles") is not None:
@@ -54,10 +56,7 @@ class EngineCollaborationMixin:
             if not single:
                 raise Denied("Consultation role requires explicit roles or a configured consult_role")
             role_names = [single]
-        for role_name in role_names:
-            if role_name not in self.config.roles:
-                raise ConfigError(f"Consultation role is not configured: {role_name}")
-            check_consult_role(role_name, self.config.roles[role_name])
+        roles = [self._child_role(name) for name in role_names]
         if not parent._slot_lease or parent.closed:
             raise Busy("Consultation requires a live admitted caller execution slot")
         reserved = parent._reservation_view is not None
@@ -66,20 +65,16 @@ class EngineCollaborationMixin:
             # Never touch the parent's live execution or workspace on this path.
             snap = parent.project.snapshots.get(args["source_snapshot"])
         else:
-            parent.close_exec()
-            capture = parent.project.snapshots.capture_files(parent.workspace)
-            snap = parent.project.snapshots.create(capture, goal=parent.goal, state=parent.snapshot["state"],
-                                                  run=parent.run_dir.name, outcome="wait", summary="Consultation input")
+            snap = _capture_input(parent, "Consultation")
 
         @self.config.runtime_policy()
-        def ask(role_name: str) -> dict:
+        def ask(role) -> dict:
             run_dir = parent.project.root / "runs" / uuid.uuid4().hex
-            role = dataclasses.replace(self.config.roles[role_name], finish_outcomes=())
             return self._run_child(parent, role, args["request"],
                                    snap, run_dir, live=False, pinned_input=reserved)
 
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
-            results = list(pool.map(ask, role_names))
+            results = list(pool.map(ask, roles))
         record = {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
                   "answers": [{k: r[k] for k in ("run", "role", "profile", "error") if k in r}
                               for r in results]}
@@ -97,16 +92,7 @@ class EngineCollaborationMixin:
         from .runtime import (Busy, Denied, delegation_gates)
         from .fs import canonical, digest
 
-        # One-shot implementation child in the caller's live workspace. The
-        # caller waits holding its workspace lock, so exactly one writer
-        # touches the tree; verification and publication stay with the
-        # caller. The child takes grants, profile or selector, and policy
-        # from the delegate role's own configuration, minus the forbidden
-        # set, plus a mechanism-provided terminal finish seal that returns
-        # to the caller. Spend counts against the caller's unit through the
-        # shared counters; nested delegation and consultation stay disabled
-        # so no spend escapes the unit.
-        role = self._delegate_role(parent.role, args.get("role"))
+        role = self._child_role(args.get("role"), lender=parent.role)
         task = args.get("task") or ""
         if not task.strip():
             raise Denied("Delegation needs a self-contained task")
@@ -126,10 +112,7 @@ class EngineCollaborationMixin:
             snap = parent.snapshot
             key = digest(canonical([parent.run_dir.name, role.name, task, snap["id"]]))[:32]
             return start(self, parent, key, role.name, task, snap)
-        parent.close_exec()
-        capture = parent.project.snapshots.capture_files(parent.workspace)
-        snap = parent.project.snapshots.create(capture, goal=parent.goal, state=parent.snapshot["state"],
-                                              run=parent.run_dir.name, outcome="wait", summary="Delegation input")
+        snap = _capture_input(parent, "Delegation")
         run_dir = parent.project.root / "runs" / uuid.uuid4().hex
         result = self._delegate_child(parent, role, task, snap, run_dir)
         observe_child(parent, result)

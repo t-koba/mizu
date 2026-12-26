@@ -62,21 +62,26 @@ def check_consult_role(role_name: str, role) -> None:
 
 
 class EngineDelegationMixin:
-    def _delegate_role(self, parent_role, role_name):
-        """Shared post-delegation role: caller tree, child grants, no owned jobs."""
-        role_name = role_name or getattr(self.config, "delegate_role", "")
-        if not role_name:
-            raise Denied("Delegation needs an explicit role or a configured delegate_role")
-        if role_name == parent_role.name:
-            raise Denied("A role cannot delegate to itself")
-        if role_name not in self.config.roles:
-            raise ConfigError(f"Delegation role is not configured: {role_name}")
-        role = self.config.roles[role_name]
-        check_delegate_role(role_name, role)
+    def _child_role(self, role_name, *, lender=None):
+        """Bind the checked role and answer seal before capturing or reserving input."""
+        if lender is not None:
+            role_name = role_name or self.config.delegate_role
+            if not role_name:
+                raise Denied("Delegation needs an explicit role or a configured delegate_role")
+            if role_name == lender.name:
+                raise Denied("A role cannot delegate to itself")
+        role = self.config.roles.get(role_name)
+        if role is None:
+            kind = "Consultation" if lender is None else "Delegation"
+            raise ConfigError(f"{kind} role is not configured: {role_name}")
+        if lender is None:
+            check_consult_role(role_name, role)
+        else:
+            check_delegate_role(role_name, role)
         return dataclasses.replace(
-            role, workspace=parent_role.workspace, finish_outcomes=(),
-            capabilities=tuple(c for c in dict.fromkeys([*role.capabilities, "finish"])
-                               if c != "check_job"))
+            role, workspace=role.workspace if lender is None else lender.workspace,
+            finish_outcomes=(), capabilities=tuple(
+                c for c in dict.fromkeys((*role.capabilities, "finish")) if c != "check_job"))
 
     def _child_profile(self, project, role, snapshot):
         if role.selector:
@@ -119,7 +124,7 @@ class EngineDelegationMixin:
             raise Denied("Delegation owner lacks the delegation grant")
         snapshot = project.snapshots.get(request["source_snapshot"])
         role = self._child_profile(
-            project, self._delegate_role(spend_role, request["role"]), snapshot)
+            project, self._child_role(request["role"], lender=spend_role), snapshot)
         if request["profile"] is not None and request["profile"] != role.profile:
             raise Denied("Delegation profile differs from resolved role")
         settings = effective(self.config, role, role.profile)
