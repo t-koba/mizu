@@ -15,6 +15,8 @@ registration, refusal cleanup and opening settlement share the request lock.
 from __future__ import annotations
 
 from mizu.errors import Denied, MizuError
+from mizu.vcs import check_branch
+from .ci_dispatch import validate_ci_request
 from mizu.fs import identifier, is_digest, lock, read_json, write_json
 
 CONCLUSIONS_VERSION = 1
@@ -179,18 +181,20 @@ def valid_entry(entry) -> bool:
         if not (is_digest(entry.get("request_id"))
                 and is_digest(entry.get("publication_id"))):
             return False
-        if not isinstance(entry.get("sha"), str) or not 1 <= len(entry["sha"]) <= 64:
-            return False
-        if not isinstance(entry.get("workflow"), str) or not entry["workflow"]:
-            return False
+        validate_ci_request(entry.get("sha"), [entry.get("workflow")])
         if entry.get("conclusion") not in ("success", "failure"):
             return False
-        if "branch" in entry and (not isinstance(entry["branch"], str)
-                                  or not entry["branch"] or len(entry["branch"]) > 255):
-            return False
+        if "branch" in entry:
+            check_branch(entry["branch"])
         if "moved" in entry and not (entry["moved"] is None
                                     or type(entry["moved"]) is int and entry["moved"] >= 0):
             return False
         return True
-    except Exception:
+    except Denied:
         return False
+
+
+def projected_ids(opening: dict) -> tuple[str, ...]:
+    """Freeze only the IDs in the actual serialized host opening for handoff."""
+    rows = opening.get("external_check_wake", {}).get("conclusions", [])
+    return tuple(row["request_id"] for row in rows)

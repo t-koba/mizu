@@ -200,7 +200,7 @@ class CiRequestTests(PublicationFixture):
         self.assertIsNone(ledger.outcome(identity))
 
     def test_replaying_a_consumed_conclusion_does_not_reenroll_or_transfer_it(self):
-        from mizu_development.ci_conclusions import deliverable, read_pending
+        from mizu_development.ci_conclusions import deliverable, note_pending, read_pending
 
         ctx = self.context(runs())
         first = self.request(ctx)
@@ -211,19 +211,24 @@ class CiRequestTests(PublicationFixture):
         ledger.observe(batch, {"runs": [{"run_id": "run-1", "sha": SHA,
                                          "status": "completed", "conclusion": "success"}]})
 
-        ctx.external_check_conclusions = deliverable(self.project, ctx.config, "worker")
-        self.assertEqual([row["conclusion"] for row in ctx.external_check_conclusions], ["success"])
-        engine = Engine(ctx.config, driver=ScriptDriver())
-        engine._credit_opening_handoff(
-            ctx, self.project, "worker", "settlement-run", message_tokens=set(),
-            queues=[], failures=[], results=[])
-        self.assertEqual(read_pending(self.project, "worker"), [])
+        # A candidate filtered out by the opening cannot earn delivery credit.
+        omitted = "b" * 64
+        note_pending(self.project, "worker", [omitted])
+        candidates = deliverable(self.project, ctx.config, "worker")
+        candidates.append({**candidates[0], "request_id": omitted, "workflow": ""})
+        driver = ScriptDriver()
+        with patch("mizu_development.ci_conclusions.deliverable", return_value=candidates):
+            Engine(ctx.config, driver=driver).run(self.project, "worker")
+        wake = json.loads(driver.calls[0][1])["external_check_wake"]
+        self.assertEqual([(row["request_id"], row["conclusion"]) for row in wake["conclusions"]],
+                         [(identity, "success")])
+        self.assertEqual(read_pending(self.project, "worker"), [omitted])
 
         replay_ctx = self.context_for_request_role(ctx, "reviewer")
         replay_config = replay_ctx.config
         replay = self.request(replay_ctx)
         self.assertTrue(replay["replayed"])
-        self.assertEqual(read_pending(self.project, "worker"), [])
+        self.assertEqual(read_pending(self.project, "worker"), [omitted])
         self.assertEqual(read_pending(self.project, "reviewer"), [])
         self.assertEqual(deliverable(self.project, replay_config, "worker"), [])
         self.assertEqual(deliverable(self.project, replay_config, "reviewer"), [])

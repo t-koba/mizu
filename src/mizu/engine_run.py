@@ -21,10 +21,9 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
-from mizu_development import ci_waits, proposal_waits, reviews
+from mizu_development import ci_conclusions, ci_waits, proposal_waits, reviews
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
-from mizu_development.ci_conclusions import consume_pending
 from .config import (failure_reaction, recorded_finish_effects,
                      role_cooldown_seconds, role_policy_bytes, role_progress_signals)
 from .context_lifecycle import WRAP_UP_OPS
@@ -479,7 +478,7 @@ class EngineRunMixin:
             check_jobs.apply_result_lifecycle(project, role_name, snapshot)
 
     def _credit_opening_handoff(self, context, project: Project, role_name: str, run_id: str, *,
-                                message_tokens, queues, failures, results) -> None:
+                                message_tokens, queues, failures, results, conclusions) -> None:
         """Credit the opening prompt's deliveries once the handoff boundary is reached."""
         context.message_acks.delivered.update(message_tokens)
         body_progress = False
@@ -509,17 +508,7 @@ class EngineRunMixin:
             check_jobs.mark_opening_delivered(project, role_name, results, run_id)
         except (Denied, OSError, ValueError, TypeError):
             pass
-        # A requested run's conclusion is delivered once: the prompt that named
-        # it crossed the handoff boundary, so the requester's pending record
-        # drops it here, in the same idempotent settlement as the other opening
-        # deliveries. A success is delivered the same way as a failure.
-        try:
-            consume_pending(project, role_name,
-                            [entry.get("request_id")
-                             for entry in getattr(context, "external_check_conclusions", [])
-                             if isinstance(entry, dict)])
-        except Exception:
-            pass
+        ci_conclusions.consume_pending(project, role_name, conclusions)
         context._opening_handoff_credited = True
 
     def _begin_run(self, project, role, role_name):
@@ -1167,8 +1156,6 @@ class EngineRunMixin:
         context = Context(self.config, project, role, run_dir, snapshot, workspace,
                           stop=self.stop, consult=self.consult, delegate=self.delegate)
         state.context = context
-        context.external_check_conclusions = [
-            dict(entry) for entry in dispatch_state.get("ci_conclusions", [])]
         if role.workspace == "write":
             context._workspace_lease = _WorkspaceLease(self, context, stack)
         context.admission = admission
@@ -1208,6 +1195,7 @@ class EngineRunMixin:
         position = check_jobs.completion_position(project)
         context.check_steer_seq = position.seq
         context.check_steer_generation = position.generation
+        context.external_check_conclusions = ci_conclusions.deliverable(project, self.config, role_name)
         prompt, prompt_mode, session_key, rotation, session_dir = session_prompt(context, role, run_dir)
         state.session_dir = session_dir
         # A pin must be durable before dispatch-adjacent delivery state
@@ -1232,12 +1220,13 @@ class EngineRunMixin:
             j['id'] for j in decoded.get('check_jobs', [])
             if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
 
+        conclusions = ci_conclusions.projected_ids(decoded)
         context._opening_handoff_credited = False
         context._opening_handoff = lambda: self._credit_opening_handoff(
             context, project, role_name, run_id,
             message_tokens=opening_message_tokens, queues=opening_queues,
             failures=opening_failures,
-            results=opening_results)
+            results=opening_results, conclusions=conclusions)
         dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
                                              session_key, rotation, session_dir)
         work_items_page = decoded.get("open_work_items")

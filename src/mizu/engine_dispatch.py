@@ -13,7 +13,6 @@ from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
 from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
-from mizu_development.ci_conclusions import deliverable
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied
 from .fs import digest
@@ -66,7 +65,6 @@ class EngineDispatchMixin:
         wait_events, ci_manifest, proposal_manifest = work_wait_results.freeze_shared(
             work_items, role_name, limit=project.config.limits.wait_events_limit)
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
-        ci_conclusions = deliverable(project, self.config, role_name)
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
@@ -171,7 +169,6 @@ class EngineDispatchMixin:
                 'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,
-                'ci_conclusions': ci_conclusions,
                 '_dispatch': _dispatch}
 
     def run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,

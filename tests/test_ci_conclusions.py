@@ -108,8 +108,9 @@ class CiConclusionTests(Fixture):
     def test_valid_entry_is_the_exact_bounded_schema(self):
         row = {"request_id": "a" * 64, "publication_id": "b" * 64, "sha": SHA,
                "workflow": "ci", "conclusion": "failure", "branch": "main", "moved": None}
-        self.assertTrue(valid_entry(row))
+        self.assertTrue(valid_entry({**row, "branch": "x/" + "b" * 254}))
         for changes in ({"conclusion": "cancelled"}, {"request_id": "short"},
-                        {"extra": 1}, {"moved": -1}, {"workflow": ""}, {"branch": 3}):
+                        {"extra": 1}, {"moved": -1}, {"workflow": ""}, {"branch": 3},
+                        {"workflow": "w" * 129}, {"sha": "short"}, {"branch": "a/../b"}):
             with self.subTest(changes=changes):
                 self.assertFalse(valid_entry({**row, **changes}))
