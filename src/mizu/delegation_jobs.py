@@ -388,7 +388,7 @@ class _WorkspaceLease:
             _unresolved_request(request)
             if request['source_snapshot'] != parent.snapshot['id']:
                 raise Denied('Delegation source differs from parent snapshot')
-            request = engine._delegation_request(parent, request)
+            request, _ = engine._resolve_delegation_request(parent.project, owner, request, parent=parent)
             attempt = digest(canonical([key, _request(request)]))
             if self.attempt is not None and self.attempt != attempt:
                 raise Denied('Workspace lease already used for another start')

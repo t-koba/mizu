@@ -391,31 +391,25 @@ Engine(config, driver=Driver()).run(project, 'worker')
         with self.assertRaisesRegex(Denied, 'unavailable to owner'):
             delegation_async.join(self.context('searcher'), job['id'])
 
-    def test_failed_launch_seals_reservation_and_leaves_no_run_directory(self):
-        seen = {}
-        runs = self.project.root / 'runs'
-        runs.mkdir(exist_ok=True)
+    def test_ineligible_role_does_not_spend_the_only_start(self):
+        helper = self.config.roles['helper']
+        self.config.roles['unsafe'] = dataclasses.replace(
+            helper, name='unsafe', capabilities=(*helper.capabilities, 'driver_tools'))
 
         def work(ctx, *_):
-            if ctx.role.name == 'helper':
-                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'not used', 'state': 'x'})
+            if ctx.role.name != 'worker':
                 return
-            before = {path.name for path in runs.iterdir()}
+            runs = ctx.run_dir.parent
+            before = set(runs.iterdir())
             with self.assertRaisesRegex(Denied, 'file-only'):
-                ctx.handle('delegate', {'role': 'helper', 'task': self.task,
-                                        'async_mode': True})
-            seen['before'], seen['after'] = before, {path.name for path in runs.iterdir()}
-            seen['gate'] = ctx._reservation_view
+                ctx.handle('delegate', {'role': 'unsafe', 'task': self.task, 'async_mode': True})
+            self.assertEqual(set(runs.iterdir()), before)
+            self.assertIsNone(ctx._reservation_view)
+            job = ctx.handle('delegate', {'role': 'helper', 'task': self.task, 'async_mode': True})
+            self.assertEqual(_join_until_terminal(ctx, job['id'])['status'], 'completed')
 
-        helper = self.config.roles['helper']
-        self.config.roles['helper'] = dataclasses.replace(
-            helper, capabilities=(*helper.capabilities, 'driver_tools'))
-        result = self.run_parent(work)
-        self.assertEqual(result['status'], 'completed')
-        self.assertEqual(seen['after'], seen['before'])
-        self.assertIsNone(seen['gate'])
-        store = DelegationJobs(self.project.root)
-        self.assertIsNone(store.reservation())
+        self.assertEqual(self.run_parent(work)['status'], 'completed')
+        self.assertIsNone(DelegationJobs(self.project.root).reservation())
 
     def test_lost_thread_start_ack_cannot_run_after_failed_handback(self):
         started = []

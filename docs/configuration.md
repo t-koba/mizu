@@ -2225,7 +2225,10 @@ joining it fails rather than reporting a pending reservation. The ledger alone
 identifies retries. A new child cannot enter the workspace until thread startup
 is acknowledged. If startup raises, even a thread already created cannot run
 the task. Only a run directory created exclusively for this attempt can be
-removed on failed launch. A missing `delegate_join` grant denies
+removed on failed launch. Role and profile eligibility (including native tools,
+persistent execution and MCP servers) is checked before reserving the workspace
+and again before launch. A role rejected at admission does not spend the single start; the
+caller can choose an eligible role in the same unit. A missing `delegate_join` grant denies
 `async_mode=true` before any reservation. A role holding `delegate` without
 `delegate_join` is told only that delegation is synchronous: its tool manual and
 input schema omit `async_mode` and `mizu_delegate_join`. Grant-guarded text is

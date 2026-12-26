@@ -25,15 +25,8 @@ from pathlib import Path
 from .admission import role_exclusion
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_collaboration import observe_child
-from .engine_config import effective
-from .engine_delegation import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN
 from .errors import Busy, Denied
 from .fs import canonical, loads_finite, lock
-
-#: Capabilities that can spawn processes, containers, writers other than the
-#: one child tree, or another collaboration. Async children are file-edit
-#: workers only; the caller keeps verification and publication.
-FORBIDDEN = CONSULT_FORBIDDEN | DELEGATE_FORBIDDEN | {"check_job", "feed_updates"}
 
 
 @dataclass
@@ -72,16 +65,6 @@ def _group_absent(pid) -> bool:
     except PermissionError:
         return False
     return False
-
-
-def _gate(engine, role, profile):
-    """Refuse an async child that could leave any substrate we cannot prove."""
-    if (set(role.capabilities) & FORBIDDEN or role.engine_tools
-            or role.persistent_exec):
-        raise Denied('Async delegation child requires a file-only role without native tools')
-    settings = effective(engine.config, role, profile)
-    if settings['mcp_servers']:
-        raise Denied('Async delegation child cannot use MCP servers')
 
 
 def _live_run(store: DelegationJobs, job_id: str):
@@ -155,10 +138,7 @@ def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> di
     run_dir.mkdir(mode=0o700)
     admitted = False
     try:
-        fresh = engine._resolve_delegation_request(parent.project, owner, reservation['request'])
-        role = engine._delegate_role(parent.role, fresh['role'])
-        profile = fresh['profile']
-        _gate(engine, role, profile)
+        fresh, role = engine._resolve_delegation_request(parent.project, owner, reservation['request'])
         child.guard = contextlib.ExitStack()
         try:
             child.guard.enter_context(lock(role_exclusion(parent.project.root, role.name),
@@ -166,7 +146,7 @@ def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> di
         except Busy as exc:
             raise Denied('The delegate role is active; async delegation needs it free') from exc
         write_json(run_dir / 'started.json', {'run': run_id, 'parent_run': parent.run_dir.name,
-                   'delegation': True, 'role': role.name, 'profile': profile,
+                   'delegation': True, 'role': role.name, 'profile': role.profile,
                    'snapshot': snap['id'], 'workspace': str(parent.workspace),
                    'started_at': now()})
         store.runner_claim_inprocess(job_id, child.token,
@@ -180,7 +160,7 @@ def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> di
             with launch:
                 if not admitted:
                     return
-            _run(engine, parent, child, role, profile, snap)
+            _run(engine, parent, child, role, snap)
 
         with launch:
             try:
@@ -219,13 +199,13 @@ def _seal(parent, child: _Child, record: dict, outcome: str) -> None:
     observe_child(parent, record, job_id=child.job_id)
 
 
-def _run(engine, parent, child: _Child, role, profile: str, snap: dict) -> None:
+def _run(engine, parent, child: _Child, role, snap: dict) -> None:
     outcome = 'succeeded'
     try:
         def capture(ctx):
             child.context = ctx
         record = engine._delegate_child(parent, role, child.task, snap, child.run_dir,
-                                        resolved_profile=profile, context_sink=capture,
+                                        context_sink=capture,
                                         role_guard=child.guard)
     except BaseException as exc:
         outcome = 'failed'

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -135,7 +134,7 @@ class EngineCollaborationMixin:
         return result
 
     def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
-                        *, resolved_profile: str | None = None, context_sink=None,
+                        *, context_sink=None,
                         role_guard=None) -> dict:
         """One ephemeral child execution, shared by sync and in-process async."""
         from .runtime import Busy, Denied, lock, role_exclusion, write_json
@@ -156,7 +155,7 @@ class EngineCollaborationMixin:
                 raise Denied("The delegate role is active; delegation needs the role free") from exc
         with guard:
             result = self._run_child(parent, role, task, snap, run_dir, live=True,
-                                     resolved_profile=resolved_profile, context_sink=context_sink)
+                                     context_sink=context_sink, started=role_guard is not None)
             if "error" in result:
                 return result
             record = {"task": task, **{k: result[k] for k in (
@@ -165,7 +164,7 @@ class EngineCollaborationMixin:
             return record
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live, pinned_input=False,
-                   resolved_profile=None, context_sink=None):
+                   started=False, context_sink=None):
         """Execute one admitted child. Only the live-tree caller lends write authority."""
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
                               DrainYieldExceeded, RequestYieldExceeded,
@@ -177,26 +176,22 @@ class EngineCollaborationMixin:
         kind = "Delegation" if live else "Consultation"
         identity = {"run": run_dir.name, "parent_run": parent.run_dir.name,
                     "role": role.name, "snapshot": snap["id"],
-                    "profile": resolved_profile if resolved_profile is not None else role.profile}
+                    "profile": role.profile}
         ctx = None
         try:
-            mkdir(run_dir)
-            # Record the admitted attempt before resolution can refuse it; a
-            # selector refusal is terminal evidence, not an orphan directory.
-            started = {**identity, "started_at": now()}
-            if live:
-                started.update(delegation=True, workspace=str(workspace))
-            write_json(run_dir / "started.json", started)
-            # Preview selectors without consuming routing. A reservation pins
-            # the read input or the already resolved implementation profile.
-            if resolved_profile is not None:
-                role = dataclasses.replace(role, profile=resolved_profile, selector="")
-            elif role.selector:
-                route = snap if pinned_input else parent.project.snapshots.get()
-                role = self._child_profile(parent.project, role, route)
-            identity["profile"] = role.profile
-            started.update(profile=role.profile)
-            write_json(run_dir / "started.json", started)
+            # Async launch already recorded the exclusively created run with
+            # its validated profile before claiming the reservation.
+            if not started:
+                mkdir(run_dir)
+                attempt = {**identity, "started_at": now()}
+                if live:
+                    attempt.update(delegation=True, workspace=str(workspace))
+                write_json(run_dir / "started.json", attempt)
+                if role.selector:
+                    route = snap if pinned_input else parent.project.snapshots.get()
+                    role = self._child_profile(parent.project, role, route)
+                    identity["profile"] = role.profile
+                    write_json(run_dir / "started.json", {**attempt, "profile": role.profile})
             if not live:
                 parent.project.snapshots.materialize(snap, workspace, durable=False)
             driver = self.resolve(role.profile)

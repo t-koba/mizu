@@ -18,15 +18,17 @@ if TYPE_CHECKING:
     from .runtime import Context
 
 
-# Synchronous implementations may execute commands; consultations cannot.
-# Both leave shared mutations and publication to their caller.
-DELEGATE_FORBIDDEN = driver_config.DELEGATE_FORBIDDEN | {"delegate", "delegate_join", "queues"}
-# Consultation runs without the answering role's lock. New grants must not
-# expose job ownership or other shared mutations to an ephemeral child.
-CONSULT_GRANTS = driver_config.CONSULT_READS | {
-    "files", "read", "diff", "fetch", "probe", "search", "feed_updates", "finish",
-    "research_read", "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
+# Unclassified grants stay with the caller. Only synchronous children with
+# role exclusion can use action grants. Job ownership and joins never transfer.
+CHILD_READS = driver_config.CHILD_READS | {
+    "files", "read", "diff", "fetch", "probe", "search", "finish", "research_read",
+    "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
+CONSULT_GRANTS = CHILD_READS | {"feed_updates"}
+DELEGATE_GRANTS = CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
+    "exec", "experiment", "verify", "driver_tools", "research", "report", "materialize",
+    "check_job", "consult"}
 CONSULT_FORBIDDEN = CAPABILITIES - CONSULT_GRANTS
+DELEGATE_FORBIDDEN = CAPABILITIES - DELEGATE_GRANTS
 
 
 def check_delegate_role(role_name: str, role) -> None:
@@ -37,7 +39,7 @@ def check_delegate_role(role_name: str, role) -> None:
     (pre-model validation). Evidence: ConfigError names the role. Failure:
     raises ConfigError before any model call or budget use.
     """
-    if set(role.capabilities) & DELEGATE_FORBIDDEN:
+    if not DELEGATE_GRANTS.issuperset(role.capabilities):
         raise ConfigError(
             f"Delegation role {role_name} must not hold "
             f"{sorted(DELEGATE_FORBIDDEN)}")
@@ -87,10 +89,6 @@ class EngineDelegationMixin:
             role = dataclasses.replace(role, profile=profile, selector="")
         return role
 
-    def _delegation_request(self, parent, request):
-        return self._resolve_delegation_request(
-            parent.project, parent.role.name, request, parent=parent)
-
     def _resolve_delegation_request(self, project, owner, request, *, parent=None):
         """Read-only authority resolution, not permission to claim or launch.
 
@@ -99,8 +97,8 @@ class EngineDelegationMixin:
         inputs refuse. Admission supplies its live parent and an unresolved
         input without authority_digest (optional asserted profile), and must
         reproduce the same accounting authority. No Context, lease, current
-        snapshot pointer or saved hash is recovery authority. Only the final
-        recomputed request leaves this resolver.
+        snapshot pointer or saved hash is recovery authority. Return the exact role checked
+        alongside the request so launch never selects it again.
         """
         from .config import role_policy_text
         from .delegation_jobs import _request, _unresolved_request
@@ -123,6 +121,13 @@ class EngineDelegationMixin:
         if request["profile"] is not None and request["profile"] != role.profile:
             raise Denied("Delegation profile differs from resolved role")
         settings = effective(self.config, role, role.profile)
+        # Admission checks before consuming the one-start lease; launch checks
+        # again against the pinned request. Neither may leave untracked runners.
+        if (not CHILD_READS.issuperset(role.capabilities) or role.engine_tools
+                or role.persistent_exec):
+            raise Denied("Async delegation child requires a file-only role without native tools")
+        if settings["mcp_servers"]:
+            raise Denied("Async delegation child cannot use MCP servers")
         policy = role_policy_text(role)
         adapter = adapter_digest(settings["engine"])
         local = local_settings_digest(self.config, settings["engine"])
@@ -141,7 +146,7 @@ class EngineDelegationMixin:
                 raise Denied("Parent authority cannot be reconstructed from owner and source")
         elif resolved != request:
             raise Denied("Delegation authority changed")
-        return resolved
+        return resolved, role
 
     def _reserve_delegation(self, parent: Context, key: str, request: dict):
         """Trusted admitted-parent reservation groundwork only; never launch.

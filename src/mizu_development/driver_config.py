@@ -13,8 +13,8 @@ PROMPT_SECTIONS = {"open_work_items": WORK_CAPABILITIES, "ready_work": WORK_CAPA
 CAPABILITIES = WORK_CAPABILITIES.union(_WRITABLE, _VISIBLE, {"review_verdict", "vcs_read", "vcs_request"})
 
 # New development grants stay with the caller until classified for children.
-CONSULT_READS = frozenset({"work_items_read", "vcs_read"})
-DELEGATE_FORBIDDEN = CAPABILITIES - CONSULT_READS - {"sync"}
+CHILD_READS = frozenset({"work_items_read", "vcs_read"})
+CHILD_ACTIONS = frozenset({"sync"})
 
 
 def validate_capabilities(name, workspace, capabilities):

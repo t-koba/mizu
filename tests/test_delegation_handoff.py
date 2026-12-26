@@ -131,7 +131,8 @@ class DelegationHandoffTests(Fixture):
                                    (jobs.DelegationJobs, 'runner_started')):
                 stack.enter_context(patch.object(target, method, side_effect=AssertionError('launch/write')))
             try:
-                return engine._resolve_delegation_request(self.project, saved['owner'], saved['request'])
+                request, _ = engine._resolve_delegation_request(self.project, saved['owner'], saved['request'])
+                return request
             finally:
                 self.assertEqual(before, {p.relative_to(self.project.root): p.read_bytes()
                                           for p in self.project.root.rglob('*') if p.is_file()})
