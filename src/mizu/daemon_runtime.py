@@ -47,7 +47,7 @@ def _wait_already_met(project, role_name):
 
 def _wake_deadline(config, project, name, role_name, ordinary_after,
                    baseline=(), delivery_cache=None,
-                   pause_wake_cache=None, one_shot=None, retry_at=None) -> float | None:
+                   pause_wake_cache=None, one_shot=None, retry_at=None, held=False) -> float | None:
     """Earliest monotonic instant at which a quiet daemon re-checks state.
 
     Every deadline comes from a real fact with no watched-file write: cooldown,
@@ -151,10 +151,11 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 wake(now_mono + max(0.1, rule_at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
-        # Observe only our future edge. Admission handles elapsed waits;
-        # rearming them at the clamp floor would reload config ~10x/s.
+        # A selector/check hold can follow a positive admission or periodic
+        # dispatch with no negative readiness memo. Only then look for an
+        # earlier publisher wake that could lift the hold.
         try:
-            if config.roles[role_name].workspace == "write":
+            if held and config.roles[role_name].workspace == "write":
                 snapshot = project.snapshots.get()
                 at = wait_deadline(snapshot, role_name, recorded_finish_effects(snapshot))
                 if at is not None and at > now_wall:
@@ -337,7 +338,8 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 deadline = _wake_deadline(config, project, name, role_name,
                                           ordinary_after, baseline, delivery_cache,
                                           pause_wake_cache, one_shot=one_shot_at,
-                                          retry_at=readiness_memo.get("retry_at"))
+                                          retry_at=readiness_memo.get("retry_at"),
+                                          held=hold_fingerprint is not None)
                 fallback_poll = role_event_poll_seconds(config.roles[role_name])
                 reason = daemon_wake.wait(stop, root, baseline, deadline,
                                           config_file=config_path,

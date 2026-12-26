@@ -450,60 +450,34 @@ class DaemonRuntimeOwnershipTests(Fixture):
             daemon_runtime.daemon(config, "sample", "worker")
         self.assertGreaterEqual(admissions[0], 3, admissions[0])
 
-    def test_expired_or_unactionable_wait_contributes_no_deadline(self):
-        # A persisted wake_at is an edge to observe once, not permission for a
-        # fresh 0.1s timer on every pass. An elapsed bound is admitted at the
-        # top of the loop; an unactionable one blocks on a real input change.
-        mono, wall = 1000.0, 2000.0
+    def test_publisher_wait_crossing_between_admission_and_sleep_is_not_lost(self):
+        due = 1767225660.0
+        config = self._settled_daemon_project(wake_at=due)
+        project = Project(config, "sample")
+        self.addCleanup(project.close)
+        snapshot = project.snapshots.get()
 
-        class Snaps:
-            # The real shape: the outcome is in `outcome`; `state` is the role's free-text note.
-            state = {"author": "worker", "outcome": "wait", "state": "Now: waiting for CI.", "wake_at": wall - 5.0,
-                     "finish_effects": outcome_effects(self.config).pin("wait")}
+        def admit(record, at):
+            deadlines = []
+            ready = daemon_runtime.should_run(project, record, "worker", current_time=at, deadlines=deadlines)
+            return ready, deadlines
 
-            @classmethod
-            def get(cls):
-                return cls.state
-
-        class Stub:
-            root = None
-            snapshots = Snaps()
-            control_value = {"armed": True, "paused": False}
-
-            @classmethod
-            def control(cls):
-                return cls.control_value
-
-        with (patch.object(daemon_runtime.time, "monotonic", return_value=mono),
-              patch.object(daemon_runtime.time, "time", return_value=wall),
+        self.assertEqual(admit(snapshot, due), (True, []))
+        self.assertEqual(admit({**snapshot, "author": "peer"}, due - 1), (False, []))
+        other = {**snapshot, "outcome": "continue", "finish_effects": outcome_effects(config).pin("continue")}
+        self.assertEqual(admit(other, due - 1), (False, []))
+        for control in ({"paused": True}, {"armed": False, "paused": False}):
+            project.set_control(**control)
+            self.assertEqual(admit(snapshot, due - 1), (False, []))
+        project.set_control(armed=True)
+        ready, deadlines = admit(snapshot, due - 1)
+        self.assertFalse(ready)
+        with (patch.object(daemon_runtime.time, "monotonic", return_value=100),
+              patch.object(daemon_runtime.time, "time", return_value=due + 1),
               patch("mizu.probes.next_deadline", return_value=None),
-              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
-              patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None)):
-            project = Stub()
-            # Elapsed wait: no deadline, admission observes it at pass start.
-            self.assertIsNone(daemon_runtime._wake_deadline(
-                self.config, project, "sample", "worker", 0.0))
-            # Future wait while paused: unactionable, block on a real change.
-            Snaps.state["wake_at"] = wall + 30.0
-            Stub.control_value = {"armed": True, "paused": True}
-            self.assertIsNone(daemon_runtime._wake_deadline(
-                self.config, project, "sample", "worker", 0.0))
-            # Future wait while disarmed: same.
-            Stub.control_value = {"armed": False, "paused": False}
-            self.assertIsNone(daemon_runtime._wake_deadline(
-                self.config, project, "sample", "worker", 0.0))
-            # Actionable future wait keeps the exact deadline.
-            Stub.control_value = {"armed": True, "paused": False}
+              patch.object(vcs_poll, "next_delay", return_value=None)):
             self.assertEqual(daemon_runtime._wake_deadline(
-                self.config, project, "sample", "worker", 0.0), 1030.0)
-            Snaps.state["author"] = "peer"
-            self.assertIsNone(daemon_runtime._wake_deadline(
-                self.config, project, "sample", "worker", 0.0))
-            # Only a wait outcome sets that deadline, whatever the free-text state says.
-            Snaps.state = {"author": "worker", "outcome": "continue", "state": "wait", "wake_at": wall + 30.0,
-                           "finish_effects": outcome_effects(self.config).pin("continue")}
-            self.assertIsNone(daemon_runtime._wake_deadline(
-                self.config, project, "sample", "worker", 0.0))
+                config, project, "sample", "worker", 0, retry_at=min(deadlines, default=None)), 100)
 
     def test_scoped_pause_end_is_a_wake_deadline(self):
         import datetime

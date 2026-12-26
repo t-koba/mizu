@@ -231,6 +231,8 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         elif needed == "wait_expired":
             deadline = None if observer else wait_deadline(snapshot, role_name, effects)
             value = deadline is not None and current_time >= deadline
+            if deadlines is not None and deadline is not None and not value:
+                deadlines.append(deadline)
         elif needed == "wake_rule_due":
             # Every positive direct wake already short-circuited admission.
             value = _wake_rule_due(project, role_name, current_time, snapshot=snapshot,
