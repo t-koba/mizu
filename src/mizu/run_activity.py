@@ -1,4 +1,4 @@
-"""Per-run activity accounting and CI-request summaries for runtime Contexts."""
+"""Per-run activity accounting for runtime Contexts."""
 from __future__ import annotations
 
 import time
@@ -79,26 +79,3 @@ def activity_summary(context) -> dict:
                 "max_concurrent_model_requests": context._activity_max_requests,
                 "open_model_requests": len(context.request_deadlines),
                 "reaped_model_requests": context._activity_reaped_requests}
-
-
-def record_ci_request(context, request_id, date, workflows, covered, *, state="unresolved",
-                      attempt=1, reason_code=None, existing_only=False):
-    """Record/update a per-run attempt; settlements only update existing entries."""
-    with context.mutex:
-        entry = {"request_id": request_id, "date": date,
-                 "workflows": list(workflows), "covered": list(covered),
-                 "attempt": attempt, "reason_code": reason_code, "state": state}
-        for existing in context.ci_requests:
-            if existing["request_id"] == request_id:
-                # Preserve the date fixed when the request was dispatched.
-                existing.update({**entry, "date": existing["date"]})
-                return
-        if not existing_only:
-            context.ci_requests.append(entry)
-
-
-def ci_request_summary(context) -> dict:
-    """Return the bounded CI-request list and total for this run."""
-    with context.mutex:
-        entries = list(context.ci_requests)
-    return {"requests": entries[-16:], "total": len(entries)}

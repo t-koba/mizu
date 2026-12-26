@@ -924,8 +924,9 @@ policy is unchanged.
 A run's `ci_requests` lists the workflow attempts it began, with their IDs,
 workflow names, UTC dispatch day, attempt number, covered items, state and
 bounded reason code. Entries are named before the adapter starts, then updated
-as terminal outcomes are recorded. The list holds at most 16 entries and
-reports the total. An exact replay or observation-only reconciliation adds no
+as terminal outcomes are recorded. Completed, bounded and interrupted runs
+report the total number of distinct attempts and the last 16 in dispatch order.
+An exact replay or observation-only reconciliation adds no
 new dispatch entry.
 
 A CI request may cover work items. `vcs_request` takes an optional `covered`

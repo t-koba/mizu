@@ -14,6 +14,43 @@ from mizu_development import lifecycle
 from mizu_development.publication import Publication
 
 
+# Detail window in the run record; the durable dispatch ledger is independent.
+RUN_REQUEST_DETAILS = 16
+
+
+class RunActivity:
+    """Per-context dispatch accounting, accessed under the context mutex."""
+
+    def __init__(self):
+        self.seen = set()
+        self.recent = {}
+
+    def begin(self, marker):
+        key = marker["request_id"]
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        if len(self.recent) == RUN_REQUEST_DETAILS:
+            del self.recent[next(iter(self.recent))]
+        self.recent[key] = {
+            "request_id": key, "date": marker["dispatched_at"][:10],
+            "workflows": list(marker["workflows"]), "attempt": marker["attempt"],
+            "covered": [entry["id"] for entry in marker["covered"]],
+            "state": "unresolved", "reason_code": None}
+
+    def settle(self, record):
+        # Reconciliation never attributes a dispatch to another run or
+        # moves an older request back into the detail window.
+        key = record["request_id"]
+        if key in self.recent:
+            self.recent[key] = {**self.recent[key],
+                                "state": "resolved" if record["runs"] else "not_dispatched",
+                                "reason_code": record.get("reason_code")}
+
+    def summary(self):
+        return {"ci_requests": {"requests": list(self.recent.values()), "total": len(self.seen)}}
+
+
 def _replay_owner(rows, sha, workflows, attempt, batch):
     """Prefer an exact action; otherwise require a unique covering action."""
     owners = {}
@@ -112,20 +149,12 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
         state["not_applied"] = [entry["id"] for entry in covered if entry["id"] not in recorded]
         return state
 
-    def activity(marker, record=None, *, existing_only=False):
-        context.record_ci_request(
-            marker["request_id"], marker["dispatched_at"][:10], marker["workflows"],
-            [entry["id"] for entry in marker["covered"]],
-            state=("unresolved" if record is None else
-                   "resolved" if record["runs"] else "not_dispatched"),
-            attempt=attempt, reason_code=None if record is None else record.get("reason_code"),
-            existing_only=existing_only)
-
     def dispatch_activity(markers):
         register_pending(context.project, context.role.name, markers,
                          recover_from=context.config.roles if pending_batch else ())
-        for marker in markers:
-            activity(marker)
+        with context.mutex:
+            for marker in markers:
+                context.driver_activity.begin(marker)
 
     pending_batch = requests.pending_batch(publication)
     if pending_batch is not None and pending_batch != batch:
@@ -209,7 +238,8 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
             observed.pop(identity)
             continue
         records[identity] = record
-        activity(marker, record, existing_only=replayed)
+        with context.mutex:
+            context.driver_activity.settle(record)
     # The original requester was enrolled before dispatch; only a sealed
     # run becomes a prompt fact, and the opening handoff consumes it once.
     outcomes, runs, times = [], [], []

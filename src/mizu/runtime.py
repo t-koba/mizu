@@ -20,7 +20,6 @@ from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from . import delegation_gates, delivery_settlement, editor
 from mizu_development import proposal_waits
 from . import platform as _platform
-from . import run_activity as _run_activity
 from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
@@ -232,8 +231,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self._activity_max_requests = 0
         self._activity_reaped_requests = 0
         self.request_failure_pending = False
-        # The CI requests this run made, for the run's own record.
-        self.ci_requests: list = []
+        self.driver_activity = vcs_request_tool.RunActivity()
         self.transport_idle_deadline = started + config.limits.model_request_seconds
         # Never hold mutex in transport polling: handle holds it while joining.
         self.joins_idle = threading.Event()

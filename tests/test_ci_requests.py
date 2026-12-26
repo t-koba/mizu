@@ -19,7 +19,7 @@ from mizu_development.ci_requests import (ACTIVITY, CI_DIAGNOSTIC_RECORD_BYTES, 
                               CiRequests, _unresolved_summary, member_id, request_id)
 from mizu.config import EvidenceBounds
 from mizu.kernel import Driver, invoke as kernel_invoke
-from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.errors import Busy, Denied, LimitExceeded, ToolYieldExceeded
 from mizu.fs import (canonical, digest, lock as kernel_lock, mkdir,
                      read_json, write_json)
 from mizu.protocol import tool_definitions
@@ -830,7 +830,7 @@ class CiRequestTests(PublicationFixture):
             dispatch.assert_not_called()
         invoke.assert_not_called()
         self.assertIsNone(store.dispatched(third_id))
-        self.assertEqual(ctx.ci_request_summary()["total"], 0)
+        self.assertEqual(ctx.run_evidence()["ci_requests"]["total"], 0)
         # A run established later still blocks spend despite a clean attempt 2.
         self.request(self.context({**runs(), "request_id": first_id, "attempt": 1}))
         with patch("mizu.kernel.invoke") as invoke, self.assertRaisesRegex(Denied, "preceding"):
@@ -952,7 +952,7 @@ class CiRequestTests(PublicationFixture):
         row = CiRequests(self.project.root).daily()["days"][0]["items"][0]
         self.assertEqual((row["state"], row["attempt"], row["reason_code"]),
                          ("not_dispatched", 1, "pre_dispatch_refusal"))
-        activity = ctx.ci_request_summary()["requests"][0]
+        activity = ctx.run_evidence()["ci_requests"]["requests"][0]
         self.assertEqual((activity["state"], activity["attempt"], activity["reason_code"]),
                          ("not_dispatched", 1, "pre_dispatch_refusal"))
         with patch("mizu_development.vcs_request_tool._ci.request_runs_via",
@@ -1742,7 +1742,7 @@ class CiRequestTests(PublicationFixture):
         ctx = self.context(runs(), poll_enabled=True)
         covered = self.covered_item()
         out = self.request_covered(ctx, [covered])
-        summary = ctx.ci_request_summary()
+        summary = ctx.run_evidence()["ci_requests"]
         self.assertEqual(summary["total"], 1)
         entry = summary["requests"][0]
         self.assertEqual(entry["request_id"], out["request_id"])
@@ -1754,7 +1754,7 @@ class CiRequestTests(PublicationFixture):
         # A replay of the recorded request made no new run, so the run's
         # record does not count it twice.
         self.request_covered(ctx, [covered])
-        self.assertEqual(ctx.ci_request_summary()["total"], 1)
+        self.assertEqual(ctx.run_evidence()["ci_requests"]["total"], 1)
 
     def test_non_strict_rows_retains_only_a_stable_bounded_name_prefix(self):
         maximum = 2
@@ -2249,7 +2249,7 @@ class CiRequestTests(PublicationFixture):
         marker = CiRequests(self.project.root).dispatched(identity)
         self.assertEqual(marker["dispatched_at"], dispatch)
         # The run's own record names the day the request was made.
-        summary = ctx.ci_request_summary()
+        summary = ctx.run_evidence()["ci_requests"]
         self.assertEqual(summary["total"], 1)
         self.assertEqual(summary["requests"][0]["state"], "resolved")
         self.assertEqual(summary["requests"][0]["date"], "2026-10-20")
@@ -2362,7 +2362,7 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(daily["days"][0]["date"], "2026-10-20")
         self.assertEqual(store.page()["total"], 1)
 
-    def test_the_run_record_file_names_the_requests_it_made(self):
+    def assert_run_dispatch(self, error=None):
         settings = adapter_settings(runs())
         config = dataclasses.replace(
             self.config, vcs=settings,
@@ -2376,8 +2376,21 @@ class CiRequestTests(PublicationFixture):
         def work(ctx, *_):
             ctx.handle("vcs_request", {"publication_id": self.receipt["publication_id"],
                                        "workflows": ["ci"]})
-        result = Engine(config, driver=ScriptDriver(work)).run(project, "worker")
-        record = read_json(project.root / "runs" / result["run"] / "result.json")
+            if error:
+                raise error("stopped after dispatch")
+
+        engine = Engine(config, driver=ScriptDriver(work))
+        runs_dir = project.root / "runs"
+        if error is RuntimeError:
+            with self.assertRaisesRegex(RuntimeError, "stopped after dispatch"):
+                engine.run(project, "worker")
+            path, = runs_dir.glob("*/error.json")
+        else:
+            result = engine.run(project, "worker")
+            if error:
+                self.assertEqual(result["bound"], "tools")
+            path = runs_dir / result["run"] / "result.json"
+        record = read_json(path)
         self.assertEqual(record["ci_requests"]["total"], 1)
         entry = record["ci_requests"]["requests"][0]
         self.assertEqual(entry["request_id"],
@@ -2385,29 +2398,14 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(entry["state"], "resolved")
         self.assertEqual(entry["workflows"], ["ci"])
 
+    def test_the_run_record_file_names_the_requests_it_made(self):
+        self.assert_run_dispatch()
+
     def test_the_interrupted_run_record_names_the_requests_it_made(self):
-        settings = adapter_settings(runs())
-        config = dataclasses.replace(
-            self.config, vcs=settings,
-            drivers={**self.config.drivers, "ci_dispatch": ci_driver(settings)})
-        role = dataclasses.replace(
-            config.roles["worker"],
-            capabilities=tuple([*config.roles["worker"].capabilities, "vcs_request"]))
-        config = dataclasses.replace(config, roles={**config.roles, "worker": role})
-        project = Project(config, "sample")
-        def work(ctx, *_):
-            ctx.handle("vcs_request", {"publication_id": self.receipt["publication_id"],
-                                       "workflows": ["ci"]})
-            raise RuntimeError("the unit failed after spending a CI run")
-        with self.assertRaises(RuntimeError):
-            Engine(config, driver=ScriptDriver(work)).run(project, "worker")
-        run_dirs = project.root / "runs"
-        interrupted = [path for path in run_dirs.iterdir()
-                       if path.is_dir() and (path / "error.json").is_file()]
-        self.assertEqual(len(interrupted), 1)
-        record = read_json(interrupted[0] / "error.json")
-        self.assertEqual(record["ci_requests"]["total"], 1)
-        self.assertEqual(record["ci_requests"]["requests"][0]["state"], "resolved")
+        self.assert_run_dispatch(RuntimeError)
+
+    def test_bounded_exit_keeps_dispatch_evidence(self):
+        self.assert_run_dispatch(ToolYieldExceeded)
 
     def test_a_spent_request_stays_named_when_the_wait_registration_fails(self):
         ctx = self.context(runs(), poll_enabled=True)
@@ -2420,7 +2418,7 @@ class CiRequestTests(PublicationFixture):
         # The run was spent and the outcome is durable, so the request stays
         # named even though the wait registration failed afterwards.
         self.assertIsNotNone(CiRequests(self.project.root).outcome(identity))
-        summary = ctx.ci_request_summary()
+        summary = ctx.run_evidence()["ci_requests"]
         self.assertEqual(summary["total"], 1)
         entry = summary["requests"][0]
         self.assertEqual(entry["request_id"], identity)
@@ -2435,7 +2433,7 @@ class CiRequestTests(PublicationFixture):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         with self.assertRaises(Denied):
             self.request(ctx)
-        summary = ctx.ci_request_summary()
+        summary = ctx.run_evidence()["ci_requests"]
         self.assertEqual(summary["total"], 1)
         self.assertEqual(summary["requests"][0]["request_id"], identity)
         self.assertEqual(summary["requests"][0]["state"], "unresolved")

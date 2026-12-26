@@ -652,8 +652,7 @@ class EngineRunMixin:
         result = {"run": state.run_id, "role": state.role_name, "status": "prepared", "finished_at": now(),
                   "finish": state.context.finished, "model": state.model_result,
                   "snapshot": state.snapshot["id"],
-                  "activity": state.context.activity_summary(),
-                  "ci_requests": state.context.ci_request_summary(),
+                  **state.context.run_evidence(),
                   **({"continuation": continuations.identity(state.continuation)}
                      if state.continuation is not None else {}),
                   **({"selection": state.decision} if state.decision else {})}
@@ -893,7 +892,7 @@ class EngineRunMixin:
                       "publication": "not_published", "snapshot": snapshot["id"],
                       "code_digest": snapshot["code_digest"],
                       "model": getattr(context, "model_evidence", {}),
-                      "activity": context.activity_summary()}
+                      **context.run_evidence()}
             try:
                 write_json(run_dir / "result.json", result)
             except Exception as record_error:
@@ -944,9 +943,7 @@ class EngineRunMixin:
                      **({"capture_limit": cause} if cause else {}),
                      "publication": publication,
                      "durability": "unconfirmed" if isinstance(exc, OSError) or publication == "unknown" or _platform.IS_WINDOWS else "confirmed",
-                     **({"activity": context.activity_summary()} if context is not None else {}),
-                     **({"ci_requests": context.ci_request_summary()}
-                        if context is not None else {}),
+                     **(context.run_evidence() if context is not None else {}),
                      **({"selection": decision} if decision else {}),
                      **({"model_failure": exc.evidence} if isinstance(exc, ModelFailure) else {}),
                      **({"selection_action": handled} if handled else {}),

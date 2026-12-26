@@ -276,8 +276,7 @@ class EngineCollaborationMixin:
                       **({"bound": ctx.finished["bound"]} if "bound" in ctx.finished else {}),
                       "finished_at": now(), "profile": profile, "snapshot": snap["id"],
                       "answer": ctx.finished["summary"], "model": model,
-                      "activity": ctx.activity_summary(),
-                      "ci_requests": ctx.ci_request_summary()}
+                      **ctx.run_evidence()}
             result["check_jobs"] = [j for j in check_jobs.list_jobs(parent.project, parent.role.name) if j["run"] == run_dir.name]
             write_json(run_dir / "delegation.json", result)
             record = {"task": task, "role": role.name, "run": run_dir.name,
@@ -297,8 +296,7 @@ class EngineCollaborationMixin:
                       **({"bound": bound} if bound is not None else {}),
                       "finished_at": now(), "profile": profile, "snapshot": snap["id"], "error": str(exc)}
             if ctx is not None:
-                result["activity"] = ctx.activity_summary()
-                result["ci_requests"] = ctx.ci_request_summary()
+                result.update(ctx.run_evidence())
                 if hasattr(ctx, "model_evidence"):
                     result["model"] = ctx.model_evidence
             try:

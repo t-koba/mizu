@@ -91,14 +91,10 @@ class ContextLifecycleMixin:
     def activity_summary(self) -> dict:
         return _run_activity.activity_summary(self)
 
-    def record_ci_request(self, request_id, date, workflows, covered, *, state="unresolved",
-                          attempt=1, reason_code=None, existing_only=False):
-        return _run_activity.record_ci_request(
-            self, request_id, date, workflows, covered, state=state,
-            attempt=attempt, reason_code=reason_code, existing_only=existing_only)
-
-    def ci_request_summary(self) -> dict:
-        return _run_activity.ci_request_summary(self)
+    def run_evidence(self) -> dict:
+        """Take one activity and driver snapshot for the durable run record."""
+        with self.mutex:
+            return {"activity": self.activity_summary(), **self.driver_activity.summary()}
 
     def clear_request_deadlines(self):
         with self.mutex:

@@ -1825,7 +1825,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(retry["runs"][0]["run_id"], "run-package")
             self.assertTrue(request(list(reversed(workflows)))["replayed"])
         self.assertEqual(invocations, [[("lint", 1), ("package", 1), ("unit", 1)], [("package", 2)]])
-        self.assertEqual(context.ci_request_summary()["total"], 4)
+        self.assertEqual(context.run_evidence()["ci_requests"]["total"], 4)
         self.poll(checks + [check("package", "pending")])
         self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
         self.poll(checks + [check("package")])
