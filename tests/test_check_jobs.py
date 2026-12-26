@@ -388,19 +388,27 @@ class JobTests(CheckJobFixture):
             check_jobs.logs(self.context('reviewer'), job['id'])
         self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
 
-    def test_runner_takes_compute_slots_but_not_role_or_workspace_locks(self):
-        self.submit()
-        # Runner doesn't acquire the role or live workspace exclusion.
-        with lock(self.project.root / 'locks/run-worker.lock'), lock(self.project.root / 'locks/workspace.lock'):
-            self.assertEqual(self.run_job()['status'], 'completed')
+    def test_runner_uses_only_compute_slot_locks(self):
+        _, first = self.submit()
+        later = check_jobs.submit(self.context('reviewer'), 'printf later', kind='exec')
+        owner = check_jobs.root(self.project) / first['id'] / 'owner.lock'
+        with lock(self.project.root / 'locks/run-worker.lock'), \
+             lock(self.project.root / 'locks/workspace.lock'), \
+             lock(self.project.root / 'locks/check-cache.lock'), lock(owner):
+            result = self.run_job()
+        self.assertEqual(result['id'], later['id'])
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual(check_jobs.read(self.project, first['id'])['status'], 'queued')
         self.assertTrue(FakeSandbox.calls[0][2].startswith('check-'))
+        with lock(self.project.root / 'locks/check-cache.lock'):
+            self.assertEqual(self.run_job()['status'], 'completed')
         self.submit()
         with lock(self.config.data / 'check-slots/0.lock'), lock(self.config.data / 'check-slots/1.lock'):
             self.assertEqual(self.run_job()['status'], 'busy')
             self.assertEqual(check_jobs.run_pending(self.project, threading.Event(),
                                                     sandbox_factory=FakeSandbox),
                              {'status': 'busy', 'processed': 0})
-        self.assertEqual(len(FakeSandbox.calls), 1)
+        self.assertEqual(len(FakeSandbox.calls), 2)
 
     def test_slot_fault_releases_only_the_faulted_slot_lock(self):
         self.config = dataclasses.replace(self.config,
@@ -480,28 +488,7 @@ class JobTests(CheckJobFixture):
             self.assertEqual(check_jobs.read(self.project, verification['id'])['status'], 'queued')
         self.assertEqual(self.run_job()['id'], verification['id'])
 
-    def test_unrelated_checks_do_not_acquire_build_cache(self):
-        self.submit()
-        with lock(self.project.root / 'locks/check-cache.lock'):
-            self.assertEqual(self.run_job()['status'], 'completed')
-
-    def test_live_job_owner_does_not_block_later_check(self):
-        ctx, first = self.submit()
-        later = check_jobs.submit(self.context('reviewer'), 'printf later', kind='exec')
-        with lock(check_jobs.root(self.project) / first['id'] / 'owner.lock'):
-            result = self.run_job()
-        self.assertEqual(result['id'], later['id'])
-        self.assertEqual(check_jobs.read(self.project, first['id'])['status'], 'queued')
-
-    def test_runner_drains_multiple_checks_without_timer_gap(self):
-        self.submit()
-        check_jobs.submit(self.context('reviewer'), 'printf second', kind='exec')
-        result = check_jobs.run_pending(self.project, threading.Event(), sandbox_factory=FakeSandbox)
-        self.assertEqual(result['processed'], 2)
-        self.assertEqual(result['status'], 'idle')
-        self.assertEqual(len(FakeSandbox.calls), 2)
-
-    def test_batch_stop_prevents_next_job(self):
+    def test_runner_drains_checks_and_stops_batch_when_requested(self):
         self.submit()
         check_jobs.submit(self.context('reviewer'), 'printf second', kind='exec')
         stop = threading.Event()
@@ -514,6 +501,11 @@ class JobTests(CheckJobFixture):
         self.assertEqual(result['processed'], 1)
         self.assertEqual(result['status'], 'deferred')
         self.assertEqual(len(FakeSandbox.calls), 1)
+        self.submit()
+        result = check_jobs.run_pending(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+        self.assertEqual(result['processed'], 2)
+        self.assertEqual(result['status'], 'idle')
+        self.assertEqual(len(FakeSandbox.calls), 3)
 
     def test_crashed_runner_is_not_success_or_automatic_reexecution(self):
         ctx, job = self.submit()
@@ -606,8 +598,10 @@ class JobTests(CheckJobFixture):
         self.assertIn('mizu-6-sample-checks.service', units)
         self.assertIn('mizu-6-sample-checks.timer', units)
         self.assertIn('check-jobs', units['mizu-6-sample-reviewer-event.path'])
-    def test_finish_wait_releases_unit_and_completion_reawakens(self):
+    def test_finish_outcomes_release_admission_and_settle_results(self):
+        job = None
         def act(ctx, *_):
+            nonlocal job
             job = ctx._op_verify({})
             ctx._op_finish({'outcome': 'wait', 'summary': 'Waiting for frozen check',
                             'state': 'Independent work complete', 'wait_for_check': job['id']})
@@ -621,18 +615,45 @@ class JobTests(CheckJobFixture):
         self.run_job()
         self.assertFalse(check_jobs.waiting(self.project, 'worker'))
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-    def test_waiting_for_next_check_acknowledges_consumed_result_and_carries_report(self):
+        def bounded(ctx, *_):
+            ctx._op_check_job({'action': 'result', 'id': job['id']})
+            ctx.bound_hit = 'requests'
+            ctx._op_finish({'outcome': 'continue', 'summary': 'Bound reached', "next_step": 'Inspect the test result', 'state': 'Unfinished work\nNext: Inspect the test result'})
+        Engine(self.config, driver=ScriptDriver(bounded)).run(self.project, 'worker')
+        self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
+        def timed(ctx, *_):
+            ctx._op_finish({'outcome': 'wait', 'summary': 'External condition pending',
+                            'state': 'Resume when due', 'wait_seconds': 420})
+        Engine(self.config, driver=ScriptDriver(timed)).run(self.project, 'worker')
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
+        with lock(self.project.root/'locks/workspace.lock', blocking=False), \
+                lock(self.project.root/'locks/run-worker.lock', blocking=False), \
+                lock(self.config.data/'slots/0.lock', blocking=False):
+            pass
+    def test_waiting_check_acknowledges_consumed_result_carries_report_and_releases_owned_checks(self):
         _, first = self.submit()
         self.run_job()
+        _, obsolete = self.submit()
         def act(ctx, *_):
             ctx._op_check_job({'action': 'result', 'id': first['id']})
-            next_job = ctx._op_check_job({'action': 'start', 'script': 'echo next'})
+            retained = ctx._op_check_job({'action': 'start', 'script': 'echo next'})
             ctx._op_finish({'outcome': 'wait', 'summary': 'Reviewed source; only next evidence remains',
-                            'state': 'Continue from the check result', 'wait_for_check': next_job['id']})
-        result = Engine(self.config, driver=ScriptDriver(act)).run(self.project, 'worker')
+                            'state': 'Continue from the check result', 'wait_for_check': retained['id'],
+                            'release_checks': [obsolete['id']]})
+        # Pin the directory as a live owner would, so acknowledgement cannot
+        # reclaim it before its cancellation state is inspected.
+        directory = check_jobs.root(self.project) / obsolete['id']
+        with lock(directory / 'owner.lock'):
+            result = Engine(self.config, driver=ScriptDriver(act)).run(self.project, 'worker')
+            self.assertEqual(check_jobs.read(self.project, obsolete['id'])['status'], 'cancelled')
+            self.assertEqual(check_jobs.raw_read(self.project, obsolete['id'])['status'], 'cancelled')
+            self.assertTrue(check_jobs.read(self.project, obsolete['id'])['acknowledged'])
         self.assertEqual(check_jobs.pending(self.project, 'worker'), [])
         self.assertTrue(check_jobs.read(self.project, first['id'])['acknowledged'])
         self.assertNotIn(first['id'], [j['id'] for j in check_jobs.list_jobs(self.project, 'worker', include_acknowledged=False)])
+        self.assertTrue(check_jobs.waiting(self.project, 'worker'))
+        check_jobs.acknowledge(self.project, 'worker', [obsolete['id']])
+        self.assertFalse(directory.exists())
         report = check_jobs.continuation(self.project, 'worker', self.project.snapshots.get())
         self.assertEqual(report['run'], result['run'])
         self.assertTrue(report['same_code'])
@@ -642,46 +663,6 @@ class JobTests(CheckJobFixture):
         self.assertIsNone(check_jobs.continuation(self.project, 'reviewer', changed))
         check_jobs.clear_wait(self.project, 'worker')
         self.assertIsNone(check_jobs.continuation(self.project, 'worker', changed))
-
-    def test_timed_wait_releases_admission_and_workspace(self):
-        def act(ctx, *_):
-            ctx._op_finish({'outcome': 'wait', 'summary': 'External condition pending',
-                            'state': 'Resume when due', 'wait_seconds': 420})
-        Engine(self.config, driver=ScriptDriver(act)).run(self.project, 'worker')
-        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        with lock(self.project.root/'locks/workspace.lock', blocking=False), \
-                lock(self.project.root/'locks/run-worker.lock', blocking=False), \
-                lock(self.config.data/'slots/0.lock', blocking=False):
-            pass
-
-    def test_bounded_finish_keeps_result_unacknowledged(self):
-        _, job = self.submit(); self.run_job()
-        def act(ctx, *_):
-            ctx._op_check_job({'action': 'result', 'id': job['id']})
-            ctx.bound_hit = 'requests'
-            ctx._op_finish({'outcome': 'continue', 'summary': 'Bound reached', "next_step": 'Inspect the test result', 'state': 'Unfinished work\nNext: Inspect the test result'})
-        Engine(self.config, driver=ScriptDriver(act)).run(self.project, 'worker')
-        self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
-
-    def test_finish_releases_only_explicit_owned_checks(self):
-        _, obsolete = self.submit()
-        def act(ctx, *_):
-            retained = ctx._op_check_job({'action': 'start', 'script': 'echo retained'})
-            ctx._op_finish({'outcome': 'wait', 'summary': 'Retain only the needed check',
-                            'state': 'Waiting', 'wait_for_check': retained['id'],
-                            'release_checks': [obsolete['id']]})
-        # Pin the directory as a live owner would, so acknowledgement cannot
-        # reclaim it before its cancellation state is inspected.
-        directory = check_jobs.root(self.project) / obsolete['id']
-        with lock(directory / 'owner.lock'):
-            Engine(self.config, driver=ScriptDriver(act)).run(self.project, 'worker')
-            self.assertEqual(check_jobs.read(self.project, obsolete['id'])['status'], 'cancelled')
-            self.assertEqual(check_jobs.raw_read(self.project, obsolete['id'])['status'], 'cancelled')
-            self.assertTrue(check_jobs.read(self.project, obsolete['id'])['acknowledged'])
-        self.assertEqual(check_jobs.pending(self.project, 'worker'), [])
-        self.assertTrue(check_jobs.waiting(self.project, 'worker'))
-        check_jobs.acknowledge(self.project, 'worker', [obsolete['id']])
-        self.assertFalse(directory.exists())
 
     def lifecycle_record(self, number, **fields):
         job_id = f'{number:064x}'
