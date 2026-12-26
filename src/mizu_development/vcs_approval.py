@@ -5,7 +5,8 @@ import re
 
 from mizu.errors import Denied
 from mizu.fs import DIGEST
-from mizu.vcs import _SHA, _reject_terminal_controls, check_branch
+from mizu.vcs import _SHA, check_branch
+from .vcs_proposals import check_id
 
 #: Approval body line binding an approval to the exact pushed tree.
 #: Example body line: ``digest: <64 lowercase hex>``.
@@ -93,12 +94,7 @@ def require_go_approval(project, branch: str, code_digest: str,
         if not isinstance(endpoints, dict):
             raise Denied("Invalid merge endpoints for publication approval")
         check_branch(endpoints.get("target"))
-        proposal_id = endpoints.get("id")
-        if (not isinstance(proposal_id, str) or not proposal_id
-                or len(proposal_id) > 128):
-            raise Denied("Invalid merge proposal id for publication approval")
-        _reject_terminal_controls(
-            proposal_id, "Invalid merge proposal id for publication approval")
+        check_id(endpoints.get("id"))
         for _key in ("sha", "base"):
             if (not isinstance(endpoints.get(_key), str)
                     or not _SHA.fullmatch(endpoints[_key])):

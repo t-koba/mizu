@@ -51,8 +51,8 @@ class ContextVcsDisposeDispatchTests(Fixture):
         context = self.context("worker")
         context.role = dataclasses.replace(context.role, workspace="none")
         with patch.object(context, "_mutation_evidence") as evidence, \
-                patch(f"{OWNER}._vcs.close_if_adopted_via") as conditional, \
-                patch(f"{OWNER}._vcs.dispose_via") as dispose_via:
+                patch(f"{OWNER}.vcs_proposals.close_if_adopted_via") as conditional, \
+                patch(f"{OWNER}.vcs_proposals.dispose_via") as dispose_via:
             for args in (CLOSE_ARGS, CLOSE_IF_ARGS, MERGE_ARGS):
                 with self.subTest(op=args["op"]), self.assertRaises(Denied) as refused:
                     context.dispatch("vcs_dispose", args)
@@ -72,8 +72,8 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
             {**CLOSE_ARGS, "unexpected": True},
             {**MERGE_ARGS, "unexpected": True},
         )
-        with patch(f"{OWNER}._vcs.close_if_adopted_via") as conditional, \
-                patch(f"{OWNER}._vcs.dispose_via") as dispose_via:
+        with patch(f"{OWNER}.vcs_proposals.close_if_adopted_via") as conditional, \
+                patch(f"{OWNER}.vcs_proposals.dispose_via") as dispose_via:
             for args in invalid:
                 with self.subTest(args=args), self.assertRaises(Denied) as refused:
                     HANDLER(context, args)
@@ -90,7 +90,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
             {key: value for key, value in CLOSE_IF_ARGS.items() if key != "head_sha"},
             {**CLOSE_IF_ARGS, "unexpected": True},
         )
-        with patch(f"{OWNER}._vcs.close_if_adopted_via") as conditional:
+        with patch(f"{OWNER}.vcs_proposals.close_if_adopted_via") as conditional:
             for args in invalid:
                 with self.subTest(args=args), self.assertRaises(Denied) as refused:
                     HANDLER(context, args)
@@ -104,7 +104,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
         context = _context()
         before_local, observe = context._mutation_evidence.return_value
         data = _close_if_data(closed=True)
-        with patch(f"{OWNER}._vcs.close_if_adopted_via", return_value=data) as conditional:
+        with patch(f"{OWNER}.vcs_proposals.close_if_adopted_via", return_value=data) as conditional:
             result = HANDLER(context, CLOSE_IF_ARGS)
         context._mutation_evidence.assert_called_once_with(
             "vcs-dispose", "close_if_adopted", PINS)
@@ -135,7 +135,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
             before_invoke()
             return data
 
-        with patch(f"{OWNER}._vcs.close_if_adopted_via", side_effect=adapter):
+        with patch(f"{OWNER}.vcs_proposals.close_if_adopted_via", side_effect=adapter):
             result = HANDLER(context, CLOSE_IF_ARGS)
             with self.assertRaises(Denied) as refused:
                 HANDLER(context, CLOSE_IF_ARGS)
@@ -150,7 +150,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
         context = _context()
         before_local, observe = context._mutation_evidence.return_value
         data = {**dispose.echo(state="closed"), "trust": "external-untrusted"}
-        with patch(f"{OWNER}._vcs.dispose_via", return_value=data) as dispose_via:
+        with patch(f"{OWNER}.vcs_proposals.dispose_via", return_value=data) as dispose_via:
             result = HANDLER(context, CLOSE_ARGS)
         context._mutation_evidence.assert_called_once_with(
             "vcs-dispose", "close",
@@ -177,7 +177,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
         context.project.snapshots.capture_files.return_value = {"code_digest": DIGEST}
         data = {**dispose.echo(state="merged"), "trust": "external-untrusted"}
         with patch(f"{OWNER}.vcs_approval.require_go_approval", return_value=APPROVAL) as require, \
-                patch(f"{OWNER}._vcs.dispose_via", return_value=data) as dispose_via:
+                patch(f"{OWNER}.vcs_proposals.dispose_via", return_value=data) as dispose_via:
             result = HANDLER(context, MERGE_ARGS)
         context.close_exec.assert_called_once_with()
         context.project.snapshots.capture_files.assert_called_once_with(context.workspace)
@@ -208,7 +208,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
         context = _context()
         context.project.snapshots.capture_files.return_value = {"skipped": ["unsafe"]}
         with patch(f"{OWNER}.vcs_approval.require_go_approval") as require, \
-                patch(f"{OWNER}._vcs.dispose_via") as dispose_via:
+                patch(f"{OWNER}.vcs_proposals.dispose_via") as dispose_via:
             with self.assertRaises(Denied) as refused:
                 HANDLER(context, MERGE_ARGS)
         self.assertEqual(str(refused.exception),
@@ -230,7 +230,7 @@ class ContextVcsDisposeMixinTests(unittest.TestCase):
             with self.subTest(op=args["op"]):
                 context = _context()
                 _, observe = context._mutation_evidence.return_value
-                with patch(f"{OWNER}._vcs.{target}", side_effect=failure):
+                with patch(f"{OWNER}.vcs_proposals.{target}", side_effect=failure):
                     with self.assertRaises(Denied) as refused:
                         HANDLER(context, args)
                 self.assertEqual(str(refused.exception), message)

@@ -9,9 +9,8 @@ behaviour, grant or default changes.
 """
 from __future__ import annotations
 
-from mizu_development import vcs_approval
+from mizu_development import vcs_approval, vcs_proposals
 
-from . import vcs as _vcs
 from .errors import Denied
 
 
@@ -42,10 +41,10 @@ class ContextVcsDisposeMixin:
             raise Denied("Proposal disposition requires a visible workspace")
         op = args.get("op")
         if op == "close_if_adopted":
-            expected = {"op", *_vcs.CLOSE_IF_ADOPTED_PINS}
+            expected = {"op", *vcs_proposals.CLOSE_IF_ADOPTED_PINS}
             if set(args) != expected:
                 raise Denied("Conditional close requires op and exactly the six observed pins")
-            pins = {key: args[key] for key in _vcs.CLOSE_IF_ADOPTED_PINS}
+            pins = {key: args[key] for key in vcs_proposals.CLOSE_IF_ADOPTED_PINS}
 
             before_invoke, observe = self._mutation_evidence("vcs-dispose", op, pins)
 
@@ -59,7 +58,7 @@ class ContextVcsDisposeMixin:
                 before_invoke()
 
             try:
-                data = _vcs.close_if_adopted_via(
+                data = vcs_proposals.close_if_adopted_via(
                     self.config.vcs, pins, cancel=self.tools_cancelled,
                     before_invoke=reserve_conditional_close)
             except OSError as exc:
@@ -93,7 +92,7 @@ class ContextVcsDisposeMixin:
             parameters.update(code_digest=code_digest, approval=approval["approval"])
         before_invoke, observe = self._mutation_evidence("vcs-dispose", op, parameters)
         try:
-            data = _vcs.dispose_via(self.config.vcs, args["op"], args.get("id"),
+            data = vcs_proposals.dispose_via(self.config.vcs, args["op"], args.get("id"),
                                     args.get("sha"), args.get("base"),
                                     args.get("target"), cancel=self.tools_cancelled,
                                     before_invoke=before_invoke)

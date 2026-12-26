@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture
+from mizu_development import vcs_proposals
 from mizu.errors import Denied
 
 
@@ -61,7 +62,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
             (vcs.fetch_refs, (vcs_settings(),), {}),
             (vcs.retire_via, (vcs_settings(), "mizu/main", sha),
              {"retire_grant": True, "owned_prefixes": ["mizu/"]}),
-            (vcs.dispose_via, (vcs_settings(), "close", "pr-1", sha, sha, "main"), {"close_grant": True}),
+            (vcs_proposals.dispose_via, (vcs_settings(), "close", "pr-1", sha, sha, "main"), {"close_grant": True}),
         ]
         for func, args, extra in cases:
             with self.subTest(func=func.__name__):
@@ -82,7 +83,7 @@ class AdapterCancelForwardingTests(unittest.TestCase):
         settings["close_grant"] = True
         with patch.object(vcs, "run", boom):
             with self.assertRaises(Sentinel):
-                vcs.close_if_adopted_via(settings, pins, cancel=lambda: True)
+                vcs_proposals.close_if_adopted_via(settings, pins, cancel=lambda: True)
             self.assertTrue(boom.kwargs["cancel"]())
 
     def test_publish_via_forwards_cancel(self):

@@ -8,6 +8,7 @@ from unittest.mock import ANY, patch
 
 from support import Fixture
 from mizu import vcs
+from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir
 from mizu.process import Result
@@ -96,12 +97,12 @@ def approve(fixture, branch, digest, target=None, proposal_id=None,
 class VcsDisposeTests(Fixture):
     def test_dispose_refused_without_grant(self):
         with self.assertRaisesRegex(Denied, "not granted"):
-            vcs.dispose_via(adapter_settings(dispose_code(echo())),
+            vcs_proposals.dispose_via(adapter_settings(dispose_code(echo())),
                             "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
 
     def test_unknown_op_refused(self):
         with self.assertRaises(Denied):
-            vcs.dispose_via(granted(dispose_code(echo())),
+            vcs_proposals.dispose_via(granted(dispose_code(echo())),
                             "reopen", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
 
     def test_bad_params_refused_before_dispatch(self):
@@ -110,16 +111,17 @@ class VcsDisposeTests(Fixture):
                     "close_grant": True, "merge_grant": True}
         for op, identity, sha, base, target in (
                 ("close", "", SHA_A, BASE_A, TARGET),
+                ("close", "id\x1b", SHA_A, BASE_A, TARGET),
                 ("close", PROPOSAL_ID, "xyz", BASE_A, TARGET),
                 ("close", PROPOSAL_ID, SHA_A, "xyz", TARGET),
                 ("close", PROPOSAL_ID, SHA_A, BASE_A, "../escape"),
                 ("close", PROPOSAL_ID, SHA_A, BASE_A, None),
                 ("close", None, SHA_A, BASE_A, TARGET)):
             with self.assertRaises(Denied):
-                vcs.dispose_via(settings, op, identity, sha, base, target)
+                vcs_proposals.dispose_via(settings, op, identity, sha, base, target)
 
     def test_close_receipt(self):
-        out = vcs.dispose_via(granted(dispose_code(echo())),
+        out = vcs_proposals.dispose_via(granted(dispose_code(echo())),
                               "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         self.assertEqual(out, {"op": "close", "id": PROPOSAL_ID,
                                "sha": SHA_A, "base": BASE_A,
@@ -127,7 +129,7 @@ class VcsDisposeTests(Fixture):
                                "trust": "external-untrusted"})
 
     def test_merge_receipt(self):
-        out = vcs.dispose_via(
+        out = vcs_proposals.dispose_via(
             granted(dispose_code(echo(state="merged"))),
             "merge", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         self.assertEqual(out["state"], "merged")
@@ -136,40 +138,40 @@ class VcsDisposeTests(Fixture):
         # Close and merge policies are distinct: each grant enables only
         # its own action, never the other.
         with self.assertRaisesRegex(Denied, "not granted"):
-            vcs.dispose_via(granted(dispose_code(echo()), close=False),
+            vcs_proposals.dispose_via(granted(dispose_code(echo()), close=False),
                             "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         with self.assertRaisesRegex(Denied, "not granted"):
-            vcs.dispose_via(granted(dispose_code(echo(state="merged")), merge=False),
+            vcs_proposals.dispose_via(granted(dispose_code(echo(state="merged")), merge=False),
                             "merge", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
-        out = vcs.dispose_via(granted(dispose_code(echo()), merge=False),
+        out = vcs_proposals.dispose_via(granted(dispose_code(echo()), merge=False),
                               "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         self.assertEqual(out["state"], "closed")
 
     def test_moved_head_fails_closed(self):
         settings = granted(dispose_code(echo(sha=SHA_B)))
         with self.assertRaisesRegex(Denied, "expected sha"):
-            vcs.dispose_via(settings, "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
+            vcs_proposals.dispose_via(settings, "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
 
     def test_moved_base_or_target_fails_closed(self):
         settings = granted(dispose_code(echo(base=BASE_B)))
         with self.assertRaisesRegex(Denied, "expected base and target"):
-            vcs.dispose_via(settings, "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
+            vcs_proposals.dispose_via(settings, "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         settings = granted(dispose_code(echo(target=TARGET_OTHER)))
         with self.assertRaisesRegex(Denied, "expected base and target"):
-            vcs.dispose_via(settings, "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
+            vcs_proposals.dispose_via(settings, "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
 
     def test_externally_superseded_fails_closed(self):
         # The forge resolved the proposal another way: a close must not
         # claim a merge, and a merge must not claim a close.
         with self.assertRaisesRegex(Denied, "terminal"):
-            vcs.dispose_via(granted(dispose_code(echo(state="merged"))),
+            vcs_proposals.dispose_via(granted(dispose_code(echo(state="merged"))),
                             "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         with self.assertRaisesRegex(Denied, "terminal"):
-            vcs.dispose_via(granted(dispose_code(echo(state="closed"))),
+            vcs_proposals.dispose_via(granted(dispose_code(echo(state="closed"))),
                             "merge", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
         # Still open means the action did not take.
         with self.assertRaisesRegex(Denied, "terminal"):
-            vcs.dispose_via(granted(dispose_code(echo(state="open"))),
+            vcs_proposals.dispose_via(granted(dispose_code(echo(state="open"))),
                             "merge", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
 
     def test_malformed_echo_refused(self):
@@ -182,7 +184,7 @@ class VcsDisposeTests(Fixture):
                         {**full, "state": None},
                         ["closed"]):
             with self.assertRaises(Denied):
-                vcs.dispose_via(granted(dispose_code(payload)),
+                vcs_proposals.dispose_via(granted(dispose_code(payload)),
                                 "close", PROPOSAL_ID, SHA_A, BASE_A, TARGET)
 
     def test_routine_close_resolves_without_approval(self):
@@ -432,7 +434,7 @@ class VcsCloseIfAdoptedTests(Fixture):
     def test_conditional_close_requires_mizu_close_grant(self):
         self.assertFalse(self.config.vcs["close_grant"])
         with self.assertRaisesRegex(Denied, "not granted"):
-            vcs.close_if_adopted_via(adapter_settings("raise SystemExit(77)"),
+            vcs_proposals.close_if_adopted_via(adapter_settings("raise SystemExit(77)"),
                                      dict(CLOSE_IF_PINS))
         ctx = self.context(close_if_code(close_if_receipt(closed=True)),
                            close_grant=False)
@@ -451,7 +453,7 @@ class VcsCloseIfAdoptedTests(Fixture):
         # Parser matrix only: no host adapter, and no subprocess per case.
         with patch.object(vcs, "invoke", return_value=payload) as invoke:
             with self.assertRaises(Denied):
-                vcs.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
+                vcs_proposals.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
             invoke.assert_called_once_with({"close_grant": True}, close_if_args(),
                                                 cancel=ANY, before_invoke=None)
 
@@ -529,13 +531,13 @@ class VcsCloseIfAdoptedTests(Fixture):
                 mismatched_paths=[f"src/example{i}.py" for i in range(listed)])
             with self.subTest(count=count, listed=listed), patch.object(
                     vcs, "invoke", return_value=payload):
-                out = vcs.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
+                out = vcs_proposals.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
                 self.assertFalse(out["closed"])
                 self.assertEqual(out["adapter_receipt"], payload)
                 self.assertEqual(out["trust"], "external-untrusted")
         payload = close_if_receipt(closed=True, mismatched_paths=[], mismatched_count=0)
         with patch.object(vcs, "invoke", return_value=payload):
-            out = vcs.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
+            out = vcs_proposals.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
             self.assertTrue(out["closed"])
             self.assertEqual(out["adapter_receipt"], payload)
 
@@ -544,7 +546,7 @@ class VcsCloseIfAdoptedTests(Fixture):
             closed=False, reason="理由" * 2048,
             mismatched_paths=["路" * 4096], mismatched_count=1)
         with patch.object(vcs, "invoke", return_value=payload):
-            out = vcs.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
+            out = vcs_proposals.close_if_adopted_via({"close_grant": True}, dict(CLOSE_IF_PINS))
             self.assertEqual(out["adapter_receipt"], payload)
 
     def test_conditional_close_malformed_refusal_leaves_unknown_intent(self):
@@ -581,4 +583,4 @@ class VcsCloseIfAdoptedTests(Fixture):
         )
         for pins in invalid:
             with self.subTest(pins=pins), self.assertRaises(Denied):
-                vcs.close_if_adopted_via(settings, pins)
+                vcs_proposals.close_if_adopted_via(settings, pins)

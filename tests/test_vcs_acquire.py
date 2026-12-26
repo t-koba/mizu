@@ -7,6 +7,7 @@ from pathlib import Path
 
 from support import Fixture
 from mizu import vcs
+from mizu_development import vcs_proposals
 from mizu.errors import Denied
 
 SHA_A = "a" * 40
@@ -35,7 +36,7 @@ BASE_B = "d" * 40
 def receipt(sha=SHA_A, content=CONTENT, identity=PROPOSAL_ID,
             scope="head", base_sha=None):
     payload = {"id": identity, "sha": sha, "scope": scope,
-               "digest": vcs.acquire_digest(content), "content": content}
+               "digest": vcs_proposals.acquire_digest(content), "content": content}
     if scope == "full":
         payload["base_sha"] = BASE_A if base_sha is None else base_sha
     return payload
@@ -53,12 +54,12 @@ class AcquireTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 acquire_code(receipt())))
-        out = vcs.read_via(config.vcs, "acquire",
+        out = vcs_proposals.acquire(config.vcs,
                            {"id": PROPOSAL_ID, "sha": SHA_A, "scope": "head"})
         self.assertEqual(out["op"], "acquire")
         self.assertEqual(out["id"], PROPOSAL_ID)
         self.assertEqual(out["sha"], SHA_A)
-        self.assertEqual(out["digest"], vcs.acquire_digest(CONTENT))
+        self.assertEqual(out["digest"], vcs_proposals.acquire_digest(CONTENT))
         self.assertEqual(out["content"], CONTENT)
         self.assertEqual(out["trust"], "external-untrusted")
 
@@ -66,7 +67,7 @@ class AcquireTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 acquire_code(receipt())))
-        out = vcs.read_via(config.vcs, "acquire",
+        out = vcs_proposals.acquire(config.vcs,
                            {"id": PROPOSAL_ID, "sha": SHA_A, "scope": "head"})
         self.assertEqual(out["sha"], SHA_A)
 
@@ -83,7 +84,7 @@ class AcquireTests(Fixture):
                        dict(scoped, base_sha=BASE_A),
                        {"id": PROPOSAL_ID, "sha": SHA_A}):
             with self.assertRaises(Denied):
-                vcs.read_via(config.vcs, "acquire", params)
+                vcs_proposals.acquire(config.vcs, params)
 
     def test_moved_head_fails_closed_then_retry_succeeds(self):
         # The head moved mid-flight: the adapter serves a stale revision.
@@ -91,13 +92,13 @@ class AcquireTests(Fixture):
             self.config, vcs=adapter_settings(
                 acquire_code(receipt(sha=SHA_B))))
         with self.assertRaises(Denied):
-            vcs.read_via(stale.vcs, "acquire",
+            vcs_proposals.acquire(stale.vcs,
                          {"id": PROPOSAL_ID, "sha": SHA_A, "scope": "head"})
         # The caller re-observes proposals and retries with the fresh sha.
         fresh = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 acquire_code(receipt(sha=SHA_B))))
-        out = vcs.read_via(fresh.vcs, "acquire",
+        out = vcs_proposals.acquire(fresh.vcs,
                            {"id": PROPOSAL_ID, "sha": SHA_B,
                             "scope": "head"})
         self.assertEqual(out["sha"], SHA_B)
@@ -108,7 +109,7 @@ class AcquireTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(acquire_code(bad)))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "acquire",
+            vcs_proposals.acquire(config.vcs,
                          {"id": PROPOSAL_ID, "sha": SHA_A, "scope": "head"})
 
     def test_malformed_shapes_refused(self):
@@ -116,14 +117,14 @@ class AcquireTests(Fixture):
         variants = [dict(good, id="other"),
                     dict(good, sha=SHA_B),
                     dict(good, content=123),
-                    dict(good, content="x" * (vcs.MAX_ACQUIRE_CONTENT + 1)),
+                    dict(good, content="x" * (vcs_proposals.MAX_ACQUIRE_CONTENT + 1)),
                     {"id": PROPOSAL_ID, "sha": SHA_A, "scope": "head"},
                     [good]]
         for payload in variants:
             config = dataclasses.replace(
                 self.config, vcs=adapter_settings(acquire_code(payload)))
             with self.assertRaises(Denied):
-                vcs.read_via(config.vcs, "acquire",
+                vcs_proposals.acquire(config.vcs,
                              {"id": PROPOSAL_ID, "sha": SHA_A, "scope": "head"})
 
     def test_fork_head_acquires_by_id_and_sha(self):
@@ -136,7 +137,7 @@ class AcquireTests(Fixture):
                     receipt(sha=SHA_A, identity="forge:fork-owner/repo#7")))
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(code))
-        out = vcs.read_via(config.vcs, "acquire",
+        out = vcs_proposals.acquire(config.vcs,
                            {"id": "forge:fork-owner/repo#7", "sha": SHA_A,
                             "scope": "head"})
         self.assertEqual(out["id"], "forge:fork-owner/repo#7")
@@ -157,12 +158,12 @@ if __name__ == "__main__":
 class AcquireToolTests(Fixture):
     def test_tool_serves_acquire_by_id_and_sha(self):
         # Regression: id/acquire were unreachable through the tool
-        # schema even though read_via served them. The adapter echoes
+        # schema even though the adapter served them. The adapter echoes
         # the requested id/sha with digest-bound content.
         import uuid
         from mizu.fs import mkdir
         from mizu.runtime import Context
-        digest = vcs.acquire_digest(CONTENT)
+        digest = vcs_proposals.acquire_digest(CONTENT)
         code = ("import sys,json; req=json.load(sys.stdin); "
                 "print(json.dumps({'id': req['id'], 'sha': req['sha'], "
                 "'scope': req['scope'], "
@@ -194,11 +195,11 @@ class AcquireScopeTests(Fixture):
             self.config, vcs=adapter_settings(
                 acquire_code(receipt(scope="full", content=content,
                                      base_sha=BASE_A))))
-        out = vcs.read_via(config.vcs, "acquire",
+        out = vcs_proposals.acquire(config.vcs,
                            params(scope="full", base_sha=BASE_A))
         self.assertEqual(out["scope"], "full")
         self.assertEqual(out["base_sha"], BASE_A)
-        self.assertEqual(out["digest"], vcs.acquire_digest(content))
+        self.assertEqual(out["digest"], vcs_proposals.acquire_digest(content))
         self.assertEqual(out["content"], content)
 
     def test_unpinned_full_binds_served_base(self):
@@ -207,7 +208,7 @@ class AcquireScopeTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 acquire_code(receipt(scope="full", content=CONTENT))))
-        out = vcs.read_via(config.vcs, "acquire", params(scope="full"))
+        out = vcs_proposals.acquire(config.vcs, params(scope="full"))
         self.assertEqual(out["scope"], "full")
         self.assertEqual(out["base_sha"], BASE_A)
 
@@ -224,9 +225,9 @@ class AcquireScopeTests(Fixture):
                 "out['id'] = req['id']; out['sha'] = req['sha']; "
                 "print(json.dumps(out))" % {BASE_A: first, BASE_B: second})
         config = dataclasses.replace(self.config, vcs=adapter_settings(code))
-        before = vcs.read_via(config.vcs, "acquire",
+        before = vcs_proposals.acquire(config.vcs,
                               params(scope="full", base_sha=BASE_A))
-        after = vcs.read_via(config.vcs, "acquire",
+        after = vcs_proposals.acquire(config.vcs,
                              params(scope="full", base_sha=BASE_B))
         self.assertEqual(after["sha"], before["sha"])
         self.assertNotEqual(after["base_sha"], before["base_sha"])
@@ -246,8 +247,8 @@ class AcquireScopeTests(Fixture):
                 "out['id'] = req['id']; out['sha'] = req['sha']; "
                 "print(json.dumps(out))" % table)
         config = dataclasses.replace(self.config, vcs=adapter_settings(code))
-        head = vcs.read_via(config.vcs, "acquire", params(scope="head"))
-        full = vcs.read_via(config.vcs, "acquire",
+        head = vcs_proposals.acquire(config.vcs, params(scope="head"))
+        full = vcs_proposals.acquire(config.vcs,
                             params(scope="full", base_sha=BASE_A))
         self.assertEqual(head["scope"], "head")
         self.assertIsNone(head["base_sha"])
@@ -259,7 +260,7 @@ class AcquireScopeTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(acquire_code(receipt())))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "acquire", params(scope="full"))
+            vcs_proposals.acquire(config.vcs, params(scope="full"))
 
     def test_full_without_echoed_base_refused(self):
         payload = receipt(scope="full", content=CONTENT)
@@ -267,7 +268,7 @@ class AcquireScopeTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(acquire_code(payload)))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "acquire", params(scope="full"))
+            vcs_proposals.acquire(config.vcs, params(scope="full"))
 
     def test_head_with_echoed_base_refused(self):
         payload = receipt(content=CONTENT)
@@ -275,7 +276,7 @@ class AcquireScopeTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(acquire_code(payload)))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "acquire", params(scope="head"))
+            vcs_proposals.acquire(config.vcs, params(scope="head"))
 
     def test_pinned_base_mismatch_refused(self):
         config = dataclasses.replace(
@@ -283,7 +284,7 @@ class AcquireScopeTests(Fixture):
                 acquire_code(receipt(scope="full", content=CONTENT,
                                      base_sha=BASE_B))))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "acquire",
+            vcs_proposals.acquire(config.vcs,
                          params(scope="full", base_sha=BASE_A))
 
     def test_tool_serves_full_scope_with_base_pin(self):
@@ -293,7 +294,7 @@ class AcquireScopeTests(Fixture):
         from mizu.fs import mkdir
         from mizu.runtime import Context
         content = "commit c1\ncommit c3 head\n"
-        digest = vcs.acquire_digest(content)
+        digest = vcs_proposals.acquire_digest(content)
         code = ("import sys,json; req=json.load(sys.stdin); "
                 "print(json.dumps({'id': req['id'], 'sha': req['sha'], "
                 "'scope': req['scope'], 'base_sha': req['base_sha'], "

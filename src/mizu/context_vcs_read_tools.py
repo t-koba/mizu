@@ -13,7 +13,7 @@ callback resolving unchanged. Protocol bounds and grants stay unchanged.
 """
 from __future__ import annotations
 
-from mizu_development import ci_waits, vcs_responses
+from mizu_development import ci_waits, vcs_proposals, vcs_responses
 from . import host_drivers
 from . import lineage
 from . import vcs as _vcs
@@ -105,6 +105,8 @@ class ContextVcsReadToolsMixin:
                 data = vcs_responses.read_via(
                     settings, args["op"], params, cancel=self.tools_cancelled,
                     **({"preserve_status_rows": True} if diagnose_waits else {}))
+            elif args["op"] == "acquire":
+                data = vcs_proposals.acquire(settings, params, cancel=self.tools_cancelled)
             else:
                 data = _vcs.read_via(settings, args["op"], params,
                                      cancel=self.tools_cancelled)

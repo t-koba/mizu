@@ -4,7 +4,7 @@ The kernel keeps the generic VCS adapter transport (``mizu.vcs.invoke``) and
 shared text/SHA/path validation. This module owns the status-run/check and
 proposal response shapes, exact-SHA filtering, strict wait metadata, proposal
 observation facts and the single status/proposal read boundary built on
-``mizu.vcs.invoke``. Other read operations remain on ``mizu.vcs.read_via``.
+``mizu.vcs.invoke``. Acquisition uses ``vcs_proposals.acquire``.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import datetime as dt
 
 from mizu import lineage, vcs as _vcs
 from mizu.errors import Denied
+from .vcs_proposals import check_id
 from mizu.fs import DIGEST, canonical, digest, read_json
 
 _SHA = _vcs._SHA
@@ -441,9 +442,7 @@ def parse_proposals(data: dict) -> list:
                 "checks", "reviews", "url"}:
             raise Denied("Invalid VCS proposal entry")
         identity = entry.get("id")
-        if (not isinstance(identity, str) or not identity or len(identity) > 128):
-            raise Denied("Invalid VCS proposal id")
-        _reject_terminal_controls(identity, "Invalid VCS proposal id")
+        check_id(identity)
         state = entry.get("state")
         if state not in PROPOSAL_STATES:
             raise Denied("Invalid VCS proposal state")

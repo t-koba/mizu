@@ -8,6 +8,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu import vcs
 from mizu.config import DEFAULT_ARTIFACT_FULL_READ_CHARS, artifact_page_bytes, load
+from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
 
 SHA_A = "a" * 40
@@ -163,7 +164,7 @@ class ArtifactValidationTests(unittest.TestCase):
         for key, values in {
                 "artifact": ["other.jsonl", None], "content": [None, 1, "\ud800", "\udfff"],
                 "digest": [None, 0, "F" * 64, "f" * 63, "0" * 64,
-                           vcs.acquire_digest(good["content"])],
+                           vcs_proposals.acquire_digest(good["content"])],
                 "page_digest": [None, False, "F" * 64, "f" * 65, "0" * 64],
         }.items():
             bad.extend({**good, key: value} for value in values)

@@ -127,6 +127,10 @@ Wait grammar, registration, validation and readiness (transferred):
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.
 
+- Proposal acquisition and disposition: `mizu_development.vcs_proposals`
+  checks proposal identities, exact revision pins and adapter receipts.
+  The host retains adapter execution and one-shot mutation evidence.
+
 - Typed verdicts and publication readiness: `mizu_development.reviews`
   validates host-sealed receipts and counts only selected, currently trusted
   holders. Role grants and the publication quorum are independent.
