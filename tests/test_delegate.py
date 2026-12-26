@@ -718,6 +718,10 @@ class DelegateTests(Fixture):
                 self.assertEqual(seen["status"], "interrupted")
                 self.assertNotIn("bound", seen)
                 self.assertIn("child result storage failed", seen["error"])
+                self.assertNotIn("answer", seen)
+                directory = self.project.root / "runs" / seen["run"]
+                self.assertEqual((directory / "delegation.json").exists(), filename == "parent-reference")
+                self.assertEqual((directory / "error.json").exists(), filename == "delegation.json")
 
     def test_selector_delegate_resolves_without_inference(self):
         import copy

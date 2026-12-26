@@ -137,7 +137,8 @@ class EngineCollaborationMixin:
                         *, context_sink=None,
                         role_guard=None) -> dict:
         """One ephemeral child execution, shared by sync and in-process async."""
-        from .runtime import Busy, Denied, lock, role_exclusion, write_json
+        from .errors import MizuError
+        from .runtime import Busy, Denied, lock, now, role_exclusion, write_json
 
         role_name = role.name
         # The child is an invocation of its own role, so it takes that role's
@@ -160,7 +161,13 @@ class EngineCollaborationMixin:
                 return result
             record = {"task": task, **{k: result[k] for k in (
                 "role", "run", "snapshot", "profile", "answer", "status", "bound", "check_jobs") if k in result}}
-            write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
+            try:
+                write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
+            except (MizuError, OSError, TypeError, ValueError) as exc:
+                # Delivery failed, not execution. Keep the one child terminal
+                # record (including usage) and do not report a delivered answer.
+                return {**{k: result[k] for k in ("run", "parent_run", "role", "profile", "snapshot")},
+                        "status": "interrupted", "finished_at": now(), "error": str(exc)}
             return record
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live, pinned_input=False,

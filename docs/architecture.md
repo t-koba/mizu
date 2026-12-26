@@ -267,7 +267,9 @@ records: `result.json` for normally sealed or wall-bounded main runs,
 use one execution path after admission. A sealed answer records `completed`
 or `bounded` with the host limit (`deadline`, `requests`, `tools` or `drain`).
 Both are terminal for retention when bound to the started child and input;
-neither releases a workspace reservation. Usage counts one model record per run.
+neither releases a workspace reservation. If recording the delegation reference
+at the caller fails, the caller receives an interruption, not the answer. The
+child's terminal record stands. Usage counts one model record per run.
 The activity aggregate contains
 `elapsed_seconds`, `exclusive_seconds`, aggregate `counts`, and
 `max_concurrent_model_requests`, `open_model_requests`, and
