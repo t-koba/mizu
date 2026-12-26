@@ -162,7 +162,7 @@ class CompletionTests(Fixture):
     def test_consultation_records_count_once(self):
         from mizu.usage import summarize
         result = self.admitted_call(Engine(self.config, driver=ScriptDriver()),
-                                    "consult", {"request": "review", "role": "consult"})
+                                    "consult", {"request": "review", "roles": ["consult"]})
         answer, = result["answers"]
         self.assertTrue(answer["answer"])
         facts = summarize(self.project)

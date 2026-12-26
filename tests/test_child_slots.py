@@ -28,8 +28,8 @@ class ChildSlotTests(Fixture):
             self.config.limits, parallel_runs=parallel_runs, parallel_consults=parallel_consults))
 
     def args(self, operation):
-        return ({"role": "consult", "request": "Review this tree"} if operation == "consult"
-                else {"role": "helper", "request": "Inspect this tree"})
+        return ({"roles": ["consult"], "request": "Review this tree"} if operation == "consult"
+                else {"roles": ["helper"], "request": "Inspect this tree"})
 
     def test_admission_alone_cannot_lend_a_slot_without_grants_or_after_finish(self):
         config = self.configured()
@@ -56,6 +56,9 @@ class ChildSlotTests(Fixture):
                     engine.request_child(ctx, "delegate", self.args("consult"))
                 # A turn cannot introduce a route omitted by the configured caller.
                 redirected = dataclasses.replace(ctx.role, child_defaults={"delegate": "helper"})
+                tools = tool_definitions(redirected.capabilities, role=redirected, config=config)
+                live = next(t for t in tools if t["operation"] == "delegate")
+                self.assertIn("roles", live["inputSchema"]["required"])
                 with patch.object(ctx, "role", redirected), self.assertRaisesRegex(Denied, "explicit role"):
                     engine.request_child(ctx, "delegate", {"request": "Inspect"})
                 capture.assert_not_called()
@@ -137,7 +140,7 @@ class ChildSlotTests(Fixture):
                         with self.assertRaisesRegex(Busy, "admitted caller"):
                             engine.request_child(ctx, "consult", self.args("consult"))
                         with self.assertRaisesRegex(Busy, "admitted caller"):
-                            engine.request_child(ctx, "delegate", {"role": "other", "request": "nested"})
+                            engine.request_child(ctx, "delegate", {"roles": ["other"], "request": "nested"})
                         if operation == "delegate":
                             self.assertEqual(ctx.workspace, self.project.workspace)
                             (ctx.workspace / "child.txt").write_text("one writer")

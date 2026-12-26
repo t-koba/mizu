@@ -707,8 +707,8 @@ class DeadlineTests(Fixture):
                     def work(ctx, *_):
                         if ctx.role.name == "worker":
                             seen["parent"] = ctx
-                            args = ({"role": "helper", "request": "Independent deadline"} if operation == "delegate"
-                                    else {"role": "consult", "request": "Independent deadline?"})
+                            args = ({"roles": ["helper"], "request": "Independent deadline"} if operation == "delegate"
+                                    else {"roles": ["consult"], "request": "Independent deadline?"})
                             response = ctx.handle(operation, args)
                             self.assertTrue(response)
                             ctx.handle("finish", FINISH)
@@ -738,8 +738,8 @@ class DeadlineTests(Fixture):
                     def work(ctx, *_):
                         if ctx.role.name == "worker":
                             seen["parent"] = ctx
-                            args = ({"role": "helper", "request": "Finish after parent expiry"} if operation == "delegate"
-                                    else {"role": "consult", "request": "Finish after parent expiry?"})
+                            args = ({"roles": ["helper"], "request": "Finish after parent expiry"} if operation == "delegate"
+                                    else {"roles": ["consult"], "request": "Finish after parent expiry?"})
                             answer = ctx.handle(operation, args)
                             if operation == "delegate":
                                 self.assertEqual(answer["answer"], FINISH["summary"])
@@ -768,7 +768,7 @@ class DeadlineTests(Fixture):
         config = self.joined_config(0, 100)
         def work(ctx, *_):
             if ctx.role.name == "worker":
-                answer = ctx.handle("delegate", {"role": "helper", "request": "Bound this child"})
+                answer = ctx.handle("delegate", {"roles": ["helper"], "request": "Bound this child"})
                 self.assertIn("deadline", answer["error"])
                 self.assertIsNone(ctx.deadline)
                 self.assertIsNone(ctx.bound_hit)
@@ -792,7 +792,7 @@ class DeadlineTests(Fixture):
                 def work(ctx, *_):
                     if ctx.role.name == "worker":
                         seen["parent"] = ctx
-                        response = ctx.handle("delegate", {"role": "helper", "request": "Observe cancellation"})
+                        response = ctx.handle("delegate", {"roles": ["helper"], "request": "Observe cancellation"})
                         self.assertIn("error", response)
                         ctx.handle("finish", FINISH)
                     else:

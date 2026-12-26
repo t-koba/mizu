@@ -272,7 +272,7 @@ class DelegationGateContractTests(Fixture):
             with self.assertRaisesRegex(Denied, "Delegation capture"):
                 # A valid child role: the delegate gate refuses grants such
                 # as queues/work_items_create before this capture fence.
-                engine.request_child(self.ctx, "delegate", {"role": "consult", "request": "test"})
+                engine.request_child(self.ctx, "delegate", {"roles": ["consult"], "request": "test"})
         self.assertFalse(self.ctx.closed)
         with self.assertRaises(Denied):
             delegation_gates.refuse_live_tree(self.view, "final capture")

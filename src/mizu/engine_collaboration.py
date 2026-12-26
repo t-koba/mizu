@@ -113,14 +113,7 @@ class EngineCollaborationMixin:
             task = args["request"]
             if not task.strip():
                 raise Denied("Child execution needs a nonblank request")
-            if "roles" in args:
-                if "role" in args:
-                    raise Denied("Consultation takes roles or role, not both")
-                names = args["roles"]
-                if not names or len(set(names)) != len(names):
-                    raise Denied("Consultation requires unique answering roles")
-            else:
-                names = [args.get("role")]
+            names = args.get("roles", (None,))
             roles = [mode.target(self.config, parent.role, name) for name in names]
             if not parent._slot_lease or parent.closed or parent.finished is not None:
                 raise Busy(f"{operation} requires a live admitted caller execution slot")
