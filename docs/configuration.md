@@ -4258,12 +4258,13 @@ To opt in, supply all three booleans (for example all `true`). A holder's `manua
 These settings never change wait truth, recorded proofs or manual transitions.
 
 On settings load or refresh, writable projects bind the shipped
-`wait_resolutions` producer only for eligible writers in `reopen` mode.
+`wait_resolutions` producer only for eligible holders in `reopen` mode.
 Settings-only and read-only loads skip binding; failed refreshes clear it. Admission and
 dispatch invoke the bound producer before sampling queues. It checks only
-the writer's own held waits. Both project and effective roles need
+the holder's own held waits. Both project and effective roles need
 `work_order`, `work_items_transition`, `queues`, the queues prompt section, `queue` event
-wakes and a declared resolution queue. Without that route preparation reads no blocked rows and no automatic
+wakes and a declared resolution queue. Workspace access is not required.
+Without that route preparation reads no blocked rows and no automatic
 transition occurs. Read tools, status and prompt-only
 projections never reopen work. Preparation snapshots only blocked rows for
 that exact holder with an enabled wait kind through the host-owned

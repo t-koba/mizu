@@ -50,13 +50,13 @@ def effective_mode(settings, holder):
     return 'reopen' if holder in _holders(settings, (holder,)) else 'manual'
 
 
-def writer(role):
-    return (role is not None and role.workspace == 'write'
+def manages_orders(role):
+    return (role is not None
             and {'work_order', 'work_items_transition'} <= set(role.capabilities))
 
 
 def authorized(role):
-    return writer(role) and receives_queues(role)
+    return manages_orders(role) and receives_queues(role)
 
 
 def validate_resolution(store, previous, record, *, allow_missing_proof=False):

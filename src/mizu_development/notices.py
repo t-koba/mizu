@@ -235,16 +235,16 @@ def receipt_routes(project, resolutions):
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
     for name in project.roles:
         role = project.config.roles[name]
-        if not wait_resolutions.writer(role):
+        if not wait_resolutions.manages_orders(role):
             continue
         if wait_resolutions.effective_mode(project.settings, name) != "reopen":
             continue
         if name not in by_holder:
-            raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")
+            raise Denied(f"Configure a work-resolution queue for assigned work manager {name!r}")
         consumer = project.config.queue_consumers.get(by_holder[name])
         if (not isinstance(consumer, wait_resolutions.Consumer) or consumer.route.name != by_holder[name]
                 or not consumer.matches(project.work_items.queues)):
-            raise Denied(f"Configure queue_consumers.{by_holder[name]} for assigned writer {name!r}")
+            raise Denied(f"Configure queue_consumers.{by_holder[name]} for assigned work manager {name!r}")
         if not wait_resolutions.authorized(role):
-            raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")
+            raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned work manager {name!r}")
     return routes

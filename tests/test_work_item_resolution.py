@@ -626,9 +626,9 @@ class WaitResolutionTests(Fixture):
             self.config, self.project, self.store = saved
         self.assertEqual(self.store.get(item['id']), item)
 
-    def test_preparation_requires_project_and_effective_writer_grants(self):
+    def test_preparation_requires_project_and_effective_holder_grants(self):
         original = self.config.roles['worker']
-        changes = [dict(workspace='read'), dict(event_wakes=()), dict(context_exclude=('queues',))]
+        changes = [dict(event_wakes=()), dict(context_exclude=('queues',))]
         for missing in ('work_order', 'work_items_transition', 'queues'):
             changes.append(dict(capabilities=tuple(c for c in original.capabilities if c != missing)))
         with patch.object(self.store, 'current_items', return_value=[]) as scan:
@@ -661,7 +661,7 @@ class WaitResolutionTests(Fixture):
         self.assertTrue(queue_facts.due(restarted, 'worker'))
         self.assertEqual(restarted.work_items.get(item['id'])['status'], 'open')
 
-    def test_daemon_reconciliation_requires_writer_and_work_and_queue_grants(self):
+    def test_daemon_reconciliation_requires_work_and_queue_grants(self):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
         self.receipt(self.snapshot())
@@ -673,9 +673,14 @@ class WaitResolutionTests(Fixture):
             self.assertIsNone(self.reconcile())
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
             self.assertEqual(self.store.get(item['id']), item)
-        self.config.roles['worker'] = dataclasses.replace(original, workspace='read')
-        should_run(self.project, parked, role_name='worker')
-        self.assertEqual(self.store.get(item['id']), item)
+        self.config.roles['worker'] = dataclasses.replace(
+            original, workspace='read', capabilities=('work_order', 'work_items_transition', 'queues'))
+        project = Project(self.config, 'sample')
+        from mizu.runtime import Engine
+        Engine(self.config)._dispatch_state(project, 'worker', self.config.roles['worker'], event_trigger=False)
+        reopened = project.work_items.get(item['id'])
+        self.assertEqual((reopened['status'], reopened['holder']), ('open', 'worker'))
+        self.assertTrue(queue_facts.due(project, 'worker'))
 
     def test_bounded_notices_resume_after_omission_without_losing_overflow(self):
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(

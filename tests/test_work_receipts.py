@@ -368,7 +368,7 @@ class ReceiptTests(Fixture):
             if section not in removed:
                 kept.append(line)
         self.file.write_text("".join(kept))
-        self.cli("--resolutions", error="work-resolution queue for assigned writer 'worker'")
+        self.cli("--resolutions", error="work-resolution queue for assigned work manager 'worker'")
         settings = self.base / "project.toml"
         settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
         self.assertEqual(self.cli("--resolutions")["planned"], 0)

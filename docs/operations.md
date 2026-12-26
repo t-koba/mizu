@@ -969,11 +969,11 @@ For automatic reopening also copy `[queue_consumers.worker_resolutions]` into
 holder route, naming its destination queue. Do not rewrite active waits,
 baselines or receipt pins. Adapt
 [the grants and route](configuration.md#work-item-wait-resolution) for each
-assigned work-order writer. Preview checks the `reopen` requirements even
+assigned work manager (regardless of workspace access). Preview checks the `reopen` requirements even
 without current proofs. `manual` skips automation but existing held proofs
 still need a destination. In either mode the holder of each such proof must
 be assigned to this project with the `queues` grant and prompt section,
-`queue` event wakes and a matching resolution queue. Queues for writers
+`queue` event wakes and a matching resolution queue. Queues for managers
 assigned only to other projects do not require local subscriptions.
 
 ```sh
