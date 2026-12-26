@@ -10,7 +10,7 @@ from __future__ import annotations
 from .errors import Denied
 
 
-def _resolve(config, driver_name, *, host_only=False, require_queue=True):
+def resolve(config, driver_name, *, host_only=False, require_queue=True):
     if not isinstance(driver_name, str):
         raise Denied("Unknown observation driver")
     driver = config.drivers.get(driver_name)
@@ -30,7 +30,7 @@ def invoke(config, driver_name, request: dict, *, cancel=lambda: False,
     before subprocess dispatch. This function does not persist the response.
     """
     from .kernel import invoke as kernel_invoke
-    driver = _resolve(config, driver_name, host_only=True, require_queue=False)
+    driver = resolve(config, driver_name, host_only=True, require_queue=False)
     if not isinstance(request, dict):
         raise Denied("Observation driver request must be a dict")
     return kernel_invoke(driver, request, cancel=cancel, before_invoke=before_invoke)
@@ -44,7 +44,7 @@ def report(config, project, driver_name, body: dict, *, id: str) -> dict:
     idempotent; conflicting reuse is refused by the queue. Queue schema and
     lifecycle policy remain operator-owned.
     """
-    driver = _resolve(config, driver_name, host_only=True)
+    driver = resolve(config, driver_name, host_only=True)
     if not isinstance(body, dict):
         raise Denied("Observation body must be a dict")
     return project.kernel_queues.append(driver.observation_queue, body, "host", id=id)
@@ -61,7 +61,7 @@ def observe(config, project, driver_name, request: dict) -> dict:
     non-dict request or any kernel refusal; no success receipt is returned.
     """
     from .kernel import invoke as kernel_invoke, record_observations
-    driver = _resolve(config, driver_name)
+    driver = resolve(config, driver_name)
     if not isinstance(request, dict):
         raise Denied("Observation driver request must be a dict")
     response = kernel_invoke(driver, request)

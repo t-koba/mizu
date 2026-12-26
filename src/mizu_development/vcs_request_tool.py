@@ -1,6 +1,8 @@
 """Exact-publication CI requests and their covered work-item waits."""
 from __future__ import annotations
 
+from functools import partial
+
 from mizu_development import ci_dispatch as _ci
 from mizu import host_drivers
 from mizu_development.ci_conclusions import consume_for_roles, register_pending
@@ -27,21 +29,6 @@ def _replay_owner(rows, sha, workflows, attempt, batch):
     if batch in owners or len(candidates) != 1:
         raise Denied("Replay recorded CI workflow attempts separately from other workflows")
     return candidates[0]
-
-
-def _driver_invoke(config, request, *, cancel=lambda: False, before_invoke=None):
-    """Invoke the configured host-only CI driver."""
-    return host_drivers.invoke(config, "ci_dispatch", request, cancel=cancel,
-                               before_invoke=before_invoke)
-
-
-def _reconcile(config, publication, sha, pending, cancel):
-    """Query actual provider keys; return results under durable ledger IDs."""
-    driver = config.drivers.get("ci_dispatch")
-    return _ci.reconcile_runs_via(
-        driver, publication, sha, pending,
-        invoke=lambda request, **kwargs: _driver_invoke(config, request, **kwargs),
-        cancel=cancel)
 
 
 def _publication_for_snapshot(context, snapshot_id: str) -> str:
@@ -108,6 +95,8 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
     receipt = Publication.read_receipt(context.project.root, publication_id)
     publication, sha = receipt["publication_id"], receipt["published_sha"]
     _ci.validate_ci_request(sha, args["workflows"])
+    driver = _ci.dispatch_driver(context.config)
+    invoke = partial(host_drivers.invoke, context.config, _ci.DRIVER)
     workflows = sorted(args["workflows"])
     attempt = args.get("attempt", 1)
     batch = ci_request_id(publication, sha, workflows, attempt)
@@ -182,8 +171,8 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
         if requests.pending_batch(publication) == owner:
             raise Denied("A CI workflow reservation is still pending")
         pending = [call for call in calls if records[call["request_id"]] is None]
-        response = (_reconcile(context.config, publication, sha, pending,
-                               context.tools_cancelled) if pending else [])
+        response = (_ci.reconcile_runs_via(driver, publication, sha, pending, invoke=invoke,
+                                            cancel=context.tools_cancelled) if pending else [])
     else:
         markers = _build_template()
         _coverage_state(context, covered, owner, register=False)
@@ -196,10 +185,9 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
                 recovered = requests.recover_uncommitted(batch, template, before_commit=dispatch_activity)
                 markers.update((marker["request_id"], marker) for marker in recovered)
 
-        driver = context.config.drivers.get("ci_dispatch")
         response = _ci.request_runs_via(
             driver, publication, sha, calls,
-            invoke=lambda request, **kwargs: _driver_invoke(context.config, request, **kwargs),
+            invoke=invoke,
             cancel=context.tools_cancelled, before_invoke=before_invoke)
 
     observed = {}
@@ -276,7 +264,7 @@ def _record_ci_outcomes(context, outcomes, publication, sha):
     """
     for row in outcomes:
         body = {
-            "driver": "ci_dispatch",
+            "driver": _ci.DRIVER,
             "kind": "ci_request_outcome",
             "summary": f"CI workflow outcome: {row['outcome']}",
             "publication_id": publication,
@@ -291,7 +279,7 @@ def _record_ci_outcomes(context, outcomes, publication, sha):
         elif row["outcome"] == "not_dispatched":
             body["reason_code"] = row["reason_code"]
         identity = digest(canonical(body))[:32]
-        host_drivers.report(context.config, context.project, "ci_dispatch", body, id=identity)
+        host_drivers.report(context.config, context.project, _ci.DRIVER, body, id=identity)
 
 
 def _covered_waits(context, raw, receipt, request_id):

@@ -18,7 +18,7 @@ cost is proportional to the item's history, not the project's.
 import contextlib
 
 from mizu import lock_diagnostics
-from mizu.config import wait_ci_request_roles, wait_writer_roles
+from mizu.config import wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest, identifier, lock, reuse_owned_locks
 from mizu.kernel import QueueStore
@@ -26,7 +26,7 @@ from mizu.smoke_refs import record_lock, require_pairs
 from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
                              MAX_REVISIONS, WorkItems, _event_bound, _history_decl, _link,
                              _pointer, _predecessors, _present, history_id)
-from mizu_development import (creation, history_fields, lifecycle, notices, open_pages, waits,
+from mizu_development import (ci_dispatch, creation, history_fields, lifecycle, notices, open_pages, waits,
                               work_bounds, work_current_view, work_notices, work_rows)
 from mizu_development.wait_resolutions import reduce_message
 
@@ -50,7 +50,7 @@ class QueueWorkStore(WorkItems):
             wait_settings=lambda: project.settings,
             ci_wait_settings=project.ci_wait_settings,
             ci_request_settings=project.config.ci_requests,
-            ci_request_roles=lambda: wait_ci_request_roles(project.config, project.roles),
+            ci_request_roles=lambda: ci_dispatch.requester_roles(project.config, project.roles),
             record_kinds=project.config.record_kinds,
             publication_evidence=project.config.publication_evidence,
             effective_verification_projection=project.effective_verification_projection)

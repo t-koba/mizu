@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import re
 
+from mizu import host_drivers
 from mizu_development import vcs_responses
 from mizu.errors import Denied
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_text_diagnostic
 
+DRIVER = "ci_dispatch"
 _SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
 
 #: At most eight workflows per CI request.
@@ -21,6 +23,23 @@ MAX_CI_WORKFLOWS = 8
 MAX_CI_REQUEST_ATTEMPT = (1 << 63) - 1
 #: Typed positive evidence that a workflow attempt did not create a run.
 CI_NO_DISPATCH_REASONS = ("pre_dispatch_refusal", "provider_rejected")
+
+
+def dispatch_driver(config):
+    """Require the host-only outcome route before any workflow can be spent."""
+    return host_drivers.resolve(config, DRIVER, host_only=True)
+
+
+def requester_roles(config, names) -> frozenset[str]:
+    """Independently dispatched project roles able to release a CI wait."""
+    from mizu.config import independent_wait_roles
+
+    try:
+        dispatch_driver(config)
+    except Denied:
+        return frozenset()
+    return frozenset(name for name, role in independent_wait_roles(config, names)
+                     if "vcs_request" in role.capabilities)
 
 
 def request_runs_via(driver, publication_id: str, sha: str, requests: list[dict], *,

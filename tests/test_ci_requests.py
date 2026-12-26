@@ -90,13 +90,9 @@ class PublicationFixture(Fixture):
 
 class CiRequestTests(PublicationFixture):
     def context(self, payload, settings=None, **extra):
-        host_driver = extra.pop("host_driver", True)
         settings = settings or adapter_settings(payload, **extra)
         drivers = dict(self.config.drivers)
-        if host_driver:
-            drivers["ci_dispatch"] = ci_driver(settings)
-        else:
-            drivers.pop("ci_dispatch", None)
+        drivers["ci_dispatch"] = ci_driver(settings)
         if settings.get("poll_enabled"):
             drivers["vcs_wait"] = Driver("vcs_wait", ("configured-wait-driver",),
                                          15, 524288, None, 0)
@@ -1084,10 +1080,14 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(self.request_records(), [dispatch])
 
     def test_host_only_driver_grant_is_required(self):
-        ctx = self.context(runs(), host_driver=False)
-        with self.assertRaises(Denied):
-            self.request(ctx)
-        self.assertEqual(self.request_records(), [])
+        ctx = self.context(runs())
+        driver = ctx.config.drivers["ci_dispatch"]
+        for replacement in (None, dataclasses.replace(driver, roles=("worker",)),
+                            dataclasses.replace(driver, observation_queue=None)):
+            with self.subTest(driver=replacement), patch.dict(ctx.config.drivers, ci_dispatch=replacement):
+                with self.assertRaises(Denied):
+                    self.request(ctx)
+                self.assertEqual(self.request_records(), [])
 
     def test_an_unpublished_target_is_refused(self):
         ctx = self.context(runs())

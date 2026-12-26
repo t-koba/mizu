@@ -178,20 +178,11 @@ def wait_writer_roles(config: Config, names=None) -> frozenset[str]:
     ``names`` scopes authority to the roles assigned to one project; a role
     configured but never assigned there cannot release its waits.
     """
-    return frozenset(name for name, role in _independent_wait_roles(config, names)
+    return frozenset(name for name, role in independent_wait_roles(config, names)
                      if role.workspace == "write")
 
 
-def wait_ci_request_roles(config: Config, names) -> frozenset[str]:
-    """Independently dispatched project roles with the real CI request grant."""
-    driver = config.drivers.get("ci_dispatch")
-    if (driver is None or driver.observation_queue is None or driver.roles):
-        return frozenset()
-    return frozenset(name for name, role in _independent_wait_roles(config, names)
-                     if "vcs_request" in role.capabilities)
-
-
-def _independent_wait_roles(config: Config, names):
+def independent_wait_roles(config: Config, names):
     items = (config.roles.items() if names is None
              else ((name, config.roles[name]) for name in names if name in config.roles))
     return ((name, role) for name, role in items
