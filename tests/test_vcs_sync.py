@@ -8,7 +8,8 @@ from unittest.mock import patch
 from support import Fixture, ScriptDriver
 from mizu_development import vcs
 from mizu.errors import ConfigError, Denied
-from mizu.runtime import Engine, check_consult_role
+from mizu.config import check_consult_role
+from mizu.runtime import Engine
 from mizu_development.vcs_upstream_poll import refresh_upstream
 
 SHA_A = "a" * 40

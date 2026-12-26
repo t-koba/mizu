@@ -12,7 +12,8 @@ from mizu.admission import role_exclusion
 from mizu.drivers import admit_invocation
 from mizu.fs import held, lock, read_json, write_json
 from mizu.protocol import tool_definitions
-from mizu.runtime import Engine, check_delegate_role
+from mizu.config import check_delegate_role
+from mizu.runtime import Engine
 
 
 def _configured(fixture):
@@ -375,9 +376,9 @@ class DelegateTests(Fixture):
         self.assertNotIn("3 requests and 5 wrap-up tools left", seen["notice"])
 
     def test_forbidden_grants_are_refused(self):
-        from mizu.runtime import DELEGATE_FORBIDDEN
+        from mizu.config import DELEGATE_FORBIDDEN
         base = self.config.roles["searcher"]
-        from mizu.engine_delegation import check_consult_role
+        from mizu.config import check_consult_role
         action = dataclasses.replace(self.config.roles["consult"], capabilities=("finish", "driver_tools"))
         check_delegate_role("helper", action)
         with self.assertRaises(ConfigError):
@@ -796,54 +797,22 @@ class DelegateTests(Fixture):
 
     def test_config_loads_delegate_capability_and_role(self):
         from mizu.config import load
-        from mizu.errors import ConfigError
-        import io
         text = self.file.read_text()
-        # delegate_role is a root key: insert before the first section
-        # (TOML has no end-of-section marker).
-        out = io.StringIO()
-        inserted = False
-        for line in text.splitlines(keepends=True):
-            if not inserted and line.startswith("["):
-                out.write('delegate_role = "searcher"\n')
-                inserted = True
-            out.write(line)
-        assert inserted
-        probe = out.getvalue()
-        self.file.write_text(probe)
-        loaded = load(self.file)
-        self.assertEqual(loaded.delegate_role, "searcher")
-        self.file.write_text(probe.replace('delegate_role = "searcher"', 'delegate_role = "ghost"'))
-        with self.assertRaises(ConfigError):
-            load(self.file)
-        # A delegate implementation role loads with finish and passes the
-        # delegation gate: the mechanism ensures the seal (idempotent when
-        # already configured), so no role is unusable as a delegate.
-        self.file.write_text(text)
-        text = self.file.read_text()
-        out = io.StringIO()
-        inserted = False
-        for line in text.splitlines(keepends=True):
-            if not inserted and line.startswith("["):
-                out.write('delegate_role = "implementer"\n')
-                inserted = True
-            out.write(line)
-        assert inserted
-        out.write(
-            "\n[roles.implementer]\n"
-            'profile = "alternate"\n'
-            'policy = "policies/consult.md"\n'
-            'workspace = "write"\n'
-            'capabilities = ["files", "read", "diff", "exec", "experiment", '
-            '"verify", "vcs_read", "materialize", "finish"]\n'
-        )
-        self.file.write_text(out.getvalue())
+        for name in ("ghost", "searcher"):
+            self.file.write_text(f'delegate_role = "{name}"\n' + text)
+            with self.assertRaisesRegex(ConfigError, name):
+                load(self.file)
+        valid = ('delegate_role = "implementer"\n' + text +
+                 '\n[roles.implementer]\nprofile = "alternate"\n'
+                 'policy = "policies/consult.md"\nworkspace = "write"\n'
+                 'capabilities = ["files", "read", "diff", "exec", "experiment", '
+                 '"verify", "vcs_read", "materialize", "finish"]\n')
+        self.file.write_text(valid)
         loaded = load(self.file)
         self.assertEqual(loaded.delegate_role, "implementer")
-        check_delegate_role("implementer", loaded.roles["implementer"])
         # Without finish the same role still fails load: every configured
         # role carries finish for its own top-level runs.
-        self.file.write_text(out.getvalue().replace(
+        self.file.write_text(valid.replace(
             '"verify", "vcs_read", "materialize", "finish"',
             '"verify", "vcs_read", "materialize"'))
         with self.assertRaises(ConfigError):

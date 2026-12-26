@@ -6,8 +6,7 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
-from mizu_development import driver_config
-from .config import CAPABILITIES, ConfigError
+from .config import ASYNC_GRANTS, ConfigError, check_consult_role, check_delegate_role
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Cancelled, Denied, RunDeadlineExceeded
 from .fs import canonical, loads_finite
@@ -16,49 +15,6 @@ if TYPE_CHECKING:
     from .config import Role
     from .project import Project
     from .runtime import Context
-
-
-# Unclassified grants stay with the caller. Only implementation children can
-# edit, and only synchronous children can start external execution.
-# Job ownership and joins never transfer.
-CHILD_READS = driver_config.CHILD_READS | {
-    "files", "read", "diff", "fetch", "probe", "search", "finish", "research_read",
-    "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
-CONSULT_GRANTS = CHILD_READS | {"feed_updates"}
-ASYNC_GRANTS = CHILD_READS | {"edit"}
-DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
-    "exec", "experiment", "verify", "driver_tools", "research", "report", "materialize",
-    "check_job", "consult"}
-CONSULT_FORBIDDEN = CAPABILITIES - CONSULT_GRANTS
-DELEGATE_FORBIDDEN = CAPABILITIES - DELEGATE_GRANTS
-
-
-def check_delegate_role(role_name: str, role) -> None:
-    """Single property-based delegation gate (fail closed before any model call).
-
-    Schema: role has ``capabilities``. Bounds: none beyond the capability
-    set. Trust: configuration, not model output. Retry/cancellation: n/a
-    (pre-model validation). Evidence: ConfigError names the role. Failure:
-    raises ConfigError before any model call or budget use.
-    """
-    if not DELEGATE_GRANTS.issuperset(role.capabilities):
-        raise ConfigError(
-            f"Delegation role {role_name} must not hold "
-            f"{sorted(DELEGATE_FORBIDDEN)}")
-
-
-def check_consult_role(role_name: str, role) -> None:
-    """Single property-based consultation gate (runtime + smoke share this).
-
-    Schema: role has ``workspace`` and ``capabilities``. Bounds: none beyond
-    the capability sets. Trust: configuration, not model output.
-    Retry/cancellation: n/a (pre-model validation). Evidence: ConfigError names
-    the role. Failure: raises ConfigError before any model call or budget use.
-    """
-    if role.workspace != "read" or not CONSULT_GRANTS.issuperset(role.capabilities):
-        raise ConfigError(
-            f"Consultation role {role_name} must be read-only without "
-            f"{sorted(CONSULT_FORBIDDEN)}")
 
 
 class EngineDelegationMixin:

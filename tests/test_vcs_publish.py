@@ -19,7 +19,8 @@ from mizu.project import git_env
 from mizu_development.publication import Publication, source_commit
 from mizu.distribution import public_source_identity
 from mizu.process import Result
-from mizu.runtime import Context, Engine, check_consult_role
+from mizu.config import check_consult_role
+from mizu.runtime import Context, Engine
 
 
 def adapter_settings(code, timeout=5, maximum=524288):

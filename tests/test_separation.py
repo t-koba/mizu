@@ -78,16 +78,12 @@ class ProtocolWordingTests(unittest.TestCase):
 
 
 class ConsultGateTests(Fixture):
-    def test_single_shared_gate(self):
-        import mizu.runtime as runtime
+    def test_smoke_refuses_a_writer_before_launch(self):
         import mizu.smoke as smoke
-        # The root refusal is orthogonal to the shared-gate assertion; run the
-        # gate logic as an unprivileged user even when the suite runs as root.
+        from mizu.errors import ConfigError
         with patch('mizu.smoke._platform.is_root', return_value=False), \
-                patch.object(runtime,'check_consult_role',side_effect=Denied('shared gate')) as gate:
-            with self.assertRaisesRegex(Denied,'shared gate'):
-                smoke.live(self.config,role_name='consult')
-            gate.assert_called_once_with('consult',self.config.roles['consult'])
+                self.assertRaisesRegex(ConfigError, 'read-only'):
+            smoke.live(self.config, role_name='worker')
 
     def test_consult_default_is_configuration_fail_closed(self):
         import dataclasses
@@ -105,10 +101,11 @@ class ConsultGateTests(Fixture):
         # Unknown configured default fails at load, not at call time.
         text = self.file.read_text()
         path = self.root / "config/unknown-consult-role.toml"
-        path.write_text(text.replace('consult_role = "consult"', 'consult_role = "ghost"'))
         from mizu.config import load
-        with self.assertRaises(ConfigError):
-            load(path)
+        for name in ("ghost", "worker"):
+            path.write_text(text.replace('consult_role = "consult"', f'consult_role = "{name}"'))
+            with self.assertRaisesRegex(ConfigError, name):
+                load(path)
 
     def test_smoke_default_is_configuration_fail_closed(self):
         import dataclasses

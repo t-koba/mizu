@@ -430,7 +430,7 @@ class ResearchToolTests(Fixture):
 
     def test_consult_forbids_replace_but_allows_read(self):
         from types import SimpleNamespace as _Role
-        from mizu.runtime import check_consult_role
+        from mizu.config import check_consult_role
         from mizu.errors import ConfigError
         with self.assertRaises(ConfigError):
             check_consult_role("c", _Role(workspace="read",

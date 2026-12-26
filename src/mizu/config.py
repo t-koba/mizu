@@ -29,6 +29,20 @@ CAPABILITIES = frozenset({"diff", "files", "read", "edit", "exec", "experiment",
                           "materialize", "command_evidence_read", "experiment_evidence_read",
                           "result_read",
                           "queues"}) | driver_config.CAPABILITIES
+# Unclassified grants stay with the caller. Only implementation children can
+# edit, and only synchronous children can start external execution.
+# Job ownership and joins never transfer.
+CHILD_READS = driver_config.CHILD_READS | {
+    "files", "read", "diff", "fetch", "probe", "search", "finish", "research_read",
+    "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
+CONSULT_GRANTS = CHILD_READS | {"feed_updates"}
+ASYNC_GRANTS = CHILD_READS | {"edit"}
+DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
+    "exec", "experiment", "verify", "driver_tools", "research", "report", "materialize",
+    "check_job", "consult"}
+CONSULT_FORBIDDEN = CAPABILITIES - CONSULT_GRANTS
+DELEGATE_FORBIDDEN = CAPABILITIES - DELEGATE_GRANTS
+
 ENGINES = ("pi", "pi-durable", "codex", "claude")
 #: Binary MiB unit for configured limits converted to byte counts.
 MEBIBYTE_BYTES = 1024 * 1024
@@ -2051,6 +2065,27 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        **evidence_sources)
 
 
+def check_consult_role(role_name: str, role: Role) -> None:
+    if role.workspace != "read":
+        raise ConfigError(f"Consultation role {role_name} must be read-only")
+    if extra := set(role.capabilities) - CONSULT_GRANTS:
+        raise ConfigError(f"Consultation role {role_name} cannot hold {sorted(extra)}")
+
+
+def check_delegate_role(role_name: str, role: Role) -> None:
+    if extra := set(role.capabilities) - DELEGATE_GRANTS:
+        raise ConfigError(f"Delegation role {role_name} cannot hold {sorted(extra)}")
+
+
+def _child_default(data, key, roles, check):
+    name = string(data.get(key, ""), key)
+    if name:
+        if name not in roles:
+            raise ConfigError(f"{key} is not a configured role: {name}")
+        check(name, roles[name])
+    return name
+
+
 def _validate_effects(config: Config, roles: dict) -> None:
     """Refuse a terminal outcome that is also a nonterminal effect."""
     for role in (None, *roles.values()):
@@ -2084,18 +2119,8 @@ def load(file: Path) -> Config:
         roles[name] = _role(name, role, profiles, selectors, file)
     if not roles:
         raise ConfigError("At least one role is required")
-    consult_role = string(data.get("consult_role", ""), "consult_role")
-    if consult_role:
-        if not ID.fullmatch(consult_role):
-            raise ConfigError("Invalid consult_role name")
-        if consult_role not in roles:
-            raise ConfigError(f"consult_role is not a configured role: {consult_role}")
-    delegate_role = string(data.get("delegate_role", ""), "delegate_role")
-    if delegate_role:
-        if not ID.fullmatch(delegate_role):
-            raise ConfigError("Invalid delegate_role name")
-        if delegate_role not in roles:
-            raise ConfigError(f"delegate_role is not a configured role: {delegate_role}")
+    consult_role = _child_default(data, "consult_role", roles, check_consult_role)
+    delegate_role = _child_default(data, "delegate_role", roles, check_delegate_role)
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
     from mizu_development import consumers, work_protocol

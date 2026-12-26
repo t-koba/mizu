@@ -69,7 +69,7 @@ def live(config: Config, profile: str | None = None, role_name: str | None = Non
     if role_name not in config.roles:
         raise ConfigError(f"Live probe role is not configured: {role_name}")
     role = config.roles[role_name]
-    from .runtime import check_consult_role
+    from .config import check_consult_role
     check_consult_role(role_name, role)
     if role.selector and not profile:
         raise ConfigError("A selector role requires an explicit --profile for smoke")

@@ -12,7 +12,8 @@ from mizu_development import vcs_responses
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir, write_json
-from mizu.runtime import Context, check_consult_role
+from mizu.config import check_consult_role
+from mizu.runtime import Context
 from mizu_development.vcs_proposal_poll import poll_proposals
 
 SHA_A = "a" * 40

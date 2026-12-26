@@ -12,8 +12,8 @@ from support import history_write_json as write_json
 from mizu.project import Project, initialize
 from mizu.scoped_pause import is_paused, read_pauses
 from mizu.protocol import tool_definitions
-from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, Engine, should_run,
-                          check_consult_role, check_delegate_role)
+from mizu.config import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
+from mizu.runtime import Engine, should_run
 
 
 class SnapshotTests(Fixture):
@@ -272,9 +272,6 @@ class ContextTests(Fixture):
         self.assertEqual(self.project.work_items.get(item["id"])["rev"], 2)
 
     def test_work_items_transition_denial_and_consult_delegate_exclusion(self):
-        import dataclasses
-        from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN,
-                                  check_consult_role, check_delegate_role)
         item = self._accepted_work_item()
         ctx = self.context("worker")
         ctx.role = dataclasses.replace(

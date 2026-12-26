@@ -11,8 +11,8 @@ from mizu_development.work_queue_store import QueueWorkStore
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu_development.creation import MAX_ORIGIN_CHARS, create_id
-from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, WRAP_UP_OPS,
-                          check_consult_role, check_delegate_role)
+from mizu.config import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
+from mizu.runtime import WRAP_UP_OPS
 from mizu.storage import audit, backup, restore
 from mizu_development import closed_pages, open_pages
 

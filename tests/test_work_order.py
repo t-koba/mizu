@@ -49,7 +49,7 @@ class WorkOrderTests(Fixture):
         self.assertIn("mizu_work_order_read", names)
         for name in ("searcher", "reviewer", "reporter", "consult"):
             self.assertNotIn("work_order", self.config.roles[name].capabilities)
-        from mizu.runtime import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
+        from mizu.config import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
         self.assertIn("work_order", CONSULT_FORBIDDEN)
         self.assertIn("work_order", DELEGATE_FORBIDDEN)
         with self.assertRaises(Exception):

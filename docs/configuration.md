@@ -409,7 +409,8 @@ continues and history is never reset.
 | `data_dir` | Private local filesystem state; restart before moving it |
 | `engines` | Named Pi/Codex/Claude environments: trusted `command` argv and private `directory` |
 | `timezone` | IANA zone for Linux calendar timers and the request-budget day; default UTC. macOS uses explicit local; Windows supports local and UTC (see completion-contracts.md) |
-| `consult_role` | Default answering role for consultation when the caller names none; unset fails closed (explicit roles required) |
+| `consult_role` | Default read-only answering role; checked for consultation grants at load. Unset requires explicit roles. |
+| `delegate_role` | Default implementation role; checked for synchronous delegation grants at load. Unset requires an explicit role. Asynchronous starts require additional file-only restrictions. |
 | `exclude` | Snapshot/import exclusion patterns; not a secret detection system. The product's reserved private evidence tree (`private-validation/`) is always left out of a capture, whatever this list holds. The product's own host state (the per-engine adapter start-up record `adapter-startup.json` and its lock) is left out for the same reason: it holds one host's measurements, not the product's source |
 | `include` | Shared TOML fragments merged before validation; duplicate keys are errors (see below) |
 | `completion_evidence` | Versioned work-item done contract, inline evidence budget and default-empty reopening role allowlist (see above) |
@@ -2204,8 +2205,8 @@ Consultation requires `workspace = "read"` and only observation grants plus
 `finish`. The child has no lock on the answering role. It cannot hold
 `check_job` (including cancellation or acknowledgement of that role's jobs),
 `delegate` or `delegate_join`, or grants to execute commands, edit shared
-records or publish. The shared gate (`runtime.check_consult_role`, also used
-by `smoke --live`) checks all answering roles before input capture. Fan-out
+records or publish. The shared gate (`config.check_consult_role`, also used
+at configuration load and by `smoke --live`) checks all answering roles before input capture. Fan-out
 uses those validated roles, not a fresh lookup in each thread. Consultation
 and delegation both derive answer-only roles; only delegation borrows the
 caller’s workspace mode.

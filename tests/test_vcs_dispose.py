@@ -12,7 +12,8 @@ from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir
 from mizu.process import Result
-from mizu.runtime import Context, check_consult_role
+from mizu.config import check_consult_role
+from mizu.runtime import Context
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40

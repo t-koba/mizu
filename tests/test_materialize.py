@@ -138,7 +138,7 @@ class MaterializeAdapterTests(Fixture):
             ctx.handle("materialize", {"spec": "need test cache"})
 
     def test_consult_cannot_hold_materialize(self):
-        from mizu.runtime import check_consult_role
+        from mizu.config import check_consult_role
         from mizu.config import Role
         role = Role("consult", "primary", (Path("x"),), "read", ("files", "read", "finish", "materialize"))
         with self.assertRaises(ConfigError):
