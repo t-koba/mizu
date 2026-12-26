@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
-from .engine_collaboration import child_directory, child_identity, child_start, delegate_guard, observe_child
+from .engine_collaboration import (child_directory, child_identity, child_reply, child_start,
+                                   delegate_guard, observe_child)
 from .errors import Denied
 from .fs import canonical, digest, loads_finite
 
@@ -202,8 +203,7 @@ def _run(engine, parent, child: _Child, role, snap: dict, identity: dict) -> Non
                 context_sink=capture, identity=identity)
     except BaseException as exc:
         outcome = 'failed'
-        record = {'task': child.task, 'role': role.name, 'run': child.run_id,
-                  'snapshot': snap['id'], 'status': 'interrupted', 'error': str(exc)}
+        record = child_reply({**identity, 'status': 'interrupted', 'error': str(exc)})
     finally:
         child.done.set()
     # Drivers and _run_child own teardown under role exclusion. After

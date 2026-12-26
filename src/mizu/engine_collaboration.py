@@ -58,6 +58,20 @@ def _capture_input(parent: Context, kind: str):
                         outcome="wait", summary=f"{kind} input")
 
 
+def child_reply(result: dict) -> dict:
+    """Project terminal evidence onto the child tool's wire fields."""
+    from .fs import text_preview
+
+    reply = {key: result[key] for key in ("run", "role", "profile", "snapshot", "status")}
+    if result.get("bound") is not None:
+        reply["bound"] = result["bound"]
+    if "error" in result:
+        reply["error"], reply["error_truncated"] = text_preview(result["error"], 2048)
+    else:
+        reply["answer"] = result["answer"]
+    return reply
+
+
 def observe_child(parent: Context, result: dict, *, job_id=None):
     """Report only the caller-visible result, never task, state or error details."""
     if not parent.role.child_queue:
@@ -84,7 +98,7 @@ class EngineCollaborationMixin:
 
     def consult(self, parent: Context, args: dict) -> dict:
         from .runtime import (DEFINITIONS, Denied,
-                              delegation_gates, text_preview, validate, write_json)
+                              delegation_gates, validate, write_json)
 
         # Direct callers must pass the same fence as Context dispatch.
         validate(args, DEFINITIONS["consult"][1])
@@ -121,17 +135,12 @@ class EngineCollaborationMixin:
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, roles))
         record = {"snapshot": snap["id"], "question": args["request"], "roles": role_names,
-                  "answers": [{k: r[k] for k in ("run", "role", "profile", "error") if k in r}
+                  "answers": [{k: r[k] for k in ("run", "role", "profile", "error", "error_truncated") if k in r}
                               for r in results]}
         write_json(parent.run_dir / "consultations" / f"{uuid.uuid4().hex}.json", record)
-        answers = []
         for result in results:
             observe_child(parent, result)
-            answer = {k: result[k] for k in ("run", "role", "profile", "snapshot", "answer") if k in result}
-            if "error" in result:
-                answer["error"], answer["error_truncated"] = text_preview(result["error"], 2048)
-            answers.append(answer)
-        return {**record, "answers": answers}
+        return {**record, "answers": results}
 
     def delegate(self, parent: Context, args: dict) -> dict:
         from .runtime import DEFINITIONS, Denied, delegation_gates, validate
@@ -166,21 +175,20 @@ class EngineCollaborationMixin:
                         *, identity=None, context_sink=None) -> tuple[dict, str]:
         """Return the delivery record and the independent child execution outcome."""
         from .errors import MizuError
-        from .runtime import now, write_json
+        from .runtime import write_json
 
         result = self._run_child(parent, role, task, snap, run_dir, live=True,
                                  context_sink=context_sink, identity=identity)
         if "error" in result:
             return result, "failed"
-        record = {"task": task, **{k: result[k] for k in (
-            "role", "run", "snapshot", "profile", "answer", "status", "bound") if k in result}}
+        record = {"task": task, **result}
         try:
             write_json(parent.run_dir / "delegations" / f"{uuid.uuid4().hex}.json", record)
         except (MizuError, OSError, TypeError, ValueError) as exc:
             # Delivery failed, not execution. Keep the one child terminal
             # record (including usage) and do not report a delivered answer.
-            return {**{k: result[k] for k in ("run", "parent_run", "role", "profile", "snapshot")},
-                    "status": "interrupted", "finished_at": now(), "error": str(exc)}, "succeeded"
+            return child_reply({**result, "status": "interrupted", "error": str(exc),
+                                "bound": None}), "succeeded"
         return record, "succeeded"
 
     def _run_child(self, parent, role, task, snap, run_dir, *, live,
@@ -237,7 +245,7 @@ class EngineCollaborationMixin:
             if "bound" in ctx.finished:
                 result.update(status="bounded", bound=ctx.finished["bound"])
             write_json(run_dir / "child.json", result)
-            return result
+            return child_reply(result)
         except Exception as exc:
             bound = next((kind for error, kind in (
                 (RunDeadlineExceeded, "deadline"), (RequestYieldExceeded, "requests"),
@@ -254,7 +262,7 @@ class EngineCollaborationMixin:
                 write_json(run_dir / "error.json", result)
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
-            return result
+            return child_reply(result)
         finally:
             try:
                 if ctx is not None:

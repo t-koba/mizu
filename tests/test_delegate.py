@@ -598,10 +598,15 @@ class DelegateTests(Fixture):
         def callback(ctx, prompt, profile):
             if ctx.role.name == "worker":
                 response = ctx.handle("delegate", {"role": "helper", "task": "t"})
+                self.assertTrue(response["error_truncated"])
+                self.assertLessEqual(len(response["error"].encode()), 2048)
+                self.assertNotIn("activity", response)
+                stored = read_json(self.project.root / "runs" / response["run"] / "error.json")
+                self.assertTrue(stored["error"].endswith("tail"))
                 ctx.handle("finish", {"outcome": "continue", "summary": "child error: " + response["error"],
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
             else:
-                raise RuntimeError("synthetic child failure")
+                raise RuntimeError("synthetic child failure" + "界" * 1000 + "tail")
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
