@@ -766,6 +766,14 @@ class EngineTests(Fixture):
             engine.consult(self.context(), {"request": "q?", "role": "worker"})
         with self.assertRaises(ConfigError):
             engine.consult(self.context(), {"request": "q?", "role": "ghost"})
+        # Read-only workspace access alone does not prevent a child from
+        # acting on the scheduled role's jobs without its role lock.
+        advisor = self.config.roles["consult"]
+        for grant in ("check_job", "delegate", "delegate_join"):
+            role = dataclasses.replace(advisor, capabilities=(*advisor.capabilities, grant))
+            config = dataclasses.replace(self.config, roles={**self.config.roles, "consult": role})
+            with self.subTest(grant=grant), self.assertRaises(ConfigError):
+                Engine(config, driver=ScriptDriver()).consult(self.context(), {"request": "q?", "role": "consult"})
 
 
 class PromptProjectionTests(Fixture):

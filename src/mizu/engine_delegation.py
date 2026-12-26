@@ -7,7 +7,7 @@ import time
 from typing import TYPE_CHECKING
 
 from mizu_development import driver_config
-from .config import ConfigError
+from .config import CAPABILITIES, ConfigError
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Cancelled, Denied, RunDeadlineExceeded
 from .fs import canonical, loads_finite
@@ -21,8 +21,12 @@ if TYPE_CHECKING:
 # Synchronous implementations may execute commands; consultations cannot.
 # Both leave shared mutations and publication to their caller.
 DELEGATE_FORBIDDEN = driver_config.DELEGATE_FORBIDDEN | {"delegate", "delegate_join", "queues"}
-CONSULT_FORBIDDEN = driver_config.CONSULT_FORBIDDEN | {
-    "exec", "experiment", "verify", "consult", "report", "research", "materialize", "queues", "driver_tools"}
+# Consultation runs without the answering role's lock. New grants must not
+# expose job ownership or other shared mutations to an ephemeral child.
+CONSULT_GRANTS = driver_config.CONSULT_READS | {
+    "files", "read", "diff", "fetch", "probe", "search", "feed_updates", "finish",
+    "research_read", "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
+CONSULT_FORBIDDEN = CAPABILITIES - CONSULT_GRANTS
 
 
 def check_delegate_role(role_name: str, role) -> None:
@@ -47,7 +51,7 @@ def check_consult_role(role_name: str, role) -> None:
     Retry/cancellation: n/a (pre-model validation). Evidence: ConfigError names
     the role. Failure: raises ConfigError before any model call or budget use.
     """
-    if role.workspace != "read" or set(role.capabilities) & CONSULT_FORBIDDEN:
+    if role.workspace != "read" or not CONSULT_GRANTS.issuperset(role.capabilities):
         raise ConfigError(
             f"Consultation role {role_name} must be read-only without "
             f"{sorted(CONSULT_FORBIDDEN)}")
