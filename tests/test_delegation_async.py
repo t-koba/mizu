@@ -252,6 +252,33 @@ class AsyncDelegationTests(Fixture):
                 self.run_parent(work)
         self.assertEqual(len(jobs), 3)
 
+    def test_selector_retry_cannot_replay_an_evicted_start(self):
+        args = {'role': 'helper', 'task': self.task, 'async_mode': True}
+        jobs = []
+
+        def work(ctx, *_):
+            if ctx.role.name != 'worker':
+                return
+            job = ctx.handle('delegate', args)
+            jobs.append(job['id'])
+            _join_until_terminal(ctx, job['id'])
+            if len(jobs) == 2:
+                raise Denied('peer stopped before publication')
+            stack = execute.call_args.args[1]
+            stack.close()
+            ctx._slot_lease = False
+            # A peer can replace the retained answer without changing head.
+            with self.assertRaisesRegex(Denied, 'peer stopped'):
+                self.run_parent(work)
+            engine._selection_retry_wait(ctx, self.project, stack, ctx.role, 'worker', 0)
+            with self.assertRaises(Denied):
+                ctx.handle('delegate', args)
+
+        engine = Engine(self.config, driver=_Driver(work))
+        with patch.object(engine, '_execute_loop', wraps=engine._execute_loop) as execute:
+            engine.run(self.project, 'worker')
+        self.assertEqual(len(set(jobs)), 2)
+
     def test_spend_is_shared_and_child_has_no_collaboration_tools(self):
         seen = {}
 

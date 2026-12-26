@@ -123,7 +123,7 @@ class EngineAdmissionMixin:
         if selection_role.workspace == "write":
             if recovery is not None or project.snapshots.current_id() != context.snapshot["id"]:
                 raise Denied("Writer input changed during selection retry; start a new unit")
-            context._workspace_lease = _WorkspaceLease(self, context, stack)
+            _WorkspaceLease.bind(self, context, stack)
         if context._run_started_at is not None:
             self._activate(stack, project, role_name, context.run_dir.name, context._run_started_at)
         context._admission_id = identities[-1] if identities else None

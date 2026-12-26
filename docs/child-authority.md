@@ -70,8 +70,10 @@ retry the exact retained request under workspace exclusion; never reset the stor
 Coordinator keys retain terminal tombstones for exact retry. Engine keys
 `[parent_run, request_key]` can only be created under that run's one-start
 workspace lease. A fresh context can look up a retained key but cannot create
-one for a different run. The next terminal handback necessarily follows lease
-revocation, so it removes the prior Engine job with its result. `runner_bind`
+one for a different run. Selector re-admission of the same run renews only an
+unused lease. After an attempt, a retained answer can still be read, but a
+missing key cannot authorize a new launch after re-admission. The next terminal
+handback therefore removes the prior Engine job with its result. `runner_bind`
 and `runner_started` refuse missing or mismatched authority. A future runner
 integration must use the shared resolver to supply a freshly resolved matching
 `authority_digest`, **not copy the saved hash**; the store itself does no

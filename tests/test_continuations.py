@@ -721,11 +721,10 @@ class EngineContinuationTests(ContinuationFixture):
 
     def test_live_start_cannot_be_recovered_during_slot_releasing_retry(self):
         original, _ = self.committed()
-        admitted_stacks = []
         def work(ctx, *_):
             # Same release/re-admit path used by selector retry waits. The
             # separate invocation owner must outlive the admission stack.
-            stack = admitted_stacks[-1]
+            stack = execute.call_args.args[1]
             stack.close()
             ctx._slot_lease = False
             with self.assertRaises(Busy):
@@ -735,11 +734,7 @@ class EngineContinuationTests(ContinuationFixture):
             engine._selection_retry_wait(ctx, self.project, stack, ctx.role, "worker", 0)
         driver = ScriptDriver(work)
         engine = Engine(self.config, driver=driver)
-        admit = engine._admit
-        def record(project, name, role, stack, **kwargs):
-            admitted_stacks.append(stack)
-            return admit(project, name, role, stack, **kwargs)
-        with patch.object(engine, "_admit", side_effect=record):
+        with patch.object(engine, "_execute_loop", wraps=engine._execute_loop) as execute:
             self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         self.assertEqual(len(driver.calls), 1)
         self.assertEqual(self.engine.driver.calls, [])

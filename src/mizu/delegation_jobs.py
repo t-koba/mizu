@@ -345,6 +345,19 @@ class _WorkspaceLease:
     acquired here; held() is only an additional sanity check, not mint authority.
     """
 
+    @classmethod
+    def bind(cls, engine, parent, stack):
+        """Re-admission can replace a revoked lease only if it was unused."""
+        previous = parent._workspace_lease
+        if previous is not None:
+            if previous.active:
+                raise Denied('Workspace lease still active')
+            # Once exclusion was released, another handback may have evicted
+            # our key. Retained results remain readable without start authority.
+            if previous.attempt is not None:
+                return
+        parent._workspace_lease = cls(engine, parent, stack)
+
     def __init__(self, engine, parent, stack):
         self.root = parent.project.root.resolve(strict=True)
         self.owner = parent.role.name

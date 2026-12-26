@@ -1139,7 +1139,7 @@ class EngineRunMixin:
         state.context = context
         context._run_started_at = started_at
         if role.workspace == "write":
-            context._workspace_lease = _WorkspaceLease(self, context, stack)
+            _WorkspaceLease.bind(self, context, stack)
         context.admission = admission
         if continuation is not None:
             context.pending_next_step = continuation["next_step"]
