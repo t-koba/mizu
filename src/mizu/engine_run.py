@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
-from mizu_development import ci_conclusions, reviews, work_wait_results
+from mizu_development import reviews, work_wait_results
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .config import (failure_reaction, recorded_finish_effects,
@@ -479,7 +479,7 @@ class EngineRunMixin:
             check_jobs.apply_result_lifecycle(project, role_name, snapshot)
 
     def _credit_opening_handoff(self, context, project: Project, role_name: str, run_id: str, *,
-                                message_tokens, queues, failures, results, conclusions) -> None:
+                                message_tokens, queues, failures, results, deliveries) -> None:
         """Credit the opening prompt's deliveries once the handoff boundary is reached."""
         context.message_acks.delivered.update(message_tokens)
         body_progress = False
@@ -509,7 +509,8 @@ class EngineRunMixin:
             check_jobs.mark_opening_delivered(project, role_name, results, run_id)
         except (Denied, OSError, ValueError, TypeError):
             pass
-        ci_conclusions.consume_pending(project, role_name, conclusions)
+        for deliver in deliveries:
+            deliver()
         context._opening_handoff_credited = True
 
     def _begin_run(self, project, role, role_name):
@@ -1206,28 +1207,20 @@ class EngineRunMixin:
         # these sections was handed none of that content, so nothing
         # is credited. Deferring to the handoff keeps a setup failure
         # before the driver call from consuming an unseen wake.
-        opening_queues = decoded.get("queues", [])
         prompt, opening_message_tokens = _fit_queues_to_driver_cap(
             context, driver, decoded, prompt)
-        from . import opening_delta
+        from .unit_prompts import fitted_opening
         context.complete_opening = prompt
-        prompt, state.opening_index, section_bytes = opening_delta.project(
+        state.prompt, state.opening_index, section_bytes, opening_results, deliveries = fitted_opening(
             context, driver, session_dir, decoded, prompt)
-        state.prompt = prompt
+        opening_queues = decoded.get("queues", [])
         opening_failures = decoded.get("failure_events", [])
-        # Only terminal results actually present in this bounded prompt
-        # are eligible for delivery credit at the real handoff boundary.
-        opening_results = [
-            j['id'] for j in decoded.get('check_jobs', [])
-            if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
-
-        conclusions = ci_conclusions.projected_ids(decoded)
         context._opening_handoff_credited = False
         context._opening_handoff = lambda: self._credit_opening_handoff(
             context, project, role_name, run_id,
             message_tokens=opening_message_tokens, queues=opening_queues,
             failures=opening_failures,
-            results=opening_results, conclusions=conclusions)
+            results=opening_results, deliveries=deliveries)
         dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
                                              session_key, rotation, session_dir)
         work_items_page = decoded.get("open_work_items")
@@ -1244,7 +1237,7 @@ class EngineRunMixin:
                     "wait_events": len(decoded.get("wait_events", [])),
                     "acceptance_commands": len(decoded.get("acceptance_commands", [])),
                     "section_bytes": section_bytes,
-                    "prompt_bytes": len(prompt.encode("utf-8")), "created_at": now(),
+                    "prompt_bytes": len(state.prompt.encode("utf-8")), "created_at": now(),
                     "prompt_mode": prompt_mode, "session_key": session_key,
                     "rotation": (rotation or {}).get("reason", "")})
         # A scheduling delivery is not acknowledgement of unread output.

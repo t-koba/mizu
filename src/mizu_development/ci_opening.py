@@ -142,6 +142,20 @@ def _external_check_wake(context, can_read, requester):
     return wake
 
 
+def deliveries(project, role_name, fitted):
+    """Pin nonempty wake data and defer requester credit to actual handoff.
+
+    The host keeps each returned section whole through delta rendering, then
+    calls its delivery hook once. Freeze IDs from fitted JSON, never the
+    candidate list: rejected or omitted rows remain pending.
+    """
+    wake = fitted.get("external_check_wake", {})
+    ids = tuple(row["request_id"] for row in wake.get("conclusions", ()))
+    if not ids and not wake.get("facts"):
+        return {}
+    return {"external_check_wake": lambda: ci_conclusions.consume_pending(project, role_name, ids)}
+
+
 def opening(context, *, requester=False):
     """Gather only granted projections and refresh pending messages once."""
     config, project = context.config, context.project

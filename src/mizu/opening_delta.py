@@ -7,7 +7,7 @@ replaced with the session cursor, not accumulated over the conversation.
 import json
 import re
 
-from . import check_jobs, queue_facts
+from . import queue_facts
 from .fs import DIGEST, canonical, digest
 
 # These are per-dispatch obligations, not reusable descriptions of state.
@@ -86,7 +86,7 @@ def _changes(value, page, old, bodies):
     return result, repeated
 
 
-def project(context, driver, directory, decoded, prompt):
+def project(context, driver, directory, decoded, prompt, *, pinned):
     """Return serialized display, next fingerprints and per-section byte facts."""
     supported = directory is not None and callable(getattr(driver, 'opening_history', None))
     prior = _prior(context, driver, directory) if supported else {}
@@ -99,10 +99,7 @@ def project(context, driver, directory, decoded, prompt):
             continue
         old = prior.get(name, {})
         page = index[name] = {'': digest(encoded)}
-        delivery = (name in _DELIVERIES and value
-                    or name == 'check_jobs' and any(row.get('status') in check_jobs.TERMINAL_WAKE_STATUSES
-                                                   for row in value)
-                    or name == 'external_check_wake' and (value.get('facts') or value.get('conclusions')))
+        delivery = name in pinned or (name in _DELIVERIES and value)
         if name == 'queues':
             for group in value:
                 for message in group.get('messages', []):
@@ -117,7 +114,7 @@ def project(context, driver, directory, decoded, prompt):
         if same and not delivery:
             facts[name]['sent_bytes'] = 0
             continue
-        departed = ([] if name in _DELIVERIES else
+        departed = ([] if delivery or name in _DELIVERIES else
                     sorted(key for key in old.keys() - page.keys() if not key.endswith('/')))
         if repeated or departed:
             partial[name] = departed

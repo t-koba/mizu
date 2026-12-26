@@ -543,6 +543,19 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     return json.dumps(payload, ensure_ascii=False)
 
 
+def fitted_opening(context, driver, directory, decoded, prompt):
+    """Reduce fitted JSON in place, keeping each delivery and its credit together."""
+    from . import opening_delta
+    deliveries = ci_opening.deliveries(context.project, context.role.name, decoded)
+    results = [job['id'] for job in decoded.get('check_jobs', [])
+               if job.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
+    pinned = set(deliveries)
+    if results:
+        pinned.add('check_jobs')
+    display, index, sizes = opening_delta.project(context, driver, directory, decoded, prompt, pinned=pinned)
+    return display, index, sizes, results, tuple(deliveries.values())
+
+
 def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     """Choose the full or delta prompt for this dispatch.
 

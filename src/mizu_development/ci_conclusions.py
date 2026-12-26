@@ -192,9 +192,3 @@ def valid_entry(entry) -> bool:
         return True
     except Denied:
         return False
-
-
-def projected_ids(opening: dict) -> tuple[str, ...]:
-    """Freeze only the IDs in the actual serialized host opening for handoff."""
-    rows = opening.get("external_check_wake", {}).get("conclusions", [])
-    return tuple(row["request_id"] for row in rows)

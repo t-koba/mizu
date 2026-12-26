@@ -1351,6 +1351,9 @@ only changed entries: `changed_rows_only` names those sections and lists IDs
 no longer on the bounded page, **not** necessarily deleted. Other lists are
 replaced as a whole. Nonempty delivery obligations (including acknowledgments,
 queue bodies, check results and requester conclusions) remain explicit.
+Opening drivers identify sections to keep intact from the fitted JSON and
+supply their handoff callbacks at the same time. Only crossing into dispatch
+runs these callbacks; merely rendering a prompt cannot consume a conclusion.
 
 The index describes the complete current projection after queue budget fitting,
 not just the transmitted differences. It is omitted if it would exceed the
