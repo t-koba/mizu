@@ -40,6 +40,27 @@ class RowProjectionTests(Fixture):
         self.assertEqual(row['wait_liveness'], {'blocked_age_seconds': 3, 'state': 'due'})
         self.assertIn('ready_work', changed['changed_rows_only'])
 
+    def test_intact_history_compares_referenced_content_not_unchanged_flags(self):
+        ctx = self.context('worker')
+        ctx.role = dataclasses.replace(ctx.role, capabilities=(*ctx.role.capabilities, 'check_job'))
+        identity = 'a' * 64
+        driver = SimpleNamespace(opening_history=lambda *_: identity)
+
+        def opening(command):
+            checks = {'check_jobs': [{'id': 'b' * 64, 'status': 'queued',
+                                      'command_preview': [command]}], 'shared_checks': []}
+            _, data = _row_detail_projection(ctx, {'items': []}, checks,
+                                             getattr(ctx, 'prompt_row_fingerprints', None))
+            display, index, *_ = fitted_opening(ctx, driver, ctx.run_dir, data, json.dumps(data))
+            ctx.opening_baseline = {'identity': identity, 'sections': index}
+            return json.loads(display)
+
+        for command in ('first', 'second', 'third'):
+            row, = opening(command)['check_jobs']
+            self.assertIn('details_reference', row)
+            self.assertNotIn('details_unchanged', row)
+        self.assertNotIn('check_jobs', opening('third'))
+
     def test_complete_rows_age_only_changes_and_full_override(self):
         ctx = self.context('worker')
         ctx.role = dataclasses.replace(ctx.role, capabilities=(*ctx.role.capabilities, 'check_job'))

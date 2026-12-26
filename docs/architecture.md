@@ -1239,7 +1239,9 @@ check result may acknowledge completion/import matching acceptance.
 Shared-check candidates retain previews: discovery precedes validation and
 `join` revalidates/subscribes, so it is not a guaranteed details read.
 Only validated same-session fingerprints add `details_unchanged: true`;
-new/changed rows never claim unchanged. Ready-work, captured work-order inputs
+new/changed rows never claim unchanged. In an intact history, a fitted
+reference is compared together with the fingerprint of its underlying row.
+A change to the marker alone does not resend the row. Ready-work, captured work-order inputs
 and hashes, dispatch/liveness/authority and check execution are unchanged.
 This display-only byte reduction makes no cross-run or provider-cache claim.
 

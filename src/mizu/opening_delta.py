@@ -44,7 +44,7 @@ def _encoded(value):
     return json.dumps(value, ensure_ascii=False).encode()
 
 
-def _changes(value, page, old, bodies, view):
+def _changes(value, page, old, bodies, view, details):
     """Keep page metadata; identify changed rows and departures, not deletions."""
     repeated = 0
 
@@ -53,7 +53,12 @@ def _changes(value, page, old, bodies, view):
         changed = []
         for item in items:
             key = prefix + item['id']
-            page[key] = digest(canonical(view(item) if view else item))
+            stable = view(item) if view else item
+            if 'details_reference' in item and key in details:
+                # Bind both the fitted request and the row it represents. A
+                # comparison with the preceding unit is not itself row content.
+                stable = [{k: v for k, v in stable.items() if k != 'details_unchanged'}, details[key]]
+            page[key] = digest(canonical(stable))
             # A fitted full body already supplied every byte of its preview.
             # Queue, author, sequence and ID bind the immutable message.
             seen = ('body_preview' in item and key in bodies and
@@ -82,7 +87,7 @@ def _changes(value, page, old, bodies, view):
                 or not all(isinstance(row, dict) and isinstance(row.get('id'), str) for row in items)):
             return value, 0
         changed = rows(items)
-        if view:
+        if view or details:
             # Compare ordered row identities and page metadata under the same
             # projection. Changed rows still carry the original fitted values.
             ordered = [page[row['id']] for row in items]
@@ -96,6 +101,7 @@ def project(context, driver, directory, decoded, prompt, *, pinned, row_views):
     supported = directory is not None and callable(getattr(driver, 'opening_history', None))
     prior = _prior(context, driver, directory) if supported else {}
     index, output, facts, partial = {}, {}, {}, {}
+    details = getattr(context, 'prompt_row_fingerprints', {}) or {}
     for name, value in decoded.items():
         encoded = _encoded(value)
         size = len(encoded)
@@ -113,7 +119,8 @@ def project(context, driver, directory, decoded, prompt, *, pinned, row_views):
                             key = row['queue'] + '/' + row['id']
                             page[key] = digest(canonical([row['author'], row['seq']]))
         shown, repeated = ((value, 0) if delivery else
-                           _changes(value, page, old, prior.get('queues', {}), row_views.get(name)))
+                           _changes(value, page, old, prior.get('queues', {}),
+                                    row_views.get(name), details.get(name, {})))
         if '' not in page:
             page[''] = digest(encoded)
         same = page[''] == old.get('')
