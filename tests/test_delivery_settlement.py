@@ -83,6 +83,11 @@ class DeliverySettlementTests(Fixture):
             self.assertTrue(settlement.terminal(row))
             self.assertTrue(all(state == 'succeeded' for effects in row['effects'].values()
                                 for state in effects.values()))
+            # A terminal-looking effect without a corresponding source must
+            # never let maintenance release this execution's evidence.
+            row['effects']['messages'] = {'unbound': 'succeeded'}
+            with self.assertRaises(Denied):
+                settlement._write(root, row)
             seen.append(run)
             original(root, run)
         with patch.object(settlement, 'cleanup', side_effect=cleanup):

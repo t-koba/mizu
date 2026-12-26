@@ -20,7 +20,7 @@ from .shared_records import MANIFEST_ROWS, Delivery, SharedRecords
 
 DIRECTORY = 'delivery-settlements'
 #: Receipt-pinned waits and optional successful message-ack appends.
-FAMILIES = ('ci', 'proposal', 'messages')
+FAMILIES = frozenset({'ci', 'proposal', 'messages'})
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'schema', 'run', 'role', 'manifests', 'selected', 'effects', 'closed', 'finalized'}
 _STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded', 'source-unavailable'}
@@ -38,13 +38,12 @@ def _validate(row, run):
             or type(row['closed']) is not bool or type(row['finalized']) is not bool):
         raise Denied('Invalid delivery settlement binding')
     identifier(row['role'])
-    for field in ('manifests', 'effects'):
-        families = set(row[field]) if type(row[field]) is dict else set()
-        if not {'ci'} <= families or not families <= set(FAMILIES):
-            raise Denied('Invalid delivery settlement families')
+    manifests = row['manifests']
+    if (type(manifests) is not dict or 'ci' not in manifests or not manifests.keys() <= FAMILIES
+            or type(row['effects']) is not dict or row['effects'].keys() != manifests.keys()):
+        raise Denied('Invalid delivery settlement families')
     selected = row['selected']
-    if selected is not None and (type(selected) is not dict
-                                 or set(selected) != set(row['manifests'])):
+    if selected is not None and (type(selected) is not dict or selected.keys() != manifests.keys()):
         raise Denied('Invalid delivery settlement selection')
     if selected is None and row['finalized']:
         raise Denied('Delivery finalized without selections')
@@ -251,21 +250,9 @@ def _pending_messages(row):
             and 'unresolved' in row['effects'].get('messages', {}).values())
 
 
-def _wait_result_lookup(project, store, source):
+def _append_messages(store, row, *, project=None):
     from mizu_development import work_wait_results
 
-    try:
-        result = store.message(source.id, 'host')
-    except Denied:
-        return lambda _: None
-    if 'removed' in result:
-        return lambda _: None
-    event = work_wait_results.replay_wait_event(project, result)
-    event_id = result['body']['wait_event']
-    return lambda selected: event if selected == event_id else None
-
-
-def _append_messages(store, row, *, project=None):
     effects = row['effects']['messages']
     entries = message_acks.manifest(row['role'], row['manifests']['messages'])
     changed = False
@@ -274,34 +261,10 @@ def _append_messages(store, row, *, project=None):
             if effects[token] != 'unresolved':
                 continue
             source = entries[token]
-            if source.queue == 'work_wait_results':
-                if project is None:
-                    raise Denied('Work wait result acknowledgement replay needs the project')
-                from mizu_development import work_wait_results
-
-                ack_id = token[:32]
-                lookup = _wait_result_lookup(project, store, source)
-                settled = work_wait_results.process_ack(
-                    store, ack_id, wait_event_lookup=lookup, source=source)
-                if settled is None:
-                    applied = source.append(store, row['role'], token)
-                    if applied:
-                        lookup = _wait_result_lookup(project, store, source)
-                        settled = work_wait_results.process_ack(
-                            store, ack_id, wait_event_lookup=lookup, source=source)
-                    else:
-                        settled = work_wait_results.process_ack(
-                            store, ack_id, wait_event_lookup=lookup, source=source)
-                        if settled is None:
-                            effects[token] = 'source-unavailable'
-                            changed = True
-                            continue
-                if settled is None:
-                    raise Denied('Work wait result acknowledgement did not settle')
-                effects[token] = 'succeeded'
-                changed = True
-                continue
-            applied = source.append(store, row['role'], token)
+            if source.queue == work_wait_results.QUEUE:
+                applied = work_wait_results.settle_ack(project, store, source, row['role'], token)
+            else:
+                applied = source.append(store, row['role'], token)
             effects[token] = 'succeeded' if applied else 'source-unavailable'
             changed = True
     finally:

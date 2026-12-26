@@ -996,6 +996,33 @@ def replay_wait_event(project, result: dict) -> dict:
     return event
 
 
+def settle_ack(project, store: QueueStore, source: Source, role: str, token: str) -> bool:
+    """Finish or replay one frozen selection; false means the source is unavailable."""
+    if project is None:
+        raise Denied("Work wait result acknowledgement replay needs the project")
+    try:
+        result = store.message(source.id, "host")
+    except Denied:
+        result = None
+    # Establish native history before appending. The immutable revision can
+    # serve both attempts: process_ack rechecks the exact source on each.
+    event = event_id = None
+    if result is not None and "removed" not in result:
+        event = replay_wait_event(project, result)
+        event_id = result["body"]["wait_event"]
+    settle = partial(process_ack, store, token[:32], source=source,
+                     wait_event_lookup=lambda selected: event if selected == event_id else None)
+    if settle() is not None:
+        return True
+    applied = source.append(store, role, token)
+    # Even an unavailable source may have been retired by a concurrent retry.
+    if settle() is not None:
+        return True
+    if applied:
+        raise Denied("Work wait result acknowledgement did not settle")
+    return False
+
+
 def process_ack(store: QueueStore, ack_id: str, *, wait_event_lookup: Callable[[str], dict | None],
                 source: Source | None = None) -> str | None:
     """Retire an acknowledged result and its receipt; exact retries are safe.

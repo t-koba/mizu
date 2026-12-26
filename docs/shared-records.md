@@ -223,7 +223,9 @@ of the canonical `record`. Record schema 1 has exactly `schema`, `run`, `role`,
 `manifests`, `selected`, `effects`, `closed` and `finalized`. Receipt families are
 `ci` and, when present, `proposal`. For these families `selected` is initially
 null (no receipt-finalization selection boundary), then lists the exact selected
-tokens per family. Each delivered token initially has an `unresolved` effect.
+tokens per family. The family keys of `effects` and any non-null `selected`
+must exactly match `manifests`; even an extra completed effect family prevents
+cleanup. Each delivered token initially has an `unresolved` effect.
 Live finalization explicitly records `not-selected` for unselected tokens, and
 `check-join` or `bounded` for selected CI tokens whose existing completion
 semantics require no receipt. These are skipped effects, not acknowledgements.
