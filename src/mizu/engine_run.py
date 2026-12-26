@@ -18,7 +18,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, delegation_gates, delivery_settlement,
+from . import (check_jobs, continuations, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
 from mizu_development import reviews, work_wait_results
@@ -33,7 +33,7 @@ from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denie
                      MizuError, ModelFailure, ProtocolError, RequestYieldExceeded,
                      RunDeadlineExceeded, ToolYieldExceeded)
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
-from .fs import canonical, digest, mkdir
+from .fs import canonical, digest, lock, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
@@ -416,20 +416,21 @@ class EngineRunMixin:
     def _admit_run(self, project: Project, role_name: str, role, stack, continuation_owner, intent,
                    *, retry_busy: bool, enqueue_busy: bool, record_admission, bind_admission) -> tuple:
         """Acquire the run's admission slot, resuming a continuation when one is ready."""
-        from . import continuations
         if intent is not None:
-            continuation = stack.enter_context(continuations.reservation(
-                self, project, role_name, wait=retry_busy, enqueue=enqueue_busy,
-                observation_sink=record_admission, identity_sink=bind_admission,
-                expected=intent, owner_stack=continuation_owner))
-            if continuation is None:
+            # Selector waits can release the admission stack. Keep identity
+            # ownership until settlement so no peer recovers a live start.
+            continuation_owner.enter_context(lock(
+                project.root / "locks" / f"continuation-{role_name}.lock", blocking=False))
+            if continuations.ready(project.snapshots, role_name) != continuations.identity(intent):
                 return None, None, None, {"skipped": "stale-continuation"}
-            admission_elapsed = continuation["admission_elapsed_seconds"]
-            recovered = continuations.recover(project.snapshots, continuation)
-            return continuation, admission_elapsed, continuation["recovery"], recovered
         admission_elapsed, recovery = self._admit(project, role_name, role, stack, wait=retry_busy,
                                        enqueue=enqueue_busy, observation_sink=record_admission,
                                        identity_sink=bind_admission)
+        if intent is not None:
+            continuation = continuations.bind(project.snapshots, intent)
+            if continuation is None:
+                return None, admission_elapsed, None, {"skipped": "stale-continuation"}
+            return continuation, admission_elapsed, recovery, None
         # A yield may have committed while this ordinary wake queued.
         # Do not allocate a different identity for the same demand.
         if role.workspace == "write" and continuations.ready(project.snapshots, role_name):
@@ -512,7 +513,6 @@ class EngineRunMixin:
                            + " until " + _epoch_text(hold["wait_until"])
                            + "; no model slot acquired")
         self._check_admission(project)
-        from . import continuations
         intent = (continuations.ready(project.snapshots, role_name)
                   if role.workspace == "write" else None)
         lock_diagnostics.phase("editor-ingestion")
@@ -643,7 +643,6 @@ class EngineRunMixin:
 
     def _write_result(self, state):
         """Build and persist the prepared result record."""
-        from . import continuations
         from .runtime import now, write_json
         result = {"run": state.run_id, "role": state.role_name, "status": "prepared", "finished_at": now(),
                   "finish": state.context.finished, "model": state.model_result,
@@ -793,6 +792,10 @@ class EngineRunMixin:
                 record_admission=evidence.record, bind_admission=evidence.bind)
             if early is not None:
                 return early
+            if continuation is not None:
+                recovered = continuations.recover(project.snapshots, continuation)
+                if recovered is not None:
+                    return recovered
             recovery_authority = role
             role = self._recovery_role(role, recovery)
             dispatch_state = self._dispatch_state(
@@ -842,7 +845,6 @@ class EngineRunMixin:
 
     def _settle_error(self, state: _RunState, exc: BaseException):
         """Classify a failed run, record its evidence and re-raise it."""
-        from . import continuations
         from .context_protocol import is_deferred
         from .runtime import now, read_json, write_json
         project = state.project
@@ -996,7 +998,6 @@ class EngineRunMixin:
 
     def _close_run(self, state: _RunState) -> None:
         """Release a run's resources after either settlement."""
-        from . import continuations
         project = state.project
         continuation = state.continuation
         context = state.context
@@ -1058,7 +1059,6 @@ class EngineRunMixin:
                     "wait_events": len(wait_events),
                     "config_sha256": digest(self.config.file.read_bytes()),
                     "policy_sha256": digest(role_policy_bytes(role))}
-        from . import continuations
         continuation_identity = (continuations.identity(continuation)
                                  if continuation is not None else None)
         if continuation_identity is not None:

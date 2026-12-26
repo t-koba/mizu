@@ -5,7 +5,6 @@ Recovery reports interruption rather than replaying a provider session.
 """
 from __future__ import annotations
 
-import contextlib
 import re
 import stat
 import time
@@ -142,57 +141,19 @@ def ready(store, role):
     return next((row for row in entries(pointer_at(store.root)) if row["role"] == role), None)
 
 
-@contextlib.contextmanager
-def reservation(engine, project, role_name, *, wait=False, enqueue=False,
-                observation_sink=None, identity_sink=None, expected=None, owner_stack=None):
-    """Reserve the same successor through normal FIFO, under execution locks.
-
-    Fresh stop/authority/budget/disk checks and ordinary queue capacity apply
-    through Engine._admit. A refusal changes no intent. Never hold publication
-    while waiting for admission. Re-read after admission so racing wakes all
-    observe one identity and the then-current tree, not the yield's old tree.
-    Yield None for no matching committed intent (a stale wake). Otherwise
-    hold all execution exclusions until Engine acceptance/settlement completes.
-    Admission never mutates the commitment; started.json fences execution.
-    """
-    role = engine.config.roles.get(role_name)
-    if role_name not in project.roles or role is None or role.workspace != "write":
-        raise Denied("Continuation requires an enabled writer")
-    row = ready(project.snapshots, role_name)
-    if (row is None
-            or (expected is not None and identity(row) != identity(expected))):
-        yield None
-        return
-    with contextlib.ExitStack() as stack:
-        # Selector waits may release admission locks inside Engine.run. Keep
-        # identity ownership for that whole invocation, not just its slot
-        # lease, so another wake cannot mistake a live start for a crash.
-        owner = owner_stack if owner_stack is not None else stack
-        owner.enter_context(lock(project.root / "locks" / f"continuation-{role_name}.lock",
-                                 blocking=False))
-        engine._check_admission(project)
-        elapsed, recovery = engine._admit(project, role_name, role, stack, wait=wait,
-                                enqueue=enqueue, observation_sink=observation_sink, identity_sink=identity_sink)
-        store = project.snapshots
-        with lock(store.root / "locks" / "publication.lock"):
-            pointer = pointer_at(store.root)
-            rows = entries(pointer)
-            row = next((r for r in rows if r["role"] == role_name), None)
-            if (row is None
-                    or (expected is not None and identity(row) != identity(expected))):
-                descriptor = None
-            else:
-                seal = store.get(row["snapshot"])
-                if seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal):
-                    raise Denied("Continuation seal binding mismatch")
-                current = store.get()
-                # Validate the current history generation as well as manifest.
-                if store._history_ids()[-1] != current["id"]:
-                    raise Denied("Continuation publication pointer mismatch")
-                descriptor = {**row, "recovery": recovery, "current_snapshot": current["id"],
-                              "next_step": seal.get("next_step"),
-                              "admission_elapsed_seconds": elapsed}
-        yield descriptor
+def bind(store, expected):
+    """Under execution exclusions, bind a committed root to the current tree."""
+    with lock(store.root / "locks" / "publication.lock"):
+        row = ready(store, expected["role"])
+        if row != identity(expected):
+            return None
+        seal = store.get(row["snapshot"])
+        if seal.get("run") != row["source_run"] or not continues(store.config, row["role"], seal):
+            raise Denied("Continuation seal binding mismatch")
+        current = store._history_ids()[-1]
+        if current != seal["id"]:
+            store.get(current)  # Also validate the later manifest before recovery.
+        return {**row, "current_snapshot": current, "next_step": seal.get("next_step")}
 
 
 def identity(row):

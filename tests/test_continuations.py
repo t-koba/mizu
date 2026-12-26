@@ -23,6 +23,16 @@ class ContinuationFixture(Fixture):
         self.store = self.project.snapshots
         self.engine = Engine(self.config, driver=ScriptDriver(lambda *_: self.fail("No model calls")))
 
+    @contextlib.contextmanager
+    def admitted(self, engine, project, *, expected=None, wait=False):
+        role = engine.config.roles["worker"]
+        intent = engine._begin_run(project, role, "worker")
+        with contextlib.ExitStack() as stack:
+            row, _, _, _ = engine._admit_run(project, "worker", role, stack, stack,
+                expected or intent, retry_busy=wait, enqueue_busy=False,
+                record_admission=None, bind_admission=None)
+            yield row
+
     def seal(self, outcome="continue", role="worker", *, next_step=None):
         source = uuid.uuid4().hex
         current = self.store.get()
@@ -57,9 +67,6 @@ class ContinuationTests(ContinuationFixture):
     def test_unpublished_or_plain_published_seal_cannot_be_scheduled(self):
         source, snapshot = self.seal()
         self.assertIsNone(c.ready(self.store, "worker"))
-        with patch.object(self.engine, "_admit", side_effect=AssertionError("must not admit")):
-            with c.reservation(self.engine, self.project, "worker") as reserved:
-                self.assertIsNone(reserved)
         self.store.publish(snapshot)
         self.assertNotIn("continuations", read_json(self.store.root / "current.json"))
         # Already-current publication is always a no-op, even with yielded_by.
@@ -84,7 +91,7 @@ class ContinuationTests(ContinuationFixture):
         self.assertEqual(read_json(self.store.root / "current.json"), old)
         restarted = Project(self.config, self.project.name)
         self.assertIsNone(c.ready(restarted.snapshots, "worker"))
-        with c.reservation(Engine(self.config), restarted, "worker") as reserved:
+        with self.admitted(Engine(self.config), restarted) as reserved:
             self.assertIsNone(reserved)
         self.store.publish(snapshot, yielded_by=("worker", source))
         row = c.ready(self.store, "worker")
@@ -106,7 +113,7 @@ class ContinuationTests(ContinuationFixture):
         row = c.ready(restarted.snapshots, "worker")
         self.assertEqual((row["successor"], row["snapshot"]),
                          (expected, snapshot["id"]))
-        with c.reservation(Engine(self.config), restarted, "worker") as reserved:
+        with self.admitted(Engine(self.config), restarted) as reserved:
             self.assertEqual(c.identity(reserved), c.identity(row))
             self.assertEqual(reserved["current_snapshot"], snapshot["id"])
         self.assertEqual(c.ready(restarted.snapshots, "worker"), row)
@@ -119,7 +126,7 @@ class ContinuationTests(ContinuationFixture):
             self.store.publish(later)
         self.assertNotIn(snapshot["id"], self.store._history_ids())
         self.assertEqual(c.ready(self.store, "worker")["snapshot"], snapshot["id"])
-        with c.reservation(self.engine, self.project, "worker") as reserved:
+        with self.admitted(self.engine, self.project) as reserved:
             self.assertEqual(reserved["successor"], original["successor"])
             self.assertEqual(reserved["current_snapshot"], later["id"])
         self.assertEqual(audit(self.project)["snapshots"]["live"], 2)
@@ -132,7 +139,7 @@ class ContinuationTests(ContinuationFixture):
             self.store.publish(snapshot, yielded_by=("worker", source))
         self.assertIsNone(c.ready(self.store, "worker"))
         self.assertEqual(c.entries(c.pointer_at(self.store.root)), [])
-        with c.reservation(self.engine, self.project, "worker") as reserved:
+        with self.admitted(self.engine, self.project) as reserved:
             self.assertIsNone(reserved)
 
     def test_continuation_requires_declared_role_effect(self):
@@ -208,7 +215,7 @@ class ContinuationTests(ContinuationFixture):
         original, snapshot = self.committed()
         for _ in range(3):
             restarted = Project(self.config, self.project.name)
-            with c.reservation(Engine(self.config), restarted, "worker") as reserved:
+            with self.admitted(Engine(self.config), restarted) as reserved:
                 self.assertEqual(reserved["successor"], original["successor"])
                 self.assertEqual(reserved["snapshot"], snapshot["id"])
         rows = c.entries(c.pointer_at(self.store.root))
@@ -222,35 +229,35 @@ class ContinuationTests(ContinuationFixture):
         errors = []
         def competing_wake():
             try:
-                with c.reservation(Engine(self.config), self.project, "worker"):
+                with self.admitted(Engine(self.config), self.project):
                     errors.append("unexpected admission")
             except Busy:
                 errors.append("busy")
-        with c.reservation(self.engine, self.project, "worker") as reserved:
+        with self.admitted(self.engine, self.project) as reserved:
             thread = threading.Thread(target=competing_wake)
             thread.start()
             thread.join(60)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, ["busy"])
             self.assertEqual(reserved["successor"], original["successor"])
-        with c.reservation(self.engine, self.project, "worker") as reserved:
+        with self.admitted(self.engine, self.project) as reserved:
             self.assertEqual(reserved["successor"], original["successor"])
 
     def test_stop_authority_budget_and_drain_holds_preserve_intent(self):
         self.committed()
         original = c.ready(self.store, "worker")
         self.engine.stop.set()
-        with self.assertRaises(Busy), c.reservation(self.engine, self.project, "worker"):
+        with self.assertRaises(Busy), self.admitted(self.engine, self.project):
             pass
         self.engine.stop.clear()
         for control in ({"armed": False}, {"paused": True}, {"draining": True}):
             with self.subTest(control=control):
                 self.project.set_control(**control)
-                with self.assertRaises((Denied, Busy)), c.reservation(self.engine, self.project, "worker"):
+                with self.assertRaises((Denied, Busy)), self.admitted(self.engine, self.project):
                     pass
                 self.project.set_control(armed=True, paused=False, draining=False)
         limited = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, daily_requests=0))
-        with self.assertRaises(InfraExceeded), c.reservation(Engine(limited), self.project, "worker"):
+        with self.assertRaises(InfraExceeded), self.admitted(Engine(limited), self.project):
             pass
         self.assertEqual(c.ready(self.store, "worker"), original)
 
@@ -262,33 +269,9 @@ class ContinuationTests(ContinuationFixture):
             self.project.set_control(paused=True)
             return admit(*args, **kwargs)
         with patch.object(self.engine, "_admit", side_effect=revoke):
-            with self.assertRaises(Denied), c.reservation(self.engine, self.project, "worker"):
+            with self.assertRaises(Denied), self.admitted(self.engine, self.project):
                 pass
         self.assertEqual(c.ready(self.store, "worker"), original)
-
-    def test_fifo_and_queue_capacity_use_existing_admission(self):
-        self.committed()
-        original = c.ready(self.store, "worker")
-        config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, parallel_runs=1, admission_queue_capacity=1))
-        engine = Engine(config)
-        resources = [role_exclusion(self.project.root, "reporter")]
-        with contextlib.closing(_Queue(config, resources)) as older:
-            with lock(config.data / "slots/0.lock"):
-                with self.assertRaises(Busy):
-                    older.attempt(enqueue=True)
-                with self.assertRaisesRegex(Busy, "queue is full"), \
-                        c.reservation(engine, self.project, "worker", wait=True):
-                    pass
-            with self.assertRaisesRegex(Busy, "Older execution admission is ready"), \
-                    c.reservation(engine, self.project, "worker"):
-                pass
-            self.assertEqual(c.ready(self.store, "worker"), original)
-            with older.attempt(enqueue=True):
-                with self.assertRaises(Busy), c.reservation(engine, self.project, "worker"):
-                    pass
-        with c.reservation(engine, self.project, "worker") as reserved:
-            self.assertEqual(reserved["successor"], original["successor"])
 
     def test_retention_pins_source_and_any_existing_successor(self):
         original, _ = self.committed()
@@ -321,7 +304,7 @@ class ContinuationTests(ContinuationFixture):
         write_json(self.store.root / "current.json", pointer)
         with self.assertRaises(Denied):
             self.store.publish(later)
-        with self.assertRaises(Denied), c.reservation(self.engine, self.project, "worker"):
+        with self.assertRaises(Denied), self.admitted(self.engine, self.project):
             pass
         self.assertFalse(storage_runs.plan(self.project)["complete"])
         self.assertGreater(audit(self.project)["reference_records_skipped"], 0)
@@ -367,7 +350,7 @@ class ContinuationTests(ContinuationFixture):
             # no sleeps, wall-clock races, child processes, or paid calls.
             with patch.object(_Queue, "attempt", ordered_attempt), \
                     patch.object(engine.stop, "wait", return_value=False):
-                with c.reservation(engine, self.project, "worker", wait=True) as reserved:
+                with self.admitted(engine, self.project, wait=True) as reserved:
                     self.assertIsNotNone(reserved)
         self.assertEqual(len(observed), 1)
         self.assertEqual(read_json(config.data / "slots/queue.json")["tickets"], [])
@@ -383,7 +366,7 @@ class ContinuationTests(ContinuationFixture):
                 project.set_control(paused=True)
             return check(project)
         with patch.object(self.engine, "_check_admission", side_effect=recheck):
-            with self.assertRaises(Denied), c.reservation(self.engine, self.project, "worker"):
+            with self.assertRaises(Denied), self.admitted(self.engine, self.project):
                 pass
         self.assertEqual(len(calls), 3)
         self.assertEqual(c.ready(self.store, "worker"), original)
@@ -425,7 +408,7 @@ class ContinuationTests(ContinuationFixture):
         self.store.publish(later)
         original = c.ready(self.store, "worker")
         (self.store.root / "snapshots" / (snapshot["id"] + ".json")).unlink()
-        with self.assertRaises(Denied), c.reservation(self.engine, self.project, "worker"):
+        with self.assertRaises(Denied), self.admitted(self.engine, self.project):
             pass
         self.assertEqual(c.ready(self.store, "worker"), original)
 
@@ -434,7 +417,7 @@ class EngineContinuationTests(ContinuationFixture):
     """Real Engine/queue with a local ScriptDriver, never provider replay."""
     def seeded_start(self):
         original, snapshot = self.committed()
-        with c.reservation(self.engine, self.project, "worker") as row:
+        with self.admitted(self.engine, self.project) as row:
             c.start(self.store, row, {"run": row["successor"], "role": "worker",
                                     "snapshot": snapshot["id"], "started_at": now()})
         return original, snapshot, self.store.root / "runs" / original["successor"]
@@ -495,15 +478,13 @@ class EngineContinuationTests(ContinuationFixture):
         original, _ = self.committed()
         driver = ScriptDriver()
         engine = Engine(self.config, driver=driver)
-        reserve = c.reservation
-        @contextlib.contextmanager
+        admit = engine._admit_run
         def raced(*args, **kwargs):
-            with patch.object(c, "reservation", reserve):
+            with patch.object(engine, "_admit_run", admit):
                 first = engine.run(self.project, "worker")
                 self.assertEqual(first["run"], original["successor"])
-            with reserve(*args, **kwargs) as row:
-                yield row
-        with patch.object(c, "reservation", raced):
+            return admit(*args, **kwargs)
+        with patch.object(engine, "_admit_run", raced):
             self.assertEqual(engine.run(self.project, "worker")["skipped"], "stale-continuation")
         self.assertEqual(len(driver.calls), 1)
 
@@ -758,8 +739,7 @@ class EngineContinuationTests(ContinuationFixture):
         def work(ctx, *_):
             ctx.handle("finish", {"outcome": "continue", "summary": "One execution", "next_step": 'Inspect the test result', "state": 'Next\nNext: Inspect the test result'})
         driver = ScriptDriver(work)
-        with patch.object(c, "reservation", side_effect=AssertionError("ordinary admission only")):
-            result = Engine(self.config, driver=driver).run(self.project, "worker")
+        result = Engine(self.config, driver=driver).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["finish"]["outcome"], "continue")
         self.assertEqual(len(driver.calls), 1)
@@ -776,7 +756,7 @@ class EngineContinuationTests(ContinuationFixture):
         self.assertEqual((directory / "result.json").read_bytes(), before)
         self.assertIsNotNone(c.ready(self.store, "worker"))
         (directory / "result.json").unlink()
-        with c.reservation(self.engine, self.project, "worker") as row:
+        with self.admitted(self.engine, self.project) as row:
             c.start(self.store, row, {"run": row["successor"], "role": "worker",
                                     "snapshot": row["current_snapshot"], "started_at": now()})
         write_json(directory / "result.json", {"run": "a" * 32, "role": "worker", "status": "completed"})
@@ -791,7 +771,7 @@ class ChainedContinuationTests(ContinuationFixture):
 
     def running_parent(self):
         self.committed()
-        with c.reservation(self.engine, self.project, "worker") as parent:
+        with self.admitted(self.engine, self.project) as parent:
             c.start(self.store, parent, {
                 "run": parent["successor"], "role": "worker",
                 "snapshot": parent["current_snapshot"],
@@ -842,7 +822,7 @@ class ChainedContinuationTests(ContinuationFixture):
         self.store.publish(seal, yielded_by=("worker", parent["successor"]))
         self.assertEqual(c.pointer_at(self.store.root), pointer)
         with patch.object(self.engine, "_admit", side_effect=AssertionError("child admitted")):
-            with c.reservation(self.engine, self.project, "worker", expected=child) as stale:
+            with self.admitted(self.engine, self.project, expected=child) as stale:
                 self.assertIsNone(stale)
         self.assertEqual(c.identity(c.ready(self.store, "worker")), c.identity(parent))
 
@@ -865,9 +845,9 @@ class ChainedContinuationTests(ContinuationFixture):
         self.assertEqual(c.ready(self.store, "worker"), child)
         self.assertTrue(c.settle(self.store, parent))  # Exact identity, not first role match.
         self.assertEqual(len(self.rows()), 1)
-        with c.reservation(self.engine, self.project, "worker", expected=parent) as stale:
+        with self.admitted(self.engine, self.project, expected=parent) as stale:
             self.assertIsNone(stale)
-        with c.reservation(self.engine, self.project, "worker", expected=child) as reserved:
+        with self.admitted(self.engine, self.project, expected=child) as reserved:
             self.assertEqual(c.identity(reserved), c.identity(child))
 
     def test_malformed_parent_terminal_cannot_expose_child(self):
@@ -941,12 +921,12 @@ class ChainedContinuationTests(ContinuationFixture):
         self.assertEqual(restarted.snapshots.get()["id"], parent["snapshot"])
         self.assertEqual([c.identity(r) for r in self.rows(restarted.snapshots)],
                          [c.identity(parent)])
-        with c.reservation(Engine(self.config), restarted, "worker") as root:
+        with self.admitted(Engine(self.config), restarted) as root:
             self.assertEqual(c.identity(root), c.identity(parent))
             self.assertEqual(c.recover(restarted.snapshots, root)["status"], "interrupted")
         self.assertEqual(self.rows(restarted.snapshots), [])
         self.assertIsNone(c.ready(restarted.snapshots, "worker"))
-        with c.reservation(Engine(self.config), restarted, "worker") as missing:
+        with self.admitted(Engine(self.config), restarted) as missing:
             self.assertIsNone(missing)
 
     def test_crash_after_child_publication_recovers_parent_then_reserves_child_once(self):
@@ -962,7 +942,7 @@ class ChainedContinuationTests(ContinuationFixture):
         rows = self.rows(restarted.snapshots)
         self.assertEqual(len(rows), 2)
         child = rows[1]
-        with c.reservation(Engine(self.config), restarted, "worker") as root:
+        with self.admitted(Engine(self.config), restarted) as root:
             self.assertEqual(c.identity(root), c.identity(parent))
             # The published child proves execution even if its parent's
             # run directory was lost. Never re-dispatch that parent.
@@ -977,11 +957,11 @@ class ChainedContinuationTests(ContinuationFixture):
         errors = []
         def competing_wake():
             try:
-                with c.reservation(Engine(self.config), restarted, "worker"):
+                with self.admitted(Engine(self.config), restarted):
                     errors.append("unexpected admission")
             except Busy:
                 errors.append("busy")
-        with c.reservation(Engine(self.config), restarted, "worker") as root:
+        with self.admitted(Engine(self.config), restarted) as root:
             self.assertEqual(c.identity(root), c.identity(child))
             thread = threading.Thread(target=competing_wake)
             thread.start()
@@ -991,14 +971,14 @@ class ChainedContinuationTests(ContinuationFixture):
             c.start(restarted.snapshots, root, {
                 "run": child["successor"], "role": "worker", "snapshot": seal["id"],
                 "started_at": now()})
-        with c.reservation(Engine(self.config), restarted, "worker") as root:
+        with self.admitted(Engine(self.config), restarted) as root:
             self.assertEqual(c.recover(restarted.snapshots, root)["status"], "interrupted")
         self.assertEqual(self.rows(restarted.snapshots), [])
 
     def test_child_requires_exact_durable_parent_start(self):
         original, _ = self.committed()
         seal = self.next_seal(original)
-        with c.reservation(self.engine, self.project, "worker") as parent:
+        with self.admitted(self.engine, self.project) as parent:
             pass
         with self.assertRaisesRegex(Denied, "exact started writer"):
             self.publish_yield(parent["successor"], seal)
@@ -1059,7 +1039,7 @@ class ChainedContinuationTests(ContinuationFixture):
         child, seal = self.child(parent)
         self.terminal(parent, seal)
         self.assertTrue(c.settle(self.store, parent))
-        with c.reservation(self.engine, self.project, "worker") as reserved:
+        with self.admitted(self.engine, self.project) as reserved:
             c.start(self.store, reserved, {
                 "run": reserved["successor"], "role": "worker", "snapshot": seal["id"],
                 "started_at": "2020-01-01T00:00:00+00:00"})
@@ -1080,7 +1060,7 @@ class ChainedContinuationTests(ContinuationFixture):
             "run": parent["source_run"], "role": "worker", "snapshot": parent["snapshot"],
             "status": "completed", "finished_at": "2020-01-01T00:00:01+00:00",
             "finish": {"outcome": "continue", "summary": "yield", "state": "state"}})
-        with c.reservation(self.engine, self.project, "worker") as root:
+        with self.admitted(self.engine, self.project) as root:
             self.assertEqual(c.identity(root), c.identity(parent))
         # An existing third run directory must be pinned even before it is runnable.
         write_json(self.store.root / "runs" / child["successor"] / "started.json", {

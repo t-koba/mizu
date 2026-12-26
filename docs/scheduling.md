@@ -1522,17 +1522,16 @@ drain/deadline wrap-up and model arguments never create intents.
    names that seal as `continuation_source_snapshot` and takes `continuation_step`
    from it (null if absent), never from a newer head. Reassess the step against
    the current `published_snapshot` and workspace before acting.
-4. `reservation(engine, project, role, wait=...)` enters ordinary admission,
+4. Engine uses one admission path for ordinary and committed runs,
    with its existing role/workspace/slot exclusions, stop checks, fresh
    authority/budget/disk checks, capacity bounds, FIFO ordering and
-   resource-blocked-head behavior. With `wait=True` it joins the FIFO tail;
+   resource-blocked-head behavior. A waiting request joins the FIFO tail;
    a failed or cancelled admission retains the same intent. No publication
    lock is held while waiting. After admission it re-reads the pending entry
    and current published snapshot without rewriting either, then yields a
    descriptor under the execution exclusions. That descriptor names the
    **then-current** tree and the stable successor identity, not the old yield
-   tree. Engine uses this path instead of ordinary admission only when it
-   observes a committed intent. An ordinary wake that discovers a new
+   tree. An ordinary wake that discovers a new
    intent after queueing skips without allocating a random successor. Racing
    consumers that find their exact intent already settled likewise skip.
 5. The enabled writer's committed intent admits daemon readiness even
