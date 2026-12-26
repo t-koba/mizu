@@ -24,6 +24,17 @@ WORK_ORDER_ARGUMENTS = {'items': ['wi_' + 'a' * 32], 'rationale': 'Reserved gate
                         'expected_rev': 0, 'expected_generation': 'a' * 64}
 
 
+def pause_after_commit(entered, release):
+    real_start = jobs.DelegationJobs._start
+    def start(store, *args):
+        job = real_start(store, *args)
+        entered.set()
+        if not release.wait(10):
+            raise AssertionError('test did not release start')
+        return job
+    return patch.object(jobs.DelegationJobs, '_start', start)
+
+
 class DelegationHandoffTests(Fixture):
     def setUp(self):
         super().setUp()
@@ -50,7 +61,8 @@ class DelegationHandoffTests(Fixture):
         self.assertFalse(self.parent._workspace_lease.active)
 
     def reserve(self, ctx, key='first', request=None):
-        return self.engine._reserve_delegation(ctx, key, request or self.request)
+        _, job = self.engine._reserve_delegation(ctx, key, request or self.request)
+        return job
 
     def contenders(self, expected):
         # A distinct role exclusion makes the writer contend on workspace.lock,
@@ -65,14 +77,15 @@ class DelegationHandoffTests(Fixture):
     def test_live_run_commits_under_original_lock_and_binds_minimal_gate(self):
         def work(ctx):
             self.assertTrue(held(self.workspace_lock))
-            view = self.reserve(ctx)
-            self.assertEqual(view, ctx._reservation_view)
+            job = self.reserve(ctx)
+            view = copy.deepcopy(ctx._reservation_view)
             self.assertEqual(set(view), {'id', 'owner', 'status', 'request'})
             self.assertEqual(view['request'], {'source_snapshot': ctx.snapshot['id']})
             self.assertEqual(view['status'], 'queued')
-            self.assertEqual(jobs.DelegationJobs(self.project.root).reservation()['id'], view['id'])
+            self.assertEqual(job, jobs.DelegationJobs.existing_reservation(self.project.root))
+            self.assertEqual(job['id'], view['id'])
             self.assertTrue(held(self.workspace_lock))
-            self.assertEqual(self.reserve(ctx), view)
+            self.assertEqual(self.reserve(ctx), job)
             for key, request in [('second', self.request),
                                  ('first', {**self.request, 'task': 'Conflicting task'})]:
                 with self.assertRaises(Denied):
@@ -87,7 +100,7 @@ class DelegationHandoffTests(Fixture):
                     self.assertEqual(dispatch('work_order', WORK_ORDER_ARGUMENTS), {'ok': True})
                 handlers['files'].assert_not_called()
             # Returned values cannot mutate the trusted Context binding.
-            view['request']['source_snapshot'] = 'f' * 64
+            job['request']['source_snapshot'] = 'f' * 64
             self.assertEqual(ctx._reservation_view['request']['source_snapshot'], ctx.snapshot['id'])
         self.run_parent(work)
         self.contenders(Denied)
@@ -106,7 +119,7 @@ class DelegationHandoffTests(Fixture):
                  patch.object(self.engine, 'request_child') as child, \
                  patch.object(jobs.DelegationJobs, 'runner_bind') as bind, \
                  patch.object(jobs.DelegationJobs, 'runner_started') as claim:
-                view = self.reserve(ctx)
+                job = self.reserve(ctx)
                 driver.assert_not_called()
                 child.assert_not_called()
                 bind.assert_not_called()
@@ -115,7 +128,8 @@ class DelegationHandoffTests(Fixture):
             saved = store.reservation()
             self.assertEqual(saved['request'], {**self.request, 'profile': role.profile,
                                                'authority_digest': expected})
-            for public in (view, ctx._reservation_view, store.status('worker', saved['id'])):
+            self.assertEqual(job, saved)
+            for public in (ctx._reservation_view, store.status('worker', saved['id'])):
                 self.assertNotIn(expected, str(public))
                 self.assertNotIn(self.request['task'], str(public))
                 self.assertNotIn(saved['token'], str(public))
@@ -257,7 +271,8 @@ class DelegationHandoffTests(Fixture):
 
     def test_authority_drift_refuses_exact_lease_retry_without_changing_hold(self):
         def work(ctx):
-            view = self.reserve(ctx)
+            job = self.reserve(ctx)
+            view = copy.deepcopy(ctx._reservation_view)
             path = self.project.root / 'delegation-jobs/state.json'
             before = path.read_bytes()
             base = self.config
@@ -284,7 +299,7 @@ class DelegationHandoffTests(Fixture):
                 with self.subTest(field=field), patch.object(ctx, field, changed), self.assertRaises(Denied):
                     self.reserve(ctx)
                 self.assertEqual(path.read_bytes(), before)
-            self.assertEqual(self.reserve(ctx), view)
+            self.assertEqual(self.reserve(ctx), job)
         self.run_parent(work)
 
     def test_selector_uses_trusted_preview_and_unresolved_inputs_never_start(self):
@@ -300,7 +315,8 @@ class DelegationHandoffTests(Fixture):
                 self.assertIsNone(ctx._workspace_lease.attempt)
                 self.assertIsNone(jobs.DelegationJobs.existing_reservation(self.project.root))
             with patch('mizu.classification.prepare', return_value={'profile': 'alternate'}) as preview:
-                view = self.reserve(ctx)
+                self.reserve(ctx)
+                view = copy.deepcopy(ctx._reservation_view)
                 self.assertTrue(preview.call_args.kwargs['preview'])
                 self.assertEqual(jobs.DelegationJobs(self.project.root).reservation()['request']['profile'],
                                  'alternate')
@@ -384,7 +400,7 @@ class DelegationHandoffTests(Fixture):
                 if committed:
                     view = ctx._reservation_view
                     self.assertEqual(view['status'], 'queued')
-                    self.assertEqual(self.reserve(ctx), view)
+                    self.assertEqual(self.reserve(ctx)['id'], view['id'])
                 else:
                     self.assertIsNone(ctx._reservation_view)
                     with self.assertRaises(Denied):
@@ -394,7 +410,12 @@ class DelegationHandoffTests(Fixture):
 
     def test_unreadable_refresh_keeps_unknown_gate_and_durable_reservation(self):
         def work(ctx):
-            with patch.object(jobs.DelegationJobs, 'reservation_projection', side_effect=Denied('unreadable')):
+            save = jobs.DelegationJobs._save
+            def lost_ack(store, state):
+                save(store, state)
+                raise OSError('lost acknowledgement')
+            with patch.object(jobs.DelegationJobs, '_save', lost_ack), \
+                    patch.object(jobs.DelegationJobs, 'reservation_projection', side_effect=Denied('unreadable')):
                 with self.assertRaises(Denied):
                     self.reserve(ctx)
             self.assertEqual(ctx._reservation_view, {})
@@ -402,7 +423,7 @@ class DelegationHandoffTests(Fixture):
                 with self.assertRaises(Denied):
                     dispatch('work_order', WORK_ORDER_ARGUMENTS)
             self.assertIsNotNone(jobs.DelegationJobs.existing_reservation(self.project.root))
-            self.assertEqual(self.reserve(ctx), ctx._reservation_view)
+            self.assertEqual(self.reserve(ctx)['id'], ctx._reservation_view['id'])
         self.run_parent(work)
         self.contenders(Denied)
 
@@ -428,19 +449,12 @@ class DelegationHandoffTests(Fixture):
 
     def test_concurrent_direct_dispatch_waits_for_gate_refresh(self):
         entered, release, dispatching = threading.Event(), threading.Event(), threading.Event()
-        real_start = jobs.DelegationJobs._start
         def work(ctx):
-            def start(store, *args):
-                result = real_start(store, *args)
-                entered.set()
-                if not release.wait(10):
-                    raise AssertionError('test did not release start')
-                return result
             def dispatch():
                 dispatching.set()
                 return ctx.dispatch('files', {})
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool, \
-                    patch.object(jobs.DelegationJobs, '_start', start), \
+                    pause_after_commit(entered, release), \
                     patch.dict(Context._DISPATCH, files=Mock()) as handlers:
                 pending = pool.submit(self.reserve, ctx)
                 try:
@@ -486,15 +500,8 @@ class DelegationHandoffTests(Fixture):
 
     def test_shutdown_waits_for_inflight_commit_and_gate_refresh(self):
         refreshing, release, finalizing = threading.Event(), threading.Event(), threading.Event()
-        real_projection = jobs.DelegationJobs.reservation_projection
-        def projection(root):
-            view = real_projection(root)
-            refreshing.set()
-            if not release.wait(10):
-                raise AssertionError('test did not release refresh')
-            return view
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool, \
-                patch.object(jobs.DelegationJobs, 'reservation_projection', projection):
+                pause_after_commit(refreshing, release):
             starts = []
             def work(ctx):
                 mutex, run_thread = ctx.mutex, threading.get_ident()
@@ -523,8 +530,8 @@ class DelegationHandoffTests(Fixture):
                 self.contenders(Busy)
             finally:
                 release.set()
-            view = starts[0].result(timeout=10)
+            job = starts[0].result(timeout=10)
             pending.result(timeout=10)
-            self.assertEqual(ctx._reservation_view, view)
+            self.assertEqual(ctx._reservation_view['id'], job['id'])
             self.assertTrue(ctx.closed)
             self.contenders(Denied)

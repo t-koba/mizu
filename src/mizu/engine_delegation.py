@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Denied
-from .fs import canonical, loads_finite
 
 if TYPE_CHECKING:
     from .runtime import Context
@@ -78,11 +77,10 @@ class EngineDelegationMixin:
         return resolved, role
 
     def _reserve_delegation(self, parent: Context, key: str, request: dict):
-        """Trusted admitted-parent reservation groundwork only; never launch.
+        """Return the store and private queued job to the trusted launcher only.
 
-        Hold the dispatch mutex through start AND store refresh. A failed read
-        leaves an unknown (deny-all) gate, not an inferred absence. The original
-        run ExitStack retains its admission lock through the durable commit.
+        Bind the gate under dispatch and lease exclusion. Only an uncertain
+        commit needs another read; unreadable evidence leaves the gate closed.
         """
         with parent.mutex:
             lease = parent._workspace_lease
@@ -92,8 +90,12 @@ class EngineDelegationMixin:
                                    self, parent, key, request) as (unit_key, pinned_request):
                 parent._reservation_view = {}  # Fail closed on uncertain I/O.
                 try:
-                    DelegationJobs(parent.project.root)._start(
-                        parent.role.name, unit_key, pinned_request)
-                finally:
+                    store = DelegationJobs(parent.project.root)
+                    job = store._start(parent.role.name, unit_key, pinned_request)
+                    if job['status'] != 'queued':
+                        raise Denied('Delegation reservation is no longer queued')
+                    parent._reservation_view = store._gate(job['id'], job)
+                    return store, job
+                except BaseException:
                     parent._reservation_view = DelegationJobs.reservation_projection(parent.project.root)
-                return loads_finite(canonical(parent._reservation_view))
+                    raise

@@ -2376,8 +2376,11 @@ actual goal/workspace/accounting authority cannot be reconstructed this way.
 Each retry re-resolves authority: an exact retry is stable, including after
 uncertain acknowledgement; changed/missing inputs refuse without clearing holds.
 The store commits the queued reservation while that lock is still held. The
-parent dispatch mutex covers both start and a fresh store projection bound to
-its existing access gate, even on failure. The projection contains only
+parent dispatch mutex covers both start and gate binding. The trusted launcher
+receives the private committed job and must still claim it under the ledger
+lock before execution. The parent gate uses a separate projection of that
+same commit. An uncertain acknowledgement forces a fresh read under the
+same dispatch mutex before any further calls. The projection contains only
 `{id, owner, status, request: {source_snapshot}}`, never runner tokens, task
 text or the authority digest. If refresh cannot read the state, the gate remains
 unknown and denies all calls. Neither exceptions nor lease expiry delete a durable reservation.

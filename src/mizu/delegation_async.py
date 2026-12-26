@@ -110,15 +110,10 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
             return _deliver(parent, delivery)
         if parent_run != parent.run_dir.name:
             raise Denied('Delegation start is outside the admitted parent run')
-        view = engine._reserve_delegation(parent, key, {
+        store, reservation = engine._reserve_delegation(parent, key, {
             'role': role_name, 'task': task, 'profile': None, 'source_snapshot': snap['id']})
 
-    job_id = view['id']
-    store = DelegationJobs(parent.project.root)
-    reservation = store.reservation()
-    if (reservation is None or reservation['id'] != job_id or reservation['owner'] != owner
-            or reservation['status'] != 'queued'):
-        raise Denied('Delegation reservation is no longer queued')
+    job_id = reservation['id']
     run_id = reservation['run_id']
     # On uncertain creation leave the reservation held, never abort-clean.
     run_dir = fresh_directory(parent.project, run_id)

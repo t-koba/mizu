@@ -1032,8 +1032,8 @@ or out-of-order/unclaimed/mismatched admission. Exceptions, process death, or
 an invalid/uncommitted result leave the durable issued marker. The callable is
 external work, not a cleanup callback, settlement assertion or release proof.
 This primitive is not a concrete runtime launcher. There is no production
-helper caller or trusted launch-request builder: `_reserve_delegation` is only
-a private reservation hook and `Engine.delegate` remains synchronous. The
+external helper caller or trusted external launch-request builder. The private
+`_reserve_delegation` handoff supplies a queued job to the in-process launcher. The
 persisted `container.config` is bounded JSON, not a typed launch authority;
 `CreateCommand` and similar fields must not be executed as supplied. Adding a
 helper around them would turn fixture-shaped state into arbitrary execution.

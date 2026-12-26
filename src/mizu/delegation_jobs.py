@@ -629,10 +629,11 @@ class DelegationJobs:
 
     def start(self, owner, key, request):
         """Atomically reserve or return the exact original start; never launch."""
-        return self._start(owner, identifier(key), request)
+        job = self._start(owner, identifier(key), request)
+        return self._view(job['id'], job)
 
     def _start(self, owner, key, request):
-        """Only the admitted lease path can supply a run-scoped key."""
+        """Private committed job, including runner authority; never an owner view."""
         job_id = _identity(owner, key)
         fingerprint = _request(request)
         # Detach caller-owned mutable input before committing it.
@@ -643,7 +644,7 @@ class DelegationJobs:
             if old is not None:
                 if old['request_digest'] != fingerprint:
                     raise Denied('Conflicting delegation start key')
-                return self._view(job_id, old)
+                return {'id': job_id, **old}
             if state['active'] is not None:
                 raise Denied('Project already has an active delegation reservation')
             if len(state['jobs']) >= MAX_JOBS:
@@ -658,7 +659,7 @@ class DelegationJobs:
             state['jobs'][job_id] = job
             state['active'] = job_id
             self._save(state)
-            return self._view(job_id, job)
+            return {'id': job_id, **job}
 
     @classmethod
     def child_delivery(cls, project_root, owner, *, job_id=None, start_key=None):
