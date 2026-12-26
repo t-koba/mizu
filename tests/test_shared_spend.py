@@ -33,10 +33,8 @@ class SharedSpendTests(Fixture):
             self.config.limits, requests_per_run=requests, tools_per_run=tools,
             wrap_up_requests=3, wrap_up_tools=3,
             delegate_wrap_up_requests=2, delegate_wrap_up_tools=2))
-        parent, child = self.context(), self.context()
-        child._spend = parent._spend
-        child.delegated_child = True
-        child.spend_role = parent.role
+        parent = self.context()
+        child = self.context(spend_from=parent)
         for ctx in (parent, child):
             ctx.role = dataclasses.replace(ctx.role, engine_tools=("native",))
             ctx.dispatch = Mock(return_value={"ok": True})

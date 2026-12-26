@@ -243,12 +243,10 @@ class BatchOwnershipTests(BatchFixture):
 
     def test_delegated_batch_is_delivered_to_parent(self):
         parent = self.context()
-        child = self.context("reviewer")
+        child = self.context("reviewer", spend_from=parent)
         child.role = dataclasses.replace(
             child.role, capabilities=(*child.role.capabilities, "experiment"))
         self.project.config.roles["reviewer"] = child.role
-        child.delegated_child = True
-        child.spend_role = parent.role
         job = check_jobs.submit(child, commands=["echo a", "echo b"])
         self.assertEqual(job["role"], "worker")
         self.run_job()

@@ -188,7 +188,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
     def __init__(self, config: Config, project: Project, role: Role, run_dir: Path,
                  snapshot: dict, workspace: Path, *, stop: threading.Event | None = None,
                  consult=None, delegate=None, goal: str | None = None,
-                 reservation_view=None):
+                 reservation_view=None, spend_from: Context | None = None):
         # Trusted host injection only; never populated from model arguments.
         self._lock_diagnostics = lock_diagnostics.capture()
         self._reservation_view = reservation_view
@@ -238,7 +238,11 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self._driver_channels: list = []
         self.mutex = threading.RLock()
         self.hello = threading.Event()
-        self._spend = _SpendLedger()
+        # Bind the aggregate, its limits and the child's wrap-up share together.
+        # Keep no parent context reference: deadlines and invocation IDs are local.
+        self.delegated_child = spend_from is not None
+        self._spend = spend_from._spend if spend_from is not None else _SpendLedger()
+        self.spend_role = (spend_from.spend_role or spend_from.role) if spend_from is not None else None
         # Provider adapters restart their local sequence for each execute;
         # scope it to the reused Context's engine invocation.
         self.execution_attempt = 0
@@ -276,17 +280,10 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.progress_tool = False
         self.progress_message = False
         self.progress_input = False
-        # Delegation spend sharing: the role whose per-run caps bind spend.
-        # Delegation children count against the caller's unit, so theirs
-        # points at the caller; everyone else spends their own role.
-        self.spend_role = None
         # Per-run wrap-up: which bound was reached plus the spent allowance.
         # Set by a requests/tools refusal or the reserved wall window, so the
         # unit can seal `bounded` instead of failing.
         self.bound_hit: str | None = None
-        # Delegated children use an aggregate share of these same wrap-up
-        # allowances; the top-level context retains all unused capacity.
-        self.delegated_child = False
         self.wrap_up_attempted = False
         self.finished: dict | None = None
         self.missing_finish_evidence: dict | None = None
@@ -334,7 +331,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.commentary: dict | None = None
         self.consult = consult
         self.delegate = delegate
-        self.ephemeral = False
+        self.ephemeral = self.delegated_child
         self.exec_session = None
         self.sandbox = Sandbox(config, project.root, role.name, run_dir, cancel=self.tools_cancelled)
         self.web = Web(config.web, config.data / "web-cache", run_dir / "sources", role.name,

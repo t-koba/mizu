@@ -519,7 +519,7 @@ class Fixture(unittest.TestCase):
                             if stage is not None and stage.exists():
                                 shutil.rmtree(stage)
 
-    def context(self, name="worker", *, reservation_view=None):
+    def context(self, name="worker", *, reservation_view=None, spend_from=None):
         import uuid
         run = self.project.root / "runs" / uuid.uuid4().hex
         mkdir(run)
@@ -531,7 +531,7 @@ class Fixture(unittest.TestCase):
             self.project.snapshots.materialize(snap, workspace)
         from mizu import input_history
         context = Context(self.config, self.project, role, run, snap, workspace,
-                          reservation_view=reservation_view)
+                          reservation_view=reservation_view, spend_from=spend_from)
         self.addCleanup(input_history.close_context, context)
         return context
 

@@ -212,20 +212,13 @@ class EngineCollaborationMixin:
                 container_runtime(self.config)
                 cleanup(self.config, parent.project.root, role.name, owner=True)
             ctx = Context(self.config, parent.project, role, run_dir, snap, workspace,
-                          stop=parent.stop, goal=parent.goal)
+                          stop=parent.stop, goal=parent.goal, spend_from=parent if live else None)
             ctx.ephemeral = True
             ctx.parent_run = parent.run_dir.name
             ctx.dispatch_class = "delegate" if live else "consult"
-            if live:
-                ctx.consult = None
-                ctx.spend_role = parent.role
-                ctx.delegated_child = True
-                ctx._spend = parent._spend
-                if context_sink is not None:
-                    context_sink(ctx)
-                request = "Task:\n" + task
-            else:
-                request = "Request:\n" + task
+            if context_sink is not None:
+                context_sink(ctx)
+            request = ("Task:\n" if live else "Request:\n") + task
             try:
                 model = self._execute(ctx, driver, prompt_for(ctx) + "\n\n" + request, profile=role.profile)
             finally:

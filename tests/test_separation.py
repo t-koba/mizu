@@ -628,11 +628,8 @@ class PerRoleSpendTests(Fixture):
                                         f"wrap_up_requests = {role_total}")
                 self.file.write_text(text)
                 config = load(self.file)
-                ctx = self.context("worker")
-                ctx.config = config
-                ctx.role = config.roles["worker"]
-                ctx.delegated_child = True
-                ctx.spend_role = config.roles["worker"]
+                self.config = config
+                ctx = self.context(spend_from=self.context())
                 self.assertEqual(ctx._delegated_wrap_up_limits()[0], expected)
                 self.assertEqual(ctx._wrap_up_remaining()[0], expected)
                 self.assertEqual(ctx._wrap_up_request_used_limit(),
@@ -677,11 +674,8 @@ class PerRoleSpendTests(Fixture):
         self.file.write_text(text)
         config = load(self.file)
         self.assertEqual(config.limits.delegate_wrap_up_requests, 2)
-        ctx = self.context("worker")
-        ctx.config = config
-        ctx.role = config.roles["worker"]
-        ctx.spend_role = config.roles["worker"]
-        ctx.delegated_child = True
+        self.config = config
+        ctx = self.context(spend_from=self.context())
         ctx.request_count = 1  # over the per-run bound of 1
         # Model the delegated child's separate reduced-grant follow-up.
         ctx.wrap_up_attempted = True
