@@ -33,7 +33,7 @@ class ReadyWorkTests(Fixture):
 
     def parked(self, outcome="continue"):
         current = self.project.snapshots.get()
-        progress = progress_record(current, "worker", self.config.limits.progress_signals, {}, outcome,
+        progress = progress_record(current, "worker", self.config.limits.progress_signals, {},
                                    ready_work=None, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
         snapshot = self.project.snapshots.create(
@@ -448,7 +448,7 @@ class ReadySetChangeTests(Fixture):
 
     def delivered_ready_base(self):
         current = self.project.snapshots.get()
-        progress = progress_record(current, "worker", self.config.limits.progress_signals, {}, "wait",
+        progress = progress_record(current, "worker", self.config.limits.progress_signals, {},
                                    ready_work=True, ready_work_signature=self.signature(),
                                    ready_inventory={"status": "unknown"})
         base = self.project.snapshots.create(

@@ -33,7 +33,7 @@ _NO_OBLIGATIONS_DIGEST = digest(canonical([]))
 
 
 def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
-                    signals: dict[str, bool], outcome: str, *,
+                    signals: dict[str, bool], *,
                     ready_work: bool | None,
                     ready_work_signature: str | None,
                     ready_inventory: dict | None,
@@ -41,9 +41,8 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
                     parked_with_undelivered_facts: int | None = None) -> dict:
     """Build compact unit evidence and its bounded consecutive no-progress count.
 
-    Every finish outcome with no selected progress signal and unchanged input
-    advances the streak; progress or a genuine input change restarts it. The
-    outcome never decides whether input changed.
+    Only selected signals can qualify as progress. Carry the streak for the
+    same role, policy and ready work regardless of unselected activity.
 
     Observers carry opening ready-page and event-cursor baselines; writers
     supply an inventory (possibly unknown) and a pending count (null when unreadable).
@@ -56,8 +55,6 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     if "progress" in snapshot:
         validate_progress(previous, writer=writer)
         if (previous["role"] == role_name and set(previous["selected"]) == set(selected)
-                and previous["obligations_digest"] == _NO_OBLIGATIONS_DIGEST
-                and all(previous["signals"].get(k) == v for k, v in signals.items())
                 and previous["ready_work"] == ready_work
                 and previous["ready_work_signature"] == ready_work_signature):
             previous_count = previous["no_progress_count"]
@@ -200,7 +197,7 @@ class WakeBase:
         state = digest(finished.get("state", "").encode())
         previous = (self.cursor["state_digest"] if "state_digest" in self.cursor
                     else digest(self.snapshot["state"].encode()))
-        progress = _progress(context, self.cursor, finished, code=False, state=state != previous,
+        progress = _progress(context, self.cursor, code=False, state=state != previous,
             ready_work=None, ready_inventory=None,
             ready_work_event_signature=getattr(context, "ready_work_event_signature", None))
         cursor.update(wake_generation_digest=_wake_generation_digest(context.wake_generation),
@@ -212,11 +209,11 @@ class WakeBase:
         return receipt or source, cursor, notify
 
 
-def _progress(context, previous, finished, *, code, state, **facts):
+def _progress(context, previous, *, code, state, **facts):
     signals = {"tool": context.progress_tool, "code": code, "state": state,
                "message": context.progress_message, "input": context.progress_input}
     selected = tuple(role_progress_signals(context.config, context.role))
-    return progress_record(previous, context.role.name, selected, signals, finished["outcome"],
+    return progress_record(previous, context.role.name, selected, signals,
                            ready_work_signature=getattr(context, "ready_work_signature", None), **facts)
 
 
@@ -231,7 +228,7 @@ def writer_progress(context, finished, captured):
         except (Denied, OSError):
             pass
     previous = context.snapshot
-    return _progress(context, previous, finished, code=captured["code_digest"] != previous["code_digest"],
+    return _progress(context, previous, code=captured["code_digest"] != previous["code_digest"],
                      state=finished["state"] != previous["state"], ready_work=ready,
                      ready_inventory=getattr(context, "finish_ready_inventory", {"status": "unknown"}),
                      parked_with_undelivered_facts=getattr(context, "parked_with_undelivered_facts", None))

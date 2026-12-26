@@ -27,7 +27,7 @@ class IdleWithOpenWorkTests(Fixture):
         current = self.project.snapshots.get()
         selected = self.config.limits.progress_signals
         signals = {selected[0]: has_progress}
-        progress = _progress_record(current, "worker", tuple(selected), signals, outcome,
+        progress = _progress_record(current, "worker", tuple(selected), signals,
                                     ready_work=ready_work, ready_work_signature="c" * 64,
                                     ready_inventory={"status": "unknown"})
         snapshot = self.project.snapshots.create(
@@ -49,7 +49,7 @@ class IdleWithOpenWorkTests(Fixture):
             return snapshot
         selected = list(self.config.limits.progress_signals)
         signals = {name: False for name in PROGRESS_SIGNALS}
-        progress = _progress_record(snapshot, "worker", tuple(selected), signals, "continue",
+        progress = _progress_record(snapshot, "worker", tuple(selected), signals,
                                     ready_work=False, ready_work_signature="c" * 64,
                                     ready_inventory={"status": "unknown"})
         created = self.project.snapshots.create(
@@ -219,7 +219,7 @@ class IdleWithOpenWorkTests(Fixture):
 
     def test_finish_fact_fields_validate_and_project(self):
         base = _progress_record({}, "worker", (),
-                                {name: False for name in PROGRESS_SIGNALS}, "wait",
+                                {name: False for name in PROGRESS_SIGNALS},
                                 ready_work=True, ready_work_signature="c" * 64,
                                 ready_inventory={"status": "observed", "total": 2,
                                                  "items": [{"id": "a"}, {"id": "b"}],

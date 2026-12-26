@@ -546,7 +546,7 @@ class WaitResolutionTests(Fixture):
     def parked(self, signature, *, outcome='done'):
         from mizu_development.finish import progress_record
         current = self.project.snapshots.get()
-        progress = progress_record(current, "worker", self.config.limits.progress_signals, {}, outcome,
+        progress = progress_record(current, "worker", self.config.limits.progress_signals, {},
                                    ready_work=True, ready_work_signature=signature,
                                    ready_inventory={"status": "unknown"})
         snapshot = self.project.snapshots.create(

@@ -534,12 +534,13 @@ snapshot generation.
 The progress field uses schema 12 (`ready_work` is null), storing both the
 ready-page baseline and the `ready_work_event_signature` bounded cursor over the
 work-history head and current content-addressed snapshot ID, with
-the `role_progress_signals` / `progress_disposition` policy. Supported tool,
-state, message, input and delivered role-input signals are recorded; code
+the `role_progress_signals` / `progress_disposition` policy. Tool, state,
+message and input signals are recorded; code
 progress is always false. State comparison uses a digest of the role's last
 completion state, not another role's state. The consecutive no-progress count
-saturates at 101 and advances on every outcome whose input observation is
-unchanged; progress or a changed observation starts a new streak.
+saturates at 101. For the same role, signal selection and ready-page signature,
+only selected progress resets it; every other completion advances it. A fresh
+wake can admit a unit independently without renewing its allowance.
 A progressful `continue`/`bounded` completion can self-admit
 an ordinary on-change dispatch; an empty continuation replaces that evidence
 and parks at the configured allowance/backoff. A fresh routed event or

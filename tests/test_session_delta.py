@@ -413,7 +413,7 @@ class SessionDeltaTests(Fixture):
         ctx = self.context("worker")
         ctx.config = config
         path = save_worker_session(self, {"tokens": 0})
-        progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {}, "continue",
+        progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {},
                                    ready_work=None, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
         ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress,
@@ -452,7 +452,7 @@ class SessionDeltaTests(Fixture):
         path, saved = session_record(ctx, ctx.role.profile, settings)
         self.assertIsNone(saved)
         self.assertFalse(path.exists())
-        progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {}, "continue",
+        progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {},
                                    ready_work=None, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
         progress["no_progress_count"] = 2

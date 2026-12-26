@@ -263,7 +263,7 @@ class ReceiptTests(Fixture):
     def test_resolution_build_requires_current_snapshot_and_plans_all_notices(self):
         tokens = self.resolutions(2)
         progress = progress_record(self.project.snapshots.get(), "worker", self.config.limits.progress_signals,
-                                   {}, "wait", ready_work=True, ready_work_signature=None,
+                                   {}, ready_work=True, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
         self.publish(progress)
         self.assertEqual(self.project.snapshots.get()["progress"], progress)

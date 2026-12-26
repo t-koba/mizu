@@ -4,7 +4,7 @@ import datetime as dt
 import time
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver, delivered_ack_tokens
+from support import Fixture, ScriptDriver
 from mizu.config import DEFAULT_PROGRESS_SIGNALS, load, outcome_effects, role_no_progress_backoff_seconds, role_progress_signals
 from mizu.errors import ConfigError, Denied
 from mizu.explain import explain
@@ -83,7 +83,7 @@ class ProgressFixture(Fixture):
         writer = self.config.roles[role].workspace == "write"
         record = _progress_record(
             {}, role, self.config.limits.progress_signals if selected is None else selected,
-            signals or {}, "continue", ready_work=None, ready_work_signature=None,
+            signals or {}, ready_work=None, ready_work_signature=None,
             ready_inventory={"status": "unknown"} if writer else None)
         return validate_progress(dict(record, no_progress_count=count, recorded_at=stamp or now()))
 
@@ -114,8 +114,7 @@ class ProgressAdmissionTests(ProgressFixture):
         self.project.snapshots.publish(snapshot)
         return self.project.snapshots.get()
 
-    def _recorded_run(self, callback=None, *, custom_config=None, base=None,
-                      ack_decisions=False):
+    def _recorded_run(self, callback=None, *, custom_config=None, base=None):
         base = base or self._baseline()
         config = custom_config or self.config
         if custom_config is not None:
@@ -126,8 +125,6 @@ class ProgressAdmissionTests(ProgressFixture):
             if ctx.finished is None:
                 args = {"outcome": "continue", "summary": "Finished this unit",
                         "next_step": 'Continue the progress experiment', "state": base["state"]}
-                if ack_decisions:
-                    args["ack_events"] = delivered_ack_tokens(prompt)
                 ctx.handle("finish", args)
         Engine(config, driver=ScriptDriver(run)).run(self.project, "worker")
         return self.project.snapshots.get()
@@ -333,7 +330,7 @@ class ProgressAdmissionTests(ProgressFixture):
         for count in (2, 3):
             record = _progress_record(
                 {"progress": record}, "worker", tuple(config.limits.progress_signals),
-                record["signals"], "continue",
+                record["signals"],
                 ready_work=record["ready_work"],
                 ready_work_signature=record["ready_work_signature"],
                 ready_inventory=record["ready_inventory"])
@@ -354,24 +351,22 @@ class ProgressAdmissionTests(ProgressFixture):
         facts = dict(ready_work=None, ready_work_signature=None, ready_inventory={"status": "unknown"})
         no_progress = {name: False for name in PROGRESS_SIGNALS}
         previous = {"progress": self._record(role="worker", selected=selected, count=5)}
-        first = _progress_record(previous, "worker", selected, no_progress, "continue", **facts)
-        second = _progress_record({"progress": first}, "worker", selected, no_progress, "bounded", **facts)
+        first = _progress_record(previous, "worker", selected, no_progress, **facts)
+        second = _progress_record({"progress": first}, "worker", selected, no_progress, **facts)
         self.assertEqual((first["no_progress_count"], second["no_progress_count"]), (6, 7))
         with_code = {**no_progress, "code": True}
-        reset = _progress_record({"progress": second}, "worker", selected, with_code, "continue", **facts)
+        reset = _progress_record({"progress": second}, "worker", selected, with_code, **facts)
         self.assertEqual(reset["no_progress_count"], 0)
-        role_reset = _progress_record({"progress": second}, "searcher", selected, no_progress, "continue", **facts)
-        policy_reset = _progress_record({"progress": second}, "worker", ("state",), no_progress, "continue", **facts)
+        role_reset = _progress_record({"progress": second}, "searcher", selected, no_progress, **facts)
+        policy_reset = _progress_record({"progress": second}, "worker", ("state",), no_progress, **facts)
         self.assertEqual(role_reset["no_progress_count"], 1)
         self.assertEqual(policy_reset["no_progress_count"], 1)
         empty_policy = _progress_record({"progress": second}, "worker", (),
-                                        {**no_progress, "tool": True}, "continue", **facts)
+                                        {**no_progress, "tool": True}, **facts)
         self.assertFalse(empty_policy["has_progress"])
         self.assertEqual(empty_policy["no_progress_count"], 1)
-        carried = _progress_record({"progress": second}, "worker", selected, no_progress, "wait", **facts)
-        self.assertEqual(carried["no_progress_count"], 8)
-        blocked = _progress_record({"progress": carried}, "worker", selected, no_progress, "blocked", **facts)
-        self.assertEqual(blocked["no_progress_count"], 9)
+        unselected = _progress_record({"progress": second}, "worker", selected, {"state": True}, **facts)
+        self.assertEqual(unselected["no_progress_count"], 8)
 
     def test_allowance_backoff_policy_reassessment_and_role_scope(self):
         parked = self._parked_snapshot(count=1)
@@ -477,7 +472,7 @@ class ProgressAdmissionTests(ProgressFixture):
 
     def test_malformed_progress_fails_validation_and_is_not_qualified(self):
         parked = self._parked_snapshot(count=1)
-        cursor = _progress_record({}, "worker", self.config.limits.progress_signals, {}, "continue",
+        cursor = _progress_record({}, "worker", self.config.limits.progress_signals, {},
                                   ready_work=None, ready_work_signature=None, ready_inventory=None)
         for progress in (dict(parked["progress"], has_progress=True), cursor,
                          dict(parked["progress"], wait_resolution_tokens=[])):
@@ -668,7 +663,7 @@ class ReadOnlyProgressTests(Fixture):
     def cursor(self):
         return read_json(self.project.root / "observed" / "reviewer.json")
 
-    def run_observer(self, callback=None, outcome="continue", *, ack_decisions=False, **kwargs):
+    def run_observer(self, callback=None, outcome="continue", **kwargs):
         def finish(ctx, *_):
             if callback:
                 callback(ctx)
@@ -676,8 +671,6 @@ class ReadOnlyProgressTests(Fixture):
                 ctx.bound_hit = "requests"
             args = {"outcome": "continue" if outcome == "bounded" else outcome,
                     "summary": "Observed this unit", "state": "Role-local conclusion"}
-            if ack_decisions:
-                args["ack_events"] = [event["ack_token"] for event in ctx.decision_events]
             ctx.handle("finish", args)
         return Engine(self.config, driver=ScriptDriver(finish)).run(
             self.project, "reviewer", **kwargs)
@@ -714,15 +707,16 @@ class ReadOnlyProgressTests(Fixture):
     def test_bounded_continuations_use_role_policy_and_saturating_counter(self):
         self.config.roles["reviewer"] = dataclasses.replace(
             self.config.roles["reviewer"], daemon_policy="signals", no_progress_backoff_seconds=60,
-            progress_signals=("state",))
+            progress_signals=())
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, no_progress_continuations=1))
         self.project.config = self.config
         self.run_observer(outcome="bounded")
         self.assertTrue(self.cursor()["progress"]["signals"]["state"])
-        self.assertEqual(self.run_observer(outcome="bounded")["status"], "completed")
         self.assertEqual(self.cursor()["progress"]["no_progress_count"], 1)
         self.assertEqual(self.run_observer(outcome="bounded")["status"], "completed")
+        # Repeating the note toggles an unselected signal, not the allowance.
+        self.assertFalse(self.cursor()["progress"]["signals"]["state"])
         self.assertEqual(self.cursor()["progress"]["no_progress_count"], 2)
         self.assertEqual(self.run_observer()["skipped"], "unchanged")
         cursor = self.cursor()
@@ -733,9 +727,6 @@ class ReadOnlyProgressTests(Fixture):
         self.assertEqual(deadlines, [due])
         self.assertTrue(should_run(self.project, snapshot, "reviewer", current_time=due))
         cursor["progress"]["no_progress_count"] = 101
-        # The admitting wake is already the record's input signal, so this
-        # unit observes unchanged input and exercises saturation, not a reset.
-        cursor["progress"]["signals"]["input"] = True
         write_json(self.project.root / "observed" / "reviewer.json", cursor)
         self.project.set_control(wake_generation="next-empty-unit")
         self.run_observer(outcome="bounded")

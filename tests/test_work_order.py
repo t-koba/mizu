@@ -26,7 +26,7 @@ class WorkOrderTests(Fixture):
 
     def parked(self):
         cur = self.project.snapshots.get()
-        progress = progress_record(cur, "worker", self.config.limits.progress_signals, {}, "done",
+        progress = progress_record(cur, "worker", self.config.limits.progress_signals, {},
                                    ready_work=None, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
         snap = self.project.snapshots.create(

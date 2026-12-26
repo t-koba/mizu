@@ -418,16 +418,13 @@ opening body or consuming read, including a due reference. Pending counts,
 trimmed stubs, replay and uncertain delivery never qualify. Queue writes and
 removals are tool operations, not incoming messages. A
 role's own expired wait deadline re-admits it but is not new input, because
-without an observation the unit learned nothing. Persistent pending obligations
-and cached red CI state without a new queue delivery do not count repeatedly:
-pending obligations are fingerprinted
-by stable identity, so a newly offered obligation counts once while unchanged
-visibility does not reset the streak. Finish alone is
-not progress. The default `no_progress_continuations = 0` therefore parks a read-only
-`on_change` role after its first `continue`/`bounded` unit without a selected
-progress signal. Every later unit with the same input observation advances the
-bounded streak whatever its finish outcome; progress or a changed observation,
-including a changed ready-work signature, starts a new streak. A
+without an observation the unit learned nothing. Cached CI state without a new
+queue delivery and finish alone are not progress. The default
+`no_progress_continuations = 0` parks a read-only `on_change` role after its
+first `continue`/`bounded` unit without a selected progress signal. All outcomes
+advance the streak for the same role, signal selection and ready-work observation
+unless a selected signal qualifies as progress. Alternating between changing and
+repeating a note cannot renew the allowance unless `state` is selected. A
 missing-finish continuation may still use the full work grant when no tool was
 called; otherwise it remains finish-only. Operators may allow 0–100
 consecutive no-progress continuations for read-only on-change roles. Writer

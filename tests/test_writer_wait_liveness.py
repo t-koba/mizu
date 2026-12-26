@@ -712,7 +712,7 @@ class WriterParkingTests(Fixture):
     def test_retired_conversions_cannot_be_sealed(self):
         from mizu_development.finish import progress_record
         from mizu_development.progress import ObsoleteProgressRecord
-        current = progress_record({}, "worker", self.config.limits.progress_signals, {}, "wait",
+        current = progress_record({}, "worker", self.config.limits.progress_signals, {},
                                   ready_work=None, ready_work_signature=None, ready_inventory=None)
         for schema, kind, reason in (
                 (6, "ci", "ready_work_with_pending_structured_wait"),
