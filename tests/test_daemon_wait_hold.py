@@ -177,7 +177,6 @@ class AdmissionQueueWakeTests(Fixture):
             patch("mizu.daemon_runtime.Project", return_value=project),
             patch("mizu.runtime.editor.ingest"),
             patch("mizu.daemon_runtime.should_run", return_value=True),
-            patch("mizu_development.vcs_poll.vcs_poll_enabled", return_value=False),
             patch("mizu.probes.service_due", return_value=None),
             patch("mizu.probes.next_deadline", return_value=None),
             patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None),

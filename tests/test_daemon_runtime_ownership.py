@@ -175,7 +175,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=self.config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=True),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
@@ -215,7 +214,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=config),
               patch.object(daemon_runtime, "Project", return_value=project),
               patch.object(daemon_runtime, "should_run", return_value=True),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
@@ -258,7 +256,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=False),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
@@ -306,7 +303,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=self.config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=True),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.daemon_wake, "wait"),
@@ -488,7 +484,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(self.project.snapshots, "get",
                            return_value={"state": "run"})):
             self.assertEqual(daemon_runtime._wake_deadline(
@@ -521,7 +516,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(self.project.snapshots, "get",
                            return_value={"state": "run"})):
             # The pause crossed between admission and deadline calculation: the
@@ -576,7 +570,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(self.project.snapshots, "get",
                            return_value={"state": "run"})):
             first = daemon_runtime._wake_deadline(
@@ -604,7 +597,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at",
                            return_value=None),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch.object(daemon_runtime.scoped_pause, "next_time_end",
                            return_value=None) as read):
             self.assertIsNone(daemon_runtime._wake_deadline(
@@ -698,8 +690,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime.time, "time", return_value=wall),
               patch("mizu.probes.next_deadline", return_value=wall - 10),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
-              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False)):
+              patch.object(daemon_runtime.check_jobs, "deferral", return_value=None)):
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))
             self.assertEqual(project.control_reads, 1)
@@ -802,7 +793,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
               patch.object(daemon_runtime, "load", return_value=self.config),
               patch.object(daemon_runtime, "Project", return_value=self.project),
               patch.object(daemon_runtime, "should_run", return_value=False) as admission,
-              patch.object(vcs_poll, "vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),

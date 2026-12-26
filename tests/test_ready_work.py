@@ -292,7 +292,6 @@ class ReadyWorkTests(Fixture):
         with patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=deadline_wait), \
              patch("mizu.runtime.threading.Event", return_value=event), \
              patch("mizu.daemon_runtime.load", return_value=config), \
-             patch("mizu_development.vcs_poll.vcs_poll_enabled", return_value=False), \
              patch("mizu.probes.service_due", return_value=None), \
              patch("mizu.runtime.time.monotonic", side_effect=lambda: ticks[0]), \
              patch("mizu.probes.next_deadline", return_value=None), patch("builtins.print"), \

@@ -602,8 +602,7 @@ class WriterParkingTests(Fixture):
         message = queues.append("notices", {"body": "Recheck"}, "operator", deliver_at=delivery)
         with (patch.object(daemon_runtime.time, "time", return_value=now.timestamp()),
               patch.object(daemon_runtime.time, "monotonic", return_value=1000),
-              patch("mizu.probes.next_deadline", return_value=None),
-              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False)):
+              patch("mizu.probes.next_deadline", return_value=None)):
             self.assertAlmostEqual(daemon_runtime._wake_deadline(
                 self.config, self.project, self.project.name, "worker", 0), 1300)
         self.assertFalse(should_run(self.project, parked, role_name="worker"))
