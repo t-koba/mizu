@@ -16,11 +16,11 @@ from mizu_development.progress import continues, matches_seal
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
 
 MAX_PENDING = 64
-MAX_PER_ROLE = 2  # One reserved root plus its immediate, not-yet-eligible child.
+MAX_PER_ROLE = 2  # One executing root plus its immediate, not-yet-eligible child.
 POINTER_BYTES = 64 * 1024
 RUN_BYTES = 1024 * 1024
 _RUN = re.compile(r"[0-9a-f]{32}\Z")
-_FIELDS = {"role", "source_run", "snapshot", "successor", "state"}
+_FIELDS = {"role", "source_run", "snapshot", "successor"}
 
 
 def _matches(pattern, value):
@@ -32,9 +32,9 @@ def _successor(role, source_run, snapshot):
 
 
 def entries(pointer):
-    """Validate optional version-1 pointer metadata (64 rows, fixed fields).
+    """Validate optional version-2 pointer metadata (64 rows, fixed fields).
 
-    A role has at most two rows: a reserved parent and its committed
+    A role has at most two rows: a started parent and its committed
     child, linked by parent.successor == child.source_run. Return parents first
     regardless of on-disk order. A child becomes a root only when the parent is
     atomically retired; no separate promotion write or link field is needed.
@@ -48,7 +48,7 @@ def entries(pointer):
         return []
     value = pointer["continuations"]
     if (not isinstance(value, dict) or set(value) != {"version", "entries"}
-            or type(value["version"]) is not int or value["version"] != 1
+            or type(value["version"]) is not int or value["version"] != 2
             or not isinstance(value["entries"], list) or len(value["entries"]) > MAX_PENDING):
         raise Denied("Invalid continuation registry")
     sources, successors = set(), set()
@@ -61,7 +61,6 @@ def entries(pointer):
                 or not _matches(DIGEST, row["snapshot"])
                 or not _matches(_RUN, row["successor"])
                 or row["successor"] != _successor(row["role"], row["source_run"], row["snapshot"])
-                or row["state"] not in ("committed", "reserved")
                 or row["source_run"] in sources
                 or row["successor"] in successors):
             raise Denied("Invalid continuation entry")
@@ -79,8 +78,7 @@ def entries(pointer):
         if len(group) == 2:
             parent = roots[0]
             child = next(r for r in group if r is not parent)
-            if (parent["state"] != "reserved" or child["state"] == "reserved"
-                    or child["source_run"] != parent["successor"]):
+            if child["source_run"] != parent["successor"]:
                 raise Denied("Invalid continuation child")
             children.add(child["source_run"])
     return sorted(result, key=lambda row: row["source_run"] in children)
@@ -93,8 +91,8 @@ def pointer_at(root):
     return pointer
 
 
-def _with_entries(pointer, rows):
-    return {**pointer, "continuations": {"version": 1, "entries": rows}}
+def _metadata(rows):
+    return {"continuations": {"version": 2, "entries": rows}} if rows else {}
 
 
 def publication_metadata(store, pointer, snapshot, yielded_by):
@@ -117,8 +115,7 @@ def publication_metadata(store, pointer, snapshot, yielded_by):
         chain = [row for row in rows if row["role"] == role]
         if chain:
             parent = chain[0]
-            if (len(chain) >= MAX_PER_ROLE or parent["state"] != "reserved"
-                    or parent["successor"] != source):
+            if len(chain) >= MAX_PER_ROLE or parent["successor"] != source:
                 raise Busy("Writer already has a pending continuation")
             _, started = _started(store, parent)
         else:
@@ -135,9 +132,9 @@ def publication_metadata(store, pointer, snapshot, yielded_by):
                     or not matches_seal(snapshot, result.get("finish"))))):
             raise Denied("Continuation source is terminal or mismatched")
         rows.append({"role": role, "source_run": source, "snapshot": snapshot["id"],
-                     "successor": _successor(role, source, snapshot["id"]), "state": "committed"})
-        entries(_with_entries(pointer, rows))
-    return {"continuations": {"version": 1, "entries": rows}} if rows else {}
+                     "successor": _successor(role, source, snapshot["id"])})
+        entries(_metadata(rows))
+    return _metadata(rows)
 
 
 def ready(store, role):
@@ -156,7 +153,7 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
     observe one identity and the then-current tree, not the yield's old tree.
     Yield None for no matching committed intent (a stale wake). Otherwise
     hold all execution exclusions until Engine acceptance/settlement completes.
-    Retries reserve the same ID. No registry mutation precedes admission.
+    Admission never mutates the commitment; started.json fences execution.
     """
     role = engine.config.roles.get(role_name)
     if role_name not in project.roles or role is None or role.workspace != "write":
@@ -192,9 +189,6 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
                 # Validate the current history generation as well as manifest.
                 if store._history_ids()[-1] != current["id"]:
                     raise Denied("Continuation publication pointer mismatch")
-                if row["state"] != "reserved":
-                    row["state"] = "reserved"
-                    publish_pointer(store.root, _with_entries(pointer, rows), name="current.json")
                 descriptor = {**row, "current_snapshot": current["id"],
                               "next_step": seal.get("next_step"),
                               "admission_elapsed_seconds": elapsed}
@@ -308,10 +302,14 @@ def _unstarted_directory(directory):
                 raise Denied("Continuation run has files without a durable start")
 
 
-def _require_reserved_root(store, row):
-    root = ready(store, row["role"])
-    if root is None or identity(root) != identity(row) or root["state"] != "reserved":
-        raise Denied("Continuation requires the reserved root")
+def _root_start(store, row):
+    chain = [r for r in entries(pointer_at(store.root)) if r["role"] == row["role"]]
+    if not chain or chain[0] != identity(row):
+        raise Denied("Continuation requires the committed root")
+    directory, started = _started(store, row)
+    if started is None and len(chain) > 1:
+        raise Denied("Published continuation child without its parent's start")
+    return directory, started
 
 
 def recover(store, row):
@@ -322,8 +320,7 @@ def recover(store, row):
     records interruption without attempting publication or provider replay.
     The registry remains pinned if any evidence write or settlement fails.
     """
-    _require_reserved_root(store, row)
-    directory, started = _started(store, row)
+    directory, started = _root_start(store, row)
     if started is None:
         _unstarted_directory(directory)
         return None
@@ -360,8 +357,7 @@ def recover(store, row):
 
 def start(store, row, started):
     """Durable create-only acceptance before active pointer/model execution."""
-    _require_reserved_root(store, row)
-    directory, previous = _started(store, row)
+    directory, previous = _root_start(store, row)
     if previous is not None:
         raise Denied("Continuation already started")
     _unstarted_directory(directory)
@@ -398,6 +394,7 @@ def settle(store, row):
         root = next(r for r in rows if r["role"] == row["role"])
         if current != root:
             raise Denied("Continuation settlement binding mismatch")
-        publish_pointer(store.root, _with_entries(pointer, [r for r in rows if r != current]),
-                        name="current.json")
+        pointer.pop("continuations")
+        pointer.update(_metadata([r for r in rows if r != current]))
+        publish_pointer(store.root, pointer, name="current.json")
     return True

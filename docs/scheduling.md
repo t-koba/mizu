@@ -88,7 +88,7 @@ gets no event units. Continuations, schedules and daemon loops are unaffected.
 
 `should_run` (`src/mizu/role_admission.py`, re-exported from `mizu.runtime`) is the writer-daemon readiness gate. It
 first rejects unarmed/paused/draining control (and deferred sandbox-check
-waits). For an enabled writer, an exact committed/reserved internal continuation
+waits). For an enabled writer, an exact committed internal continuation
 then supplies readiness, subject to the producer veto. See [the registry](#internal-writer-continuation-registry).
 Otherwise it checks changed goal digest and operator wake-generation, then a
 new exact item-wait fact, an observer-only lazy queue-consumer wake, owned check-result
@@ -364,7 +364,7 @@ subscribed-event gate. A changed code snapshot bypasses the skip for either
 workspace mode. The recorded
 `admission` label is `queue` / `wait` / `operator` /
 `ready_work` / `wake_rule` / `next_task` / `change` / `schedule`, or `continuation` for an exact internal
-committed/reserved intent. Such an intent bypasses both dispatch skips, not
+committed intent. Such an intent bypasses both dispatch skips, not
 control/producer/check holds or fresh admission checks. Without that intent,
 existing event labels take precedence over ready work;
 read-only observers use `ready_work` for event-triggered or unchanged-code
@@ -1523,14 +1523,14 @@ drain/deadline wrap-up and model arguments never create intents.
    resource-blocked-head behavior. With `wait=True` it joins the FIFO tail;
    a failed or cancelled admission retains the same intent. No publication
    lock is held while waiting. After admission it re-reads the pending entry
-   and current published snapshot, persists state `reserved`, and yields a
+   and current published snapshot without rewriting either, then yields a
    descriptor under the execution exclusions. That descriptor names the
    **then-current** tree and the stable successor identity, not the old yield
    tree. Engine uses this path instead of ordinary admission only when it
-   observes a committed/reserved intent. An ordinary wake that discovers a new
+   observes a committed intent. An ordinary wake that discovers a new
    intent after queueing skips without allocating a random successor. Racing
    consumers that find their exact intent already settled likewise skip.
-5. The enabled writer's committed/reserved intent admits daemon readiness even
+5. The enabled writer's committed intent admits daemon readiness even
    when ordinary progress policy parks the published head. Armed, paused, draining, check-wait and producer gates remain in
    force. Event/on-change dispatch also recognizes this exact intent, without
    turning ordinary `continue` into an unconditional wake.
@@ -1552,7 +1552,7 @@ drain/deadline wrap-up and model arguments never create intents.
    malformed, unsafe or unreadable evidence fails closed, retaining the row.
    Active pointers matching the recovered ID are cleared; no provider state
    is invented or resumed by recovery.
-8. For committed/reserved root rows, only a durable matching start plus terminal
+8. For committed root rows, only a durable matching start plus terminal
    result allows atomic retirement of that exact row. Engine keeps it throughout
    execution; failed retirement leaves the terminal record pinned for a later
    idempotent reconciliation.
@@ -1563,7 +1563,7 @@ drain/deadline wrap-up and model arguments never create intents.
 ### One bounded next-yield child
 
 An executing continuation successor can publish one same-role child intent.
-The parent row must be `reserved`, its `successor` must equal the child's
+The parent row’s `successor` must equal the child's
 `source_run`, and its durable `started.json` must carry the parent's exact
 continuation identity. The child still needs a new continuation seal based on
 its own started input and the current head. Unrelated same-role publication of an intent
@@ -1577,7 +1577,7 @@ parent retirement; that same pointer replacement exposes the child as the new
 root.
 Settlement matches the full identity, not merely the role: replaying settlement
 of an already-retired parent cannot consume its child or later same-role rows.
-Once the child is the reserved, executing root, it may publish its own child;
+Once the child is the executing root, it may publish its own child;
 there are never more than two pending rows for that role. This is bounded
 chaining support only, not a yield producer or a change to ordinary `continue`.
 
@@ -1592,15 +1592,17 @@ publication. Engine retains identity ownership outside its releasable admission
 stack. Process death releases ownership; the durable start then fences recovery.
 
 The optional pointer member is exactly
-`continuations = {version: 1, entries: [...]}`. Each row contains `role`
+`continuations = {version: 2, entries: [...]}`. Each row contains `role`
 (a normal bounded role ID), `source_run` (32 lowercase hex), `snapshot`
-(64 lowercase hex), `successor` (32 lowercase hex), and `state`
-(`committed` or `reserved`). The successor is the first 32 hex
+(64 lowercase hex), and `successor` (32 lowercase hex). Presence is commitment;
+the invocation lock owns admission, and `started.json` proves execution.
+The successor is the first 32 hex
 characters of SHA-256 over canonical JSON
 `["writer-continuation-v1", role, source_run, snapshot]`; validation recomputes
 it. Source runs and successors must each be unique. A role has one root and
-at most one immediate child (two pending rows); the parent must be reserved,
-the child committed, and the exact successor/source link must hold.
+at most one immediate child (two pending rows); the exact successor/source
+link must hold. A child proves the parent started: if that start record is
+missing, recovery refuses to dispatch the parent again.
 Unrelated, cross-role, malformed or deeper chains fail closed. There are at
 most 64 rows per project; pointer reads are bounded to 64 KiB and source
 run-envelope reads to 1 MiB. Missing metadata means no

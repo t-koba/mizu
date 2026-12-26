@@ -46,7 +46,6 @@ class SafePointPreemptionTests(Fixture):
         self.assertEqual(snapshot["outcome"], "continue")
         intent = ready(project.snapshots, "worker")
         self.assertIsNotNone(intent)
-        self.assertEqual(intent["state"], "committed")
         self.assertEqual(intent["source_run"], result["run"])
         self.assertEqual(intent["snapshot"], snapshot["id"])
         self.assertNotEqual(intent["successor"], result["run"])
@@ -287,7 +286,6 @@ class SafePointPreemptionTests(Fixture):
         intent = ready(project.snapshots, 'worker')
         self.assertEqual(intent['source_run'], result['run'])
         self.assertNotEqual(intent['source_run'], marker['run'])
-        self.assertEqual(intent['state'], 'committed')
         self.assertIsNone(safe_point.read(project.snapshots))
         self.assert_dirty(project)
         # Existing continuation admission owns its exactly-once successor.

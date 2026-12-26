@@ -86,7 +86,7 @@ def _inspect(store, row, pointer):
         matching = [r for r in rows if r['source_run'] == row['run']]
         if not bounded and continues(store.config, row['role'], target):
             if (len(matching) != 1 or matching[0]['role'] != row['role']
-                    or matching[0]['snapshot'] != target['id'] or matching[0]['state'] != 'committed'):
+                    or matching[0]['snapshot'] != target['id']):
                 raise Denied('Safe-point continuation commitment is unconfirmed')
         elif matching:
             raise Denied('Unexpected safe-point continuation')

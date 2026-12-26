@@ -1964,10 +1964,11 @@ semantics. Validation, byte bounds and corrupt-state refusals still apply.
 
 ### Failed cooperative safe-point seals
 
-Before installing, drain any pending yields under the running version. The
-`current.json` successor registry accepts only committed or reserved entries;
-an unpublished intent there stops admission. Resolve it under the producing
-version rather than deleting rows or claiming a publication from a manifest.
+Before installing, drain pending yields under the running version. The optional
+`current.json` successor registry requires [version 2](scheduling.md#ownership-and-bounds).
+After draining, remove any empty obsolete registry member offline, preserving
+the snapshot and history pointers. Never discard pending entries or infer
+publication from a manifest.
 
 When configured safe-point preemption attempts its finish-only seal, the host
 first durably creates `safe-point.json` under the writer/workspace exclusions.
@@ -1993,7 +1994,7 @@ Recovery publishes the model's normal finish outcome; existing run-bound policy
 may record `bounded` instead. Only `continue` commits a new continuation through
 existing exactly-once admission; `wait`, `blocked`, `done`, and `bounded` do not
 force re-entry (`done` still requires passing verification). An unpublished yield leaves no successor row. A
-previously reserved successor is first reconciled by its existing admission
+previously started successor is first reconciled by its existing admission
 owner, never replayed. It may therefore take a subsequent ordinary wake to begin
 recovery. No failed attempt's original evidence is rewritten by recovery.
 

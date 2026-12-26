@@ -88,8 +88,8 @@ class ContinuationTests(ContinuationFixture):
             self.assertIsNone(reserved)
         self.store.publish(snapshot, yielded_by=("worker", source))
         row = c.ready(self.store, "worker")
-        self.assertEqual((row["state"], row["source_run"], row["snapshot"]),
-                         ("committed", source, snapshot["id"]))
+        self.assertEqual((row["source_run"], row["snapshot"]),
+                         (source, snapshot["id"]))
         self.assertEqual(row["successor"], c._successor("worker", source, snapshot["id"]))
 
     def test_publication_failure_after_pointer_commit_recovers_exact_seal(self):
@@ -104,12 +104,12 @@ class ContinuationTests(ContinuationFixture):
         restarted = Project(self.config, self.project.name)
         self.assertEqual(restarted.snapshots.get()["id"], snapshot["id"])
         row = c.ready(restarted.snapshots, "worker")
-        self.assertEqual((row["state"], row["successor"], row["snapshot"]),
-                         ("committed", expected, snapshot["id"]))
+        self.assertEqual((row["successor"], row["snapshot"]),
+                         (expected, snapshot["id"]))
         with c.reservation(Engine(self.config), restarted, "worker") as reserved:
             self.assertEqual(c.identity(reserved), c.identity(row))
             self.assertEqual(reserved["current_snapshot"], snapshot["id"])
-        self.assertEqual(c.ready(restarted.snapshots, "worker")["state"], "reserved")
+        self.assertEqual(c.ready(restarted.snapshots, "worker"), row)
 
     def test_later_publications_preserve_proof_beyond_history_window(self):
         original, snapshot = self.committed()
@@ -213,7 +213,7 @@ class ContinuationTests(ContinuationFixture):
                 self.assertEqual(reserved["snapshot"], snapshot["id"])
         rows = c.entries(c.pointer_at(self.store.root))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["state"], "reserved")
+        self.assertEqual(rows[0], original)
         # Reservation alone is not a run; only Engine accepts the identity.
         self.assertFalse((self.store.root / "runs" / original["successor"]).exists())
 
@@ -233,16 +233,6 @@ class ContinuationTests(ContinuationFixture):
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, ["busy"])
             self.assertEqual(reserved["successor"], original["successor"])
-        with c.reservation(self.engine, self.project, "worker") as reserved:
-            self.assertEqual(reserved["successor"], original["successor"])
-
-    def test_reservation_write_failure_leaves_same_committed_intent(self):
-        self.committed()
-        original = c.ready(self.store, "worker")
-        with patch.object(c, "publish_pointer", side_effect=OSError("disk failure")):
-            with self.assertRaises(OSError), c.reservation(self.engine, self.project, "worker"):
-                pass
-        self.assertEqual(c.ready(self.store, "worker"), original)
         with c.reservation(self.engine, self.project, "worker") as reserved:
             self.assertEqual(reserved["successor"], original["successor"])
 
@@ -340,8 +330,8 @@ class ContinuationTests(ContinuationFixture):
         original, _ = self.committed()
         pointer = c.pointer_at(self.store.root)
         for value in (None, {"version": True, "entries": []},
-                      {"version": 1, "entries": [original] * 2},
-                      {"version": 1, "entries": [original] * (c.MAX_PENDING + 1)}):
+                      {"version": 2, "entries": [original] * 2},
+                      {"version": 2, "entries": [original] * (c.MAX_PENDING + 1)}):
             with self.subTest(value=type(value).__name__):
                 with self.assertRaises(Denied):
                     c.entries({"continuations": value})
@@ -378,7 +368,7 @@ class ContinuationTests(ContinuationFixture):
             with patch.object(_Queue, "attempt", ordered_attempt), \
                     patch.object(engine.stop, "wait", return_value=False):
                 with c.reservation(engine, self.project, "worker", wait=True) as reserved:
-                    self.assertEqual(reserved["state"], "reserved")
+                    self.assertIsNotNone(reserved)
         self.assertEqual(len(observed), 1)
         self.assertEqual(read_json(config.data / "slots/queue.json")["tickets"], [])
 
@@ -413,9 +403,9 @@ class ContinuationTests(ContinuationFixture):
         for index in range(c.MAX_PENDING):
             role, run, sid = f"writer-{index}", f"{index:032x}", f"{index:064x}"
             rows.append({"role": role, "source_run": run, "snapshot": sid,
-                         "successor": c._successor(role, run, sid), "state": "committed"})
+                         "successor": c._successor(role, run, sid)})
         pointer = c.pointer_at(self.store.root)
-        pointer["continuations"] = {"version": 1, "entries": rows}
+        pointer["continuations"] = {"version": 2, "entries": rows}
         self.assertEqual(len(c.entries(pointer)), c.MAX_PENDING)
         write_json(self.store.root / "current.json", pointer)
         self.assertLess((self.store.root / "current.json").stat().st_size, c.POINTER_BYTES)
@@ -468,7 +458,7 @@ class EngineContinuationTests(ContinuationFixture):
             dispatch = read_json(ctx.run_dir / "dispatch-attempts.json")["attempts"][0]
             self.assertEqual(dispatch["admission_id"], ctx._admission_id)
             self.assertEqual(read_json(self.project.root / "active/worker.json")["run"], ctx.run_dir.name)
-            self.assertEqual(c.ready(self.store, "worker")["state"], "reserved")
+            self.assertEqual(c.ready(self.store, "worker"), original)
         driver = ScriptDriver(work)
         result = Engine(self.config, driver=driver).run(self.project, "worker", event_trigger=True)
         self.assertEqual(result["run"], original["successor"])
@@ -492,7 +482,7 @@ class EngineContinuationTests(ContinuationFixture):
                     engine.run(self.project, "worker", retry_busy=True)
             with self.assertRaisesRegex(Busy, "Older execution admission is ready"):
                 engine.run(self.project, "worker")
-            self.assertEqual(c.ready(self.store, "worker")["state"], "committed")
+            self.assertEqual(c.ready(self.store, "worker"), original)
             with older.attempt(enqueue=True):
                 with self.assertRaises(Busy):
                     engine.run(self.project, "worker")
@@ -848,7 +838,7 @@ class ChainedContinuationTests(ContinuationFixture):
         parent = self.running_parent()
         child, seal = self.child(parent)
         self.assertEqual(c.MAX_PER_ROLE, 2)
-        self.assertEqual((child["source_run"], child["state"]), (parent["successor"], "committed"))
+        self.assertEqual(child["source_run"], parent["successor"])
         self.reverse_rows()
         self.assertEqual([c.identity(r) for r in self.rows()],
                          [c.identity(parent), c.identity(child)])
@@ -877,7 +867,7 @@ class ChainedContinuationTests(ContinuationFixture):
                 "started_at": now()})
         self.assertFalse(directory.exists())
         self.assertTrue(c.settle(self.store, parent))
-        self.assertEqual(c.ready(self.store, "worker"), {**child, "state": "committed"})
+        self.assertEqual(c.ready(self.store, "worker"), child)
         self.assertTrue(c.settle(self.store, parent))  # Exact identity, not first role match.
         self.assertEqual(len(self.rows()), 1)
         with c.reservation(self.engine, self.project, "worker", expected=parent) as stale:
@@ -917,7 +907,7 @@ class ChainedContinuationTests(ContinuationFixture):
             with self.assertRaises(OSError):
                 c.settle(restarted, parent)
         reopened = Project(self.config, self.project.name).snapshots
-        self.assertEqual(c.ready(reopened, "worker"), {**child, "state": "committed"})
+        self.assertEqual(c.ready(reopened, "worker"), child)
         self.assertTrue(c.settle(reopened, parent))
         self.assertEqual(len(self.rows(reopened)), 1)
 
@@ -940,7 +930,7 @@ class ChainedContinuationTests(ContinuationFixture):
         rows = self.rows(restarted)
         self.assertEqual(len(rows), 2)
         child = rows[1]
-        self.assertEqual((child["source_run"], child["state"]), (parent["successor"], "committed"))
+        self.assertEqual(child["source_run"], parent["successor"])
         pointer = c.pointer_at(restarted.root)
         restarted.publish(seal, yielded_by=("worker", parent["successor"]))
         self.assertEqual(c.pointer_at(restarted.root), pointer)
@@ -979,6 +969,14 @@ class ChainedContinuationTests(ContinuationFixture):
         child = rows[1]
         with c.reservation(Engine(self.config), restarted, "worker") as root:
             self.assertEqual(c.identity(root), c.identity(parent))
+            # The published child proves execution even if its parent's
+            # run directory was lost. Never re-dispatch that parent.
+            start = self.store.root / "runs" / parent["successor"] / "started.json"
+            evidence = read_json(start)
+            start.unlink()
+            with self.assertRaises(Denied):
+                c.recover(restarted.snapshots, root)
+            write_json(start, evidence)
             c.recover(restarted.snapshots, root)
         self.assertEqual(c.ready(restarted.snapshots, "worker"), child)
         errors = []
@@ -1002,11 +1000,9 @@ class ChainedContinuationTests(ContinuationFixture):
             self.assertEqual(c.recover(restarted.snapshots, root)["status"], "interrupted")
         self.assertEqual(self.rows(restarted.snapshots), [])
 
-    def test_child_requires_reserved_exact_and_durably_started_parent(self):
+    def test_child_requires_exact_durable_parent_start(self):
         original, _ = self.committed()
         seal = self.next_seal(original)
-        with self.assertRaisesRegex(Busy, "pending continuation"):
-            self.publish_yield(original["successor"], seal)
         with c.reservation(self.engine, self.project, "worker") as parent:
             pass
         with self.assertRaisesRegex(Denied, "exact started writer"):
@@ -1037,7 +1033,6 @@ class ChainedContinuationTests(ContinuationFixture):
         parent = self.running_parent()
         child, _ = self.child(parent)
         parent = {key: parent[key] for key in c._FIELDS}
-        child = {**child, "state": "committed"}
         def changed(row, **updates):
             row = {**row, **updates}
             row["successor"] = c._successor(row["role"], row["source_run"], row["snapshot"])
@@ -1046,19 +1041,16 @@ class ChainedContinuationTests(ContinuationFixture):
         invalid = [
             [parent, changed(child, source_run=uuid.uuid4().hex)],
             [parent, changed(child, role="reporter")],
-            [{**parent, "state": "committed"}, child],
-            [{**parent, "state": "surprise"}, child],
-            [parent, {**child, "state": "reserved"}],
             [parent, {**child, "extra": True}],
             [parent, {**child, "successor": uuid.uuid4().hex}],
             [parent, child, grandchild],
         ]
-        self.assertEqual(c.entries({"continuations": {"version": 1, "entries": [child, parent]}}),
+        self.assertEqual(c.entries({"continuations": {"version": 2, "entries": [child, parent]}}),
                          [parent, child])
         pointer = c.pointer_at(self.store.root)
         for rows in invalid:
             with self.subTest(rows=rows):
-                malformed = {**pointer, "continuations": {"version": 1, "entries": rows}}
+                malformed = {**pointer, "continuations": {"version": 2, "entries": rows}}
                 with self.assertRaises(Denied):
                     c.entries(malformed)
                 write_json(self.store.root / "current.json", malformed)
@@ -1083,7 +1075,7 @@ class ChainedContinuationTests(ContinuationFixture):
         self.assertTrue(c.settle(self.store, parent))
         self.terminal(reserved, next_seal)
         self.assertTrue(c.settle(self.store, reserved))
-        self.assertEqual(c.ready(self.store, "worker"), {**grandchild, "state": "committed"})
+        self.assertEqual(c.ready(self.store, "worker"), grandchild)
 
     def test_chain_retention_pins_both_seals_and_all_three_run_identities(self):
         parent = self.running_parent()

@@ -26,7 +26,7 @@ class DaemonFacts:
     armed: bool = False
     paused: bool = False
     draining: bool = False
-    # Exact committed/reserved internal writer intent, never a prepared seal.
+    # Exact committed internal writer intent, never a prepared seal.
     continuation_ready: bool = False
     # ``None`` means the runtime has not collected this next fact yet. The
     # evaluator returns which fact to collect, preserving short-circuit I/O.
