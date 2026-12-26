@@ -10,7 +10,7 @@ from mizu.fs import DIGEST, canonical, digest, identifier, lock
 
 from . import lifecycle, ready_index, waits, work_bounds, work_rows
 from .creation import ITEM_ID
-from .progress import validate_progress
+from .progress import manages_work, validate_progress
 
 
 def cursor_key(cursor: str | None):
@@ -319,7 +319,7 @@ def blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
 
 def _has_ready_work(project, role=None) -> bool:
     try:
-        if role is not None and "work_items_transition" not in role.capabilities:
+        if role is not None and not manages_work(role):
             return False
         options = {"role_name": role.name} if role is not None else {}
         return bool(page_ready(project.work_items, limit=1, **options)["items"])

@@ -43,11 +43,17 @@ class UnitFinishTests(Fixture):
 
     def test_finish_only_wait_cannot_park_beyond_the_default(self):
         self.assert_finish_denied("wait_for_check", wait_for_check="")
-        ctx = self.context()
-        self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
-                                         "summary": "Nothing new", "state": "Idle"}),
-                         {"sealed": True})
-        self.assertEqual(ctx.finished["wait_seconds"], self.config.limits.default_wait_seconds)
+        for name, manages in (("worker", True), ("worker", False), ("reporter", True)):
+            with self.subTest(role=name, manages=manages):
+                ctx = self.context(name)
+                caps = ("finish", "work_items_transition") if manages else ("finish",)
+                ctx.role = dataclasses.replace(ctx.role, capabilities=caps)
+                contract = _writer_continuation_contract(ctx.role.finish_outcomes, self.config, ctx.role)
+                self.assertEqual("finish-only wait" in contract, manages)
+                ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
+                                "summary": "Nothing new", "state": "Idle"})
+                self.assertEqual(ctx.finished["wait_seconds"],
+                                 self.config.limits.default_wait_seconds if manages else 86400)
         ctx = self.context()
         with patch.object(ctx, "activity_summary",
                           return_value={"counts": {"tool_call:read": 1}}):

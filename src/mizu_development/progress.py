@@ -83,9 +83,14 @@ def handoff_step(owner, record) -> str | None:
     return validate_next_step(record["next_step"]) if "next_step" in record else None
 
 
+def manages_work(role) -> bool:
+    """Ready-work reactions and their parking bound follow transition authority."""
+    return role is not None and "work_items_transition" in role.capabilities
+
+
 def bare_wait_policy(role) -> str | None:
     """Only publishers managing work must justify indefinite parking."""
-    if role is not None and role.workspace == "write" and "work_items_transition" in role.capabilities:
+    if manages_work(role) and role.workspace == "write":
         return "allow" if role.ready_work_bare_wait == "allow" else "refuse"
     return None
 

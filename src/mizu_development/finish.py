@@ -23,7 +23,7 @@ from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
-                       bare_wait_policy, handoff_step, progress_self_admits,
+                       bare_wait_policy, handoff_step, manages_work, progress_self_admits,
                        validate_progress, validate_ready_inventory)
 
 
@@ -233,9 +233,17 @@ def resolve_parking(context, finished) -> int:
     check = "wait_for_check" in finished
     requested = finished.get("wait_seconds", limits.default_wait_seconds if check else 0)
     wait = min(requested, limits.maximum_wait_seconds)
-    if context.role.workspace != "write":
-        return wait
+    if context.role.workspace == "write":
+        _publisher_facts(context, finished)
+    if (finished["finish_effects"]["waiting"] and wait > limits.default_wait_seconds
+            and manages_work(context.role) and not check and not finished.get("ack_events")):
+        from mizu.run_health import finish_only_activity
+        if finish_only_activity(context.activity_summary()):
+            return limits.default_wait_seconds
+    return wait
 
+
+def _publisher_facts(context, finished):
     # Preserve observation order: author notices, handoff parent, ready page.
     context.finish_ready_work = None
     context.finish_ready_inventory = {"status": "unknown"}
@@ -249,13 +257,6 @@ def resolve_parking(context, finished) -> int:
     _record_ready_inventory(context)
     if effects["waiting"]:
         _record_parking_facts(context, finished)
-        # A finish-only park cannot postpone admission reactions for longer
-        # than the default unless it consumes a fact or names a check.
-        if wait > limits.default_wait_seconds and not check and not finished.get("ack_events"):
-            from mizu.run_health import finish_only_activity
-            if finish_only_activity(context.activity_summary()):
-                return limits.default_wait_seconds
-    return wait
 
 
 def _record_ready_inventory(context):
