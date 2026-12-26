@@ -8,83 +8,19 @@ from __future__ import annotations
 import stat
 import time
 
-from .errors import Denied, Busy
+from .errors import Denied
+from .pending_units import PendingUnits, identity
 from .snapshot import pointer_at
 from .run_records import RUN_BYTES, RUN_ID, require_unit_start, valid_envelopes, writer_start
 from mizu_development.progress import handoff_step, matches_seal, requires_successor
-from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, sync_dir
-
-MAX_PENDING = 64
-MAX_PER_ROLE = 2  # One executing root plus its immediate, not-yet-eligible child.
-_FIELDS = {"role", "source_run", "snapshot", "successor"}
+from .fs import DIGEST, ID, canonical, lock, publish_pointer, read_json, write_json, now, sync_dir
 
 
 def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def _successor(role, source_run, snapshot):
-    return digest(canonical(["writer-continuation-v1", role, source_run, snapshot]))[:32]
-
-
-def entries(pointer):
-    """Validate optional version-2 pointer metadata (64 rows, fixed fields).
-
-    A role has at most two rows: a started parent and its committed
-    child, linked by parent.successor == child.source_run. Return parents first
-    regardless of on-disk order. A child becomes a root only when the parent is
-    atomically retired; no separate promotion write or link field is needed.
-
-    Local coordination data, never model input. Unknown shapes fail closed;
-    absent metadata is an empty registry. Returned rows are copies.
-    """
-    if not isinstance(pointer, dict):
-        raise Denied("Invalid continuation publication pointer")
-    if "continuations" not in pointer:
-        return []
-    value = pointer["continuations"]
-    if (not isinstance(value, dict) or set(value) != {"version", "entries"}
-            or type(value["version"]) is not int or value["version"] != 2
-            or not isinstance(value["entries"], list) or len(value["entries"]) > MAX_PENDING):
-        raise Denied("Invalid continuation registry")
-    sources, successors = set(), set()
-    roles = {}
-    result = []
-    for row in value["entries"]:
-        if (not isinstance(row, dict) or set(row) != _FIELDS
-                or not _matches(ID, row["role"])
-                or not _matches(RUN_ID, row["source_run"])
-                or not _matches(DIGEST, row["snapshot"])
-                or not _matches(RUN_ID, row["successor"])
-                or row["successor"] != _successor(row["role"], row["source_run"], row["snapshot"])
-                or row["source_run"] in sources
-                or row["successor"] in successors):
-            raise Denied("Invalid continuation entry")
-        roles.setdefault(row["role"], []).append(row)
-        sources.add(row["source_run"])
-        successors.add(row["successor"])
-        result.append(dict(row))
-    children = set()
-    for group in roles.values():
-        if len(group) > MAX_PER_ROLE:
-            raise Denied("Continuation chain is too deep")
-        roots = [r for r in group if r["source_run"] not in successors]
-        if len(roots) != 1:
-            raise Denied("Invalid continuation chain")
-        if len(group) == 2:
-            parent = roots[0]
-            child = next(r for r in group if r is not parent)
-            if child["source_run"] != parent["successor"]:
-                raise Denied("Invalid continuation child")
-            children.add(child["source_run"])
-    return sorted(result, key=lambda row: row["source_run"] in children)
-
-
-def _metadata(rows):
-    return {"continuations": {"version": 2, "entries": rows}} if rows else {}
-
-
-def publication_metadata(store, rows, snapshot, yielded_by):
+def publication_metadata(store, pending, snapshot, yielded_by):
     """Under publication.lock, commit a successor only with its new source seal.
 
     The caller owns execution exclusions. Snapshot publication checks the
@@ -98,13 +34,10 @@ def publication_metadata(store, rows, snapshot, yielded_by):
                 or not snapshot.get("parent")):
             raise Denied("Continuation source binding mismatch")
         handoff_step(store.config.roles.get(role), snapshot, publishing=True)
-        if len(rows) >= MAX_PENDING:
-            raise Busy("Continuation registry is full")
-        chain = [row for row in rows if row["role"] == role]
-        if chain and (len(chain) >= MAX_PER_ROLE or chain[0]["successor"] != source):
-            raise Busy("Writer already has a pending continuation")
+        root = pending.roots.get(role)
+        pending = pending.extended(role, source, snapshot["id"])
         directory, started = writer_start(store, source, role, snapshot["parent"])
-        if chain and started.get("continuation") != identity(chain[0]):
+        if root and started.get("continuation") != root:
             raise Denied("Continuation start binding mismatch")
         result, error = _writer_records(directory)
         if (error is not None
@@ -114,22 +47,14 @@ def publication_metadata(store, rows, snapshot, yielded_by):
                     or not matches_seal(snapshot, result.get("finish"))
                     or not requires_successor(result["finish"])))):
             raise Denied("Continuation source is terminal or mismatched")
-        rows.append({"role": role, "source_run": source, "snapshot": snapshot["id"],
-                     "successor": _successor(role, source, snapshot["id"])})
-        entries(_metadata(rows))
-    return _metadata(rows)
-
-
-def ready(store, role):
-    """Read the root intent only; a linked child is never independently ready."""
-    return next((row for row in entries(pointer_at(store.root)) if row["role"] == role), None)
+    return pending.metadata()
 
 
 def bind(store, expected, role):
     """Under execution exclusions, bind a committed root to the current tree."""
     with lock(store.root / "locks" / "publication.lock"):
         pointer = pointer_at(store.root)
-        row = next((r for r in entries(pointer) if r["role"] == role.name), None)
+        row = PendingUnits(pointer).roots.get(role.name)
         if row != identity(expected):
             return None
         seal = store.get(row["snapshot"])
@@ -140,11 +65,6 @@ def bind(store, expected, role):
         if current != seal["id"]:
             store.get(current)  # Also validate the later manifest before recovery.
         return {**row, "current_snapshot": current, "next_step": step}
-
-
-def identity(row):
-    """Stable binding copied into started.json; reservation state is not identity."""
-    return {key: row[key] for key in ("role", "source_run", "snapshot", "successor")}
 
 
 def _started(store, row):
@@ -236,11 +156,11 @@ def _unstarted_directory(directory):
 
 
 def _root_start(store, row):
-    chain = [r for r in entries(pointer_at(store.root)) if r["role"] == row["role"]]
-    if not chain or chain[0] != identity(row):
+    pending = PendingUnits(pointer_at(store.root))
+    if pending.roots.get(row["role"]) != identity(row):
         raise Denied("Continuation requires the committed root")
     directory, started = _started(store, row)
-    if started is None and len(chain) > 1:
+    if started is None and row["successor"] in pending.sources:
         raise Denied("Published continuation child without its parent's start")
     return directory, started
 
@@ -306,17 +226,11 @@ def settle(store, row):
         return False
     with lock(store.root / "locks" / "publication.lock"):
         pointer = pointer_at(store.root)
-        rows = entries(pointer)
-        current = next((r for r in rows if identity(r) == identity(row)), None)
-        if current is None:
-            # A replay after retirement must not consume the now-root child
-            # (or any later row of the same role).
+        metadata = PendingUnits(pointer).retired(row)
+        if metadata is None:
             return True
-        root = next(r for r in rows if r["role"] == row["role"])
-        if current != root:
-            raise Denied("Continuation settlement binding mismatch")
         store._history_at(pointer)  # Never promote a child on a torn publication.
         pointer.pop("continuations")
-        pointer.update(_metadata([r for r in rows if r != current]))
+        pointer.update(metadata)
         publish_pointer(store.root, pointer, name="current.json")
     return True

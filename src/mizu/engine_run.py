@@ -17,7 +17,7 @@ import shutil
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, continuations, engine_admission, delegation_gates, delivery_settlement,
+from . import (check_jobs, continuations, pending_units, engine_admission, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
 from mizu_development import reviews, work_wait_results
@@ -402,7 +402,7 @@ class EngineRunMixin:
             # ownership until settlement so no peer recovers a live start.
             continuation_owner.enter_context(lock(
                 project.root / "locks" / f"continuation-{role_name}.lock", blocking=False))
-            if committed_handoff(project, role) != continuations.identity(intent):
+            if committed_handoff(project, role) != pending_units.identity(intent):
                 return None, None, None, {"skipped": "stale-continuation"}
         admission_elapsed, recovery = self._admit(project, role_name, role, stack, wait=retry_busy,
                                        enqueue=enqueue_busy, observation_sink=record_admission,
@@ -626,7 +626,7 @@ class EngineRunMixin:
                   "finish": state.context.finished, "model": state.model_result,
                   "snapshot": state.snapshot["id"],
                   **state.context.run_evidence(),
-                  **({"continuation": continuations.identity(state.continuation)}
+                  **({"continuation": pending_units.identity(state.continuation)}
                      if state.continuation is not None else {}),
                   **({"selection": state.decision} if state.decision else {})}
         state.result = result
@@ -840,7 +840,7 @@ class EngineRunMixin:
                 and context is not None
                 and context.finished is None and not context.host_cancelled()):
             result = {"run": run_id, "role": role_name, "status": "bounded",
-                      **({"continuation": continuations.identity(continuation)}
+                      **({"continuation": pending_units.identity(continuation)}
                          if continuation is not None else {}),
                       "bound": ("drain" if isinstance(exc, DrainYieldExceeded)
                                 else ("authority" if isinstance(exc, AuthorityGrantMismatch)
@@ -1024,7 +1024,7 @@ class EngineRunMixin:
                     "config_sha256": digest(self.config.file.read_bytes()),
                     "policy_sha256": digest(role_policy_bytes(role))}
         if continuation is not None:
-            started["continuation"] = continuations.identity(continuation)
+            started["continuation"] = pending_units.identity(continuation)
         _bound_started_evidence(started, evidence.queue, evidence.cap)
         engine_admission.start_unit(project.snapshots, continuation, started)
         _observe_unit(state, started)
@@ -1049,7 +1049,7 @@ class EngineRunMixin:
                           "finished_at": now(), "selection": decision,
                           "next_evaluation_at": decision["next_evaluation_at"],
                           **({"snapshot": snapshot["id"],
-                              "continuation": continuations.identity(continuation)}
+                              "continuation": pending_units.identity(continuation)}
                              if continuation is not None else {})}
                 write_json(run_dir / "result.json", result)
                 _observe_unit(state, result)

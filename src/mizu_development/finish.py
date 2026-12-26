@@ -93,7 +93,7 @@ def valid_parent(project, parent) -> bool:
 
 def committed_handoff(project, role):
     """A committed successor preempts ordinary demand only for its writer."""
-    from mizu.continuations import ready
+    from mizu.pending_units import ready
     return ready(project.snapshots, role.name) if role.workspace == "write" else None
 
 

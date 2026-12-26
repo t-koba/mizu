@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
 from mizu import continuations as c, engine_admission, snapshot as snapshot_module, storage_runs
+from mizu.pending_units import MAX_PENDING, PendingUnits, identity, ready, successor
 from mizu.admission import _Queue, role_exclusion
 from mizu.errors import Busy, Denied, InfraExceeded, LimitExceeded, SnapshotConflict
 from mizu.fs import lock, now, publish_pointer, read_json, write_json
@@ -47,7 +48,7 @@ class ContinuationFixture(Fixture):
 
     def publish_yield(self, source, snapshot, role="worker"):
         self.store.publish(snapshot, yielded_by=(role, source))
-        return c.ready(self.store, role)
+        return ready(self.store, role)
 
     def committed(self, *, next_step=None):
         source, snapshot = self.seal(next_step=next_step)
@@ -59,20 +60,20 @@ class ContinuationTests(ContinuationFixture):
 
     def test_unpublished_or_plain_published_seal_cannot_be_scheduled(self):
         source, snapshot = self.seal()
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
         self.store.publish(snapshot)
         self.assertNotIn("continuations", read_json(self.store.root / "current.json"))
         # Already-current publication is always a no-op, even with yielded_by.
         self.store.publish(snapshot, yielded_by=("worker", source))
         self.assertNotIn("continuations", read_json(self.store.root / "current.json"))
-        self.assertIsNone(c.ready(self.store, "worker"))
-        self.assertEqual(c.entries(snapshot_module.pointer_at(self.store.root)), [])
+        self.assertIsNone(ready(self.store, "worker"))
+        self.assertEqual(PendingUnits(snapshot_module.pointer_at(self.store.root)).rows, [])
         # Advancing the head also prevents retroactive scheduling.
         _, later = self.seal(outcome="wait")
         self.store.publish(later)
         with self.assertRaises(SnapshotConflict):
             self.store.publish(snapshot, yielded_by=("worker", source))
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
 
     def test_publication_failure_before_pointer_commit_leaves_no_intent(self):
         source, snapshot = self.seal()
@@ -83,18 +84,18 @@ class ContinuationTests(ContinuationFixture):
         self.assertGreater(len(list((self.store.root / "histories").iterdir())), 1)
         self.assertEqual(read_json(self.store.root / "current.json"), old)
         restarted = Project(self.config, self.project.name)
-        self.assertIsNone(c.ready(restarted.snapshots, "worker"))
+        self.assertIsNone(ready(restarted.snapshots, "worker"))
         with self.admitted(Engine(self.config), restarted) as reserved:
             self.assertIsNone(reserved)
         self.store.publish(snapshot, yielded_by=("worker", source))
-        row = c.ready(self.store, "worker")
+        row = ready(self.store, "worker")
         self.assertEqual((row["source_run"], row["snapshot"]),
                          (source, snapshot["id"]))
-        self.assertEqual(row["successor"], c._successor("worker", source, snapshot["id"]))
+        self.assertEqual(row["successor"], successor("worker", source, snapshot["id"]))
 
     def test_publication_failure_after_pointer_commit_recovers_exact_seal(self):
         source, snapshot = self.seal()
-        expected = c._successor("worker", source, snapshot["id"])
+        expected = successor("worker", source, snapshot["id"])
         def commit_then_crash(*args, **kwargs):
             publish_pointer(*args, **kwargs)
             raise OSError("publisher died before observing success")
@@ -103,13 +104,13 @@ class ContinuationTests(ContinuationFixture):
                 self.store.publish(snapshot, yielded_by=("worker", source))
         restarted = Project(self.config, self.project.name)
         self.assertEqual(restarted.snapshots.get()["id"], snapshot["id"])
-        row = c.ready(restarted.snapshots, "worker")
+        row = ready(restarted.snapshots, "worker")
         self.assertEqual((row["successor"], row["snapshot"]),
                          (expected, snapshot["id"]))
         with self.admitted(Engine(self.config), restarted) as reserved:
-            self.assertEqual(c.identity(reserved), c.identity(row))
+            self.assertEqual(identity(reserved), identity(row))
             self.assertEqual(reserved["current_snapshot"], snapshot["id"])
-        self.assertEqual(c.ready(restarted.snapshots, "worker"), row)
+        self.assertEqual(ready(restarted.snapshots, "worker"), row)
 
     def test_later_publications_preserve_proof_beyond_history_window(self):
         original, snapshot = self.committed()
@@ -118,7 +119,7 @@ class ContinuationTests(ContinuationFixture):
             _, later = self.seal(outcome="wait")
             self.store.publish(later)
         self.assertNotIn(snapshot["id"], self.store._history_ids())
-        self.assertEqual(c.ready(self.store, "worker")["snapshot"], snapshot["id"])
+        self.assertEqual(ready(self.store, "worker")["snapshot"], snapshot["id"])
         with self.admitted(self.engine, self.project) as reserved:
             self.assertEqual(reserved["successor"], original["successor"])
             self.assertEqual(reserved["current_snapshot"], later["id"])
@@ -130,8 +131,8 @@ class ContinuationTests(ContinuationFixture):
         self.store.publish(winner)
         with self.assertRaises(SnapshotConflict):
             self.store.publish(snapshot, yielded_by=("worker", source))
-        self.assertIsNone(c.ready(self.store, "worker"))
-        self.assertEqual(c.entries(snapshot_module.pointer_at(self.store.root)), [])
+        self.assertIsNone(ready(self.store, "worker"))
+        self.assertEqual(PendingUnits(snapshot_module.pointer_at(self.store.root)).rows, [])
         with self.admitted(self.engine, self.project) as reserved:
             self.assertIsNone(reserved)
 
@@ -144,7 +145,7 @@ class ContinuationTests(ContinuationFixture):
                 self.publish_yield(*self.seal(name))
         source, snapshot = self.seal("again")
         self.publish_yield(source, snapshot)
-        self.assertEqual(c.ready(self.store, "worker")["source_run"], source)
+        self.assertEqual(ready(self.store, "worker")["source_run"], source)
         # The admitted writer no longer offers "again". Its already
         # committed obligation survives the change in selectable outcomes.
         self.store.config = self.config
@@ -154,7 +155,7 @@ class ContinuationTests(ContinuationFixture):
 
     def test_publication_requires_enabled_writer_and_declared_outcome(self):
         source, snapshot = self.seal()
-        expected = c._successor("worker", source, snapshot["id"])
+        expected = successor("worker", source, snapshot["id"])
         roles = dict(self.config.roles)
         worker = roles.pop("worker")
         for current in (roles, dict(roles, worker=dataclasses.replace(worker, workspace="read")),
@@ -164,7 +165,7 @@ class ContinuationTests(ContinuationFixture):
                 self.store.publish(snapshot, yielded_by=("worker", source))
         self.store.config = dataclasses.replace(self.config, roles={**roles, "worker": worker})
         self.store.publish(snapshot, yielded_by=("worker", source))
-        self.assertEqual(c.ready(self.store, "worker")["successor"], expected)
+        self.assertEqual(ready(self.store, "worker")["successor"], expected)
 
     def test_non_continue_seals_cannot_publish_continuation(self):
         for outcome in ("done", "wait", "blocked", "bounded", "cancel", "final"):
@@ -172,7 +173,7 @@ class ContinuationTests(ContinuationFixture):
                 source, snapshot = self.seal(outcome)
                 with self.assertRaises(Denied):
                     self.publish_yield(source, snapshot)
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
 
     def test_source_identity_and_input_are_checked(self):
         source, snapshot = self.seal()
@@ -190,8 +191,8 @@ class ContinuationTests(ContinuationFixture):
             "run": other_source, "role": "worker", "snapshot": other_snapshot["parent"], "started_at": now()})
         with self.assertRaises(Denied):
             self.publish_yield(other_source, other_snapshot)
-        self.assertIsNone(c.ready(self.store, "worker"))
-        self.assertEqual(c.entries(snapshot_module.pointer_at(self.store.root)), [])
+        self.assertIsNone(ready(self.store, "worker"))
+        self.assertEqual(PendingUnits(snapshot_module.pointer_at(self.store.root)).rows, [])
 
     def test_terminal_source_cannot_publish_continuation(self):
         source, snapshot = self.seal()
@@ -207,8 +208,8 @@ class ContinuationTests(ContinuationFixture):
             "finished_at": now()})
         with self.assertRaises(Denied):
             self.publish_yield(source, snapshot)
-        self.assertIsNone(c.ready(self.store, "worker"))
-        self.assertEqual(c.entries(snapshot_module.pointer_at(self.store.root)), [])
+        self.assertIsNone(ready(self.store, "worker"))
+        self.assertEqual(PendingUnits(snapshot_module.pointer_at(self.store.root)).rows, [])
 
     def test_duplicate_reservations_and_restart_have_one_logical_identity(self):
         original, snapshot = self.committed()
@@ -217,7 +218,7 @@ class ContinuationTests(ContinuationFixture):
             with self.admitted(Engine(self.config), restarted) as reserved:
                 self.assertEqual(reserved["successor"], original["successor"])
                 self.assertEqual(reserved["snapshot"], snapshot["id"])
-        rows = c.entries(snapshot_module.pointer_at(self.store.root))
+        rows = PendingUnits(snapshot_module.pointer_at(self.store.root)).rows
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0], original)
         # Reservation alone is not a run; only Engine accepts the identity.
@@ -244,7 +245,7 @@ class ContinuationTests(ContinuationFixture):
 
     def test_stop_authority_budget_and_drain_holds_preserve_intent(self):
         self.committed()
-        original = c.ready(self.store, "worker")
+        original = ready(self.store, "worker")
         self.engine.stop.set()
         with self.assertRaises(Busy), self.admitted(self.engine, self.project):
             pass
@@ -258,11 +259,11 @@ class ContinuationTests(ContinuationFixture):
         limited = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, daily_requests=0))
         with self.assertRaises(InfraExceeded), self.admitted(Engine(limited), self.project):
             pass
-        self.assertEqual(c.ready(self.store, "worker"), original)
+        self.assertEqual(ready(self.store, "worker"), original)
 
     def test_authority_is_rechecked_at_admission(self):
         self.committed()
-        original = c.ready(self.store, "worker")
+        original = ready(self.store, "worker")
         admit = self.engine._admit
         def revoke(*args, **kwargs):
             self.project.set_control(paused=True)
@@ -270,7 +271,7 @@ class ContinuationTests(ContinuationFixture):
         with patch.object(self.engine, "_admit", side_effect=revoke):
             with self.assertRaises(Denied), self.admitted(self.engine, self.project):
                 pass
-        self.assertEqual(c.ready(self.store, "worker"), original)
+        self.assertEqual(ready(self.store, "worker"), original)
 
     def test_retention_pins_source_and_any_existing_successor(self):
         original, _ = self.committed()
@@ -313,14 +314,14 @@ class ContinuationTests(ContinuationFixture):
         pointer = snapshot_module.pointer_at(self.store.root)
         for value in (None, {"version": True, "entries": []},
                       {"version": 2, "entries": [original] * 2},
-                      {"version": 2, "entries": [original] * (c.MAX_PENDING + 1)}):
+                      {"version": 2, "entries": [original] * (MAX_PENDING + 1)}):
             with self.subTest(value=type(value).__name__):
                 with self.assertRaises(Denied):
-                    c.entries({"continuations": value})
+                    PendingUnits({"continuations": value})
         path = self.store.root / "current.json"
         path.write_bytes(b" " * (snapshot_module.POINTER_BYTES + 1))
         with self.assertRaises(LimitExceeded):
-            c.ready(self.store, "worker")
+            ready(self.store, "worker")
         write_json(path, pointer)
 
     def test_waiting_reservation_joins_fifo_tail(self):
@@ -356,7 +357,7 @@ class ContinuationTests(ContinuationFixture):
 
     def test_authority_revoked_after_slot_grant_does_not_reserve(self):
         self.committed()
-        original = c.ready(self.store, "worker")
+        original = ready(self.store, "worker")
         check = self.engine._check_admission
         calls = []
         def recheck(project):
@@ -368,7 +369,7 @@ class ContinuationTests(ContinuationFixture):
             with self.assertRaises(Denied), self.admitted(self.engine, self.project):
                 pass
         self.assertEqual(len(calls), 3)
-        self.assertEqual(c.ready(self.store, "worker"), original)
+        self.assertEqual(ready(self.store, "worker"), original)
         # Refusal releases the execution exclusions, it doesn't lend them.
         with lock(role_exclusion(self.project.root, "worker"), blocking=False), \
                 lock(self.project.root / "locks/workspace.lock", blocking=False):
@@ -380,20 +381,20 @@ class ContinuationTests(ContinuationFixture):
         other_source, other_snapshot = self.seal()
         with self.assertRaisesRegex(Busy, "pending continuation"):
             self.publish_yield(other_source, other_snapshot)
-        self.assertEqual(c.ready(self.store, "worker"), original)
+        self.assertEqual(ready(self.store, "worker"), original)
         rows = []
-        for index in range(c.MAX_PENDING):
+        for index in range(MAX_PENDING):
             role, run, sid = f"writer-{index}", f"{index:032x}", f"{index:064x}"
             rows.append({"role": role, "source_run": run, "snapshot": sid,
-                         "successor": c._successor(role, run, sid)})
+                         "successor": successor(role, run, sid)})
         pointer = snapshot_module.pointer_at(self.store.root)
         pointer["continuations"] = {"version": 2, "entries": rows}
-        self.assertEqual(len(c.entries(pointer)), c.MAX_PENDING)
+        self.assertEqual(len(PendingUnits(pointer).sources), MAX_PENDING)
         write_json(self.store.root / "current.json", pointer)
         self.assertLess((self.store.root / "current.json").stat().st_size, snapshot_module.POINTER_BYTES)
         with self.assertRaisesRegex(Busy, "registry is full"):
             self.publish_yield(other_source, other_snapshot)
-        self.assertEqual(c.entries(snapshot_module.pointer_at(self.store.root)), rows)
+        self.assertEqual(PendingUnits(snapshot_module.pointer_at(self.store.root)).rows, rows)
 
     def test_pinned_source_evidence_missing_fails_retention_closed(self):
         original, _ = self.committed()
@@ -405,11 +406,11 @@ class ContinuationTests(ContinuationFixture):
         # Advance the head so the source is not also the current manifest.
         _, later = self.seal(outcome="wait")
         self.store.publish(later)
-        original = c.ready(self.store, "worker")
+        original = ready(self.store, "worker")
         (self.store.root / "snapshots" / (snapshot["id"] + ".json")).unlink()
         with self.assertRaises(Denied), self.admitted(self.engine, self.project):
             pass
-        self.assertEqual(c.ready(self.store, "worker"), original)
+        self.assertEqual(ready(self.store, "worker"), original)
 
 
 class EngineContinuationTests(ContinuationFixture):
@@ -434,19 +435,19 @@ class EngineContinuationTests(ContinuationFixture):
             self.assertEqual(ctx.snapshot["id"], later["id"])
             self.assertEqual((ctx.workspace / "app.py").read_bytes(), b"VALUE = 3\n")
             started = read_json(ctx.run_dir / "started.json")
-            self.assertEqual(started["continuation"], c.identity(original))
+            self.assertEqual(started["continuation"], identity(original))
             self.assertEqual(started["snapshot"], later["id"])
             self.assertRegex(ctx._admission_id, r"^[0-9a-f]{32}$")
             dispatch = read_json(ctx.run_dir / "dispatch-attempts.json")["attempts"][0]
             self.assertEqual(dispatch["admission_id"], ctx._admission_id)
             self.assertEqual(read_json(self.project.root / "active/worker.json")["run"], ctx.run_dir.name)
-            self.assertEqual(c.ready(self.store, "worker"), original)
+            self.assertEqual(ready(self.store, "worker"), original)
         driver = ScriptDriver(work)
         result = Engine(self.config, driver=driver).run(self.project, "worker", event_trigger=True)
         self.assertEqual(result["run"], original["successor"])
         self.assertEqual(result["status"], "completed")
         self.assertEqual(len(driver.calls), 1)
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
         self.assertEqual(Engine(self.config, driver=driver).run(
             self.project, "worker", event_trigger=True)["skipped"], "no-event")
         self.assertEqual(len(driver.calls), 1)
@@ -464,7 +465,7 @@ class EngineContinuationTests(ContinuationFixture):
                     engine.run(self.project, "worker", retry_busy=True)
             with self.assertRaisesRegex(Busy, "Older execution admission is ready"):
                 engine.run(self.project, "worker")
-            self.assertEqual(c.ready(self.store, "worker"), original)
+            self.assertEqual(ready(self.store, "worker"), original)
             with older.attempt(enqueue=True):
                 with self.assertRaises(Busy):
                     engine.run(self.project, "worker")
@@ -495,7 +496,7 @@ class EngineContinuationTests(ContinuationFixture):
         with patch.object(engine_admission, "start_unit", side_effect=OSError("crash before start")):
             with self.assertRaisesRegex(OSError, "crash before start"):
                 self.engine.run(self.project, "worker")
-        self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+        self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
         self.assertFalse((directory / "started.json").exists())
         driver = ScriptDriver()
         self.assertEqual(Engine(self.config, driver=driver).run(
@@ -515,12 +516,12 @@ class EngineContinuationTests(ContinuationFixture):
             with self.assertRaisesRegex(OSError, "crash before active pointer"):
                 self.engine.run(self.project, "worker")
         started = read_json(self.store.root / "runs" / original["successor"] / "started.json")
-        self.assertEqual(started["continuation"], c.identity(original))
+        self.assertEqual(started["continuation"], identity(original))
         restarted = Project(self.config, self.project.name)
         result = Engine(self.config, driver=self.engine.driver).run(restarted, "worker")
         self.assertEqual(result["run"], original["successor"])
         self.assertEqual(result["status"], "interrupted")
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
         self.assertEqual(self.engine.driver.calls, [])
 
     def test_start_write_succeeds_but_caller_sees_failure(self):
@@ -554,7 +555,7 @@ class EngineContinuationTests(ContinuationFixture):
         self.assertEqual(self.engine.run(self.project, "worker"), result)
         self.assertEqual(before, ((directory / "started.json").read_bytes(), (directory / "result.json").read_bytes()))
         self.assertFalse((self.project.root / "active/worker.json").exists())
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
         self.assertTrue(c.settle(self.store, original))
         self.assertEqual(self.engine.driver.calls, [])
 
@@ -586,7 +587,7 @@ class EngineContinuationTests(ContinuationFixture):
                         self.engine.run(self.project, "worker")
                     self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, before)
                     self.assertEqual(snapshot_module.pointer_at(self.store.root), pointer)
-                    self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+                    self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
                     self.assertEqual(read_json(active), {"run": original["successor"]})
         self.assertEqual(self.engine.driver.calls, [])
 
@@ -606,7 +607,7 @@ class EngineContinuationTests(ContinuationFixture):
                 self.assertEqual(path.read_bytes(), b"{}")
                 other = "error.json" if name == "result.json" else "result.json"
                 self.assertFalse((directory / other).exists())
-                self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+                self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
                 path.unlink()
         self.assertEqual(self.engine.driver.calls, [])
 
@@ -617,7 +618,7 @@ class EngineContinuationTests(ContinuationFixture):
                 error = {"run": original["successor"], "role": "worker", "status": "interrupted",
                          "finished_at": now(), "error": "execution interrupted",
                          "durability": "confirmed"}
-                result = {**error, "snapshot": snapshot["id"], "continuation": c.identity(original)}
+                result = {**error, "snapshot": snapshot["id"], "continuation": identity(original)}
                 write_json(directory / "error.json", error)
                 if paired:
                     write_json(directory / "result.json", result)
@@ -625,7 +626,7 @@ class EngineContinuationTests(ContinuationFixture):
                 self.assertEqual(self.engine.run(self.project, "worker"), result)
                 for name, raw in before.items():
                     self.assertEqual((directory / name).read_bytes(), raw)
-                self.assertIsNone(c.ready(self.store, "worker"))
+                self.assertIsNone(ready(self.store, "worker"))
         self.assertEqual(self.engine.driver.calls, [])
 
     def test_matching_run_terminal_with_wrong_snapshot_is_not_consumed(self):
@@ -638,7 +639,7 @@ class EngineContinuationTests(ContinuationFixture):
         with self.assertRaisesRegex(Denied, "output snapshot is missing"):
             self.engine.run(self.project, "worker")
         self.assertEqual((directory / "result.json").read_bytes(), before)
-        self.assertIsNotNone(c.ready(self.store, "worker"))
+        self.assertIsNotNone(ready(self.store, "worker"))
         self.assertEqual(self.engine.driver.calls, [])
 
     def test_prepared_result_is_interrupted_not_republished(self):
@@ -657,7 +658,7 @@ class EngineContinuationTests(ContinuationFixture):
         with self.assertRaises(Denied):
             self.engine.run(self.project, "worker")
         self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(c.ready(self.store, "worker"), original)
+        self.assertEqual(ready(self.store, "worker"), original)
         write_json(path, prepared)
         head = self.store.get()["id"]
         self.assertEqual(self.engine.run(self.project, "worker")["status"], "interrupted")
@@ -670,10 +671,10 @@ class EngineContinuationTests(ContinuationFixture):
         engine = Engine(self.config, driver=driver)
         with patch.object(c, "settle", side_effect=OSError("pointer write failed")):
             terminal = engine.run(self.project, "worker")
-        self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+        self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
         self.assertEqual(engine.run(self.project, "worker"), terminal)
         self.assertEqual(len(driver.calls), 1)
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
 
     def test_recovery_result_write_failure_keeps_same_start_and_intent(self):
         original, _, directory = self.seeded_start()
@@ -682,7 +683,7 @@ class EngineContinuationTests(ContinuationFixture):
             with self.assertRaises(OSError):
                 self.engine.run(self.project, "worker")
         self.assertEqual((directory / "started.json").read_bytes(), before)
-        self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+        self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
         self.assertEqual(self.engine.run(self.project, "worker")["status"], "interrupted")
         self.assertEqual(self.engine.driver.calls, [])
 
@@ -695,7 +696,7 @@ class EngineContinuationTests(ContinuationFixture):
         with self.assertRaisesRegex(Denied, "start binding mismatch"):
             self.engine.run(self.project, "worker")
         self.assertEqual((directory / "started.json").read_bytes(), before)
-        self.assertIsNotNone(c.ready(self.store, "worker"))
+        self.assertIsNotNone(ready(self.store, "worker"))
         self.assertEqual(self.engine.driver.calls, [])
 
     def test_dirty_workspace_refuses_before_start_without_discarding_files(self):
@@ -705,7 +706,7 @@ class EngineContinuationTests(ContinuationFixture):
             self.engine.run(self.project, "worker")
         self.assertEqual((self.project.workspace / "app.py").read_bytes(), b"uncommitted change\n")
         self.assertFalse((self.store.root / "runs" / original["successor"]).exists())
-        self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+        self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
 
     def test_live_start_cannot_be_recovered_during_slot_releasing_retry(self):
         original, _ = self.committed()
@@ -719,7 +720,7 @@ class EngineContinuationTests(ContinuationFixture):
                 with self.assertRaises(Busy):
                     self.engine.run(self.project, "worker")
                 self.assertFalse((ctx.run_dir / "result.json").exists())
-                self.assertEqual(c.ready(self.store, "worker")["successor"], original["successor"])
+                self.assertEqual(ready(self.store, "worker")["successor"], original["successor"])
             with patch.object(stack, "close", race):
                 engine._selection_retry_wait(ctx, self.project, stack, ctx.role, "worker", 0)
         driver = ScriptDriver(work)
@@ -728,17 +729,17 @@ class EngineContinuationTests(ContinuationFixture):
             self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         self.assertEqual(len(driver.calls), 1)
         self.assertEqual(self.engine.driver.calls, [])
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
 
     def test_failed_atomic_start_write_does_not_create_error_or_consume(self):
         original, _ = self.committed()
-        initial = c.ready(self.store, "worker")
+        initial = ready(self.store, "worker")
         with patch.object(engine_admission, "write_json", side_effect=OSError("start write failed")):
             with self.assertRaisesRegex(OSError, "start write failed"):
                 self.engine.run(self.project, "worker")
         directory = self.store.root / "runs" / original["successor"]
         self.assertEqual(list(directory.iterdir()), [])
-        self.assertEqual(c.identity(c.ready(self.store, "worker")), c.identity(initial))
+        self.assertEqual(identity(ready(self.store, "worker")), identity(initial))
         driver = ScriptDriver()
         self.assertEqual(Engine(self.config, driver=driver).run(
             self.project, "worker")["run"], original["successor"])
@@ -752,7 +753,7 @@ class EngineContinuationTests(ContinuationFixture):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["finish"]["outcome"], "continue")
         self.assertEqual(len(driver.calls), 1)
-        self.assertIsNone(c.ready(self.store, "worker"))
+        self.assertIsNone(ready(self.store, "worker"))
         self.assertNotIn("continuation", read_json(self.store.root / "runs" / result["run"] / "started.json"))
 
     def test_unbound_directory_and_wrong_terminal_are_not_overwritten(self):
@@ -763,7 +764,7 @@ class EngineContinuationTests(ContinuationFixture):
         with self.assertRaisesRegex(Denied, "without a durable start"):
             self.engine.run(self.project, "worker")
         self.assertEqual((directory / "result.json").read_bytes(), before)
-        self.assertIsNotNone(c.ready(self.store, "worker"))
+        self.assertIsNotNone(ready(self.store, "worker"))
         (directory / "result.json").unlink()
         with self.admitted(self.engine, self.project) as row:
             engine_admission.start_unit(self.store, row, {"run": row["successor"], "role": "worker",
@@ -804,14 +805,14 @@ class ChainedContinuationTests(ContinuationFixture):
         result = {"run": parent["successor"], "role": "worker", "status": "completed",
                   "finished_at": "2020-01-01T00:00:01+00:00",
                   "snapshot": seal["id"],
-                  "continuation": c.identity(parent)}
+                  "continuation": identity(parent)}
         result["finish"] = {"outcome": "continue", "summary": "next yield", "state": "state",
                             "finish_effects": seal["finish_effects"]}
         write_json(self.store.root / "runs" / parent["successor"] / "result.json", result)
         return result
 
     def rows(self, store=None):
-        return c.entries(snapshot_module.pointer_at((store or self.store).root))
+        return PendingUnits(snapshot_module.pointer_at((store or self.store).root)).rows
 
     def reverse_rows(self):
         pointer = snapshot_module.pointer_at(self.store.root)
@@ -821,26 +822,25 @@ class ChainedContinuationTests(ContinuationFixture):
     def test_child_publication_keeps_parent_first_and_replay_is_noop(self):
         parent = self.running_parent()
         child, seal = self.child(parent)
-        self.assertEqual(c.MAX_PER_ROLE, 2)
         self.assertEqual(child["source_run"], parent["successor"])
         self.reverse_rows()
-        self.assertEqual([c.identity(r) for r in self.rows()],
-                         [c.identity(parent), c.identity(child)])
-        self.assertEqual(c.identity(c.ready(self.store, "worker")), c.identity(parent))
+        self.assertEqual([identity(r) for r in self.rows()],
+                         [identity(parent), identity(child)])
+        self.assertEqual(identity(ready(self.store, "worker")), identity(parent))
         pointer = snapshot_module.pointer_at(self.store.root)
         self.store.publish(seal, yielded_by=("worker", parent["successor"]))
         self.assertEqual(snapshot_module.pointer_at(self.store.root), pointer)
         with patch.object(self.engine, "_admit", side_effect=AssertionError("child admitted")):
             with self.admitted(self.engine, self.project, expected=child) as stale:
                 self.assertIsNone(stale)
-        self.assertEqual(c.identity(c.ready(self.store, "worker")), c.identity(parent))
+        self.assertEqual(identity(ready(self.store, "worker")), identity(parent))
 
     def test_only_atomic_terminal_parent_settlement_exposes_committed_child(self):
         parent = self.running_parent()
         child, seal = self.child(parent)
         self.reverse_rows()
         self.assertFalse(c.settle(self.store, parent))
-        self.assertEqual(c.identity(c.ready(self.store, "worker")), c.identity(parent))
+        self.assertEqual(identity(ready(self.store, "worker")), identity(parent))
         self.terminal(parent, seal)
         directory = self.store.root / "runs" / child["successor"]
         with self.assertRaises(Denied):
@@ -851,13 +851,13 @@ class ChainedContinuationTests(ContinuationFixture):
                 "started_at": now()})
         self.assertFalse(directory.exists())
         self.assertTrue(c.settle(self.store, parent))
-        self.assertEqual(c.ready(self.store, "worker"), child)
+        self.assertEqual(ready(self.store, "worker"), child)
         self.assertTrue(c.settle(self.store, parent))  # Exact identity, not first role match.
         self.assertEqual(len(self.rows()), 1)
         with self.admitted(self.engine, self.project, expected=parent) as stale:
             self.assertIsNone(stale)
         with self.admitted(self.engine, self.project, expected=child) as reserved:
-            self.assertEqual(c.identity(reserved), c.identity(child))
+            self.assertEqual(identity(reserved), identity(child))
 
     def test_malformed_parent_terminal_cannot_expose_child(self):
         parent = self.running_parent()
@@ -889,7 +889,7 @@ class ChainedContinuationTests(ContinuationFixture):
                 c.settle(self.store, parent)
         self.assertEqual(snapshot_module.pointer_at(self.store.root), original)
         restarted = Project(self.config, self.project.name).snapshots
-        self.assertEqual(c.identity(c.ready(restarted, "worker")), c.identity(parent))
+        self.assertEqual(identity(ready(restarted, "worker")), identity(parent))
         def after_commit(*args, **kwargs):
             publish_pointer(*args, **kwargs)
             raise OSError("after replacement")
@@ -897,7 +897,7 @@ class ChainedContinuationTests(ContinuationFixture):
             with self.assertRaises(OSError):
                 c.settle(restarted, parent)
         reopened = Project(self.config, self.project.name).snapshots
-        self.assertEqual(c.ready(reopened, "worker"), child)
+        self.assertEqual(ready(reopened, "worker"), child)
         self.assertTrue(c.settle(reopened, parent))
         self.assertEqual(len(self.rows(reopened)), 1)
 
@@ -924,7 +924,7 @@ class ChainedContinuationTests(ContinuationFixture):
         pointer = snapshot_module.pointer_at(restarted.root)
         restarted.publish(seal, yielded_by=("worker", parent["successor"]))
         self.assertEqual(snapshot_module.pointer_at(restarted.root), pointer)
-        self.assertEqual(c.identity(c.ready(restarted, "worker")), c.identity(parent))
+        self.assertEqual(identity(ready(restarted, "worker")), identity(parent))
 
     def test_crash_before_child_publication_leaves_no_child_intent(self):
         parent = self.running_parent()
@@ -934,13 +934,13 @@ class ChainedContinuationTests(ContinuationFixture):
                 self.store.publish(seal, yielded_by=("worker", parent["successor"]))
         restarted = Project(self.config, self.project.name)
         self.assertEqual(restarted.snapshots.get()["id"], parent["snapshot"])
-        self.assertEqual([c.identity(r) for r in self.rows(restarted.snapshots)],
-                         [c.identity(parent)])
+        self.assertEqual([identity(r) for r in self.rows(restarted.snapshots)],
+                         [identity(parent)])
         with self.admitted(Engine(self.config), restarted) as root:
-            self.assertEqual(c.identity(root), c.identity(parent))
+            self.assertEqual(identity(root), identity(parent))
             self.assertEqual(c.recover(restarted.snapshots, root)["status"], "interrupted")
         self.assertEqual(self.rows(restarted.snapshots), [])
-        self.assertIsNone(c.ready(restarted.snapshots, "worker"))
+        self.assertIsNone(ready(restarted.snapshots, "worker"))
         with self.admitted(Engine(self.config), restarted) as missing:
             self.assertIsNone(missing)
 
@@ -958,7 +958,7 @@ class ChainedContinuationTests(ContinuationFixture):
         self.assertEqual(len(rows), 2)
         child = rows[1]
         with self.admitted(Engine(self.config), restarted) as root:
-            self.assertEqual(c.identity(root), c.identity(parent))
+            self.assertEqual(identity(root), identity(parent))
             # The published child proves execution even if its parent's
             # run directory was lost. Never re-dispatch that parent.
             start = self.store.root / "runs" / parent["successor"] / "started.json"
@@ -968,7 +968,7 @@ class ChainedContinuationTests(ContinuationFixture):
                 c.recover(restarted.snapshots, root)
             write_json(start, evidence)
             c.recover(restarted.snapshots, root)
-        self.assertEqual(c.ready(restarted.snapshots, "worker"), child)
+        self.assertEqual(ready(restarted.snapshots, "worker"), child)
         errors = []
         def competing_wake():
             try:
@@ -977,7 +977,7 @@ class ChainedContinuationTests(ContinuationFixture):
             except Busy:
                 errors.append("busy")
         with self.admitted(Engine(self.config), restarted) as root:
-            self.assertEqual(c.identity(root), c.identity(child))
+            self.assertEqual(identity(root), identity(child))
             thread = threading.Thread(target=competing_wake)
             thread.start()
             thread.join(60)
@@ -1022,10 +1022,10 @@ class ChainedContinuationTests(ContinuationFixture):
     def test_malformed_unrelated_and_deep_chain_metadata_fail_closed(self):
         parent = self.running_parent()
         child, _ = self.child(parent)
-        parent = {key: parent[key] for key in c._FIELDS}
+        parent = identity(parent)
         def changed(row, **updates):
             row = {**row, **updates}
-            row["successor"] = c._successor(row["role"], row["source_run"], row["snapshot"])
+            row["successor"] = successor(row["role"], row["source_run"], row["snapshot"])
             return row
         grandchild = changed(child, source_run=child["successor"])
         invalid = [
@@ -1035,17 +1035,17 @@ class ChainedContinuationTests(ContinuationFixture):
             [parent, {**child, "successor": uuid.uuid4().hex}],
             [parent, child, grandchild],
         ]
-        self.assertEqual(c.entries({"continuations": {"version": 2, "entries": [child, parent]}}),
+        self.assertEqual(PendingUnits({"continuations": {"version": 2, "entries": [child, parent]}}).rows,
                          [parent, child])
         pointer = snapshot_module.pointer_at(self.store.root)
         for rows in invalid:
             with self.subTest(rows=rows):
                 malformed = {**pointer, "continuations": {"version": 2, "entries": rows}}
                 with self.assertRaises(Denied):
-                    c.entries(malformed)
+                    PendingUnits(malformed)
                 write_json(self.store.root / "current.json", malformed)
                 with self.assertRaises(Denied):
-                    c.ready(self.store, "worker")
+                    ready(self.store, "worker")
                 self.assertFalse(storage_runs.plan(self.project)["complete"])
         write_json(self.store.root / "current.json", pointer)
 
@@ -1059,13 +1059,13 @@ class ChainedContinuationTests(ContinuationFixture):
                 "run": reserved["successor"], "role": "worker", "snapshot": seal["id"],
                 "started_at": "2020-01-01T00:00:00+00:00"})
         grandchild, next_seal = self.child(reserved)
-        self.assertEqual(len(self.rows()), c.MAX_PER_ROLE)
-        self.assertEqual(c.identity(c.ready(self.store, "worker")), c.identity(child))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertEqual(identity(ready(self.store, "worker")), identity(child))
         # Even an old-parent settlement replay must not consume either new row.
         self.assertTrue(c.settle(self.store, parent))
         self.terminal(reserved, next_seal)
         self.assertTrue(c.settle(self.store, reserved))
-        self.assertEqual(c.ready(self.store, "worker"), grandchild)
+        self.assertEqual(ready(self.store, "worker"), grandchild)
 
     def test_chain_retention_pins_both_seals_and_all_three_run_identities(self):
         parent = self.running_parent()
@@ -1076,7 +1076,7 @@ class ChainedContinuationTests(ContinuationFixture):
             "status": "completed", "finished_at": "2020-01-01T00:00:01+00:00",
             "finish": {"outcome": "continue", "summary": "yield", "state": "state"}})
         with self.admitted(self.engine, self.project) as root:
-            self.assertEqual(c.identity(root), c.identity(parent))
+            self.assertEqual(identity(root), identity(parent))
         # An existing third run directory must be pinned even before it is runnable.
         write_json(self.store.root / "runs" / child["successor"] / "started.json", {
             "run": child["successor"], "role": "worker", "snapshot": seal["id"],
@@ -1101,11 +1101,11 @@ class ChainedContinuationTests(ContinuationFixture):
         directory = self.store.root / "runs" / child["successor"]
         write_json(directory / "started.json", {
             "run": child["successor"], "role": "worker", "snapshot": seal["id"],
-            "started_at": "2020-01-01T00:00:00+00:00", "continuation": c.identity(child)})
+            "started_at": "2020-01-01T00:00:00+00:00", "continuation": identity(child)})
         write_json(directory / "result.json", {
             "run": child["successor"], "role": "worker", "snapshot": seal["id"],
             "status": "interrupted", "error": "interrupted", "finished_at": "2020-01-01T00:00:01+00:00",
-            "continuation": c.identity(child)})
+            "continuation": identity(child)})
         self.reverse_rows()
         original = snapshot_module.pointer_at(self.store.root)
         with self.assertRaisesRegex(Denied, "settlement binding"):

@@ -1528,6 +1528,10 @@ cache measurement; a choice observation alone cannot attribute a cache benefit.
 
 ## Internal writer-continuation registry
 
+`PendingUnits` validates a single publication generation. Admission uses its
+role roots; safe-point reconciliation and retention use all source bindings,
+including children not yet eligible to run. Neither view depends on wire order.
+
 `mizu.continuations` provides atomic commit proof and single-use
 Engine admission for an **internal host-owned intent**. Ordinary finishes,
 drain/deadline wrap-up and model arguments never create intents.

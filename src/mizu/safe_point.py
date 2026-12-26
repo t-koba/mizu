@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from .run_records import RUN_BYTES, RUN_ID, writer_start
 from .snapshot import pointer_at
-from . import continuations
+from .pending_units import PendingUnits
 from mizu_development.progress import matches_seal, requires_successor
 from .errors import Denied
 from .fs import DIGEST, ID, lock, read_json, sync_dir, write_json
@@ -49,7 +49,7 @@ def pending_hint(store):
 def _current(store):
     pointer = pointer_at(store.root)
     current = store.get(store._history_at(pointer)[-1])
-    return current, continuations.entries(pointer)
+    return current, PendingUnits(pointer)
 
 
 def _target(store, row):
@@ -63,15 +63,15 @@ def _target(store, row):
     return requires_successor(finish)
 
 
-def _inspect(store, row, current, rows):
+def _inspect(store, row, current, pending):
     for run in {row['source_run'], row['run']}:
         writer_start(store, run, row['role'], row['base'])
     if row['snapshot'] == current['id']:
         required = _target(store, row)
-        matching = [r for r in rows if r['source_run'] == row['run']]
+        matching = pending.sources.get(row['run'])
         if required:
-            if (len(matching) != 1 or matching[0]['role'] != row['role']
-                    or matching[0]['snapshot'] != row['snapshot']):
+            if (matching is None or matching['role'] != row['role']
+                    or matching['snapshot'] != row['snapshot']):
                 raise Denied('Safe-point continuation commitment is unconfirmed')
         elif matching:
             raise Denied('Unexpected safe-point continuation')
@@ -80,7 +80,7 @@ def _inspect(store, row, current, rows):
         raise Denied('Workspace head moved with an unresolved safe-point fence')
     if row['snapshot'] is not None:
         _target(store, row)
-    if any(r['source_run'] == row['run'] for r in rows):
+    if row['run'] in pending.sources:
         raise Denied('Unexpected unpublished safe-point continuation')
     return False
 
@@ -143,12 +143,12 @@ def recover(store, row, run):
     with lock(store.root / 'locks/publication.lock'):
         if read(store) != row:
             raise Denied('Safe-point fence changed before recovery')
-        current, rows = _current(store)
-        if _inspect(store, row, current, rows):
+        current, pending = _current(store)
+        if _inspect(store, row, current, pending):
             raise Denied('Safe-point seal already published; retry admission')
-            # An interrupted continuation successor must first be reconciled by
+        # An interrupted continuation successor must first be reconciled by
         # its existing exactly-once admission owner, never bypassed here.
-        if any(r['role'] == row['role'] for r in rows):
+        if row['role'] in pending.roots:
             raise Denied('Pending continuation must settle before safe-point recovery')
         write_json(store.root / NAME, {**row, 'run': run, 'snapshot': None})
 

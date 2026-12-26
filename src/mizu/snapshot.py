@@ -445,9 +445,10 @@ class Snapshots:
         first, then records.lock through its immutable work-item append.
         """
         with lock(self.root / "locks" / "publication.lock"):
-            from .continuations import entries, publication_metadata
+            from .continuations import publication_metadata
+            from .pending_units import PendingUnits
             pointer = pointer_at(self.root, optional=True)
-            rows = entries(pointer or {})
+            pending = PendingUnits(pointer or {})
             record = self.get(snapshot["id"])
             history = self._history_at(pointer)
             current = history[-1] if history else None
@@ -457,7 +458,7 @@ class Snapshots:
                 raise SnapshotConflict("Snapshot parent is no longer current")
             if record["parent"] is not None:
                 self.get(record["parent"])
-            metadata = publication_metadata(self, rows, record, yielded_by)
+            metadata = publication_metadata(self, pending, record, yielded_by)
             # This pointer is the commit point. The manifest and history exist
             # before they can be visible; keep the existing durability order.
             if record["id"] not in history:

@@ -6,7 +6,7 @@ import shutil
 import time
 import uuid
 
-from . import continuations, delegation_gates, dispatch_evidence, lock_diagnostics, safe_point
+from . import continuations, pending_units, delegation_gates, dispatch_evidence, lock_diagnostics, safe_point
 from .admission import admission, role_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role
@@ -42,7 +42,7 @@ def start_unit(store, intent, started):
     if intent is not None:
         directory = continuations.require_unstarted(store, intent, started)
         mkdir(directory)
-        started["continuation"] = continuations.identity(intent)
+        started["continuation"] = pending_units.identity(intent)
     else:
         directory = store.root / "runs" / started["run"]
     sync_dir(directory.parent)

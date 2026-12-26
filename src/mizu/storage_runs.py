@@ -618,9 +618,9 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         # any already-created successor. The reserved ID can precede its run
         # directory; source evidence, by contrast, must exist. Pointer metadata
         # is bounded and validated by its single owner.
-        from .continuations import entries as continuation_entries
+        from .pending_units import PendingUnits
         from .snapshot import pointer_at
-        for intent in continuation_entries(pointer_at(root)):
+        for intent in PendingUnits(pointer_at(root)).sources.values():
             pin(intent["source_run"])
             if present(intent["successor"]):
                 pin(intent["successor"])

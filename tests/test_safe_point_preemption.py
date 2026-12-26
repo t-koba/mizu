@@ -4,7 +4,7 @@ import sys
 from unittest.mock import patch
 
 from support import Fixture, ROOT, ScriptDriver
-from mizu.continuations import ready
+from mizu.pending_units import ready
 from mizu.errors import Denied
 from mizu.drivers import DriverCheckpoint
 from mizu.project import Project

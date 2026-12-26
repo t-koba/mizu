@@ -1045,10 +1045,10 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         skipped_references.add(current_path)
 
     # Continuation seals remain live even after leaving the history window.
-    from .continuations import entries as continuation_entries
+    from .pending_units import PendingUnits
     if pointer is not None:
         try:
-            live_ids.update(row["snapshot"] for row in continuation_entries(pointer))
+            live_ids.update(row["snapshot"] for row in PendingUnits(pointer).sources.values())
         except Denied:
             skipped_references.add(current_path)
 
