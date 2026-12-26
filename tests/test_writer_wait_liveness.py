@@ -142,7 +142,8 @@ class WriterWaitTests(Fixture):
 
     def test_owned_check_liveness_and_terminal_check_finish(self):
         self.block('self code', {'kind': 'code_change'})
-        role = dataclasses.replace(self.role(), capabilities=(*self.role().capabilities, 'check_job'))
+        role = self.config.roles['worker'] = dataclasses.replace(
+            self.role(), capabilities=(*self.role().capabilities, 'check_job'))
         identity = 'a' * 64
         for owner, status, live in (
                 ('reviewer', 'running', False), ('worker', 'queued', True),
@@ -154,7 +155,6 @@ class WriterWaitTests(Fixture):
                     'mizu.runtime.check_jobs.read', return_value=job):
                 self.assertIs(_writer_wait_liveness(self.project, role), live)
                 ctx = self.context()
-                ctx.role = role
                 args = {'outcome': 'wait', 'summary': 'Save check wait', 'state': 'Waiting',
                         'wait_for_check': identity}
                 if owner != role.name:
