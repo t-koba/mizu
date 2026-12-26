@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events, held_fact_events,
                queue_facts)
-from mizu_development import reviews, work_wait_results
+from mizu_development import work_wait_results
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -23,7 +23,7 @@ from .fs import digest
 from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
 from mizu_development.work_queue_store import QueueWorkStore
-from .wake_evidence import _operator_woke, _role_cursor, is_current_observed_cursor
+from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
     from .project import Project
@@ -42,42 +42,6 @@ def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
     # Only an explicit self-admission is progress. A reevaluate disposition
     # is an evidence gap and must never admit a run.
     return progress_disposition(record, config, role_name, current_time).startswith("self_admit_")
-
-def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
-                        project=None, config=None, role_name="") -> bool:
-    """True when an ``on_change`` role completed its relevant observation.
-
-    A review_verdict capability holder is bound to the observed code digest:
-    its observation is complete only when the cursor resolves to a valid typed
-    review snapshot and create-only run receipt for that digest. The reviewed
-    snapshot stays recorded as evidence, so a same-code successor is unchanged
-    while a new digest re-arms review. A verdict-less attempt is not review
-    completion; subsequent scheduled/event dispatches may retry at their
-    existing cadence, with no internal retry loop. Other roles retain the same
-    code-digest deduplication. Failure: never raises; invalid evidence is
-    treated as unseen.
-
-    State-only republications do not schedule ordinary ``on_change`` roles.
-    Review cursors name the reviewed source, not the separate receipt snapshot.
-    """
-    try:
-        if not is_current_observed_cursor(cursor):
-            return False
-        if exact_snapshot:
-            if project is None or config is None or not role_name:
-                return False
-            reviews.cursor_review(project, role_name, cursor, snapshot)
-            return True
-        current = snapshot.get("code_digest")
-        if not isinstance(current, str) or not current:
-            return cursor.get("snapshot") == snapshot.get("id")
-        seen = cursor.get("code_digest")
-        if isinstance(seen, str) and seen:
-            return seen == current
-        return cursor.get("snapshot") == snapshot.get("id")
-    except Exception:
-        return False
-
 
 def _held_fact_due(project: Project, role_name, config) -> bool:
     """Whether a configured role has an unacknowledged verdict fact held for it."""

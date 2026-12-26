@@ -3110,13 +3110,16 @@ reader's wake/lifecycle metadata. The persisted `observed/<role>.json` cursor
 uses schema 1: it stores `schema`, `snapshot`, `code_digest`, `finished_at`,
 `wake_generation_digest`, `state_digest`, `outcome`, `finish_effects` and
 `progress`; a typed review adds the paired `review_receipt` and `review` fields.
-Only read-only roles write these cursors. Every reader requires schema 1, so an
+Writer cursors contain only `schema`, `snapshot`, `code_digest` and `finished_at`.
+Every reader requires schema 1, so an
 unversioned or unsupported cursor is treated as absent and cannot supply a diff
 base, scheduling observation or review. No runtime conversion is performed.
 The observed cursor stores the reviewed input in `snapshot` and the immutable
 receipt ID in `review_receipt`, keeping scheduler and diff ancestry on the input
 while retaining the typed verdict separately.
-Exact-snapshot `on_change` suppression validates that receipt and its run record;
+A diff base that claims a review must bind the role, input and host-sealed run
+receipt. `on_change` suppression always requires both a snapshot ID and a matching
+code digest. For reviewers it also validates the receipt and its run record;
 a cursor that only records an observed input without a typed verdict remains
 review-pending. It can be retried by the role's existing schedule or event
 recovery cadence. No immediate internal retry is added. A typed

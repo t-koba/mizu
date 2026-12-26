@@ -904,7 +904,7 @@ cannot be established, keep the project stopped.
 Only the following `progress` shapes remain valid; all other schema values
 and fields are refused, never converted by the running product:
 
-- `observed/<role>.json` (read-only completion): schema 12, with exactly
+- `observed/<role>.json` (read-only completion, schema 1) → `progress`: schema 12, with exactly
   `schema`, `role`, `signals`, `selected`, `has_progress`, `no_progress_count`,
   `obligations_digest`, `recorded_at`, `ready_work` (null),
   `ready_work_signature` (opening ready-page baseline or null) and

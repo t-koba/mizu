@@ -1,7 +1,4 @@
-"""Bounded local observer-cursor reads and wake-generation comparison.
-
-Runtime re-exports these helpers to preserve its established call seam.
-"""
+"""Bounded local observer-cursor reads and wake-generation comparison."""
 from __future__ import annotations
 
 from .errors import Busy, Denied, LimitExceeded

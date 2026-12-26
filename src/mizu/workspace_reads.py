@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 from mizu_development import reviews as _reviews
 from . import vcs as _vcs
 from .errors import Busy, Denied, LimitExceeded
-from .wake_evidence import is_current_observed_cursor
-from .fs import (DIGEST, READ_PAGE_CHARS, digest, page, read_json, relative_parts, safe_read)
+from .wake_evidence import _role_cursor
+from .fs import (DIGEST, READ_PAGE_CHARS, digest, page, relative_parts, safe_read)
 
 MAX_READ_IDENTITIES = 1024
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 def op_diff(context: Context, args: dict) -> dict:
-    base = context._observed_diff_base()
+    base = observed_diff_base(context)
     if base is not None:
         try:
             return context.project.snapshots.changes(context.snapshot["id"], base=base)
@@ -26,55 +26,20 @@ def op_diff(context: Context, args: dict) -> dict:
             pass
     return context.project.snapshots.changes(context.snapshot["id"])
 
-def observed_diff_base(context: Context, *, max_bytes: int) -> str | None:
-    """Return this role's observed snapshot ID when it is usable as a diff base.
 
-    Schema: schema 1 of the ``observed/<role>.json`` cursor the engine writes,
-    holding ``snapshot`` and ``code_digest`` (and read-only scheduling evidence).
-    Bounds:
-    the cursor is read under the caller-supplied ``max_bytes``, shared with
-    the runtime scheduler. Trust: local recorded state, never a
-    claim about the tree, so an absent, malformed, digest-mismatched or
-    no-longer-retained cursor is unusable and yields None; ancestry is
-    rechecked by the snapshot store at diff time and falls back there.
-    Failure: never raises for cursor problems; a valid cursor naming the
-    current snapshot is usable and renders an empty diff.
-    """
-    try:
-        cursor = read_json(
-            context.project.root / "observed" / f"{context.role.name}.json",
-            {}, max_bytes=max_bytes)
-    except (OSError, ValueError, Busy, Denied, LimitExceeded):
-        return None
-    if not is_current_observed_cursor(cursor):
-        return None
+def observed_diff_base(context: Context) -> str | None:
+    """Use only a retained observation; the snapshot store checks ancestry."""
+    cursor = _role_cursor(context.project, context.role.name)
     snapshot_id = cursor.get("snapshot")
-    code_digest = cursor.get("code_digest")
-    if (not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id)
-            or not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest)):
+    if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
         return None
     try:
-        if "review_receipt" in cursor:
-            review = _reviews.check(cursor.get("review"))
-            receipt_id = cursor.get("review_receipt")
-            if not isinstance(receipt_id, str) or not DIGEST.fullmatch(receipt_id):
-                return None
-            receipt = context.project.snapshots.get(receipt_id)
-            source_id = review["reviewed_snapshot"]
-            if (receipt.get("id") != receipt_id or receipt.get("review") != review
-                    or receipt.get("parent") != source_id or receipt.get("run") != review["run"]
-                    or receipt.get("code_digest") != code_digest
-                    or snapshot_id != source_id):
-                return None
-            snapshot_id = source_id
-        elif "review" in cursor:
-            return None
-        record = context.project.snapshots.get(snapshot_id)
+        source = context.project.snapshots.get(snapshot_id)
     except (OSError, ValueError, Busy, Denied, LimitExceeded):
         return None
-    if record.get("code_digest") != code_digest:
-        return None
-    return snapshot_id
+    if _reviews.observed(context.project, context.role, cursor, source, for_diff=True):
+        return snapshot_id
+    return None
 
 
 def op_files(context: Context, args: dict) -> dict:

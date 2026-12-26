@@ -8,8 +8,8 @@ from mizu.config import DEFAULT_PROGRESS_SIGNALS, load, outcome_effects, role_no
 from mizu.errors import ConfigError, Denied
 from mizu.explain import explain
 from mizu.fs import canonical, digest, now, read_json, write_json
-from mizu.runtime import (Engine, _is_observational_operation, _operator_woke,
-                          _writer_next_task, should_run)
+from mizu.runtime import Engine, _is_observational_operation, _writer_next_task, should_run
+from mizu.wake_evidence import _operator_woke
 from mizu_development.finish import progress_record as _progress_record
 from mizu_development.progress import PROGRESS_SIGNALS, no_progress_recovery_due, progress_disposition, validate_next_step, validate_progress
 
@@ -404,7 +404,7 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertFalse(should_run(self.project, parked, current_time=dt.datetime.fromisoformat(old_stamp).timestamp() + 120,
                                     role_name="worker", config=config))
         observed = self.project.root / "observed" / "worker.json"
-        write_json(observed, {"schema": 1, "code_digest": parked["code_digest"]})
+        write_json(observed, {"schema": 1, "snapshot": parked["id"], "code_digest": parked["code_digest"]})
         calls = []
         def finish(ctx, prompt, profile):
             calls.append(True)

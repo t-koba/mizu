@@ -11,13 +11,13 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events, held_fact_events,
                lock_diagnostics, queue_facts)
-from mizu_development import work_wait_results
+from mizu_development import reviews, work_wait_results
 from . import scheduling as _scheduling
 from mizu_development.ci_conclusions import deliverable
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
-from .role_admission import _on_change_observed, _progress_self_admits, _wake_rule_due
+from .role_admission import _progress_self_admits, _wake_rule_due
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
 
@@ -47,11 +47,7 @@ class EngineDispatchMixin:
             raise Denied("Wake-rule-only dispatch requires an event trigger and configured wake rules")
         snapshot = project.snapshots.get()
         cursor = _role_cursor(project, role_name)
-        review_holder = "review_verdict" in getattr(role, "capabilities", ())
-        code_unchanged = role.on_change and _on_change_observed(
-            cursor, snapshot, exact_snapshot=review_holder,
-            project=project if review_holder else None,
-            config=self.config if review_holder else None, role_name=role_name)
+        code_unchanged = role.on_change and reviews.observed(project, role, cursor, snapshot)
         if prepare:
             project.prepare_queues(role_name, self.config, role=role)
         queues = queue_facts.opening(project, role_name)

@@ -87,13 +87,8 @@ from .unit_prompts import (_prompt_capture_limit,
                             _prompt_clock, _prompt_research_state, _prompt_run_identity,
                             _prompt_tool_surface,
                             prompt_delta_for, prompt_for, session_prompt)
-# Wake evidence keeps its established runtime re-export seam.
-from .wake_evidence import (OBSERVED_CURSOR_MAX_BYTES,
-                            _normalized_wake_generation, _operator_woke,
-                            _role_cursor, _wake_generation_digest)
-# Role-admission facts keep their established runtime re-export seam.
-from .role_admission import (_on_change_observed, _progress_self_admits,
-                             _role_events_due, should_run)
+from .wake_evidence import _normalized_wake_generation
+from .role_admission import _progress_self_admits, _role_events_due, should_run
 
 
 @contextlib.contextmanager
@@ -576,10 +571,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             if op in message_acks.READS and not self.operation_active.is_set():
                 self.message_acks.handoff(self.message_acks.result(self, op, result))
             return result
-
-    def _observed_diff_base(self) -> str | None:
-        return workspace_reads.observed_diff_base(
-            self, max_bytes=OBSERVED_CURSOR_MAX_BYTES)
 
     def _injected_ref_paths(self) -> list[str]:
         return workspace_reads.injected_ref_paths(self)

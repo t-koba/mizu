@@ -487,7 +487,7 @@ class ReadySetChangeTests(Fixture):
         engine = self.engine()
         snapshot = self.delivered_ready_base()
         write_json(self.project.root / 'observed' / 'worker.json',
-                   {'schema': 1, 'code_digest': snapshot['code_digest']})
+                   {'schema': 1, 'snapshot': snapshot['id'], 'code_digest': snapshot['code_digest']})
         stamp = dt.datetime.fromisoformat(snapshot['progress']['recorded_at']).timestamp()
         due = stamp + 1
         self.assertFalse(should_run(self.project, snapshot, current_time=due, role_name='worker'))
@@ -507,7 +507,7 @@ class ReadySetChangeTests(Fixture):
         engine = self.engine()
         snapshot = self.delivered_ready_base()
         write_json(self.project.root / 'observed' / 'worker.json',
-                   {'schema': 1, 'code_digest': snapshot['code_digest']})
+                   {'schema': 1, 'snapshot': snapshot['id'], 'code_digest': snapshot['code_digest']})
         original = open_pages.page_ready(self.project.work_items, limit=1, role_name='worker')
         old_signature = self.signature()
         self.project.work_items.transition(items[-1]['id'], expected_rev=1, actor='worker',

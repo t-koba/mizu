@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mizu import runtime, wake_evidence
+from mizu import wake_evidence
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import digest
 
@@ -14,17 +14,6 @@ class FakeProject:
 
 
 class WakeEvidenceOwnerTests(unittest.TestCase):
-    def test_runtime_reexports_the_owner_objects(self):
-        for name in ('_normalized_wake_generation', '_wake_generation_digest',
-                     '_role_cursor', '_operator_woke'):
-            with self.subTest(name=name):
-                owner = getattr(wake_evidence, name)
-                self.assertEqual(owner.__module__, 'mizu.wake_evidence')
-                self.assertIs(getattr(runtime, name), owner)
-        self.assertEqual(runtime.OBSERVED_CURSOR_MAX_BYTES, 4096)
-        self.assertEqual(runtime.OBSERVED_CURSOR_MAX_BYTES,
-                         wake_evidence.OBSERVED_CURSOR_MAX_BYTES)
-
     def test_non_string_control_generations_never_wake(self):
         for control in ({'wake_generation': None}, {'wake_generation': 17},
                         {'wake_generation': []}, {'wake_generation': b'gen'},

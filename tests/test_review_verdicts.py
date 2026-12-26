@@ -15,7 +15,7 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import read_json, write_json
 from mizu.protocol import DEFINITIONS, tool_definitions
 from mizu.publication import Publication
-from mizu.runtime import Engine, _on_change_observed
+from mizu.runtime import Engine
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
 
@@ -189,12 +189,6 @@ class ReviewVerdictTests(PublishFixture):
                     reviews.cursor_review(self.project, "auditor", cursor, source)
                 write_json(self.project.root / "observed" / "auditor.json", cursor)
                 self.denied()  # Even a copied cursor cannot impersonate A.
-                self.assertFalse(_on_change_observed(cursor, source, exact_snapshot=True,
-                    project=self.project, config=self.config, role_name="auditor"))
-                for kwargs in ({}, {"project": self.project},
-                               {"project": self.project, "config": self.config}):
-                    self.assertFalse(_on_change_observed(cursor, source,
-                        exact_snapshot=True, **kwargs))
         self.assertTrue(self.publish()["published"])
         successor = self.project.snapshots.create(
             {key: source[key] for key in ("files", "code_digest", "skipped", "bytes")},
@@ -296,9 +290,6 @@ class ReviewVerdictTests(PublishFixture):
             reviews.cursor_review(self.project, "reviewer", cursor, source)
         write_json(self.project.root / "observed" / "reviewer.json", cursor)
         self.assertEqual(self.publication_state()["cause"], "awaiting_review")
-        self.assertFalse(_on_change_observed(
-            cursor, source, exact_snapshot=True, project=self.project,
-            config=self.config, role_name="reviewer"))
 
     def test_typed_approval_seals_immutable_run_and_snapshot_then_publishes(self):
         source = self.project.snapshots.get()
@@ -367,8 +358,6 @@ class ReviewVerdictTests(PublishFixture):
             goal=source["goal"], state="Changed code", run=None,
             outcome="wait", summary="Changed code", parent=successor["id"])
         self.project.snapshots.publish(changed)
-        self.assertFalse(_on_change_observed(cursor, changed, exact_snapshot=True,
-            project=self.project, config=self.config, role_name="reviewer"))
         result = Engine(self.config, driver=ScriptDriver()).run(
             self.project, "reviewer")
         self.assertEqual(result.get("status"), "completed", result)
@@ -421,16 +410,14 @@ class ReviewVerdictTests(PublishFixture):
         self.assertIn("-VALUE = 2", current["diff"])
         self.assertIn("+VALUE = 7", current["diff"])
 
-        # A legacy-shaped cursor naming the receipt in `snapshot` without
-        # `review_receipt` is malformed and must not recover the old base.
-        legacy = dict(cursor)
-        legacy["snapshot"] = legacy["review_receipt"]
-        del legacy["review_receipt"]
-        write_json(cursor_path, legacy)
-        with self.assertRaises(Denied):
-            reviews.cursor_review(self.project, "reviewer", legacy, source)
+        # Neither an incomplete pair nor a missing host-sealed run can
+        # supply a typed cursor's base. Use the preceding distinct code.
+        write_json(cursor_path, {k: v for k, v in cursor.items() if k != "review_receipt"})
+        self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"], previous["id"])
+        write_json(cursor_path, cursor)
+        (self.project.root / "runs" / cursor["review"]["run"] / "review.json").unlink()
         stale = self.context("reviewer").handle("diff", {})
-        self.assertNotEqual(stale["base_snapshot"], source["id"])
+        self.assertEqual(stale["base_snapshot"], previous["id"])
 
     def test_missing_legacy_and_changes_requested_never_approve(self):
         self.denied()
@@ -520,8 +507,6 @@ class ReviewVerdictTests(PublishFixture):
 
         self.assertEqual(self.publication_state()["cause"], "approved_queued")
         self.assertEqual(len(self.approvals()), 1)
-        self.assertTrue(_on_change_observed(cursor, successor, exact_snapshot=True,
-            project=self.project, config=self.config, role_name="reviewer"))
         self.assertEqual(Engine(self.config, driver=ScriptDriver()).run(
             self.project, "reviewer").get("skipped"), "unchanged")
         self.assertEqual(read_json(cursor_path), cursor)

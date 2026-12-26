@@ -12,7 +12,7 @@ import re
 import time
 
 from mizu import config, held_fact_events
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.wake_evidence import is_current_observed_cursor
 from mizu.fs import DIGEST, ID, loads_finite, safe_read, write_json
 from mizu.publication import Publication
@@ -138,6 +138,28 @@ def cursor_review(project, expected_role: str, cursor, source):
     return receipt, review, saved
 
 
+def observed(project, role, cursor, source, *, for_diff=False) -> bool:
+    """Validate a code observation, including any claimed review receipt.
+
+    An attempt without a verdict can still be a diff base. It cannot
+    suppress on-change dispatch for a role charged with reviewing code.
+    """
+    if not is_current_observed_cursor(cursor):
+        return False
+    if "review" in cursor or "review_receipt" in cursor:
+        try:
+            cursor_review(project, role.name, cursor, source)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Busy, Denied, LimitExceeded):
+            return False
+        return True
+    if not for_diff and "review_verdict" in role.capabilities:
+        return False
+    snapshot, code = cursor.get("snapshot"), cursor.get("code_digest")
+    return (isinstance(snapshot, str) and bool(DIGEST.fullmatch(snapshot))
+            and isinstance(code, str) and bool(DIGEST.fullmatch(code))
+            and code == source.get("code_digest"))
+
+
 def _current_reviews(context):
     """Only selected, currently trusted holders count toward a new decision."""
     for holder in context.config.publication.reviewers:
@@ -149,7 +171,7 @@ def _current_reviews(context):
                 context.project.root, f"observed/{holder}.json", RECORD_BYTES))
             _, review, saved = cursor_review(
                 context.project, holder, cursor, context.snapshot)
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Denied, LimitExceeded):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Busy, Denied, LimitExceeded):
             continue
         yield review, saved
 
@@ -171,7 +193,7 @@ def publication_state(context) -> dict:
             # more may exist beyond the bound, never that a match is invalid.
             if page["publications"]:
                 return {"cause": "published", "verdict": None, "reviewer": None}
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Denied, LimitExceeded):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Busy, Denied, LimitExceeded):
             pass  # An unavailable receipt is not proof of publication.
 
     return _review_state(context)
