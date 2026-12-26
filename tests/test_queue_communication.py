@@ -63,6 +63,7 @@ class UnitObservationTests(Fixture):
         self.assertFalse((self.project.root / "queues" / "timeline").exists())
         enabled = original.replace("[roles.worker]", '[roles.worker]\nunit_queue = "timeline"')
         for bad in (enabled.replace('[queues.timeline]', '[queues.other]'),
+                    enabled.replace('observation_queue = ""', 'observation_queue = "timeline"', 1),
                     enabled.replace('[queues.timeline]\nwrite = ["host"]',
                                     '[queues.timeline]\nwrite = ["host", "role:worker"]')):
             self.file.write_text(bad)

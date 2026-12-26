@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from support import Fixture, set_project_target, with_vcs_wait_driver
 from mizu_development import publication
 from mizu.cli import execute, parser
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, mkdir
 from mizu_development.publication import Publication

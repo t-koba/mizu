@@ -328,7 +328,7 @@ def work_store_project(root, queues, *, snapshots=None, vcs=None,
                        record_kinds=None, ci_requests=None, ledger=None):
     """Minimal project namespace for standalone queue work-store fixtures."""
     from types import SimpleNamespace
-    from mizu.config import EvidenceBounds
+    from mizu_development.driver_config import EvidenceBounds
     from mizu_development.completion import CompletionEvidence
     config = SimpleNamespace(
         queues=queues, roles={}, vcs=vcs or {},

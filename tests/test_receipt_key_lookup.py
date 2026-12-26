@@ -8,7 +8,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu_development import publication
 from mizu_development import ci_waits
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import canonical, digest

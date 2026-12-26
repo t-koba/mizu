@@ -19,7 +19,7 @@ ci_costs_driver = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ci_costs_driver)
 observed_costs = ci_costs_driver.observed_costs
 from mizu_development.ci_requests import CiRequests, member_id, request_id
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import lock, read_json

@@ -1,0 +1,61 @@
+"""Development driver sections and grants composed into the host configuration."""
+import dataclasses
+
+from mizu.errors import ConfigError
+from . import review_policy
+
+_WRITABLE = ("sync", "vcs_publish")
+_VISIBLE = ("vcs_retire", "vcs_dispose")
+CAPABILITIES = frozenset((*_WRITABLE, *_VISIBLE, "review_verdict", "vcs_read", "vcs_request"))
+
+
+def validate_capabilities(name, workspace, capabilities):
+    review_policy.validate_capabilities(name, workspace, capabilities)
+    for operation in _WRITABLE:
+        if operation in capabilities and workspace != "write":
+            raise ConfigError(f"{operation} requires a writable workspace")
+    for operation in _VISIBLE:
+        if operation in capabilities and workspace == "none":
+            raise ConfigError(f"{operation} requires a visible workspace")
+
+
+@dataclasses.dataclass(frozen=True)
+class EvidenceBounds:
+    name_processing_limit: int = 10000
+    record_limit: int = 1000
+
+
+def _bounds(data: dict, section: str) -> EvidenceBounds:
+    from mizu.config import MAX_USAGE_POLICY_COUNT, keys, number
+    raw = data.get(section, {})
+    fields = dataclasses.fields(EvidenceBounds)
+    keys(raw, {field.name for field in fields}, section)
+    return EvidenceBounds(**{
+        field.name: number(
+            raw.get(field.name, field.default), f"{section}.{field.name}",
+            1, MAX_USAGE_POLICY_COUNT)
+        for field in fields
+    })
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class DriverSettings:
+    vcs: dict
+    publication: review_policy.PublicationPolicy
+    ci_requests: EvidenceBounds
+    publication_evidence: EvidenceBounds
+
+    def observation_queues(self):
+        return (self.vcs["observation_queue"], self.vcs["ci_wake_queue"])
+
+
+ROOT_KEYS = frozenset(field.name for field in dataclasses.fields(DriverSettings))
+
+
+def parse(data, queues, roles, drivers):
+    from . import vcs_settings
+    return DriverSettings(
+        vcs=vcs_settings.parse(data.get("vcs", {}), queues, roles, drivers),
+        publication=review_policy.parse(data.get("publication", {}), roles),
+        ci_requests=_bounds(data, "ci_requests"),
+        publication_evidence=_bounds(data, "publication_evidence"))

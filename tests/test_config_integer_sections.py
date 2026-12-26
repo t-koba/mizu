@@ -7,10 +7,11 @@ from mizu.config import (DOCTOR_TIMEOUT_MAX_SECONDS, MAX_CHECK_RECOVERY_INTERVAL
                          MAX_DISPATCH_EVIDENCE_BYTES, MAX_DISPATCH_EVIDENCE_COUNT,
                          MAX_SYSTEMD_VERIFY_TIMEOUT_SECONDS, MAX_USAGE_POLICY_COUNT,
                          MAX_USAGE_RUNS_SCANNED, MIN_CHECK_RECOVERY_INTERVAL_SECONDS,
-                         MIN_DISPATCH_EVIDENCE_BYTES, TOML_INTEGER_MAX, EvidenceBounds,
+                         MIN_DISPATCH_EVIDENCE_BYTES, TOML_INTEGER_MAX,
                          DispatchEvidence, Doctor, ProjectImport,
                          SchedulerEvidence, ServiceSettings, Usage, load)
 from mizu.errors import ConfigError
+from mizu_development.driver_config import EvidenceBounds
 
 
 _POLICIES = (

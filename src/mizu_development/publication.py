@@ -54,7 +54,7 @@ from pathlib import Path
 from mizu import process
 from mizu_development import lineage as lineage_module
 from mizu_development.vcs import SHA, check_branch
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
 from mizu.fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,

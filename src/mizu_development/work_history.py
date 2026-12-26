@@ -26,7 +26,7 @@ from mizu_development import (completion, creation, history_fields,
                               lifecycle, waits, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from mizu.smoke_refs import validate_refs
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock,
                  can_reuse_lock, shared_lock)

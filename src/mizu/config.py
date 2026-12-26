@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mizu_development.completion import (CompletionEvidence, CompletionPolicy, CompletionRule,
                                          MAX_EVIDENCE_BYTES, RULE_FIELDS, rule_error, valid_policy_id)
-from mizu_development import review_policy
+from mizu_development import driver_config
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
@@ -25,11 +25,10 @@ from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_
 CAPABILITIES = frozenset({"diff", "files", "read", "exec", "experiment", "verify", "check_job", "fetch", "probe",
                           "driver_tools",
                           "search", "feed_updates", "consult", "delegate", "delegate_join",
-                          "report", "finish", "review_verdict", "sync", "vcs_read", "vcs_publish",
-                          "vcs_retire", "vcs_dispose", "vcs_request", "research_read", "research", "input_history",
+                          "report", "finish", "research_read", "research", "input_history",
                           "materialize", "command_evidence_read", "experiment_evidence_read",
                           "work_items_read", "work_items_create", "work_items_transition", "work_items_reopen", "work_order", "result_read",
-                          "queues"})
+                          "queues"}) | driver_config.CAPABILITIES
 ENGINES = ("pi", "pi-durable", "codex", "claude")
 #: Binary MiB unit for configured limits converted to byte counts.
 MEBIBYTE_BYTES = 1024 * 1024
@@ -365,11 +364,11 @@ def _merge_into(base: dict, fragment: dict, origin: Path, origins: dict[str, Pat
 ROOT_KEYS = frozenset({
     "data_dir", "engines", "timezone", "limits", "sandbox", "profiles", "roles",
     "services", "editor", "reaction_rules",
-    "consult_role", "delegate_role", "web", "vcs", "materialize", "tool_effects", "work_tools", "exclude",
+    "consult_role", "delegate_role", "web", "materialize", "tool_effects", "work_tools", "exclude",
     "selectors", "include",
     "record_kinds", "usage", "scheduler_evidence",
-    "dispatch_evidence", "ci_requests", "publication_evidence", "publication",
-    "project_import", "doctor", "completion_evidence", "queues", "queue_consumers", "drivers", "persistent"})
+    "dispatch_evidence", "project_import", "doctor", "completion_evidence",
+    "queues", "queue_consumers", "drivers", "persistent"}) | driver_config.ROOT_KEYS
 
 
 def _load_merged(top: Path) -> tuple[dict, tuple[Path, ...]]:
@@ -1237,24 +1236,6 @@ def dispatch_evidence_policy(raw: dict) -> DispatchEvidence:
     })
 
 
-@dataclasses.dataclass(frozen=True)
-class EvidenceBounds:
-    name_processing_limit: int = 10000
-    record_limit: int = 1000
-
-
-def evidence_bounds(data: dict, section: str) -> EvidenceBounds:
-    raw = data.get(section, {})
-    fields = dataclasses.fields(EvidenceBounds)
-    keys(raw, {field.name for field in fields}, section)
-    return EvidenceBounds(**{
-        field.name: number(
-            raw.get(field.name, field.default), f"{section}.{field.name}",
-            1, MAX_USAGE_POLICY_COUNT)
-        for field in fields
-    })
-
-
 def _kernel_queues(raw):
     from .kernel import parse_queues
     from mizu_development.work_history import HISTORY_QUEUE, _history_decl
@@ -1418,7 +1399,7 @@ def completion_evidence_policy(raw, roles) -> CompletionEvidence:
 
 
 @dataclasses.dataclass(frozen=True)
-class Config:
+class Config(driver_config.DriverSettings):
     file: Path
     data: Path
     engines: dict[str, dict]
@@ -1433,7 +1414,6 @@ class Config:
     delegate_role: str
     timezone: str
     web: dict
-    vcs: dict
     materialize: dict
     exclude: tuple[str, ...]
     reaction_rules: tuple[dict, ...]
@@ -1441,7 +1421,7 @@ class Config:
     tzinfo: dt.tzinfo | None = None
 
 
-    #: Declared host publisher record kinds (publication results).
+    #: Declared host record kinds.
     record_kinds: dict = dataclasses.field(default_factory=dict)
     #: Kernel message queues declared by the deployment (docs/kernel.md).
     queues: dict = dataclasses.field(default_factory=dict)
@@ -1453,10 +1433,7 @@ class Config:
     drivers: Mapping = dataclasses.field(default_factory=dict)
     usage: Usage = dataclasses.field(default_factory=Usage)
     dispatch_evidence: DispatchEvidence = dataclasses.field(default_factory=DispatchEvidence)
-    ci_requests: EvidenceBounds = dataclasses.field(default_factory=EvidenceBounds)
-    publication: review_policy.PublicationPolicy = dataclasses.field(default_factory=review_policy.PublicationPolicy)
     project_import: ProjectImport = dataclasses.field(default_factory=ProjectImport)
-    publication_evidence: EvidenceBounds = dataclasses.field(default_factory=EvidenceBounds)
     scheduler_evidence: SchedulerEvidence = dataclasses.field(default_factory=SchedulerEvidence)
     services: ServiceSettings = dataclasses.field(default_factory=ServiceSettings)
     editor: Editor = dataclasses.field(default_factory=Editor)
@@ -1935,19 +1912,11 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         raise ConfigError("engine_tools must contain at most 128 unique bounded names")
     if set(engine_tools) & {"bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Computer", "Glob", "Grep"}:
         raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
-    review_policy.validate_capabilities(name, workspace, caps)
+    driver_config.validate_capabilities(name, workspace, caps)
     if "finish" not in caps:
         raise ConfigError(f"Role {name} requires the finish capability")
     if "verify" in caps and workspace != "write":
         raise ConfigError("verify requires a writable workspace")
-    if "sync" in caps and workspace != "write":
-        raise ConfigError("sync requires a writable workspace")
-    if "vcs_publish" in caps and workspace != "write":
-        raise ConfigError("vcs_publish requires a writable workspace")
-    if "vcs_retire" in caps and workspace == "none":
-        raise ConfigError("vcs_retire requires a visible workspace")
-    if "vcs_dispose" in caps and workspace == "none":
-        raise ConfigError("vcs_dispose requires a visible workspace")
     if workspace == "write" and "verify" not in caps:
         raise ConfigError(f"Writable role {name} requires the verify capability so "
                           "completion can be bound to acceptance commands")
@@ -2125,7 +2094,6 @@ def load(file: Path) -> Config:
             raise ConfigError(f"delegate_role is not a configured role: {delegate_role}")
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
-    publication = review_policy.parse(data.get("publication", {}), roles)
     from mizu_development import consumers, work_protocol
     queues = _kernel_queues(data.get("queues", {}))
     from .kernel.queues import allows as _queue_allows
@@ -2139,11 +2107,11 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
-    from mizu_development import vcs_settings
-    vcs = vcs_settings.parse(data.get("vcs", {}), queues, roles, drivers)
+    development = driver_config.parse(data, queues, roles, drivers)
     editor = editor_settings(data.get("editor", {}), queues)
     observation_queues = {driver.observation_queue for driver in drivers.values()}
-    observation_queues.update((editor.queue, vcs["observation_queue"]))
+    observation_queues.add(editor.queue)
+    observation_queues.update(development.observation_queues())
     for role in roles.values():
         if not role.unit_queue:
             continue
@@ -2157,21 +2125,18 @@ def load(file: Path) -> Config:
     tool_effects = _tool_effects(data)
     config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
-                  profiles, roles, consult_role, delegate_role, timezone, web, vcs, mat,
+                  profiles, roles, consult_role, delegate_role, timezone, web, mat,
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",
                                                 "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]), "exclude"),
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
-                  record_kinds=kinds,
+                  **vars(development), record_kinds=kinds,
                   queues=queues,
                   queue_consumers=consumers.parse(data.get("queue_consumers", {}), queues, roles),
                   persistent=persistent,
                   drivers=drivers,
                   usage=usage_policy(data.get("usage", {})),
                   dispatch_evidence=dispatch_evidence_policy(data.get("dispatch_evidence", {})),
-                  ci_requests=evidence_bounds(data, "ci_requests"),
-                  publication=publication,
                   project_import=project_import_policy(data.get("project_import", {})),
-                  publication_evidence=evidence_bounds(data, "publication_evidence"),
                   scheduler_evidence=scheduler_evidence_policy(data.get("scheduler_evidence", {})),
                   services=service_settings(data.get("services", {})),
                   editor=editor,

@@ -17,7 +17,7 @@ from support import ci_binding, Fixture, ScriptDriver
 from mizu_development import ci_requests
 from mizu_development.ci_requests import (ACTIVITY, CI_DIAGNOSTIC_RECORD_BYTES, RECORD_BYTES,
                               CiRequests, _unresolved_summary, member_id, request_id)
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.kernel import Driver, invoke as kernel_invoke
 from mizu.errors import Busy, Denied, LimitExceeded, ToolYieldExceeded
 from mizu.fs import (canonical, digest, lock as kernel_lock, mkdir,

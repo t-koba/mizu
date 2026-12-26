@@ -114,6 +114,11 @@ Wait grammar, registration, validation and readiness (transferred):
   and ledger append. `WorkItems` delegates wait
   normalization to development policy. `waits.liveness` computes runtime readiness.
 
+- `mizu_development.driver_config` declares the VCS, publication and evidence
+  sections, their grants and workspace requirements. The host composes those
+  fields into the frozen configuration and isolates unit queues from the
+  observation routes returned by policy.
+
 - VCS response boundary: CI status-run/check and proposal response parsing
   (including embedded proposal check rows), exact-SHA/wait metadata filtering,
   proposal observation facts and the single status/proposal read boundary moved
@@ -124,8 +129,8 @@ Wait grammar, registration, validation and readiness (transferred):
   and composition imports follow those owners.
 
 - `mizu_development.vcs_branches` owns publication adapter requests and
-  acknowledgements, branch ownership and guarded retirement. The host
-  retains publication evidence, dispatch markers and transport.
+  acknowledgements, branch ownership and guarded retirement.
+  `mizu_development.publication` owns receipts and their indexes.
 - Proposal acquisition and disposition: `mizu_development.vcs_proposals`
   checks proposal identities, exact revision pins and adapter receipts.
   The host retains adapter execution and one-shot mutation evidence.

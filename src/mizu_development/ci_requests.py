@@ -24,7 +24,7 @@ from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
 
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.errors import Denied, LimitExceeded, MizuError
 from mizu.fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_MAX

@@ -19,7 +19,8 @@ from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
 from mizu import acceptance
 from mizu_development import ci_acceptance, ci_requests, ci_waits, publication_retention
-from mizu.config import EvidenceBounds, load
+from mizu.config import load
+from mizu_development.driver_config import EvidenceBounds
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt

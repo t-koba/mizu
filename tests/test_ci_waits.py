@@ -15,7 +15,7 @@ from mizu import acceptance, delivery_settlement
 from mizu_development import vcs
 from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_requests, ci_waits, work_wait_results
-from mizu.config import EvidenceBounds
+from mizu_development.driver_config import EvidenceBounds
 from mizu.kernel import Driver
 from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
