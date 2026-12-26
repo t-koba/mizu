@@ -14,8 +14,8 @@ import os
 import uuid
 from time import time
 
-from mizu import delivery_settlement, lineage, vcs
-from mizu_development import author_notices
+from mizu import lineage, vcs
+from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_BYTES, CiRequests
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
@@ -1050,7 +1050,7 @@ def retire_waiter(store, item, *, replay=False):
             envelope, computed = observed
             holder, identity = item["holder"], envelope["id"]
             entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
-            delivery_settlement.retire_ci(shared, entry)
+            ci_delivery.retire(shared, entry)
 
 
 def _envelope(item, event):

@@ -302,7 +302,7 @@ Work-item history, exact CI evidence and publication receipts are not removed.
 Snapshot-bound delivery, proposal delivery and declared host outcomes are not
 eligible for this release path. There is no general SharedRecords deletion API.
 
-The host-only reverse references live under
+`mizu_development.ci_delivery` manages host-only reverse references under
 `shared-record-receipts/ci-wait-references/<SHA-256 of record ID>/`. A run-ID
 subdirectory pins one manifest binding; `retired`, if present, stores the exact
 hex acknowledgement token as a supersession witness, not as authority to ack.
@@ -314,11 +314,11 @@ a deferred retirement. Supersession checks only run IDs in
 that delivery's reference group: an absent forward row proves a pre-dispatch
 orphan because registration cannot dispatch before the row commits; a present,
 corrupt or mismatched row keeps its pin. A failed registration without a forward
-record also undoes only its own run pins (completing a now-unblocked deferred
+record also undoes only its own attempted pins, including a partially synced pin (completing a now-unblocked deferred
 retirement where safe) and never touches live manifests; an ambiguous write that
 did commit keeps its pins for the normal close path. The fixed `indexed` marker
-certifies enrollment of older registrations using one pass under the existing
-maintenance scan bounds. Subsequent work is keyed by the changed waiter or
+certifies the reverse index. If absent, it is rebuilt from current forward
+registrations under the maintenance scan bounds. Subsequent work is keyed by the changed waiter or
 closing manifest; no historical shared-record sweep occurs. Uncertain, unsafe or
 interrupted updates may retain copies rather than release evidence with an
 unproven lifetime. Archive deletion is operator-owned; restore may reintroduce

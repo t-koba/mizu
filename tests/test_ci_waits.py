@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
                      with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement, vcs
-from mizu_development import author_notices
+from mizu_development import author_notices, ci_delivery
 from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu.config import PublicationEvidence
 from mizu.kernel import Driver
@@ -895,7 +895,7 @@ class CiWaitTests(CiWaitFixture):
         current = self.store.transition(seed["id"], expected_rev=1, status="doing",
                                         actor="worker", wait=self.wait)
         old, envelope, receipt = self._receipted_wait()
-        original = delivery_settlement.retire_ci
+        original = ci_delivery.retire
         calls = 0
 
         def fail_once(*args, **kwargs):
@@ -905,7 +905,7 @@ class CiWaitTests(CiWaitFixture):
                 raise OSError("temporary retirement failure")
             return original(*args, **kwargs)
 
-        with patch.object(delivery_settlement, "retire_ci", side_effect=fail_once):
+        with patch.object(ci_delivery, "retire", side_effect=fail_once):
             current = self.store.transition(current["id"], expected_rev=current["rev"],
                                             status="blocked", actor="worker",
                                             wait={**self.wait, "checks": ["unit"]})
@@ -990,7 +990,7 @@ class CiWaitTests(CiWaitFixture):
         delivery_settlement.register(live)
         entry, = live.ci_wait_manifest
         record, receipt = self.delivery_paths(entry)
-        pin = (self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+        pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
                / live.run_dir.name)
         settlement_path = (self.project.root / delivery_settlement.DIRECTORY
                            / (live.run_dir.name + ".json"))
@@ -1001,14 +1001,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertTrue(pin.is_dir())
         self.assertTrue(record.is_file() and receipt.is_file())
         self.settle_delivery(live, entry)
-        original_unpin = delivery_settlement._unpin_ci
-        calls = []
-        def failing_unpin(root, row):
-            if not calls:
-                calls.append(1)
-                raise OSError("injected unpin failure")
-            return original_unpin(root, row)
-        with patch.object(delivery_settlement, "_unpin_ci", side_effect=failing_unpin):
+        with patch.object(ci_delivery, "release", side_effect=OSError("injected unpin failure")):
             with self.assertRaises(OSError):
                 delivery_settlement.closed(live)
         # The interrupted release must keep its recovery record: the forward
@@ -1016,7 +1009,6 @@ class CiWaitTests(CiWaitFixture):
         self.assertTrue(settlement_path.is_file())
         self.assertTrue(pin.is_dir())
         self.assertTrue(record.is_file() and receipt.is_file())
-        self.assertEqual(calls, [1])
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
             delivery_settlement.cleanup(self.project.root, live.run_dir.name)
         self.assertFalse(settlement_path.exists())
@@ -1038,22 +1030,22 @@ class CiWaitTests(CiWaitFixture):
         delivery_settlement.register(live)
         entry, = live.ci_wait_manifest
         record, receipt = self.delivery_paths(entry)
-        ref_parent = self.project.root / delivery_settlement._CI_REFERENCES
-        group = self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+        ref_parent = self.project.root / ci_delivery.REFERENCES
+        group = self.project.root / ci_delivery.reference_name(entry.record_id)
         settlement_path = (self.project.root / delivery_settlement.DIRECTORY
                            / (live.run_dir.name + ".json"))
         self.acknowledge_delivery(live)
         self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
                               reason="receipt_route_terminal: continue after CI")
         self.settle_delivery(live, entry)
-        original_sync = delivery_settlement.sync_dir
+        original_sync = ci_delivery.sync_dir
 
         def fail_reference_parent(path):
             if Path(path) == ref_parent:
                 raise OSError("injected retirement directory sync failure")
             return original_sync(path)
 
-        with patch.object(delivery_settlement, "sync_dir", side_effect=fail_reference_parent):
+        with patch.object(ci_delivery, "sync_dir", side_effect=fail_reference_parent):
             with self.assertRaisesRegex(OSError, "retirement directory sync"):
                 delivery_settlement.closed(live)
         # Source deletion is durable, but the forward registration remains the
@@ -1069,7 +1061,7 @@ class CiWaitTests(CiWaitFixture):
                 replayed.append(Path(path))
             return original_sync(path)
 
-        with patch.object(delivery_settlement, "sync_dir", side_effect=observe_retry_sync):
+        with patch.object(ci_delivery, "sync_dir", side_effect=observe_retry_sync):
             delivery_settlement.cleanup(self.project.root, live.run_dir.name)
         self.assertEqual(replayed, [ref_parent])
         self.assertFalse(settlement_path.exists())
@@ -1082,22 +1074,21 @@ class CiWaitTests(CiWaitFixture):
         ctx = self.delivery_context()
         entry, = ctx.ci_wait_manifest
         record = self.project.root / shared.record_name(entry.record_id)
-        pin = (self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+        pin = (self.project.root / ci_delivery.reference_name(entry.record_id)
                / ctx.run_dir.name)
         settlement_path = (self.project.root / delivery_settlement.DIRECTORY
                            / (ctx.run_dir.name + ".json"))
         self.assertTrue(record.is_file())
         self.assertFalse(pin.exists())
         self.assertFalse(settlement_path.exists())
-        with patch.object(delivery_settlement, "_write", side_effect=OSError("injected write failure")):
-            with self.assertRaises(OSError):
+        for fault in (patch.object(ci_delivery, "sync_dir", side_effect=OSError("pin sync")),
+                      patch.object(delivery_settlement, "_write", side_effect=OSError("write failure"))):
+            with fault, self.assertRaises(OSError):
                 delivery_settlement.register(ctx)
-        # Without a forward record the just-created pin is an orphan: it must
-        # be undone where safe, never left to block a later retirement.
-        self.assertFalse(settlement_path.exists())
-        self.assertFalse(pin.exists())
-        self.assertIsNone(getattr(ctx, "delivery_settlement_run", None))
-        self.assertTrue(record.is_file())
+            self.assertFalse(settlement_path.exists())
+            self.assertFalse(pin.exists())
+            self.assertIsNone(getattr(ctx, "delivery_settlement_run", None))
+            self.assertTrue(record.is_file())
         # A later registration for the same manifest succeeds and pins again.
         delivery_settlement.register(ctx)
         self.assertTrue(settlement_path.is_file())
@@ -1121,7 +1112,7 @@ class CiWaitTests(CiWaitFixture):
         ctx = self.delivery_context()
         entry, = ctx.ci_wait_manifest
         record, receipt = self.delivery_paths(entry)
-        group = self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
+        group = self.project.root / ci_delivery.reference_name(entry.record_id)
         orphan_run = uuid.uuid4().hex
         forward = (self.project.root / delivery_settlement.DIRECTORY
                    / (orphan_run + ".json"))
@@ -1129,7 +1120,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertFalse(forward.exists())
         # Simulate a crash between reverse-index pin and forward-row commit:
         # the pin exists without any durable forward registration.
-        delivery_settlement._pin_ci(shared, orphan_run, entry.record_id)
+        ci_delivery._pin(shared, orphan_run, entry.record_id)
         orphan_pin = group / orphan_run
         self.assertTrue(orphan_pin.is_dir())
         self.assertFalse(forward.exists())
