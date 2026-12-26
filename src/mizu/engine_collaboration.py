@@ -1,13 +1,4 @@
-"""Engine consultation and one-shot delegation child execution.
-
-This mixin owns the two caller-side collaboration paths that remained in
-``runtime`` after the engine extraction: consultation over retained inputs and
-the live-workspace implementation child. ``Engine`` inherits it, so every
-existing ``Engine.consult`` / ``Engine.delegate`` reference and
-``patch.object(Engine, ...)`` call site keeps resolving unchanged. The gate
-constants and checks stay in ``engine_delegation`` and are re-exported by
-``runtime``. No behaviour, grant or default changes.
-"""
+"""Consultation over retained inputs and live-workspace child execution."""
 from __future__ import annotations
 
 import contextlib
@@ -19,6 +10,21 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
+
+
+def observe_child(parent: Context, result: dict, *, job_id=None):
+    """Report only the caller-visible result, never task, state or error details."""
+    if not parent.role.child_queue:
+        return
+    body = {key: result[key] for key in ("role", "run", "snapshot", "status")}
+    body["parent_run"] = parent.run_dir.name
+    if "answer" in result:
+        body["summary"] = result["answer"]
+    if job_id is not None:
+        body["job_id"] = job_id
+    # As for top-level observations, delivery is not execution authority.
+    with contextlib.suppress(Exception):
+        parent.project.kernel_queues.append(parent.role.child_queue, body, "host")
 
 
 class EngineCollaborationMixin:
@@ -146,6 +152,7 @@ class EngineCollaborationMixin:
         write_json(parent.run_dir / "consultations" / f"{uuid.uuid4().hex}.json", record)
         answers=[]
         for result in results:
+            observe_child(parent, result)
             answer={k:result[k] for k in ('run','role','profile','snapshot') if k in result}
             if 'answer' in result:
                 answer['answer']=result['answer']
@@ -194,7 +201,9 @@ class EngineCollaborationMixin:
         snap = parent.project.snapshots.create(capture, goal=parent.goal, state=parent.snapshot["state"],
                                               run=parent.run_dir.name, outcome="wait", summary="Delegation input")
         run_dir = parent.project.root / "runs" / uuid.uuid4().hex
-        return self._delegate_child(parent, role, task, snap, run_dir)
+        result = self._delegate_child(parent, role, task, snap, run_dir)
+        observe_child(parent, result)
+        return result
 
     def _delegate_child(self, parent: Context, role, task: str, snap: dict, run_dir,
                         *, resolved_profile: str | None = None, context_sink=None,

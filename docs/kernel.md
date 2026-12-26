@@ -629,6 +629,19 @@ those of the run records, not queue delivery times. This is a best-effort
 observation, not a transaction log: an interrupted run, storage failure or
 retention may leave only part of a pair. Missing rows prove nothing.
 
+Set `child_queue` on the **caller** to observe child results. It has the
+same declaration requirements as `unit_queue` but is independent: sharing
+one timeline requires explicitly selecting it for both. A child result has
+`parent_run`, child `role` and `run`, input `snapshot`, `status` and, when
+returned, `summary`. Asynchronous results also identify `job_id`. Tasks,
+questions, state and error details are not copied as fields. Grant read
+access only to principals trusted with the answers, which can quote inputs.
+
+These are best-effort result observations, not permission to access a
+workspace. An asynchronous child emits only after proven handback, never
+on a pending or repeated join. A join can return before delivery. Queue
+failure or retention cannot undo handback; the ledger governs exact joins.
+
 ## Snapshot author notices
 
 When a typed review verdict, a durable publication receipt, a passing CI

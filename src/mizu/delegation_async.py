@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .admission import role_exclusion
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
+from .engine_collaboration import observe_child
 from .engine_config import effective
 from .engine_delegation import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN
 from .errors import Busy, Denied
@@ -194,19 +195,19 @@ def start(engine, parent, key: str, role_name: str, task: str, snap: dict) -> di
     return {'id': job_id, 'status': 'running', 'reserved': True, 'run': run_id}
 
 
-def _bounded_result(record: dict) -> str:
+def _bounded_result(record: dict) -> tuple[dict, str]:
     """Keep the exact child record when it fits; a bounded refusal when not."""
     raw = canonical(record)
     if len(raw) <= MAX_RESULT_BYTES:
-        return raw.decode('utf-8')
+        return record, raw.decode('utf-8')
     bounded = {key: str(record.get(key, ''))[:64]
                for key in ('role', 'run', 'snapshot') if key in record}
     bounded.update(status='bounded', error='Delegation result exceeded handback bound')
-    return canonical(bounded).decode('utf-8')
+    return bounded, canonical(bounded).decode('utf-8')
 
 
-def _seal(child: _Child, record: dict, outcome: str) -> None:
-    result = _bounded_result(record)
+def _seal(parent, child: _Child, record: dict, outcome: str) -> None:
+    record, result = _bounded_result(record)
     try:
         child.store.runner_finished(child.job_id, child.token, outcome)
         child.store.runner_quiescent_inprocess(child.job_id, child.token, result,
@@ -214,7 +215,8 @@ def _seal(child: _Child, record: dict, outcome: str) -> None:
     except Denied:
         # A terminal ledger or a missing proof cannot be repaired here. The
         # reservation stays held and join reports pending, never a result.
-        pass
+        return
+    observe_child(parent, record, job_id=child.job_id)
 
 
 def _run(engine, parent, child: _Child, role, profile: str, snap: dict) -> None:
@@ -242,7 +244,7 @@ def _run(engine, parent, child: _Child, role, profile: str, snap: dict) -> None:
                 channel.close()
     except BaseException:
         outcome = 'failed'
-    _seal(child, record, outcome)
+    _seal(parent, child, record, outcome)
 
 
 def join(context, job_id: str) -> dict:

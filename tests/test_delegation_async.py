@@ -85,6 +85,49 @@ class AsyncDelegationTests(Fixture):
         self.assertEqual(seen['result']['role'], 'helper')
         self.assertTrue(seen['finish'])
 
+    def enable_child_results(self):
+        self.file.write_text(self.file.read_text().replace(
+            '[roles.worker]', '[roles.worker]\nchild_queue = "results"') +
+            '\n[queues.results]\nwrite = ["host"]\nread = ["role:worker"]\n')
+        self.config = load(self.file)
+        self.config = _configured(self)
+        self.replace_project(self.config)
+
+    def test_child_results_are_private_to_the_configured_caller_route(self):
+        self.enable_child_results()
+        store = self.project.kernel_queues
+        results = []
+
+        def work(ctx, *_):
+            if ctx.role.name == 'consult':
+                raise Denied('private error')
+            if ctx.role.name == 'helper':
+                ctx.handle('finish', {'outcome': 'wait', 'summary': 'answer', 'state': 'private'})
+                return
+            results.extend(ctx.handle('consult', {'role': 'consult', 'request': 'private'})['answers'])
+            args = {'role': 'helper', 'task': self.task}
+            results.append(ctx.handle('delegate', args))
+            job = ctx.handle('delegate', dict(args, async_mode=True))
+            results.append(_join_until_terminal(ctx, job['id']))
+            ctx.handle('delegate_join', {'job_id': job['id']})
+            for _ in range(100):
+                rows = store.pending('results', 'role:worker')['messages']
+                if len(rows) >= 3:
+                    break
+                time.sleep(.01)
+            self.assertEqual(len(rows), 3)
+            for i, (row, result) in enumerate(zip(rows, results)):
+                expected = {key: result[key] for key in ('run', 'role', 'snapshot')}
+                expected.update(parent_run=ctx.run_dir.name, status='completed' if i else 'interrupted')
+                if i:
+                    expected['summary'] = 'answer'
+                if i == 2:
+                    expected['job_id'] = job['id']
+                self.assertEqual(row['author'], 'host')
+                self.assertEqual(row['body'], expected)
+
+        self.assertEqual(self.run_parent(work)['status'], 'completed')
+
     def test_async_mode_without_parent_delegate_join_is_denied_before_reservation(self):
         roles = dict(self.config.roles)
         worker = roles['worker']
@@ -407,6 +450,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
         self.assertFalse(children)
 
     def test_missing_quiescence_proof_keeps_the_reservation_held(self):
+        self.enable_child_results()
         release = threading.Event()
         seen = {}
 
@@ -436,6 +480,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
             self.run_parent(work)
         self.assertEqual(seen['status']['status'], 'running')
         self.assertIn('run', seen['status'])
+        self.assertFalse(self.project.kernel_queues.pending('results', 'role:worker')['messages'])
         self.assertIsNotNone(DelegationJobs(self.project.root).reservation())
 
 

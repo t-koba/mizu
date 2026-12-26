@@ -925,6 +925,7 @@ class Role:
     finish_outcomes: tuple[str, ...] = FINISH_OUTCOMES
     unit_opening: str = ""
     unit_queue: str = ""
+    child_queue: str = ""
 
 
 def role_requests_per_run(config: "Config", role: "Role") -> int:
@@ -1889,7 +1890,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue"}, f"roles.{name}")
+                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue", "child_queue"}, f"roles.{name}")
     profile = string(role.get("profile", ""), f"roles.{name}.profile")
     selector = string(role.get("selector", ""), f"roles.{name}.selector")
     if ("profile" in role) == ("selector" in role):
@@ -2034,6 +2035,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        wake_rules=wake_rules,
                        daemon_policy=daemon_policy,
                        daemon_spacing_seconds=role_daemon_spacing,
+                       child_queue=string(role.get("child_queue", ""), f"roles.{name}.child_queue"),
                        unit_queue=string(role.get("unit_queue", ""), f"roles.{name}.unit_queue"),
                        unit_opening=_prompt_statement(role.get("unit_opening", ""),
                                                       f"roles.{name}.unit_opening", 0),
@@ -2113,14 +2115,16 @@ def load(file: Path) -> Config:
     observation_queues.add(editor.queue)
     observation_queues.update(development.observation_queues())
     for role in roles.values():
-        if not role.unit_queue:
-            continue
-        target = queues.get(role.unit_queue)
-        if target is None or target.write != ("host",) or target.fields:
-            raise ConfigError(f"roles.{role.name}.unit_queue requires a declared host-only "
-                              "write queue without a custom body schema")
-        if role.unit_queue in observation_queues:
-            raise ConfigError(f"roles.{role.name}.unit_queue cannot mix unit facts with other host observations")
+        for field in ("unit_queue", "child_queue"):
+            queue = getattr(role, field)
+            if not queue:
+                continue
+            target = queues.get(queue)
+            if target is None or target.write != ("host",) or target.fields:
+                raise ConfigError(f"roles.{role.name}.{field} requires a declared host-only "
+                                  "write queue without a custom body schema")
+            if queue in observation_queues:
+                raise ConfigError(f"roles.{role.name}.{field} cannot mix unit facts with other host observations")
     mat = _materialize(data)
     tool_effects = _tool_effects(data)
     config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
