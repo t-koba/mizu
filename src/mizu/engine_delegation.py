@@ -74,7 +74,7 @@ class EngineDelegationMixin:
         role = self.config.roles[role_name]
         check_delegate_role(role_name, role)
         return dataclasses.replace(
-            role, workspace=parent_role.workspace,
+            role, workspace=parent_role.workspace, finish_outcomes=(),
             capabilities=tuple(c for c in dict.fromkeys([*role.capabilities, "finish"])
                                if c != "check_job"))
 

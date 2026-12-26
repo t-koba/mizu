@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
-from mizu.errors import Busy, ProtocolError
+from mizu.errors import Busy, Denied, ProtocolError
+from mizu.protocol import tool_definitions
 from mizu.fs import lock, read_json
 from mizu.runtime import Engine, slot
 
@@ -71,7 +72,12 @@ class ChildSlotTests(Fixture):
                         if operation == "delegate":
                             self.assertEqual(ctx.workspace, self.project.workspace)
                             (ctx.workspace / "child.txt").write_text("one writer")
-                        ctx.handle("finish", FINISH)
+                        tools = tool_definitions(ctx.role.capabilities, role=ctx.role, config=config)
+                        seal = next(t for t in tools if t["operation"] == "finish")
+                        self.assertEqual(set(seal["inputSchema"]["properties"]), {"summary"})
+                        with self.assertRaises(Denied):
+                            ctx.handle("finish", FINISH)
+                        ctx.handle("finish", {"summary": FINISH["summary"]})
                 driver = ScriptDriver(work)
                 engine = Engine(config, driver=driver)
                 result = engine.run(self.project, "worker")
@@ -123,7 +129,7 @@ class ChildSlotTests(Fixture):
                         with self.assertRaises(Busy), lock(
                                 self.project.root / "locks/workspace.lock", blocking=False):
                             pass
-                        ctx.handle("finish", FINISH)
+                        ctx.handle("finish", {"summary": FINISH["summary"]})
                 try:
                     result = Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
                     self.assertEqual(result["status"], "completed")
@@ -222,7 +228,7 @@ class ChildSlotTests(Fixture):
                 try:
                     self.assertFalse(ctx._slot_lease)
                     barrier.wait()
-                    ctx.handle("finish", FINISH)
+                    ctx.handle("finish", {"summary": FINISH["summary"]})
                 finally:
                     with mutex:
                         active -= 1

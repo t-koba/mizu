@@ -537,7 +537,7 @@ class FinishSealTests(Fixture):
         config = dataclasses.replace(self.config, roles=roles)
         before = self.project.snapshots.get()["id"]
         def work(ctx, *_):
-            ctx.handle("finish", FINISH)
+            ctx.handle("finish", {"summary": FINISH["summary"]})
             ctx.handle("_budget", {"sequence": 2})
         driver = ScriptDriver(work)
         engine = Engine(config, driver=driver)

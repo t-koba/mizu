@@ -20,7 +20,9 @@ is no external runner, fan-out or second concurrent child.
 
 Under the parent's dispatch mutex and original admission-held workspace lease,
 `Engine._reserve_delegation` resolves the child's own role, inherits the caller's
-workspace mode, ensures `finish` and removes `check_job`. Only explicitly classified child grants are eligible. The in-process runner
+workspace mode, ensures `finish` and removes `check_job`. The effective role
+has no scheduler outcomes: `finish` seals only the answer. This restriction is
+part of the authority digest. Only explicitly classified child grants are eligible. The in-process runner
 allows the observation subset and explicit `edit`, without feed updates, native tools, persistent
 execution or MCP servers. Admission checks this before spending the one-start
 lease. Launch rechecks it and uses the exact role returned by the resolver;

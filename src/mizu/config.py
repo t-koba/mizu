@@ -922,6 +922,8 @@ class Role:
     context_include: tuple[str, ...] = ()
     context_exclude: tuple[str, ...] = ()
     compaction_summary_instructions: str | None = None
+    # Configured roles always have outcomes. Child invocations have none:
+    # the answer returns to the caller rather than driving the scheduler.
     finish_outcomes: tuple[str, ...] = FINISH_OUTCOMES
     unit_opening: str = ""
     unit_queue: str = ""

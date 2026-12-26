@@ -586,8 +586,10 @@ class ScriptDriver:
             self.callback(context, prompt, profile)
         if context.finished is None:
             try:
-                context.handle("finish", {"outcome": "wait", "wait_seconds": 1800, "summary": "One observed result",
-                                          "state": "Next step is explicit."})
+                seal = {"summary": "One observed result"}
+                if context.role.finish_outcomes:
+                    seal.update(outcome="wait", wait_seconds=1800, state="Next step is explicit.")
+                context.handle("finish", seal)
             except Denied as exc:
                 # Only the explicit refusal naming the reached-bound wrap-up
                 # is expected here. A bound does not excuse a different

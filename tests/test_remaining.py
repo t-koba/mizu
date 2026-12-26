@@ -592,7 +592,7 @@ else:
         from support import ScriptDriver
         from mizu.runtime import Engine
         from mizu.fs import canonical,MAX_FRAME,read_json
-        def work(ctx,*_):ctx.handle('finish',{'outcome':'wait','next_step':'Continue the work','summary':'\x01'*12000})
+        def work(ctx,*_):ctx.handle('finish',{'summary':'\x01'*12000})
         names=tuple(f'test-{n}' for n in range(8))
         base=self.config.roles['consult']
         roles=dict(self.config.roles)

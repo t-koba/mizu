@@ -657,7 +657,7 @@ class EngineTests(Fixture):
         def answer(ctx, prompt, profile):
             if profile == "alternate":
                 raise ProtocolError("one provider unavailable")
-            ctx.handle("finish", {"outcome": "wait", "summary": "Independent analysis"})
+            ctx.handle("finish", {"summary": "Independent analysis"})
         roles = dict(self.config.roles)
         roles["advisor-a"] = dataclasses.replace(self.config.roles["consult"], name="advisor-a", profile="primary")
         roles["advisor-b"] = dataclasses.replace(self.config.roles["consult"], name="advisor-b", profile="alternate")
@@ -708,7 +708,7 @@ class EngineTests(Fixture):
         seen = []
         def answer(ctx, prompt, profile):
             seen.append(profile)
-            ctx.handle("finish", {"outcome": "wait", "summary": "Own model"})
+            ctx.handle("finish", {"summary": "Own model"})
         engine = Engine(self.config, driver=ScriptDriver(answer))
         result = self.admitted_call(engine, "consult", {"request": "Which model answers?"})
         self.assertEqual(result["roles"], [self.config.consult_role])

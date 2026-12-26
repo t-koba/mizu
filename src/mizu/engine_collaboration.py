@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -73,7 +74,8 @@ class EngineCollaborationMixin:
         @self.config.runtime_policy()
         def ask(role_name: str) -> dict:
             run_dir = parent.project.root / "runs" / uuid.uuid4().hex
-            return self._run_child(parent, self.config.roles[role_name], args["request"],
+            role = dataclasses.replace(self.config.roles[role_name], finish_outcomes=())
+            return self._run_child(parent, role, args["request"],
                                    snap, run_dir, live=False, pinned_input=reserved)
 
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
@@ -218,8 +220,7 @@ class EngineCollaborationMixin:
                 ctx._spend = parent._spend
                 if context_sink is not None:
                     context_sink(ctx)
-                request = ("Task:\n" + task + "\n\nThis delegation returns the finish summary "
-                           "to the caller; it publishes nothing.")
+                request = "Task:\n" + task
             else:
                 request = "Request:\n" + task
             try:

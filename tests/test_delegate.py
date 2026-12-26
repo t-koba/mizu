@@ -97,8 +97,7 @@ class DelegateTests(Fixture):
             seen["tools"] = ctx.driver_capabilities
             with self.assertRaises(Denied):
                 ctx.handle("check_job", {"action": "start", "script": "true"})
-            ctx.handle("finish", {"outcome": "continue", "summary": "Child sealed",
-                                  "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+            ctx.handle("finish", {"summary": "Child sealed"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -172,8 +171,7 @@ class DelegateTests(Fixture):
                 child_spend["child_requests"] = ctx.request_count
                 child_spend["child_tools"] = ctx.tool_count
                 self.assertEqual(parent.tool_count, ctx.tool_count)
-                ctx.handle("finish", {"outcome": "continue", "summary": "child saw marker",
-                                      "next_step": 'Report the child result.', "state": "Now: done.\nNext: Report the child result.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child saw marker"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -231,8 +229,7 @@ class DelegateTests(Fixture):
                 # admitted requests use the delegated-child share.
                 ctx.handle("_budget", {"sequence": 2})
                 seen["child_bound"] = ctx.bound_hit
-                ctx.handle("finish", {"outcome": "continue", "summary": "child seals",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child seals"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -284,8 +281,7 @@ class DelegateTests(Fixture):
                     # The normal invocation yields; Engine's separate
                     # reduced-grant attempt spends the child's shared reserve.
                     ctx.handle("_budget", {"sequence": 2})
-                ctx.handle("finish", {"outcome": "continue", "summary": "child bounded",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child bounded"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -339,8 +335,7 @@ class DelegateTests(Fixture):
                                                              else dispatch(operation, arguments))
                 for _ in range(config.limits.delegate_wrap_up_tools - (0 if exhaust else 1)):
                     ctx.handle("research", {"state": "{}", "expected_generation": 0})
-                ctx.handle("finish", {"outcome": "continue", "summary": "child seals",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child seals"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -362,8 +357,7 @@ class DelegateTests(Fixture):
         def callback(ctx, prompt, profile):
             if ctx.role.name != "worker":
                 ctx.handle("_budget", {"sequence": 2})
-                ctx.handle("finish", {"outcome": "continue", "summary": "child sealed",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child sealed"})
                 return
             if ctx.execution_attempt == 1:
                 ctx.handle("delegate", {"role": "helper", "task": "use child allowance"})
@@ -433,8 +427,7 @@ class DelegateTests(Fixture):
             else:
                 with self.assertRaises(Denied):
                     ctx.handle("delegate", {"role": "helper", "task": "nested"})
-                ctx.handle("finish", {"outcome": "continue", "summary": "nested refused",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "nested refused"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -456,8 +449,7 @@ class DelegateTests(Fixture):
                 # role's exclusion while it runs, so a sibling cleanup
                 # cannot remove the containers it is using.
                 seen["held"] = held(exclusion)
-                ctx.handle("finish", {"outcome": "continue", "summary": "child ran",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child ran"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -491,8 +483,7 @@ class DelegateTests(Fixture):
                     # for the reduced-grant wrap-up the engine would drive.
                     seen["seal_refused"] = str(exc)
             else:
-                ctx.handle("finish", {"outcome": "continue", "summary": "child ran",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child ran"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         # The child stops at its safe boundary and says so, so the draining
@@ -522,8 +513,7 @@ class DelegateTests(Fixture):
                     seen["seal_refused"] = str(exc)
             else:
                 seen["child_ran"] = True
-                ctx.handle("finish", {"outcome": "continue", "summary": "child ran",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "child ran"})
 
         result = Engine(config, driver=_AdmitDriver(callback)).run(self.project, "worker")
         # The same rule holds on the path the Claude and Codex adapters use:
@@ -665,7 +655,7 @@ class DelegateTests(Fixture):
         refusal = InfraExceeded("parent daily budget")
         def callback(ctx, *_):
             if ctx.role.name == "helper":
-                ctx.handle("finish", {"outcome": "continue", "summary": "child sealed", "next_step": 'Report the child result', "state": "Child sealed\nNext: Report the child result"})
+                ctx.handle("finish", {"summary": "child sealed"})
                 return
             ctx.handle("delegate", {"role": "helper", "task": "probe"})
             with patch("mizu.runtime.Budget.take", side_effect=refusal):
@@ -684,8 +674,7 @@ class DelegateTests(Fixture):
         seen = {}
         def callback(ctx, *_):
             if ctx.role.name == "helper":
-                ctx.handle("finish", {"outcome": "continue", "summary": "child sealed",
-                                      "next_step": 'Report the child result', "state": "Child sealed\nNext: Report the child result"})
+                ctx.handle("finish", {"summary": "child sealed"})
                 engine.stop.set()
                 return
             seen.update(ctx.handle("delegate", {"role": "helper", "task": "probe"}))
@@ -708,7 +697,7 @@ class DelegateTests(Fixture):
                 def callback(ctx, *_):
                     if ctx.role.name == "helper":
                         ctx.bound_hit = "tools"
-                        ctx.handle("finish", {"outcome": "continue", "summary": "child bounded", "next_step": 'Report the child result', "state": "Child bounded\nNext: Report the child result"})
+                        ctx.handle("finish", {"summary": "child bounded"})
                         return
                     with patch("mizu.runtime.write_json", side_effect=failing_write):
                         seen.update(ctx.handle("delegate", {"role": "helper", "task": "probe"}))
@@ -741,8 +730,7 @@ class DelegateTests(Fixture):
                 ctx.handle("finish", {"outcome": "continue", "summary": "via " + response["profile"],
                                       "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
             else:
-                ctx.handle("finish", {"outcome": "continue", "summary": "selected child",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "selected child"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
@@ -797,8 +785,7 @@ class DelegateTests(Fixture):
                 seen["child_snapshot"] = ctx.snapshot["id"]
                 seen["child_profile"] = ctx.role.profile
                 self.assertEqual(ctx.role.profile, "alternate")
-                ctx.handle("finish", {"outcome": "continue", "summary": "selected child",
-                                      "next_step": 'y.', "state": "Now: x.\nNext: y.\nTasks: none\nBlocking: none"})
+                ctx.handle("finish", {"summary": "selected child"})
 
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")

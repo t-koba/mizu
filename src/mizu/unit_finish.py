@@ -129,6 +129,12 @@ class ContextFinishMixin:
         validate(args, schema)
         if not args["summary"].strip():
             raise Denied("A nonempty work summary is required")
+        if not self.role.finish_outcomes:
+            # No scheduler outcome, publication, acknowledgements or wait.
+            answer = {"summary": args["summary"]}
+            if self.bound_hit is not None:
+                answer["bound"] = self.bound_hit
+            return self._seal(answer)
         effects = outcome_effects(self.config, self.role)
         seal = BOUND_OUTCOME if self.bound_hit is not None else args["outcome"]
         if ("next_step" in args
@@ -222,11 +228,13 @@ class ContextFinishMixin:
         args = {**args, "finish_effects": effects.pin(seal)}
         if self.role.workspace == "write":
             self._record_writer_finish_facts(args)
-        self.close_exec()
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.
-        finished = {"state": "", **args, "wait_seconds": wait, "recorded_at": now()}
-        finished.update(receipt)
+        return self._seal({"state": "", **args, "wait_seconds": wait, **receipt})
+
+    def _seal(self, fields):
+        self.close_exec()
+        finished = {**fields, "recorded_at": now()}
         write_json(self.run_dir / "finish-intent.json", finished)
         self.finished = finished
         return {"sealed": True}

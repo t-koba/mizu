@@ -723,7 +723,7 @@ class DeadlineTests(Fixture):
                             else:
                                 self.assertIsNone(ctx.deadline)
                             self.assertGreater(min(ctx.request_deadlines.values()), time.monotonic())
-                            ctx.handle("finish", FINISH)
+                            ctx.handle("finish", {"summary": FINISH["summary"]})
                     result = Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
                     self.assertEqual(result["status"], "completed")
                     self.assertEqual(result["finish"]["outcome"], "wait")
@@ -756,7 +756,7 @@ class DeadlineTests(Fixture):
                             self.assertFalse(parent.cancelled())
                             self.assertIsNone(parent.transport_deadline())
                             self.assertFalse(ctx.cancelled())
-                            ctx.handle("finish", FINISH)
+                            ctx.handle("finish", {"summary": FINISH["summary"]})
                             seen["child_finished"] = ctx.finished
                     result = Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
                     self.assertEqual(result["status"], "bounded")
@@ -775,7 +775,7 @@ class DeadlineTests(Fixture):
                 ctx.handle("finish", FINISH)
             else:
                 ctx.deadline = time.monotonic() - 1
-                ctx.handle("finish", FINISH)
+                ctx.handle("finish", {"summary": FINISH["summary"]})
         result = Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
         self.assertEqual(result["finish"]["outcome"], "wait")
         child = next(self.project.root.glob("runs/*/error.json"))
@@ -804,7 +804,7 @@ class DeadlineTests(Fixture):
                             self.project.set_control(armed=False)
                         self.assertTrue(ctx.host_cancelled())
                         self.assertTrue(seen["parent"].host_cancelled())
-                        ctx.handle("finish", FINISH)
+                        ctx.handle("finish", {"summary": FINISH["summary"]})
                 with self.assertRaises(Cancelled):
                     Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
 

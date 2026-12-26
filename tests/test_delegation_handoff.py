@@ -94,7 +94,7 @@ class DelegationHandoffTests(Fixture):
 
     def test_resolved_authority_is_exact_private_and_does_not_launch(self):
         def work(ctx):
-            role = dataclasses.replace(self.config.roles['helper'], workspace='write',
+            role = dataclasses.replace(self.config.roles['helper'], workspace='write', finish_outcomes=(),
                                        capabilities=('files', 'read', 'finish'))
             settings = effective(self.config, role, role.profile)
             expected = child_authority_digest(

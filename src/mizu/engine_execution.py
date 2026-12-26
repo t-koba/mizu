@@ -261,7 +261,7 @@ class EngineExecutionMixin:
                             "The prior turn returned normally without calling mizu_finish. "
                             "This work unit remains open. For the rest of this work unit only: "
                             "do not repeat the work or call any other tool; "
-                            "call mizu_finish now with an accurate outcome and summary. No action may follow the seal.")
+                            "call mizu_finish now with the required fields. No action may follow the seal.")
                         followup_role = dataclasses.replace(base_role, capabilities=("finish",),
                                                             engine_tools=(), selector="")
                     else:
@@ -269,7 +269,7 @@ class EngineExecutionMixin:
                             "The prior turn returned normally without calling mizu_finish or any tool. "
                             "This work unit has not started. Begin the requested work using the original "
                             "goal and state in this session, use your granted tools as needed, and then "
-                            "call mizu_finish with an accurate outcome and summary. No action may follow the seal.")
+                            "call mizu_finish with the required fields. No action may follow the seal.")
                         followup_role = base_role
                     context.missing_finish_evidence = {
                         "configured_followups": configured, "used_followups": used,
