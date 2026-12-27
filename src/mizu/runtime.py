@@ -61,7 +61,7 @@ from .project import Project
 from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only)
-from .protocol import (DEFINITIONS, DRIVER_CALL_OPERATION, DRIVER_CALL_SCHEMA,
+from .protocol import (DRIVER_CALL_OPERATION, DRIVER_CALL_SCHEMA, definitions,
                       operation_allowed, tool_definitions, validate)
 from .report import publish
 from .sandbox import Sandbox, cleanup
@@ -512,7 +512,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 validate(arguments, DRIVER_CALL_SCHEMA)
             elif operation != "finish" and not self.config.deployment.has_tool_handler(operation):
                 # Seal and installed handlers validate on direct dispatch too.
-                validate(arguments, DEFINITIONS[operation][1])
+                validate(arguments, definitions(self.config.deployment)[operation][1])
             self.operation_active.set()
             self._activity_change(lambda: setattr(self, "_activity_operation", operation),
                                   count="tool_call:" + operation)

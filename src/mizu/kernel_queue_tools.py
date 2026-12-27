@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from .errors import Denied
 from .kernel.queue_query import query_queue
-from .protocol import DEFINITIONS, operation_allowed, validate
+from .protocol import definitions, operation_allowed, validate
 
 
 def _gate(context, operation: str, args: dict) -> None:
     if not operation_allowed(operation, context.role.capabilities):
         raise Denied(f"Role has no capability: {operation}")
-    validate(args, DEFINITIONS[operation][1])
+    validate(args, definitions(context.config.deployment)[operation][1])
 
 
 def _actor(context) -> str:

@@ -22,7 +22,7 @@ from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
-from .protocol import DEFINITIONS, tool_definitions
+from .protocol import definitions, tool_definitions
 from .report import previous as _previous_report
 from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
 
@@ -160,21 +160,22 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
     return None
 
 
-def _prior_grant(last, saved, directory):
+def _prior_grant(last, saved, directory, deployment):
     """Bind the schema-checked prompt cursor to one observed session generation."""
     try:
         if not last:
             return None
         identity = _grant_session(saved, last["generation"], directory.name)
         prior = last["broker_grant"]
+        available = definitions(deployment)
         tools, bound, wrapped = prior["tools"], prior["bound"], prior["wrap_up"]
         if (identity is None or set(prior) != {"session", "tools", "bound", "wrap_up"}
                 or prior["session"] != identity or type(wrapped) is not bool
                 or bound is not None and bound not in ("drain", "deadline", "requests", "tools")
                 or wrapped and bound is None
-                or not isinstance(tools, list) or len(tools) > len(DEFINITIONS)
+                or not isinstance(tools, list) or len(tools) > len(available)
                 or any(not isinstance(tool, str) or not tool.startswith("mizu_")
-                       or tool.removeprefix("mizu_") not in DEFINITIONS for tool in tools)
+                       or tool.removeprefix("mizu_") not in available for tool in tools)
                 or len(set(tools)) != len(tools)):
             return None
         return prior
@@ -341,7 +342,7 @@ def _previous_state(context: Context, cursor) -> dict | None:
     snapshot = context.snapshot
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("summary"), str):
         return None
-    properties = DEFINITIONS["finish"][1]["properties"]
+    properties = definitions(context.config.deployment)["finish"][1]["properties"]
     prose = {}
     for field in ("summary", "state"):
         if field not in snapshot:
@@ -531,7 +532,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
         last = None
     captured = _capture(context, requester=True, cursor=last)
     try:
-        grant = _prior_grant(last, saved, session_dir)
+        grant = _prior_grant(last, saved, session_dir, context.config.deployment)
         prior_rows = session_row_details(context, last, grant)
         transition = session_grant_transition(context, grant, captured[0]["unit_tool_surface"]["tools"])
         prompt = _render(context, captured, delta=True, grant_transition=transition, prior_rows=prior_rows)

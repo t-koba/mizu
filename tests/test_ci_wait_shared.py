@@ -535,7 +535,8 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertIn("not an installed-host guarantee", operations)
         self.assertIn("acknowledge a handled token in a successful finish before changing the waiter", operations)
         self.assertNotIn("changing either before finish makes the token stale", operations)
-        finish_text = protocol.DEFINITIONS["finish"][0]
+        available = protocol.definitions(self.project.config.deployment)
+        finish_text = available["finish"][0]
         self.assertEqual(finish_text.count("ack_events"), 1)
         self.assertIn("unique ack_tokens delivered to this role in this unit", finish_text)
         self.assertIn("Omitted events stay pending", finish_text)
@@ -543,7 +544,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertIn("frozen record digests, not later item changes", finish_text)
         self.assertIn("recheck blocked revision, holder and publication evidence or exact merge", finish_text)
         self.assertIn("snapshot_relation is exact or strict_descendant (names observed_snapshot)", finish_text)
-        self.assertNotIn("ack_events", protocol.DEFINITIONS["work_items_transition"][0])
+        self.assertNotIn("ack_events", available["work_items_transition"][0])
 
     def test_failed_model_run_cannot_acknowledge(self):
         self.block(actor="reviewer")
