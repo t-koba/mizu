@@ -320,7 +320,7 @@ def _continuation_step(context: Context) -> str | None:
     if value is None:
         return None
     try:
-        return project_config.validate_next_step(value)
+        return context.config.deployment.validate_next_step(value)
     except (Denied, OSError, ValueError, TypeError):
         return None
 
