@@ -180,7 +180,6 @@ def _directory_identity(path):
         info = component.lstat()
         if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise Denied('Unsafe delegation run directory')
-    info = target.lstat()
     if info.st_ino <= 0:
         raise Denied('Unobservable delegation directory identity')
     return {'path': path, 'device': info.st_dev, 'inode': info.st_ino}

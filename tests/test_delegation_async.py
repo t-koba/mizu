@@ -596,30 +596,29 @@ Engine(config, driver=Driver()).run(project, 'worker')
         self.assertFalse(started[0].is_alive())
         self.assertFalse(children)
 
-    def test_missing_quiescence_proof_keeps_the_reservation_held(self):
+    def test_replaced_run_directory_keeps_the_reservation_held(self):
         self.enable_child_results()
-        release = threading.Event()
+        started = threading.Event()
         seen = {}
 
         def work(ctx, *_):
             if ctx.role.name == 'helper':
-                release.wait(5)
+                seen['thread'] = threading.current_thread()
+                ctx.run_dir.rename(ctx.run_dir.with_suffix('.original'))
+                ctx.run_dir.mkdir()
+                started.set()
                 ctx.handle('finish', {"summary": 'Child'})
                 return
             accepted = ctx.handle("child", {"mode": "delegate", 'roles': ['helper'], 'request': self.task,
-                                               'async_mode': True})
-            attempted = threading.Event()
-            def no_proof():
-                attempted.set()
-                return {'drivers_quiescent': False}
-            with patch.object(delegation_async._Child, 'proof', side_effect=no_proof):
-                release.set()
-                self.assertTrue(attempted.wait(5))
-                seen['status'] = ctx.handle('delegate_join', {'job_id': accepted['id']})
-                retry = delegation_async.start(Engine(self.config), ctx, ctx.run_dir.name,
-                                               'helper', self.task, ctx.snapshot)
-                self.assertEqual(retry, seen['status'])
-                self.assertNotIn('execution', retry)
+                                            'async_mode': True})
+            self.assertTrue(started.wait(5))
+            seen['thread'].join(5)
+            self.assertFalse(seen['thread'].is_alive())
+            seen['status'] = ctx.handle('delegate_join', {'job_id': accepted['id']})
+            retry = delegation_async.start(Engine(self.config), ctx, ctx.run_dir.name,
+                                           'helper', self.task, ctx.snapshot)
+            self.assertEqual(retry, seen['status'])
+            self.assertNotIn('execution', retry)
             # The parent cannot finish while the failed handback holds the tree.
             with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
                 ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'cannot seal', 'state': 'x'})

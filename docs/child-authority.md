@@ -97,7 +97,10 @@ explicit nullable `podman_pin`) remain recovery evidence, not permission to
 replay; uncertain cleanup retains the hold. In-process claim, execution report
 (including launch failure) and handback each require the exact run and no
 external intent or binding under the ledger lock. Local teardown cannot clear
-an external reservation. Handback checks driver exit and pipe reader shutdown
+an external reservation. Before launch the host records the fresh run directory’s
+path, device and inode in memory. Handback requires the same identity at the
+ledger’s run path, not just a directory with the right name.
+Handback checks driver exit and pipe reader shutdown
 separately from group membership. On POSIX it requires the spawned process
 group to be absent. On Windows the host terminates any remaining members of
 the private Job Object and checks its active process count before closing the

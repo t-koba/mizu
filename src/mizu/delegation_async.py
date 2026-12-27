@@ -39,9 +39,14 @@ class _Child:
     run_dir: Path
     task: str
     store: DelegationJobs
+    directory: dict = field(init=False)
     done: threading.Event = field(default_factory=threading.Event)
     context: object | None = None
     guard: contextlib.ExitStack | None = None
+
+    def __post_init__(self):
+        # Compare against creation, not two observations made at teardown.
+        self.directory = _directory_identity(str(self.run_dir))
 
     def proof(self):
         """Check native teardown evidence; never accept caller assertions."""
@@ -50,7 +55,7 @@ class _Child:
             'thread_done': self.done.is_set(),
             'drivers_quiescent': all(channel.quiescent is True for channel in channels),
             'process_groups_absent': all(platform.process_group_absent(channel.process) for channel in channels),
-            'directory': _directory_identity(str(self.run_dir)),
+            'directory': self.directory,
         }
 
 
