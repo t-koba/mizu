@@ -9,6 +9,8 @@ from mizu.errors import Denied
 from mizu.fs import path_present
 from . import ci_acceptance, consumers, driver_config, lineage, published_waits, wait_resolutions
 
+LIMIT_RANGES = host.LIMIT_RANGES | {"work_items_prompt": (1, 100)}
+EVENT_WAKE_KINDS = (*host.EVENT_WAKE_KINDS, consumers.ReadySet.wake_label)
 ROOT_KEYS = host.ROOT_KEYS | driver_config.ROOT_KEYS
 CAPABILITIES = host.CAPABILITIES | driver_config.CAPABILITIES
 KEYS = wait_resolutions.PROJECT_KEYS | {"vcs", "ci_acceptance"}
@@ -23,8 +25,15 @@ DAEMON_WATCHED_DIRS = (
 
 
 @dataclasses.dataclass(frozen=True)
+class Limits(host.Limits):
+    #: Maximum open work-item rows offered in each full or delta prompt.
+    work_items_prompt: int = 20
+
+
+@dataclasses.dataclass(frozen=True)
 class Role(host.Role, driver_config.RoleSettings):
     """A configured development role, distinct from host-only probes."""
+    event_wakes: tuple[str, ...] = (*host.DEFAULT_EVENT_WAKE_KINDS, consumers.ReadySet.wake_label)
     child_reads = driver_config.CHILD_READS
     child_actions = driver_config.CHILD_ACTIONS
 
@@ -98,7 +107,7 @@ def backup_files():
     return {INTENT_NAME: INTENT_MAX_BYTES}
 
 
-def open_work_store(project, *, read_only):
+def attach_stores(project, *, read_only):
     """A removed declaration must not turn retained work into an empty workflow."""
     from . import work_notices
     from .work_history import HISTORY_QUEUE
@@ -109,7 +118,13 @@ def open_work_store(project, *, read_only):
         if HISTORY_QUEUE not in store.queues:
             store.check_source()
         work_notices.recover(store)
-    return store
+    project.work_items = store
+
+
+def live_source_refs(project):
+    """Yield all nonterminal pins under the host queue lock; propagate any scan failure."""
+    for head in project.work_items.validated_live_heads():
+        yield from head.get("source_refs", ())
 
 
 def retention_roots(project, manifests, skipped_references):
@@ -268,7 +283,7 @@ def check_deliveries(project, role_name, fitted):
     return deliveries(project, role_name, fitted)
 
 
-def has_ready_work(project, role=None):
+def rotation_allowed(project, role):
     """Deployment ready-work presence probe for host session policy."""
     from .open_pages import _has_ready_work
 
@@ -391,7 +406,7 @@ def progress_status(snapshot, config, role_name=None):
             "recovery_due": no_progress_recovery_due(snapshot, config, role)}
 
 
-def work_status(project, snapshot):
+def status_fields(project, snapshot):
     """Keep the recorded idle diagnostic independent of live work and plan reads."""
     from mizu.config import wait_writer_roles
     from . import finish, open_pages, work_order

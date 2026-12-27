@@ -9,8 +9,7 @@ for both prompt variants.
 Development policy supplies its opening fields and delivery selection.
 Session selection and its rotation/recovery/fallback
 policy (:func:`session_prompt`) now also live here, re-exported by ``runtime``.
-Session selection uses the ready-work presence probe composed
-through deployment project configuration.
+Deployment policy gates reaction-driven rotation.
 """
 from __future__ import annotations
 
@@ -463,8 +462,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     failures propagate before dispatch. No-progress recovery also
     rotates a due persistent session before dispatch, even if its session
     record is missing. A configured missing-finish ``rotate`` reaction also
-    rotates a persistent session, but only when the filtered ready-work scan
-    shows actionable (open/doing) work without structured waits.
+    rotates a persistent session, but only when deployment policy permits.
     Evidence: rotations write ``rotation.json``; dispatches record the mode
     in ``prompt_projection.json``; the Engine records failed rotations in the
     run ``error.json``. Failure: a due rotation removes
@@ -505,11 +503,11 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
                 facts = outcome_facts(health)
                 # Keep each selection tied to its declaration for the audit
                 # reason. The first matching rotation rule decides, even when
-                # the ready-work guard refuses this dispatch's rotation.
+                # deployment policy refuses this dispatch's rotation.
                 for rule in rules:
                     if reaction_rules.select(facts, (rule,)) != [{"kind": "rotate"}]:
                         continue
-                    if context.config.deployment.has_ready_work(context.project, context.role):
+                    if context.config.deployment.rotation_allowed(context.project, context.role):
                         label = ROTATION_FACT_LABELS.get(rule["fact"], rule["fact"])
                         rotation_reason = (f"{label} units {facts.get(rule['fact'], 0)} "
                                            f">={rule['at_least']}")

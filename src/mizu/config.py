@@ -584,8 +584,6 @@ class Limits:
     #: unit opening (0-16 MiB; default 64 KiB). 0 disables that context;
     #: omitted bodies remain available by exact id.
     queue_opening_ref_bytes: int = 65536
-    #: Maximum open work-item rows offered in each full or delta prompt.
-    work_items_prompt: int = 20
     #: Bulky unchanged row details in resumed persistent-session deltas.
     session_delta_details: str = "elide"
     #: Operator-selected batch of check-wait events per dispatch (1-100;
@@ -606,7 +604,7 @@ class Limits:
 # here except session_max_cost_usd, which uses the finite-cost validator.
 # daily_requests 0 disables (fail-closed); max_failures 0 disables the
 # configured failure reaction only (budgets/deadlines still bound spend).
-_LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
+LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "lock_timeout_seconds": (0, MAX_WAIT_SECONDS),
                  "lock_retry_interval_ms": (1, MAX_WAIT_SECONDS * 1000),
                  "pipe_poll_interval_ms": (1, 500),
@@ -622,7 +620,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "retention_days": (0, 3650), "run_retention_days": (0, 3650), "snapshot_retention_days": (0, 3650), "automatic_prune_interval_seconds": (0, 2678400),
                  "queue_opening_messages": (0, 64),
                  "queue_opening_ref_bytes": (0, 16777216),
-                 "work_items_prompt": (1, 100),
                  "wait_events_limit": (1, 100),
                  "event_log_compress_days": (0, 3650), "event_log_retention_days": (0, 3650),
                  "event_stream_bytes": (1048576, 268435456),
@@ -680,15 +677,15 @@ def failure_reaction(config) -> dict:
         if scope not in ("none", "role", "project"):
             return dict(inert)
         after = getattr(limits, "max_failures")
-        low, high = _LIMIT_RANGES["max_failures"]
+        low, high = LIMIT_RANGES["max_failures"]
         if type(after) is not int or not low <= after <= high:
             return dict(inert)
         seconds = getattr(limits, "failure_pause_seconds")
-        low, high = _LIMIT_RANGES["failure_pause_seconds"]
+        low, high = LIMIT_RANGES["failure_pause_seconds"]
         if type(seconds) is not int or not low <= seconds <= high:
             return dict(inert)
         retry = getattr(limits, "failure_pause_retry_seconds")
-        low, high = _LIMIT_RANGES["failure_pause_retry_seconds"]
+        low, high = LIMIT_RANGES["failure_pause_retry_seconds"]
         if type(retry) is not int or not low <= retry <= high:
             return dict(inert)
         end_role = getattr(limits, "failure_pause_end_role")
@@ -775,8 +772,7 @@ class ServiceSettings:
 
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
 #: role; ``roles.<name>.event_wakes`` selects a subset.
-EVENT_WAKE_KINDS = ("queue", "wait", "operator", "ready_work",
-                    "code", "unit_failure")
+EVENT_WAKE_KINDS = ("queue", "wait", "operator", "code", "unit_failure")
 #: The failure-fact wake is opt-in: a deployment must name it to receive routed
 #: failure events.
 DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failure")
@@ -1319,7 +1315,7 @@ class Config:
         if type(seconds) is not int or not 0 <= seconds <= MAX_WAIT_SECONDS:
             raise ConfigError(f"limits.lock_timeout_seconds must be an integer in [0, {MAX_WAIT_SECONDS}]")
         interval = self.limits.lock_retry_interval_ms
-        low, high = _LIMIT_RANGES["lock_retry_interval_ms"]
+        low, high = LIMIT_RANGES["lock_retry_interval_ms"]
         if type(interval) is not int or not low <= interval <= high:
             raise ConfigError(f"limits.lock_retry_interval_ms must be an integer in [{low}, {high}]")
         return lock_policy(seconds, retry_interval_ms=interval)
@@ -1332,7 +1328,7 @@ class Config:
         embedders bind it explicitly; pipe readers capture its value at start.
         """
         interval = self.limits.pipe_poll_interval_ms
-        low, high = _LIMIT_RANGES["pipe_poll_interval_ms"]
+        low, high = LIMIT_RANGES["pipe_poll_interval_ms"]
         if type(interval) is not int or not low <= interval <= high:
             raise ConfigError(f"limits.pipe_poll_interval_ms must be an integer in [{low}, {high}]")
         with self.lock_policy(), pipe_poll_policy(interval):
@@ -1401,10 +1397,10 @@ def _environments(data: dict, file: Path) -> dict:
     return environments
 
 
-def _limits(data: dict) -> Limits:
+def _limits(data: dict, deployment) -> Limits:
     """Parse and validate the limits section."""
     lim = data.get("limits", {})
-    keys(lim, {f.name for f in dataclasses.fields(Limits)}, "limits")
+    keys(lim, {f.name for f in dataclasses.fields(deployment.Limits)}, "limits")
     allowed_progress_signals = ALLOWED_PROGRESS_SIGNALS
     for k, v in lim.items():
         if k == "session_delta_details":
@@ -1442,9 +1438,9 @@ def _limits(data: dict) -> Limits:
                 raise ConfigError(
                     "limits.failure_pause_end_role must be empty or a role identifier")
             continue
-        low, high = _LIMIT_RANGES[k]
+        low, high = deployment.LIMIT_RANGES[k]
         number(v, f"limits.{k}", low, high)
-    limits = Limits(**lim)
+    limits = deployment.Limits(**lim)
     if limits.default_wait_seconds > limits.maximum_wait_seconds:
         raise ConfigError("default wait exceeds maximum wait")
     return limits
@@ -1839,10 +1835,10 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, de
             raise ConfigError(f"roles.{name}.event_batch_seconds cannot be used with daemon")
     raw_event_wakes = role.get("event_wakes")
     if raw_event_wakes is None:
-        event_wakes = DEFAULT_EVENT_WAKE_KINDS
+        event_wakes = deployment.Role.event_wakes
     else:
         event_wakes = tuple(strings(raw_event_wakes, f"roles.{name}.event_wakes"))
-        if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
+        if len(set(event_wakes)) != len(event_wakes) or any(w not in deployment.EVENT_WAKE_KINDS for w in event_wakes):
             raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
     wake_rules = parse_wake_rules(role.get("wake_rules"), name, event_kinds=event_wakes)
     daemon_policy = role.get("daemon_policy", Role.daemon_policy)
@@ -2017,7 +2013,7 @@ def load(file: Path) -> Config:
     data, input_files = _load_merged(file, project_config.ROOT_KEYS)
     kinds = project_config.record_kinds(data.get("record_kinds", {}))
     environments = _environments(data, file)
-    limits = _limits(data)
+    limits = _limits(data, project_config)
     sandbox = _sandbox(data)
     profiles = _profiles(data, environments, file)
     from .selection import validate_selectors

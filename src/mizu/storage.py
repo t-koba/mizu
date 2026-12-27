@@ -113,7 +113,7 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
         stack.enter_context(lock(project.root / "locks" / "records.lock", blocking=False))
         if ((snapshot_gc or snapshot_refs) and any(q.snapshot_refs for q in project.config.queues.values())
                 or source_refs):
-            # Queue bodies and WorkItem history are read under the same lock as their writers.
+            # Read queue bodies and deployment pins under the same lock as their writers.
             queue_lock = project.root / "locks" / "queues.lock"
             stack.enter_context(lock(queue_lock, blocking=False))
             stack.enter_context(reuse_owned_locks((queue_lock,)))

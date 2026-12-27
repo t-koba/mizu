@@ -126,7 +126,7 @@ class Project(ProjectSettings):
         #: Current-state index shared by the project's record stores.
         self.ledger = Ledger(self.root)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
-        self.work_items = self.config.deployment.open_work_store(self, read_only=read_only)
+        self.config.deployment.attach_stores(self, read_only=read_only)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
@@ -290,7 +290,7 @@ class Project(ProjectSettings):
                            "due" if session_scope == "persistent" else
                            "not_applicable" if session_scope == "ephemeral" else
                            "conditional" if session_scope == "conditional" else "unknown")
-        work_status = self.config.deployment.work_status(self, snapshot)
+        status_fields = self.config.deployment.status_fields(self, snapshot)
         try:
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(
@@ -338,7 +338,7 @@ class Project(ProjectSettings):
                 "health": {p.stem: read_json(p) for p in (self.root / "health").glob("*.json") if not p.is_symlink()},
                 "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
                 "queues": self.queue_status(),
-                **work_status,
+                **status_fields,
                 "budget": {"used_requests": budget["used"], "limit_requests": budget["limit"],
                            "shared_used_requests": budget["shared_used"],
                            "shared_limit_requests": budget["shared_limit"],

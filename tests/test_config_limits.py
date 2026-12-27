@@ -8,11 +8,11 @@ import unittest
 from pathlib import Path
 
 from support import Fixture, completion_table
-from mizu_development.project_config import ROOT_KEYS
+from mizu_development.project_config import LIMIT_RANGES, ROOT_KEYS, Limits
 from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, DEFAULT_PROGRESS_OUTCOMES,
                          MAX_CHECK_INPUT_BOUND, MAX_PROJECT_GOAL_BYTES,
-                         MAX_STORAGE_RUN_ENTRIES, TOML_INTEGER_MAX, Limits,
-                         _LIMIT_RANGES, load, outcome_effects, role_progress_outcomes)
+                         MAX_STORAGE_RUN_ENTRIES, TOML_INTEGER_MAX,
+                         load, outcome_effects, role_progress_outcomes)
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu import fs, platform
@@ -65,7 +65,7 @@ class LimitsIntegerConfigTests(Fixture):
             with self.subTest(field=field):
                 self.assertEqual(getattr(Limits(), field), default)
                 self.assertEqual(getattr(self.config.limits, field), default)
-                self.assertEqual(_LIMIT_RANGES[field], (low, high))
+                self.assertEqual(LIMIT_RANGES[field], (low, high))
             original = re.sub(rf'(?m)^{field} = .*\n', '', base)
             self.file.write_text(original)
             self.assertEqual(getattr(load(self.file).limits, field), default)
@@ -156,8 +156,8 @@ class LimitsCoverageTests(unittest.TestCase):
                    "session_delta_details",
                    "failure_pause_scope", "failure_pause_end_role"}
         fields = {field.name for field in dataclasses.fields(Limits)}
-        self.assertFalse(set(_LIMIT_RANGES) & special)
-        self.assertEqual(fields, set(_LIMIT_RANGES) | special)
+        self.assertFalse(set(LIMIT_RANGES) & special)
+        self.assertEqual(fields, set(LIMIT_RANGES) | special)
 
     def test_every_field_is_in_limits_settings_table(self):
         text = (Path(__file__).resolve().parents[1] / "docs" / "configuration.md").read_text()

@@ -315,8 +315,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.operator_messages: list = []
         self._operator_messages_ready: bool = False
         self.failure_events: list = []
-        self._work_order_generation = False
-        self._work_order_inputs = None
         self.wait_events: list = []
         self.closed = False
         # Host-only lease: set by Engine.run while its admission stack owns

@@ -13,7 +13,8 @@ from unittest import mock
 
 from support import Fixture, ScriptDriver
 from mizu import dispatch_evidence, failure_events as routing
-from mizu.config import EVENT_WAKE_KINDS, load
+from mizu.config import load
+from mizu_development.project_config import EVENT_WAKE_KINDS
 from mizu.errors import ConfigError, Denied, LimitExceeded, MissingFinish, ProtocolError
 from mizu.fs import digest, read_json, write_json
 from mizu.runtime import Engine

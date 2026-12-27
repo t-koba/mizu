@@ -133,8 +133,7 @@ def _live_source_refs_locked(project):
     """Every source address a live reference names, one bounded entry at a time.
 
     Their number belongs to the deployment's live state, so no constant caps
-    the total: each queue body and each WorkItem head is read under its own
-    step bound.
+    the total: each queue body and deployment record has its own step bound.
     """
     refs = set()
     for declaration in project.config.queues.values():
@@ -144,8 +143,7 @@ def _live_source_refs_locked(project):
             continue
         for body in project.kernel_queues.current_bodies(declaration):
             refs.update(declaration.source_references(body))
-    for head in project.work_items.validated_live_heads():
-        refs.update(head.get("source_refs", ()))
+    refs.update(project.config.deployment.live_source_refs(project))
     return refs
 
 

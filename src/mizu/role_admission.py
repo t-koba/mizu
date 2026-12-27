@@ -26,8 +26,8 @@ def _wait_due(project, role):
     """Probe shared wait events for this role as a possible wait holder.
 
     Holding is a recorded fact, not a configured grant: a due wait wakes
-    its holder into an opening delivery even when the holder's role has no
-    work_items_transition grant.
+    its holder into an opening delivery even if the holder no longer
+    has permission to modify the source.
     """
     if role is None:
         return False
