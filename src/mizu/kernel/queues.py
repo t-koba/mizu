@@ -2313,7 +2313,7 @@ class QueueStore:
             return
         source = AckSource.bind(message, ack)
         if source.matches(receipt, actor, source.token(actor.removeprefix("role:"))):
-            self._extend_skip(queue, message["seq"], actor, ack=ack, message=message)
+            self._extend_skip(queue, actor, [message], ack=ack)
 
     def _replies_to(self, message: Mapping, actor: str) -> bool:
         """Whether ``message`` refers to a message ``actor`` wrote (a reply in its thread)."""
@@ -2485,8 +2485,7 @@ class QueueStore:
         except Denied:
             author, at = None, None
         if author is not None and allows(declaration.read, author):
-            self._write_delivery(message["queue"], message["seq"], author, "append", at,
-                                 replay=True, message=message)
+            self._write_delivery(message, author, "append", at, replay=True)
 
     def _wake_readers(self, declaration: Queue | None, message: dict, stamp: dt.datetime) -> None:
         """Touch the wake files of every principal a due message wakes."""
@@ -2840,11 +2839,14 @@ class QueueStore:
         _instant(stored["at"], "delivery time")
         return dict(stored)
 
-    def _write_delivery(self, queue: str, seq: int, actor: str, unit: str, at: str, *,
-                        replay: bool = False, message=None, new_deliveries=None) -> dict:
-        """First write wins. Consuming reads may collect new (queue, seq) pairs
-        under the same lock, at most one per returned body, without rereads.
+    def _write_delivery(self, message, actor: str, unit: str, at: str, *,
+                        replay: bool = False, new_deliveries=None, page=None) -> dict:
+        """Commit one fact. A locked page shares invalidation and index work.
+
+        Until the page finishes, including after a partial write failure, the
+        old index is a safe subset: uncovered positions consult durable facts.
         """
+        queue, seq = message["queue"], message["seq"]
         _delivery_unit(unit)
         at = _instant(at, "delivery time").isoformat(timespec="seconds")
         existing = self._delivery(queue, seq, actor)
@@ -2853,15 +2855,17 @@ class QueueStore:
                 directory = self._delivery_dir(queue, seq)
                 sync_dir(directory)
                 sync_dir(directory.parent)
-                self._extend_skip(queue, seq, actor, message=message)
+                self._extend_skip(queue, actor, [message])
             return existing
         # Retire joined continuations before the new fact becomes visible.
-        self._invalidate_query_key(queue)
+        if page is None or queue not in page:
+            self._invalidate_query_key(queue)
         record = {"unit": unit, "at": at}
         self._write_once(self._delivery_path(queue, seq, actor), record)
-        # Every fact write extends the derived runs; callers hold the queue
-        # lock, so the index and the facts it summarizes move together.
-        self._extend_skip(queue, seq, actor, message=message)
+        if page is None:
+            self._extend_skip(queue, actor, [message])
+        else:
+            page.setdefault(queue, []).append(message)
         # A body delivery supersedes any prompt-budget retrieval notice for
         # the same message and reader: the notice never counts as delivery.
         try:
@@ -3122,42 +3126,24 @@ class QueueStore:
             return (), ()
         return tuple(runs), tuple(gates)
 
-    def _extend_skip(self, queue: str, seq: int, actor: str, *, ack=None, message=None) -> None:
-        """Add one fact to ``actor``'s runs; called under the lock.
-
-        An out-of-order by-ID handoff joins neighbouring runs when the gap is
-        filled. Each fact write touches one small index file, not the retained
-        bodies. A message we cannot summarize leaves no index to skip with.
-        """
+    def _extend_skip(self, queue: str, actor: str, messages, *, ack=None) -> None:
+        """Merge committed facts into sorted runs once, under the queue lock."""
         path = self._skip_path(queue, actor, ack)
         try:
-            if message is None:
-                message = self._message(queue, seq)
-            if message is None:
-                return
             runs, gates = self._skip_index(queue, actor, self._head(queue), ack=ack)
-            if any(start <= seq <= end for start, end in runs):
+            additions = [(m["seq"], m["seq"]) for m in messages]
+            merged = []
+            for start, end in sorted([*runs, *additions]):
+                if merged and start <= merged[-1][1] + 1:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+            if tuple(merged) == runs:
                 sync_dir(path.parent)
                 return
-            runs, gates = list(runs), list(gates)
-            gates = [gate for gate in gates if gate[0] != seq]
-            deadline = message.get("deliver_at")
-            if deadline is not None:
-                gates.append((seq, deadline))
-            gates.sort()
-            before = next((i for i, run in enumerate(runs) if run[1] == seq - 1), None)
-            after = next((i for i, run in enumerate(runs) if run[0] == seq + 1), None)
-            if before is not None and after is not None:
-                runs[before] = (runs[before][0], runs[after][1])
-                del runs[after]
-            elif before is not None:
-                runs[before] = (runs[before][0], seq)
-            elif after is not None:
-                runs[after] = (seq, runs[after][1])
-            else:
-                runs.append((seq, seq))
-                runs.sort()
-            self._save_skip(path, runs, gates, ack)
+            deadlines = dict(gates)
+            deadlines.update((m["seq"], m["deliver_at"]) for m in messages if m.get("deliver_at") is not None)
+            self._save_skip(path, merged, sorted(deadlines.items()), ack)
             sync_dir(path.parent.parent)
         except (Denied, ValueError, RecursionError):
             path.unlink(missing_ok=True)  # a corrupt summary licenses no skip
@@ -3239,6 +3225,7 @@ class QueueStore:
             index = (self._skip_index(declaration.name, actor, head, ack=ack,
                                       stamp=stamp)
                      if cursor is None else ((), ()))
+            page = {}
             rows, delayed = [], False
             # Bound the page by rows returned, not by positions examined:
             # already-delivered rows are skipped and must never push a later
@@ -3272,8 +3259,7 @@ class QueueStore:
                     continue
                 else:
                     if unit is not None:
-                        self._write_delivery(declaration.name, candidate, actor, unit,
-                                             stamp.isoformat(timespec="seconds"), message=message,
+                        self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"), page=page,
                                              new_deliveries=new_deliveries)
                     rows.append(self._view(message))
                 if len(rows) == limit:
@@ -3281,6 +3267,8 @@ class QueueStore:
                     break
             else:
                 seq = head
+            for name, delivered in page.items():
+                self._extend_skip(name, actor, delivered)
             self._maintain_retention(declaration, stamp, remaining)
             return {"messages": rows, "next": seq, "head": head,
                     "more": seq < head, "delayed": delayed}
@@ -3490,8 +3478,7 @@ class QueueStore:
                 raise Denied("No message to deliver")
             if not handed and not self._due(message, stamp):
                 raise Denied("Cannot record delivery for an undelivered message")
-            return self._write_delivery(declaration.name, seq, actor, unit,
-                                        stamp.isoformat(timespec="seconds"), message=message)
+            return self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"))
 
     def next_delivery(self, queue: str, actor: str, *, now=None) -> dt.datetime | None:
         """The aware ``deliver_at`` of the first future message ``actor``'s
@@ -3577,8 +3564,7 @@ class QueueStore:
             if not self._due(message, stamp):
                 raise Denied("Message is not due yet")
             if unit is not None:
-                self._write_delivery(message["queue"], message["seq"], actor, unit,
-                                     stamp.isoformat(timespec="seconds"), message=message,
+                self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"),
                                      new_deliveries=new_deliveries)
             return self._view(message)
 
@@ -3663,6 +3649,7 @@ class QueueStore:
                 ids = sorted({entry["id"] for entry in entries})
             head = ids[-1] if ids else None
             candidates = [item for item in ids if cursor is None or item > cursor]
+            page = {}
             rows, last = [], cursor
             for item in candidates:
                 if len(rows) == limit:
@@ -3686,10 +3673,11 @@ class QueueStore:
                                  if key != "body"})
                     continue
                 if unit is not None:
-                    self._write_delivery(referred["queue"], referred["seq"], actor, unit,
-                                         stamp.isoformat(timespec="seconds"), message=referred,
+                    self._write_delivery(referred, actor, unit, stamp.isoformat(timespec="seconds"), page=page,
                                          new_deliveries=new_deliveries)
                 rows.append(self._view(referred))
+            for name, delivered in page.items():
+                self._extend_skip(name, actor, delivered)
             more = head is not None and last is not None and last < head
             return {"messages": rows, "next": last, "head": head, "more": more}
 

@@ -967,9 +967,9 @@ class QueueTools(QueueToolsFixture):
         first = store.append("notes", {"title": "pinned"}, "operator", now=old_at)
         second = store.append("notes", {"title": "expired"}, "operator", now=old_at)
         with store._locked():
-            for seq in (first["seq"], second["seq"]):
+            for message in (first, second):
                 for reader in ("role:worker", "role:searcher"):
-                    store._write_delivery("notes", seq, reader, "retention-test", young_at)
+                    store._write_delivery(message, reader, "retention-test", young_at)
         referrer = store.append("notes", {"title": "unacked-pin"}, "role:worker",
                                 now=young_at, refs=[first["id"]])
         args = {"queue": "notes", "query": {"select": ["seq"], "limit": 1}}
@@ -1084,7 +1084,7 @@ class QueueTools(QueueToolsFixture):
         with store._locked():
             for message in messages:
                 for reader in ("role:worker", "role:searcher"):
-                    store._write_delivery("notes", message["seq"], reader, "retention-test", old_at)
+                    store._write_delivery(message, reader, "retention-test", old_at)
         with patch("mizu.kernel.queues.clock", return_value=old_at):
             referrer = store.append("notes", {"title": "pin"}, "role:worker",
                                     now=fresh_at, refs=[messages[0]["id"]])
@@ -1535,8 +1535,19 @@ class QueueTools(QueueToolsFixture):
             with patch("mizu.kernel.queues.clock", return_value=query_at):
                 delivered_page = ctx.handle("queue_query", del_args)
         self.assertTrue(delivered_page["pending"])
-        with patch("mizu.kernel.queues.clock", return_value=query_at):
-            store.record_delivery("notes", first["seq"], "role:searcher", "test-unit", now=query_at)
+        # Only the first delivery commits. The joined cursor must already
+        # be stale and a retry must consult facts not yet in the skip index.
+        write = store._write_once
+
+        def interrupt(path, value):
+            if path == store._delivery_path("notes", second["seq"], "role:searcher"):
+                raise OSError("interrupted page")
+            write(path, value)
+
+        with patch.object(store, "_write_once", side_effect=interrupt), self.assertRaisesRegex(OSError, "interrupted"):
+            store.read("notes", "role:searcher", unit="test-unit", now=query_at)
+        retry = store.pending("notes", "role:searcher", now=query_at)
+        self.assertEqual([m["id"] for m in retry["messages"]], [second["id"]])
         with self.assertRaisesRegex(Denied, "stale"):
             ctx.handle("queue_query", {**del_args, "cursor": delivered_page["next"]})
 

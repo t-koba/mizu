@@ -347,7 +347,10 @@ its policy meaning, and the source check and append are atomic.
 
 - Each reader principal has one create-only delivery fact per delivered
   message (`queues/<queue>/delivery/<seq:020d>/<principal>.json`, with `unit`
-  and `at`). A read delivers the oldest messages in
+  and `at`). Each fact commits separately. A page invalidates joined queries
+  before the first new fact per queue and updates that queue's delivery index
+  once at the end. If interrupted, retries still consult individual facts for
+  positions the index does not cover. A read delivers the oldest messages in
   `seq` order that are due and pending for that reader, bounded per page.
   `next` never crosses a message that is not due yet: delivery is a contiguous
   run from the retained prefix, so a delayed message blocks later messages for
