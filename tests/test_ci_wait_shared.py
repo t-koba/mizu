@@ -761,6 +761,13 @@ class PublicationNoticeTests(CiWaitFixture):
         self.assertEqual([event["kind"] for event in self.pending()], ["publication_outcome"])
         self.assertEqual(len(self.receipts()), 1)
 
+        outcome = self.context()
+        self.complete(outcome, [outcome.wait_events[0]["ack_token"]])
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open",
+                              actor="worker", reason="receipt_route_terminal: publisher outcome")
+        self.assertEqual(self.receipts(), [])
+        self.assertEqual(publisher.publication_result(self.store, item)["outcome"], payload)
+
     def test_refused_publisher_outcome_suppresses_new_notice_and_delivers_outcome(self):
         self._frozen_notice_then_outcome(
             {"outcome": "refused", "reason": "Approval was refused"})
@@ -810,8 +817,9 @@ class PublicationNoticeTests(CiWaitFixture):
             work_wait_results.validate_selection(fresh, "ci", [token])
         with self.assertRaises(Denied):
             work_wait_results.validate_selection(context, "ci", [fresh_event["ack_token"]])
+        self.assertEqual(self.receipts(), [])  # the old revision has no live manifest
         self.complete(fresh, [fresh_event["ack_token"]])
-        self.assertEqual(len(self.receipts()), 2)
+        self.assertEqual(len(self.receipts()), 1)
 
     def test_changed_receipt_prevents_new_notice_but_not_frozen_ack(self):
         self.publish()

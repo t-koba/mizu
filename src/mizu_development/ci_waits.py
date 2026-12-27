@@ -23,7 +23,7 @@ from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
-                 mkdir, safe_read, sync_dir, write_json)
+                 mkdir, path_present, safe_read, sync_dir, write_json)
 from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
                                  _token)
@@ -817,28 +817,33 @@ def publication_notice(store, item, *, receipt_keys=None):
         from .publisher import publication_result
         if publication_result(store, item, sync=False) is not None:
             return None
-        if receipt_keys is None:
-            receipt_keys = _receipt_keys(store)
-        wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)
-        if wait is None or wait["kind"] != "publication_ci":
-            return None
-        receipt = receipt_keys.receipt(wait["publication_id"])
-        stamp = receipt.get("recorded_at")
-        observed_at = stamp if _timestamp(stamp) else item["updated_at"]
-        event = {"kind": "publication_recorded", "trust": "publication-record",
-                 "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
-                 "snapshot_id": wait["snapshot_id"], "code_digest": wait["code_digest"],
-                 "publication_id": receipt["publication_id"], "branch": receipt["branch"],
-                 "sha": receipt["published_sha"],
-                 "wait_digest": digest(canonical(item["wait"])), "observed_at": observed_at}
-        if (type(event["rev"]) is not int or not _timestamp(event["observed_at"])
-                or any(not isinstance(event[key], str) or not event[key]
-                       for key in ("work_item", "holder", "publication_id", "branch", "sha"))):
-            return None
-        return event
+        return _receipt_notice(store, item, receipt_keys)
     except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
             KeyError, AttributeError, OverflowError, RecursionError):
         return None  # one broken waiter cannot hide another holder's notice
+
+
+def _receipt_notice(store, item, receipt_keys=None):
+    """Reconstruct the receipt projection independently of delivery eligibility."""
+    if receipt_keys is None:
+        receipt_keys = _receipt_keys(store)
+    wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)
+    if wait is None or wait["kind"] != "publication_ci":
+        return None
+    receipt = receipt_keys.receipt(wait["publication_id"])
+    stamp = receipt.get("recorded_at")
+    observed_at = stamp if _timestamp(stamp) else item["updated_at"]
+    event = {"kind": "publication_recorded", "trust": "publication-record",
+             "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
+             "snapshot_id": wait["snapshot_id"], "code_digest": wait["code_digest"],
+             "publication_id": receipt["publication_id"], "branch": receipt["branch"],
+             "sha": receipt["published_sha"],
+             "wait_digest": digest(canonical(item["wait"])), "observed_at": observed_at}
+    if (type(event["rev"]) is not int or not _timestamp(event["observed_at"])
+            or any(not isinstance(event[key], str) or not event[key]
+                   for key in ("work_item", "holder", "publication_id", "branch", "sha"))):
+        return None
+    return event
 
 
 def pending(store, role, *, limit=10):
@@ -1017,30 +1022,50 @@ def _delivery_id(item_id, rev):
     return f"ci-wait:{item_id}:{rev}"
 
 
-def retire_waiter(store, item, *, replay=False):
-    """Release only a superseded receipt-pinned CI delivery.
+_PUBLICATION_NOTICE = ":publication-delivered-v1"
+_SNAPSHOT_PROOF = ":snapshot-proof-v2"
+_SNAPSHOT_RELATION = ":snapshot-relation-v1"
 
-    Replay callers have reconstructed the supersession from the append-only
-    item history; flush that history directory before writing the release
-    witness so a crash cannot retire a waiter whose superseding event vanished.
-    """
-    if item["status"] not in lifecycle.HOLDING or (item.get("wait") or {}).get("kind") != "ci":
+
+def retire_waiter(store, item):
+    """Retire exact projections after queue-durable supersession, not their sources."""
+    kind = (item.get("wait") or {}).get("kind")
+    if item["status"] not in lifecycle.HOLDING or kind not in KINDS:
         return
     shared = shared_store(store)
-    for cancellation in (True, False):
-        # An uncertain projection must not reject a committed transition.
-        with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError):
-            if cancellation:
-                observed = _cancel_observation(shared, item)
-            else:
-                identity = _delivery_id(item["id"], item["rev"])
-                if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
+    base = _delivery_id(item["id"], item["rev"])
+    # Historical replay checks only this revision's possible paths. Avoid
+    # resolving receipts and ancestry for absent or already retired copies.
+    try:
+        if not shared._parents(shared.record_name(base)):
+            return
+    except (Denied, OSError):
+        return
+
+    def present(suffix):
+        return path_present(shared.root / shared.record_name(base + suffix))
+
+    terminal = ("", _SNAPSHOT_PROOF, _SNAPSHOT_RELATION) if kind == "publication_ci" else ("",)
+    for notice in (True, False):
+        # Validate independently. A stale or ambiguous projection stays put
+        # without rejecting an already committed transition.
+        with contextlib.suppress(Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError,
+                                 TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+            if not notice:
+                if not any(map(present, terminal)):
                     continue
                 observed = terminal_evidence(store, item)
-            if observed is None or not isinstance(observed[1], str):
+            elif kind == "ci":
+                observed = _cancel_observation(shared, item)
+            elif present(_PUBLICATION_NOTICE):
+                # A later publisher outcome suppresses delivery, not the
+                # original receipt binding of an already frozen notice.
+                event = _receipt_notice(store, item)
+                observed = _observed(store, item, event) if event else None
+            else:
                 continue
-            if replay:
-                pass  # history is queue-durable; no directory flush
+            if observed is None or observed[1] is None:
+                continue
             envelope, computed = observed
             holder, identity = item["holder"], envelope["id"]
             entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
@@ -1052,11 +1077,11 @@ def _envelope(item, event):
     if event.get("kind") == "ci_cancelled":
         identity += ":cancelled"
     elif event.get("kind") == "publication_recorded":
-        identity += ":publication-delivered-v1"
+        identity += _PUBLICATION_NOTICE
     elif "ancestry_distance" in event:
-        identity += ":snapshot-proof-v2"
+        identity += _SNAPSHOT_PROOF
     elif "snapshot_relation" in event:
-        identity += ":snapshot-relation-v1"
+        identity += _SNAPSHOT_RELATION
     return {"schema": 1, "id": identity,
             "kind": "ci.wait", "created_at": item["updated_at"], "writer": "host.ci",
             "subject": {key: item[key] for key in ("rev", "holder")} | {"work_item": item["id"]},

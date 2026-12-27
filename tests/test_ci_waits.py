@@ -1900,6 +1900,27 @@ class PublicationCiWaitTests(CiWaitFixture):
         result = self.poll_without_observation()
         self.assertEqual(self.store.get(item["id"]), item)  # ack never transitions
 
+    def test_superseded_publication_deliveries_release_after_settlement(self):
+        item = self.block(actor="reviewer")
+        receipt = self.receipt_for()
+        self.poll()
+        context = self.delivery_context("reviewer")
+        entries = context.wait_manifests["ci"]
+        self.assertEqual(len(entries), 2)  # publication notice and terminal CI
+        paths = [path for entry in entries for path in self.delivery_paths(entry)]
+        delivery_settlement.register(context)
+        self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="reviewer",
+                              reason="receipt_route_terminal: handle result")
+        delivery_settlement.begin(context, {"ack_events": [e.ack_token for e in entries]})
+        self.acknowledge_delivery(context)
+        self.assertTrue(all(path.is_file() for path in paths))
+        delivery_settlement.succeeded(context, "ci")
+        delivery_settlement.finalized(context)
+        context.closed = True
+        delivery_settlement.closed(context)
+        self.assertFalse(any(path.exists() for path in paths))
+        self.assertEqual(self.terminal_payload(item)["publication_id"], receipt["publication_id"])
+
     def test_configured_receipt_budgets_never_resolve_an_incomplete_scan(self):
         item = self.block()
         self.receipt_for()
@@ -2053,8 +2074,13 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
         self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['items'][0]['wait_liveness']['outcome'], 'success')
         self.assertEqual(self.store.get(item['id']), item)
-        opened = self.store.transition(item['id'], expected_rev=item['rev'], status='open', actor='worker',
-                                       reason='receipt_route_terminal: validate delivery before closing')
+        # A later transition retries a missed retirement from the exact history.
+        with patch.object(ci_delivery, 'retire', side_effect=OSError('storage unavailable')):
+            opened = self.store.transition(item['id'], expected_rev=item['rev'], status='open', actor='worker',
+                                           reason='receipt_route_terminal: validate delivery before closing')
+        entry, = context.wait_manifests['ci']
+        paths = self.delivery_paths(entry)
+        self.assertTrue(all(path.exists() for path in paths))
         doing = self.store.transition(item['id'], expected_rev=opened['rev'], status='doing', actor='worker')
         done = self.store.transition(item['id'], expected_rev=doing['rev'], status='done', actor='worker',
                                      snapshot_id=child['id'])
@@ -2063,6 +2089,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(done['scope'], doing['scope'])
         self.assertEqual(done['delivery']['snapshot_id'], child['id'])
         self.assertEqual(done['delivery']['binding_rev'], doing['rev'] + 1)
+        self.assertFalse(any(path.exists() for path in paths))
 
     def test_disabled_descendants_preserve_exact_resolution_and_evidence_shape(self):
         item = self.block()

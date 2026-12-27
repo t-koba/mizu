@@ -400,7 +400,7 @@ class WorkItems:
                 self, current, record, verify_snapshots=verify_snapshots,
                 allow_missing_proof=True)
             if (superseded_waits is not None and current["status"] in lifecycle.HOLDING
-                    and (current.get("wait") or {}).get("kind") in ("ci", "proposal_merged")):
+                    and (current.get("wait") or {}).get("kind") in ("ci", "publication_ci", "proposal_merged")):
                 superseded_waits.append({key: current[key] for key in
                                          ("id", "rev", "status", "holder", "updated_at", "wait")})
             current = record

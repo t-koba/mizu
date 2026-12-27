@@ -217,7 +217,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 
 | Family | Authority and authenticated writer | Delivery and acknowledgement | Bounds and retention |
 |---|---|---|---|
-| Receipt-pinned CI wait source evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Source evidence follows its receipt-pinned retirement rules. |
+| Receipt- and snapshot-pinned CI wait evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Supersession retires delivery copies, not the source evidence. |
 | Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; candidate pages and result appends are bounded per tick, and a history-head-bound cursor resumes work without repeating unchanged scans. |
 | Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | A worker-only envelope is retained through result retries, then retired after the result is durable or its exact wait is superseded; non-worker evidence follows its existing SharedRecords receipt lifecycle. |
 | Declared host publisher outcomes | `mizu_development.publisher` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
@@ -308,10 +308,14 @@ removes recognized uncommitted staging files after a complete bounded scan.
 Backup still validates each persisted registration's exact record and success
 receipt bindings; unresolved receipt effects are never replayed.
 
-### Receipt-pinned delivery retirement
+### CI delivery retirement
 
 After a work-item revision or exhaustion sidecar commits, the writer retires
-the superseded receipt-pinned `ci.wait` delivery (`kind: ci` wait). If interrupted,
+the superseded `ci.wait` deliveries for both `ci` and `publication_ci` waits.
+Each notice and terminal result is checked separately against its original
+source. A later publisher outcome can suppress new publication notices without
+invalidating the exact receipt binding needed to retire an old notice. Missing
+or ambiguous proof retains the affected copy. If interrupted,
 a later transition or stale CAS retries cleanup of older waiters using only
 that item's validated history. The stale CAS still appends no revision. An exact
 exhaustion-retirement retry also retries cleanup of the waiter superseded by
@@ -321,8 +325,9 @@ the writer removes its sole holder acknowledgement receipt, if any, before
 removing the envelope. Acknowledgement alone cannot authorize removal, and stale
 acknowledgement tokens remain invalid even while a manifest pins the envelope.
 Work-item history, exact CI evidence and publication receipts are not removed.
-Snapshot-bound delivery, proposal delivery and declared host outcomes are not
-eligible for this release path. There is no general SharedRecords deletion API.
+This includes retirement of delivery copies for exact and descendant snapshots
+and for publisher outcomes. Neither the permanent publisher record nor any
+snapshot hold is released. Proposal delivery has separate ownership. There is no general SharedRecords deletion API.
 
 `mizu_development.ci_delivery` manages host-only reverse references under
 `shared-record-receipts/ci-wait-references/<SHA-256 of record ID>/`. A run-ID
