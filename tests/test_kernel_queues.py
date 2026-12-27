@@ -2481,14 +2481,19 @@ class QueueAuthorityTests(unittest.TestCase):
         body = (self.root / "queues" / "erased" / "messages"
                 / f"{message['seq']:020d}.json")
 
-        def stop_after_unlink(queue, seq):
-            self.assertEqual((queue, seq), ("erased", message["seq"]))
-            self.assertFalse(body.exists())
-            raise RuntimeError("interrupted after body unlink")
+        self.store.record_delivery("erased", message["seq"], "role:alpha", "read", now=NOW)
+        directory = self.store._delivery_dir("erased", message["seq"])
+        (directory / (queue_module.ATOMIC_WRITE_TEMP_PREFIX + "interrupted")).write_bytes(b"partial")
+        unlink = Path.unlink
 
-        with patch.object(self.store, "_remove_delivery", side_effect=stop_after_unlink):
-            with self.assertRaisesRegex(RuntimeError, "after body unlink"):
-                self.store.remove(message["id"], "operator", now=LATER)
+        def interrupt(path, *args, **kwargs):
+            unlink(path, *args, **kwargs)
+            if path.parent == directory:
+                raise OSError("interrupted reader cleanup")
+
+        with patch.object(Path, "unlink", interrupt), self.assertRaisesRegex(OSError, "reader cleanup"):
+            self.store.remove(message["id"], "operator", now=LATER)
+        self.assertTrue(directory.is_dir())
         self.assertTrue(intent.exists())
         self.assertTrue(retirement.exists())
         self.assertIs(json.loads(retirement.read_bytes())["pruned"], False)
@@ -2499,6 +2504,7 @@ class QueueAuthorityTests(unittest.TestCase):
         self.assertEqual(view["removed"]["id"], message["id"])
         self.assertNotIn("body", view)
         self.assertFalse(intent.exists())
+        self.assertFalse(directory.exists())
         self.assertFalse(retirement.exists())
         self.assertNotIn("id_generated", self.store._id_pointer(message["id"]))
         self.assertEqual(json.loads(index.read_bytes()),

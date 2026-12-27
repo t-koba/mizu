@@ -484,7 +484,7 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertFalse(self.store.delivered("notes", third["seq"], "role:worker"))
 
     def test_removal_retires_prompt_notice_directory(self):
-        # Retention/removal must retire the bounded notice directory with the
+        # Retention/removal must retire the notice directory with the
         # message: absent is fine, but no orphan sidecar may survive.
         written = self.store.append("notes", {"title": "only", "body": "z" * 900},
                                     "operator")

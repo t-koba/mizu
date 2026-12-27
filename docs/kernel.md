@@ -359,7 +359,10 @@ its policy meaning, and the source check and append are atomic.
   as absent or choosing one value. Each fact commits separately. A page invalidates joined queries
   before the first new fact per queue and updates that queue's delivery index
   once at the end. If interrupted, retries still consult individual facts for
-  positions the index does not cover. A read delivers the oldest messages in
+  positions the index does not cover. Retirement streams the delivery and
+  notice files for that message, including abandoned staging files, without
+  assuming that past readers still appear in the configuration. Interrupted
+  cleanup resumes from the remaining files. A read delivers the oldest messages in
   `seq` order that are due and pending for that reader, bounded per page.
   `next` never crosses a message that is not due yet: delivery is a contiguous
   run from the retained prefix, so a delayed message blocks later messages for

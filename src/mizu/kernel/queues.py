@@ -60,11 +60,11 @@ import sqlite3
 import stat
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping
 
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier, path_present,
-                  loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
+                  loads_finite, lock, managed_directory, mkdir, now as clock, rename_exclusive, safe_read,
                   safe_read_info, safe_read_stream, sync_dir, unique_object)
 from ..source_refs import parse_source_ref
 
@@ -87,7 +87,6 @@ MAX_QUERY_INDEXES = 128
 #: Retirement intents reconciled per retention pass, never unbounded storage.
 MAX_RETIRE_RECONCILE = MAX_RETENTION_SCAN
 MAX_RETAIN_LAST = 64
-DELIVERY_MAX_PRINCIPALS = 512
 DEFAULT_RETAIN_DAYS = 30
 DEFAULT_OPERATION_RETAIN_DAYS = 30
 INTEGER_LIMIT = (1 << 63) - 1
@@ -2846,22 +2845,7 @@ class QueueStore:
             self._extend_skip(queue, actor, [message])
         else:
             page.setdefault(queue, []).append(message)
-        # A body delivery supersedes any prompt-budget retrieval notice for
-        # the same message and reader: the notice never counts as delivery.
-        try:
-            self._notice_path(queue, seq, actor).unlink(missing_ok=True)
-            _parent = self._notice_path(queue, seq, actor).parent
-            try:
-                _parent.rmdir()
-            except OSError:
-                pass
-            else:
-                try:
-                    sync_dir(_parent.parent)
-                except Exception:
-                    pass
-        except (Denied, ValueError, RecursionError, OSError):
-            pass
+        self._discard_notice(queue, seq, actor)
         if new_deliveries is not None:
             new_deliveries.append((queue, seq))
         return record
@@ -2916,20 +2900,18 @@ class QueueStore:
             return False
         return True
 
-    def _notice_entries(self, directory: Path) -> list[Path] | None:
-        """Validated entries of one bounded notice directory, or None when absent."""
-        if not path_present(directory):
-            return None
-        if directory.is_symlink() or not directory.is_dir():
-            raise Denied("Corrupt notice directory")
-        entries = []
-        for entry in directory.iterdir():
-            if len(entries) >= DELIVERY_MAX_PRINCIPALS:
-                raise Denied("Notice directory exceeds its bound")
-            if entry.is_symlink() or not entry.is_file() or not entry.name.endswith(".json"):
-                raise Denied("Corrupt notice record")
-            entries.append(entry)
-        return entries
+    def _discard_notice(self, queue: str, seq: int, actor: str) -> None:
+        """A durable delivery supersedes the notice even if cleanup fails."""
+        path = self._notice_path(queue, seq, actor)
+        try:
+            if not path_present(path):
+                return
+            managed_directory(self.root, path.parent.relative_to(self.root).as_posix())
+            self._unlink_synced(path)
+            path.parent.rmdir()  # only the last reader removes the directory
+            sync_dir(path.parent.parent)
+        except (Denied, OSError):
+            pass  # retirement also clears any remaining notices
 
     def record_prompt_notice(self, queue: str, seq: int, actor: str, unit: str, *,
                              id: str, body_digest: str, refs_digest: str, now=None) -> dict | None:
@@ -2970,11 +2952,7 @@ class QueueStore:
             if body_path.parent.is_symlink() or body_path.parent.parent.is_symlink():
                 raise Denied("Unsafe queue message path")
             if self._delivery(declaration.name, seq, actor) is not None:
-                # Already delivered: the body fact supersedes any notice.
-                try:
-                    self._notice_path(declaration.name, seq, actor).unlink(missing_ok=True)
-                except OSError:
-                    pass
+                self._discard_notice(declaration.name, seq, actor)
                 return None
             at = stamp.isoformat(timespec="seconds")
             record = {"id": id, "body_digest": body_digest, "refs_digest": refs_digest,
@@ -2982,47 +2960,16 @@ class QueueStore:
             if len(canonical(record)) > MAX_PROMPT_NOTICE_BYTES:
                 raise Denied("Retrieval notice exceeds its format bound")
             path = self._notice_path(declaration.name, seq, actor)
-            try:
-                existing = self._notice(declaration.name, seq, actor)
-            except (Denied, ValueError, RecursionError, OSError):
-                existing = None
-            if existing is not None and dict({k: existing[k] for k in ("id", "body_digest", "refs_digest")}) == {"id": id, "body_digest": body_digest, "refs_digest": refs_digest}:
+            managed_directory(self.root, path.parent.relative_to(self.root).as_posix(), create=True)
+            existing = self._notice(declaration.name, seq, actor)
+            if existing is not None and all(existing[k] == record[k] for k in ("id", "body_digest", "refs_digest")):
                 return existing
-            # Bound principals per message like delivery facts; a corrupt
-            # directory fails closed without writing.
-            try:
-                parent = path.parent
-                entries = self._notice_entries(parent)
-                if entries is None:
-                    mkdir(parent)
-                elif len(entries) >= DELIVERY_MAX_PRINCIPALS and not path_present(path):
-                    raise Denied("Notice directory exceeds its bound")
-            except Denied:
-                raise
-            except OSError as exc:
-                raise Denied("Cannot record retrieval notice") from exc
             if existing is not None:
                 atomic_write(path, canonical(record))
                 sync_dir(path.parent.parent)
             else:
                 self._write_once(path, record)
             return record
-
-    @staticmethod
-    def _remove_entries(directory: Path, entries: Sequence[Path]) -> None:
-        """Unlink one bounded directory's entries, then the directory itself."""
-        for entry in entries:
-            entry.unlink()
-        directory.rmdir()
-        sync_dir(directory.parent)
-
-    def _remove_prompt_notices(self, queue: str, seq: int) -> None:
-        """Remove one message's bounded notice directory with its message."""
-        directory = self._notice_dir(queue, seq)
-        entries = self._notice_entries(directory)
-        if entries is None:
-            return
-        self._remove_entries(directory, entries)
 
     def _skip_path(self, queue: str, actor: str, ack=None) -> Path:
         prefix = "ack." if ack else ""
@@ -3654,60 +3601,71 @@ class QueueStore:
             return {"messages": rows, "next": last, "head": head, "more": more}
 
     # -- retention ---------------------------------------------------------------------------
-    def _remove_delivery(self, queue: str, seq: int) -> None:
-        """Remove one message's bounded delivery directory and its facts."""
-        directory = self._delivery_dir(queue, seq)
-        if not directory.exists():
+    def _remove_reader_files(self, directory: Path, *, delivery_queue: str | None = None) -> None:
+        """Stream a retired message's facts under the lock, including abandoned staging.
+
+        Readers can change over a message's lifetime. Never require a count
+        or a list of all past readers. A failed scan, unlink or final rmdir
+        keeps the retirement intent live for replay over the remaining files.
+        """
+        if not managed_directory(self.root, directory.relative_to(self.root).as_posix()):
             return
-        if directory.is_symlink() or not directory.is_dir():
-            raise Denied("Corrupt delivery directory")
-        entries = list(directory.iterdir())
-        if len(entries) > DELIVERY_MAX_PRINCIPALS:
-            raise Denied("Delivery directory exceeds its bound")
-        for entry in entries:
-            if entry.is_symlink() or not entry.is_file() or not entry.name.endswith(".json"):
-                raise Denied("Corrupt delivery record")
-        if entries:
-            self._invalidate_query_key(queue)
-        self._remove_entries(directory, entries)
+        if delivery_queue is not None:
+            self._invalidate_query_key(delivery_queue)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise Denied("Unsafe queue reader record")
+                if not entry.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+                    if not entry.name.endswith(".json"):
+                        raise Denied("Unexpected queue reader record")
+                    self._cursor_principal(entry.name[:-5])
+                path.unlink()
+        directory.rmdir()
+        sync_dir(directory.parent)
+
+    def _remove_delivery(self, queue: str, seq: int) -> None:
+        self._remove_reader_files(self._delivery_dir(queue, seq), delivery_queue=queue)
 
     def _remove_skip(self, queue: str, seq: int) -> None:
         """Retire one removed message from every reader's derived runs."""
         directory = self.root / self._relative(queue, "skip")
-        if not directory.exists():
+        if not managed_directory(self.root, directory.relative_to(self.root).as_posix()):
             return
-        if directory.is_symlink() or not directory.is_dir():
-            raise Denied("Corrupt skip directory")
-        # The removed seq may have been the last body: include it so its own
-        # index entry stays readable and can be retired rather than left stale.
         head = max(self._head(queue), seq)
-        for path in sorted(directory.glob("*.json")):
-            try:
-                ack = None
-                actor = self._cursor_principal(path.stem.removeprefix("ack."))
-                if path.stem.startswith("ack."):
-                    ack = self._decl(queue).pending_ack(actor)
-                    if not ack:
-                        path.unlink(missing_ok=True)
-                        continue
-            except Denied:
-                path.unlink(missing_ok=True)  # an unnamed summary cannot be used
-                continue
-            runs, gates = self._skip_index(queue, actor, head, ack=ack)
-            remaining = []
-            for start, end in runs:
-                if seq < start or seq > end:
-                    remaining.append((start, end))
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
                     continue
-                if start < seq:
-                    remaining.append((start, seq - 1))
-                if seq < end:
-                    remaining.append((seq + 1, end))
-            gates = [gate for gate in gates if gate[0] != seq]
-            if remaining or gates:
-                self._save_skip(path, remaining, gates, ack)
-            else:
-                path.unlink(missing_ok=True)
+                path = Path(entry.path)
+                try:
+                    ack = None
+                    actor = self._cursor_principal(path.stem.removeprefix("ack."))
+                    if path.stem.startswith("ack."):
+                        ack = self._decl(queue).pending_ack(actor)
+                        if not ack:
+                            path.unlink(missing_ok=True)
+                            continue
+                except Denied:
+                    path.unlink(missing_ok=True)  # an unnamed summary cannot be used
+                    continue
+                runs, gates = self._skip_index(queue, actor, head, ack=ack)
+                if not runs:
+                    path.unlink(missing_ok=True)
+                    continue
+                for i, (start, end) in enumerate(runs):
+                    if start <= seq <= end:
+                        remaining = list(runs)
+                        remaining[i:i + 1] = [(lo, hi) for lo, hi in ((start, seq - 1), (seq + 1, end))
+                                              if lo <= hi]
+                        if remaining:
+                            self._save_skip(path, remaining, [g for g in gates if g[0] != seq], ack)
+                        else:
+                            path.unlink()
+                        break
 
     @staticmethod
     def _retire_directory(path: Path) -> bool:
@@ -4000,7 +3958,7 @@ class QueueStore:
         if intent["pruned"]:
             self._expire_query_keys(queue, seq, seq)
         self._remove_delivery(queue, seq)
-        self._remove_prompt_notices(queue, seq)
+        self._remove_reader_files(self._notice_dir(queue, seq))
         self._remove_skip(queue, seq)
         by = self._replaced_by(queue, seq)
         if by is not None:
