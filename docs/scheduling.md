@@ -876,7 +876,11 @@ ordinary blocked and terminal handling unchanged.
 A held `ci` or `publication_ci` wait is `impossible` in blocked-work and
 ready-work liveness when the operator's VCS adapter answers a bounded
 internal `ci_reachable` query for the exact pinned revision with `no` and a
-reason; that adapter reason is shown verbatim to the holder. A held
+reason; that adapter reason is shown verbatim to the holder. Each advisory
+scan shares publication validation and reuses up to one page of exact-SHA
+answers. Ready-work probes run before locking; the locked read checks each
+wait identity and uses fresh publication evidence. Transitions do not reuse
+page results. A held
 `publication_ci` wait is also `impossible` with reason
 `pinned_snapshot_not_retained` when its pinned snapshot manifest is proven
 absent: a pinned manifest is not a retention root, and its content-addressed

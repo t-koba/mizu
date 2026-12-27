@@ -165,13 +165,13 @@ def published_witness(store, kind, baseline, snapshot, holder, writer_roles):
         return "unknown", "unreadable", None
 
 
-def liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None):
+def liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None, ci_scan=None):
     observed = _liveness(store, wait, snapshot, item=item, writer_roles=writer_roles,
-                         ci_unreachable=ci_unreachable)
+                         ci_unreachable=ci_unreachable, ci_scan=ci_scan)
     return observed if item is None else {**observed, **blocked_age(item.get("blocked_since"))}
 
 
-def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None) -> dict:
+def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None, ci_scan=None) -> dict:
     """Read-only work replanning evidence, never completion authority."""
     holder = item.get("holder") if item is not None else None
     self_resolvable = None
@@ -190,6 +190,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
                 "evidence": {"record_digest": computed or digest(canonical(envelope))}}
 
     try:
+        keys = ci_scan.keys if ci_scan is not None else None
         if wait is None:
             return result("absent", "no_wait")
         if not evaluated(wait):
@@ -201,7 +202,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
             from mizu_development import ci_waits
-            observed = ci_waits.terminal_evidence(store, item)
+            observed = ci_waits.terminal_evidence(store, item, receipt_keys=keys)
             if observed is not None:
                 return terminal_result(observed)
             return result("impossible", "pinned_snapshot_not_retained")
@@ -214,13 +215,13 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
             from mizu_development import ci_waits
-            observed = ci_waits.terminal_evidence(store, item)
+            observed = ci_waits.terminal_evidence(store, item, receipt_keys=keys)
             if observed is None:
-                unreachable = (ci_waits.unreachable(store, item) if ci_unreachable is None
+                unreachable = (ci_waits.unreachable(store, item, scan=ci_scan) if ci_unreachable is None
                                else ci_unreachable.get(ci_wait_identity(item)))
                 if unreachable is not None:
                     return result("impossible", unreachable)
-                if ci_waits.holder_only(store, item):
+                if ci_waits.holder_only(store, item, receipt_keys=keys):
                     self_resolvable = "sole_requester_ci"
                 return result("pending", "terminal_evidence_absent")
             return terminal_result(observed)

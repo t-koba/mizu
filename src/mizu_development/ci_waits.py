@@ -12,11 +12,12 @@ import contextlib
 import heapq
 import os
 import uuid
+from functools import lru_cache
 from time import time
 
 from mizu_development import lineage
 from mizu_development import vcs
-from . import ci_delivery, ci_selection
+from . import ci_delivery, ci_selection, work_bounds
 from mizu_development import author_notices
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
@@ -364,7 +365,7 @@ def _absence_target(store, wait, repository):
     return None
 
 
-def holder_only(store, item):
+def holder_only(store, item, *, receipt_keys=None):
     """Read only advisory absence for the supplied current item; unknown is not terminal."""
     try:
         generation = _absence_generation(store)
@@ -381,7 +382,7 @@ def holder_only(store, item):
         activity = requests.activity()
         if not _absence_matches(item, record, config.vcs, source, activity, generation):
             return False
-        wait = _resolved(store, item["wait"])
+        wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)
         target = _absence_target(store, wait, repository) if wait is not None else None
         return target is not None and record.get("target") == target and requests.activity() == activity
     except (Denied, LimitExceeded, OSError, ValueError, AttributeError, TypeError, KeyError, OverflowError):
@@ -1091,7 +1092,17 @@ def terminal_evidence(store, item, *, sync=False, receipt_keys=None):
     return _observed(store, item, event)
 
 
-def unreachable(store, item):
+class LivenessScan:
+    """One advisory page or pre-lock hint pass, never a transition cache."""
+
+    def __init__(self, store):
+        self.keys = _receipt_keys(store)
+        # Bound retained answers even when the page counts a larger inventory.
+        self.reachable = lru_cache(maxsize=work_bounds.MAX_PAGE_ROWS)(
+            lambda sha: vcs_reads.ci_reachable(store.project.config.vcs, sha))
+
+
+def unreachable(store, item, *, scan=None):
     """Return the adapter's reason only when it reports an unreachable commit.
 
     The adapter owns liveness: one bounded ``ci_reachable`` query for the
@@ -1102,10 +1113,12 @@ def unreachable(store, item):
     try:
         if _read(store, item) is not None:
             return None
-        wait = _resolved(store, item["wait"])
+        if scan is None:
+            scan = LivenessScan(store)
+        wait = _resolved(store, item["wait"], receipt_keys=scan.keys)
         if wait is None:
             return None
-        answer = vcs_reads.ci_reachable(store.project.config.vcs, wait["sha"])
+        answer = scan.reachable(wait["sha"])
         return answer["reason"] if answer["answer"] == "no" else None
     except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
             KeyError, OverflowError, RecursionError):

@@ -193,8 +193,8 @@ class UnreachableCiWaitTests(CiWaitFixture):
         self.assertEqual((row["status"], row["wait_liveness"]["state"],
                           row["wait_liveness"]["reason"]), ("doing", "impossible", REASON))
         self.assertEqual(page["held_pending_waits"], 0)
-        self.assertTrue(probes)
-        self.assertEqual(probes, [{"acquired": True}] * len(probes))
+        # Blocked and doing waits share a SHA. One unlocked query per scan.
+        self.assertEqual(probes, [{"acquired": True}] * 2)
 
     def test_clean_index_keeps_the_reopen_with_reason_guard(self):
         with self.answered("no", REASON) as query:

@@ -8,7 +8,7 @@ import time
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest, identifier, lock
 
-from . import lifecycle, ready_index, waits, work_bounds, work_rows
+from . import ci_waits, lifecycle, ready_index, waits, work_bounds, work_rows
 from .creation import ITEM_ID
 from .driver_config import WORK_CAPABILITIES
 from .progress import manages_work, validate_progress
@@ -56,6 +56,7 @@ class ReadySelection:
         self.writer_roles = writer_roles
         self.ci_unreachable = None
         self.snapshot = waits.current_snapshot_once(store)
+        self.ci_scan = ci_waits.LivenessScan(store)
         self.unknown_blocked = self.held_pending_waits = self.ready_sum = 0
 
     def project(self, item, view):
@@ -68,7 +69,8 @@ class ReadySelection:
             if not blocked and (self.role is None or item["status"] != "doing"):
                 return None
             state = waits.liveness(self.store, wait, self.snapshot, item=item,
-                                   writer_roles=self.writer_roles, ci_unreachable=self.ci_unreachable)
+                                   writer_roles=self.writer_roles, ci_scan=self.ci_scan,
+                                   ci_unreachable=self.ci_unreachable)
             if not self._eligible(blocked, state["state"], state.get("self_resolvable")):
                 return None
 
@@ -262,13 +264,14 @@ class BlockedSelection:
         self.store = store
         self.writer_roles = writer_roles
         self.snapshot = waits.current_snapshot_once(store)
+        self.ci_scan = ci_waits.LivenessScan(store)
         self.counts = {state: 0 for state in _BLOCKED_STATES}
 
     def project(self, item, view):
         if item["status"] != "blocked":
             return None
         state = waits.liveness(self.store, item.get("wait"), self.snapshot, item=item,
-                               writer_roles=self.writer_roles)
+                               writer_roles=self.writer_roles, ci_scan=self.ci_scan)
         self.counts[state["state"]] += 1
         key = work_rows.open_key(item)
         pending = state["state"] in ("pending", "receipt_bound")
@@ -330,7 +333,6 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
     positive liveness, never absence.
     """
     try:
-        from mizu_development import ci_waits
         from mizu_development.ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
         from mizu.config import wait_writer_roles
 
@@ -359,6 +361,7 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
         unknown |= not page_complete
         request_store = None
         request_states = {}
+        keys = ci_waits._receipt_keys(store)
         for row in blocked["items"]:
             if row.get("holder") != role.name:
                 continue
@@ -376,9 +379,9 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
                         or item["holder"] != role.name or item["wait"]["kind"] != kind):
                     unknown = True
                     continue
-                if ci_waits.terminal_evidence(store, item) is not None:
+                if ci_waits.terminal_evidence(store, item, receipt_keys=keys) is not None:
                     continue
-                wait = ci_waits._resolved(store, item["wait"])
+                wait = ci_waits._resolved(store, item["wait"], receipt_keys=keys)
                 if wait is None:
                     unknown = True
                     continue

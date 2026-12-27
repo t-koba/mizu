@@ -219,13 +219,14 @@ class QueueWorkStore(WorkItems):
 
         hints = {}
         try:
+            scan = ci_waits.LivenessScan(self)
             for entry in self._active_rows():
                 if entry[8] not in ci_waits.KINDS or entry[2] not in ("blocked", "doing"):
                     continue
                 item, _ = self._decode(entry[11], entry[9], entry[10])
                 if not waits.visible_to_role(item, role_name):
                     continue
-                reason = ci_waits.unreachable(self, item)
+                reason = ci_waits.unreachable(self, item, scan=scan)
                 if reason is not None:
                     hints[waits.ci_wait_identity(item)] = reason
         except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
