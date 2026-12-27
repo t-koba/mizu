@@ -1851,13 +1851,23 @@ The following procedure uses the example deployment's strict default.
 For other [completion rules](configuration.md#work-item-completion-evidence),
 follow the effective requirements shown in your transition tool.
 
-With `work_items_transition`, first move the item to `doing`, then append a same-status `doing` revision with `snapshot_id` naming the exact retained published snapshot that delivers it (the binding event stores `snapshot_id` as null and persists exactly `{snapshot_id, code_digest, binding_rev}`; only a required `done` proof also takes `snapshot_id`). Scope is the holder's editable plan and may change on any transition, including bind and closure, without a reason. Use the returned
-revision for the next CAS. Bind before history eviction; a manifest existing
-on disk alone is not sufficient. Binding and publication serialize under the
+With `work_items_transition`, a `done` call from `doing` or `blocked` with
+`snapshot_id` naming the exact retained published snapshot binds and closes
+in one call: the claim (from `blocked`), binding and done revisions are
+planned and validated together against the locked head — original holder
+preserved, validation refusals append nothing — then appended in order. The
+binding revision stores `snapshot_id` as null and persists exactly
+`{snapshot_id, code_digest, binding_rev}`; only the `done` proof also takes
+`snapshot_id`. An explicit earlier same-status `doing` bind remains accepted.
+Scope is the holder's editable plan and may change on any transition,
+including bind and closure, without a reason. Use the returned revision for
+the next CAS. Bind before history eviction; a manifest existing on disk
+alone is not sufficient. Binding and publication serialize under the
 publication lock, before the records lock.
 
-Once bound, ordinary `done` names that exact ID as `snapshot_id` and requires
-valid embedded verification or matching late retained acceptance. Independent
+Whether bound explicitly or by the done call, ordinary `done` names that
+exact ID as `snapshot_id` and requires valid embedded verification or
+matching late retained acceptance. Independent
 workspace changes and subsequent history-index eviction do not invalidate a
 binding. Scope changes keep the old binding as history and never silently clear it; scope never gates closure, so no re-binding is required for a scope edit alone. A dropped-to-done correction requires an already
 recorded binding and independently retained acceptance, leaving the earlier

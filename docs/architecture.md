@@ -601,7 +601,7 @@ binding), and `verification_scope` (null except for retained acceptance).
 A delivery holds exactly `snapshot_id`, `code_digest` and `binding_rev`. Every subsequent revision inherits it, unless an explicit later doing-to-doing revision binds a new snapshot. A scope change keeps the old binding as history; scope never gates binding or completion. The schema cannot disappear; removing a binding's fields
 cannot turn that same-status event into a legacy no-op. Unmarked transitions are refused.
 
-Under the example deployment’s `verified_snapshot_v1` contract, new completion requires a binding with exactly its `snapshot_id` (scope is never compared for gating); a done call from `doing` with no binding yet appends that doing-to-doing binding revision first, in the same call, while an existing different binding still refuses,
+Under the example deployment’s `verified_snapshot_v1` contract, new completion requires a binding with exactly its `snapshot_id` (scope is never compared for gating); a done call from `doing` or `blocked` with no binding yet plans the claim/binding intermediates and the done revision together, validates every record against the locked head (original holder preserved) before appending any, and appends them in the same call, while an existing different binding still refuses,
 and revalidates its immutable manifest. It does not capture or compare the live
 workspace, nor require that an already-bound snapshot remain in the moving
 history. `delivered_tree` is the bound snapshot code digest. Ordinary
@@ -905,9 +905,10 @@ invalid seek-retirement journal, or retirement naming this receipt never
 reports `not_requested`; any uncertainty reports `unknown` even alongside
 `resolved`, and `unresolved` takes precedence over `resolved`. A stale CAS
 refuses without writing: re-read the fresh work-item projection and use its
-revision before retrying. First record delivery with `snapshot_id`
-on a doing-to-doing transition with any scope in force (the binding event stores
-`snapshot_id` as null); then close with
+revision before retrying. Record delivery with `snapshot_id` on a doing-to-doing transition with any
+scope in force (the binding event stores `snapshot_id` as null), or let a
+`done` call from `doing`/`blocked` carrying that `snapshot_id` write the
+binding and closure revisions together in one call; then close with
 `snapshot_id` exactly equal to that binding and valid embedded or retained
 acceptance proof. The live workspace may have advanced independently.
 `dropped` requires a reason. A `blocked` transition may omit the wait.

@@ -63,6 +63,47 @@ class RetainedDeliveryTests(Fixture):
         self.assertEqual(completed["delivery"]["binding_rev"], 3)
         self.assertEqual(completed["delivery"]["snapshot_id"], snapshot["id"])
 
+    def test_refused_done_appends_no_binding_or_holder_change(self):
+        unverified = self.snapshot(embedded=False)
+        with self.assertRaises(Denied):
+            self.step("done", snapshot_id=unverified["id"])
+        current = self.store.get(self.item["id"])
+        self.assertEqual(current["rev"], 2)
+        self.assertIsNone(current["delivery"])
+        self.assertEqual(current["holder"], "worker")
+
+    def test_one_call_done_requires_original_holder_when_policy_does(self):
+        import dataclasses
+        from mizu_development.completion import CompletionEvidence, CompletionPolicy
+        from support import VERIFIED_SNAPSHOT
+        evidence = self.store.completion_evidence
+        policy = evidence.policies[VERIFIED_SNAPSHOT]
+        self.store.completion_evidence = CompletionEvidence(
+            default=evidence.default,
+            maximum_evidence_bytes=evidence.maximum_evidence_bytes,
+            by_role=evidence.by_role, reopen_roles=evidence.reopen_roles,
+            policies={**evidence.policies, VERIFIED_SNAPSHOT: CompletionPolicy(
+                ordinary=dataclasses.replace(policy.ordinary, require_holder=True),
+                dropped=policy.dropped)})
+        snapshot = self.snapshot()
+        with self.assertRaises(Denied):
+            self.store.transition(self.item["id"], expected_rev=self.item["rev"],
+                                  status="done", actor="reviewer",
+                                  snapshot_id=snapshot["id"])
+        current = self.store.get(self.item["id"])
+        self.assertEqual(current["rev"], 2)
+        self.assertIsNone(current["delivery"])
+        self.assertEqual(current["holder"], "worker")
+
+    def test_done_from_blocked_binds_and_completes_in_one_call(self):
+        self.step("blocked")
+        snapshot = self.snapshot()
+        completed = self.step("done", snapshot_id=snapshot["id"])
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["rev"], 6)
+        self.assertEqual(completed["delivery"]["binding_rev"], 5)
+        self.assertEqual(completed["delivery"]["snapshot_id"], snapshot["id"])
+
     def test_done_with_unpublished_snapshot_appends_no_binding(self):
         unpublished = self.snapshot(publish=False)
         with self.assertRaises(Denied):

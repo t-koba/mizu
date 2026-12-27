@@ -348,8 +348,13 @@ IDs and malformed values fail at load. For an ordinary closure or a
   nonblank reason respectively. Dropped items have no holder.
 - `required_keys`: unique nonblank strings. Supply `evidence` with nonblank
   text for each key; other fields are preserved. Empty list forbids inline evidence.
-- `require_delivery`: require a prior doing-to-doing binding and validate its
-  immutable manifest. This alone needs no verification or `snapshot_id` on done.
+- `require_delivery`: require a doing-to-doing binding and validate its
+  immutable manifest. A `done` call from `doing` or `blocked` with
+  `snapshot_id` writes that binding (plus the claim revision from `blocked`)
+  and the done revision in one call, after every record validates against
+  the locked head; validation refusals append nothing, and the synthetic
+  intermediates preserve the original holder. An explicit earlier bind
+  remains accepted. This alone needs no verification or `snapshot_id` on done.
 - `require_snapshot`: supply `snapshot_id` with passing digest-bound embedded
   verification or retained acceptance. With delivery required, use that exact
   binding even after history eviction. Otherwise no prior delivery is needed:
