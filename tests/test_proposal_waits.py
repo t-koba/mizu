@@ -180,7 +180,8 @@ class ProposalWaitTests(Fixture):
                          {"record_digest": ctx.wait_manifests["proposal"][0].record_digest})
         delivery_settlement.register(ctx)
         families = set(delivery_settlement._read(
-            self.project.root, ctx.run_dir.name)["manifests"])
+            self.project.root, ctx.run_dir.name,
+            deployment=self.project.config.deployment)["manifests"])
         self.assertEqual(families, {"proposal"})
         original = ctx.wait_events
         self.poll()
@@ -390,7 +391,8 @@ class ProposalWaitTests(Fixture):
             delivery_settlement.begin(skipped, finish)
             work_wait_results.complete(skipped, "proposal", finish)
             delivery_settlement.succeeded(skipped, "proposal")
-            row = delivery_settlement._read(self.project.root, skipped.run_dir.name)
+            row = delivery_settlement._read(self.project.root, skipped.run_dir.name,
+                                      deployment=self.project.config.deployment)
             self.assertEqual(row["effects"]["proposal"][token],
                              "bounded" if "bound" in flags else "check-join")
             self.assertEqual(proposal_waits.pending(self.store, "reviewer", limit=2), before)
