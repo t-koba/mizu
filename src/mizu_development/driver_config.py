@@ -27,6 +27,37 @@ def validate_capabilities(name, workspace, capabilities):
             raise ConfigError(f"{operation} requires a visible workspace")
 
 
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class RoleSettings:
+    #: Policy for a bare wait with known role-actionable work.
+    ready_work_bare_wait: str = "refuse"
+    #: Allowed work-item wait kinds this role may register on
+    #: ``work_items_transition`` (subset of the supported wait kinds).
+    #: None (absent) allows every supported kind; an explicit list narrows
+    #: both the listed tool schema and invocation admission. Unknown or
+    #: empty lists fail at load.
+    allowed_wait_kinds: tuple[str, ...] | None = None
+
+
+ROLE_KEYS = frozenset(field.name for field in dataclasses.fields(RoleSettings))
+
+
+def role_settings(name, role):
+    from mizu.config import string, strings
+    bare = string(role.get("ready_work_bare_wait", RoleSettings.ready_work_bare_wait),
+                  f"roles.{name}.ready_work_bare_wait")
+    if bare not in ("refuse", "allow"):
+        raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
+    kinds = None
+    if "allowed_wait_kinds" in role:
+        from .waits import KINDS
+        path = f"roles.{name}.allowed_wait_kinds"
+        kinds = strings(role["allowed_wait_kinds"], path)
+        if not kinds or len(set(kinds)) != len(kinds) or any(kind not in KINDS for kind in kinds):
+            raise ConfigError(f"{path} must contain one or more unique supported wait kinds")
+    return RoleSettings(ready_work_bare_wait=bare, allowed_wait_kinds=kinds)
+
+
 @dataclasses.dataclass(frozen=True)
 class EvidenceBounds:
     name_processing_limit: int = 10000
@@ -98,6 +129,6 @@ def parse(data, queues, roles, drivers):
         publication=review_policy.parse(data.get("publication", {}), roles),
         completion_evidence=(completion.parse(data["completion_evidence"], roles)
                              if "completion_evidence" in data else completion.CompletionEvidence()),
-        work_tools=work_protocol.contracts(data, queues),
+        work_tools=work_protocol.contracts(data, queues, roles),
         ci_requests=_bounds(data, "ci_requests"),
         publication_evidence=_bounds(data, "publication_evidence"))

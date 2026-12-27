@@ -2580,8 +2580,9 @@ and refused on invocation. Admission and dispatch skip receipt-backed work waits
 check-job subscriptions and ordinary queue wakes remain independent. In that
 case `work_wait_results` is an ordinary queue name, with no special receipt
 processing or host retirement.
-With `work_history`, a role granted `work_items_transition`, either result queue declaration or an
-explicit `[work_tools]` table requires the host-produced `work_wait_results`
+With `work_history`, customizing the tools alone does not require wait delivery.
+A grant of `work_items_transition` or declaration of either result or acknowledgement
+queue requires both the host-produced `work_wait_results`
 queue and host acknowledgement queue with the shipped exact result fields,
 `wait_event` indexes, exactly one named role for both read and wake, `until_ack = true`, and
 removal binding and no replacement. The result schema must accept every

@@ -273,7 +273,9 @@ Work creation, successors and completion evidence (transferred):
   The blocked-work guard matches pre-lock CI hints against the locked wait;
   replay checks the recorded transition, not current liveness.
 
-- `mizu_development.driver_config` composes work tools and completion settings.
+- `mizu_development.driver_config` composes per-role wait policy, work tools
+  and completion settings. Tool configuration checks the exact history schema
+  and derives result queue requirements from parsed grants and declared routes.
   `mizu_development.completion` parses the rules and applies the actor's
   contract only to new requests. Restore and live reads share the same
   history replay settings. Native `done` history requires a bounded `completion_policy` ID

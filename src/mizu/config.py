@@ -789,7 +789,7 @@ DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failu
 
 
 @dataclasses.dataclass(frozen=True)
-class Role:
+class Role(driver_config.RoleSettings):
     name: str
     profile: str
     policy: tuple
@@ -808,14 +808,6 @@ class Role:
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
     fetch_receipt_sources: str = "own"
-    #: Policy for a bare wait with known role-actionable work.
-    ready_work_bare_wait: str = "refuse"
-    #: Allowed work-item wait kinds this role may register on
-    #: ``work_items_transition`` (subset of the supported wait kinds).
-    #: None (absent) allows every supported kind; an explicit list narrows
-    #: both the listed tool schema and invocation admission. Unknown or
-    #: empty lists fail at load.
-    allowed_wait_kinds: tuple[str, ...] | None = None
     #: One automatic dispatch per owned terminal result; inert without check_job.
     check_result_wake: bool = True
     #: Direct exec shell state is confined to one role unit; never acceptance.
@@ -1177,28 +1169,6 @@ def dispatch_evidence_policy(raw: dict) -> DispatchEvidence:
             MAX_DISPATCH_EVIDENCE_BYTES if field.name == "max_bytes" else MAX_DISPATCH_EVIDENCE_COUNT)
         for field in fields
     })
-
-
-def _kernel_queues(raw):
-    from .kernel import parse_queues
-    from mizu_development.work_history import HISTORY_QUEUE, _history_decl
-    queues = parse_queues(raw)
-    if HISTORY_QUEUE in queues:
-        try:
-            _history_decl(queues)
-        except Denied as exc:
-            raise ConfigError(str(exc)) from exc
-    return queues
-
-
-def _kernel_persistent(raw):
-    from .kernel import parse_persistent
-    return parse_persistent(raw)
-
-
-def _kernel_drivers(raw, queues, role_names=None):
-    from .kernel import parse_drivers
-    return parse_drivers(raw, queues, role_names)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1784,7 +1754,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     keys(role, {"child_modes", "child_defaults", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                 "compaction_summary_instructions",
                 "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue", "child_queue"}, f"roles.{name}")
+                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "check_result_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "wake_rules", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening", "unit_queue", "child_queue"} | driver_config.ROLE_KEYS, f"roles.{name}")
     profile = string(role.get("profile", ""), f"roles.{name}.profile")
     selector = string(role.get("selector", ""), f"roles.{name}.selector")
     if ("profile" in role) == ("selector" in role):
@@ -1892,22 +1862,6 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         if value not in ("own", "any"):
             raise ConfigError(f"roles.{name}.{field} must be own or any")
         evidence_sources[field] = value
-    ready_work_bare_wait = string(role.get("ready_work_bare_wait", "refuse"),
-                                  f"roles.{name}.ready_work_bare_wait")
-    if ready_work_bare_wait not in ("refuse", "allow"):
-        raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
-    from mizu_development.waits import KINDS as _WAIT_KINDS
-    raw_allowed_waits = role.get("allowed_wait_kinds")
-    if raw_allowed_waits is None:
-        allowed_wait_kinds = None
-    else:
-        allowed_wait_kinds = tuple(strings(raw_allowed_waits,
-                                           f"roles.{name}.allowed_wait_kinds"))
-        if (len(set(allowed_wait_kinds)) != len(allowed_wait_kinds)
-                or any(kind not in _WAIT_KINDS for kind in allowed_wait_kinds)):
-            raise ConfigError(f"roles.{name}.allowed_wait_kinds must contain unique supported wait kinds")
-        if not allowed_wait_kinds:
-            raise ConfigError(f"roles.{name}.allowed_wait_kinds cannot be empty")
     from .prompt_sections import validate as _validate_sections
     context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
     return Role(name, profile, policy, workspace, caps,
@@ -1938,8 +1892,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                            if "compaction_summary_instructions" in role else None),
                        context_include=context_include,
                        context_exclude=context_exclude,
-                       ready_work_bare_wait=ready_work_bare_wait,
-                       allowed_wait_kinds=allowed_wait_kinds,
+                       **vars(driver_config.role_settings(name, role)),
                        **evidence_sources)
 
 
@@ -2073,7 +2026,8 @@ def load(file: Path) -> Config:
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
     from mizu_development import consumers
-    queues = _kernel_queues(data.get("queues", {}))
+    from .kernel import parse_queues, parse_drivers, parse_persistent
+    queues = parse_queues(data.get("queues", {}))
     from .kernel.queues import allows as _queue_allows
     for _role_name, _role_obj in roles.items():
         for _rule in _role_obj.wake_rules:
@@ -2083,8 +2037,8 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{_role_name}.wake_rules names undeclared queue {_rule.queue}")
             if not _queue_allows(queues[_rule.queue].read, f"role:{_role_name}"):
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
-    persistent = _kernel_persistent(data.get("persistent", {}))
-    drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
+    persistent = parse_persistent(data.get("persistent", {}))
+    drivers = parse_drivers(data.get("drivers", {}), queues, set(roles))
     development = driver_config.parse(data, queues, roles, drivers)
     editor = editor_settings(data.get("editor", {}), queues)
     observation_queues = {driver.observation_queue for driver in drivers.values()}

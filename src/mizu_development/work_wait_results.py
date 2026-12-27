@@ -59,13 +59,13 @@ def queue_role(queues):
     return _role(queue.wake[0])
 
 
-def validate_queues(queues, roles, *, explicit):
+def validate_queues(queues, roles):
     """Require a complete route whenever the deployment can register waits."""
     from mizu.errors import ConfigError
     from mizu.kernel.queues import allows
 
-    if (not explicit and QUEUE not in queues and ACK_QUEUE not in queues
-            and not any("work_items_transition" in role.get("capabilities", ()) for role in roles.values())):
+    from .progress import manages_work
+    if QUEUE not in queues and ACK_QUEUE not in queues and not any(map(manages_work, roles.values())):
         return
     results, acks = queues.get(QUEUE), queues.get(ACK_QUEUE)
     try:

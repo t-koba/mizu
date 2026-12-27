@@ -5,7 +5,7 @@ from types import MappingProxyType
 
 from mizu_development.driver_config import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
-from mizu_development.work_history import HISTORY_QUEUE, MAX_REVISIONS
+from mizu_development.work_history import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
 from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
@@ -216,10 +216,9 @@ TOOLS = _encode({
 })
 
 
-def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
+def contracts(data, queues, roles) -> tuple[tuple[str, str, str], ...]:
     from mizu.config import keys, strings, _prompt_statement
-    from mizu.errors import ConfigError
-    from . import work_wait_results
+    from mizu.errors import ConfigError, Denied
 
     if "work_tools" not in data and HISTORY_QUEUE not in queues:
         return ()
@@ -227,7 +226,12 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     keys(raw, set(TOOLS) | {"source"}, "work_tools")
     if raw.get("source") != HISTORY_QUEUE or HISTORY_QUEUE not in queues:
         raise ConfigError("work_tools.source must name the declared work_history queue")
-    work_wait_results.validate_queues(queues, data["roles"], explicit="work_tools" in data)
+    try:
+        _history_decl(queues)
+    except Denied as exc:
+        raise ConfigError(str(exc)) from exc
+    from . import work_wait_results
+    work_wait_results.validate_queues(queues, roles)
 
     def subset(values, allowed, path):
         names = strings(values, path)

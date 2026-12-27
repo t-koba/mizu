@@ -120,6 +120,18 @@ enums.wait.kind = ["ci"]
                 with patch.object(self.project.work_items, 'queues', {}), self.assertRaisesRegex(Denied, 'history'):
                     ctx.dispatch(op, {})
 
+    def test_history_reader_can_narrow_tools_without_wait_queues(self):
+        text = self.file.read_text()
+        text = text[:text.index('[queues.work_wait_results]')] + text[text.index('[queues.notices]'):]
+        text = text.replace('"work_items_create", "work_items_transition", "work_order", ', '')
+        self.file.write_text(text + '\n[work_tools.work_items_read]\noptional = ["limit"]\n')
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        ctx = self.context()
+        self.assertEqual(ctx.dispatch('work_items_read', {'limit': 1})['items'], [])
+        with self.assertRaises(Denied):
+            ctx.dispatch('work_items_read', {'closed': True})
+
     def test_work_order_read_without_history(self):
         from mizu.runtime import Engine
         from mizu.unit_prompts import prompt_for
