@@ -1,7 +1,6 @@
 import dataclasses
 import hashlib
 import json
-from pathlib import Path
 from unittest.mock import patch
 from support import Fixture
 from mizu.cli import execute, parser
@@ -56,23 +55,18 @@ class UsageTests(Fixture):
         self.assertEqual(exact["totals"], default["totals"])
         self.assertEqual(exact["unknown_shapes"], default["unknown_shapes"])
 
-    def test_run_detail_window_can_exceed_old_default(self):
-        self.project.config = dataclasses.replace(self.config, usage=Usage(
-            runs_scanned=5001, cache_affinity_runs=0))
-        # Virtual empty runs exercise directory selection and detail probes without
-        # creating thousands of directories or parsing thousands of report files.
-        candidates = [self.project.root / "runs" / f"virtual-{n:05d}" for n in range(5002)]
-        with patch.object(Path, "glob", return_value=iter(candidates)), \
-                patch.object(Path, "is_dir", return_value=True), \
-                patch.object(Path, "is_symlink", return_value=False), \
-                patch.object(Path, "is_file", autospec=True, return_value=False) as details, \
-                patch("mizu.usage._mtime", return_value=0) as mtime:
-            facts = summarize(self.project)
-        self.assertEqual(mtime.call_count, 5002)  # Selection enumerates all runs.
-        probed = {call.args[0].parent for call in details.call_args_list}
-        self.assertEqual(probed, set(candidates[1:]))
-        self.assertTrue(facts["truncated"])
-        self.assertEqual(facts["scanned_records"], 0)  # No detail files exist.
+    def test_unsafe_or_oversized_run_evidence_is_not_counted(self):
+        runs = self.project.root / "runs"
+        for name in ("linked", "oversized", "ambiguous"):
+            self.write_run(name, finished_at="2026-09-01T00:00:00+00:00", usage=[{"input_tokens": 3}])
+        (runs.parent / "alias").hardlink_to(runs / "linked" / "result.json")
+        (runs / "oversized" / "started.json").write_bytes(b'{"started_at":"bad"}' + b' ' * 1048576)
+        (runs / "ambiguous" / "result.json").write_text('{"model":{},"model":{"requests":9}}')
+        facts = summarize(self.project)
+        self.assertEqual(facts["totals"]["runs"], 1)
+        self.assertEqual(facts["totals"]["input_tokens"], 3)
+        self.assertEqual(facts["skipped_records"], 3)
+        self.assertTrue(all(entry["started_at"] is None for entry in facts["recent_entries"]))
 
     def test_unknown_key_helper_defaults_and_zero(self):
         entry = {"input_tokens": 1, **{f"key-{n:02d}": n for n in range(25)}}

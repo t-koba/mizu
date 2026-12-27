@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import heapq
 import os
 from typing import NamedTuple
 
@@ -499,7 +498,7 @@ def finish_only_rates(project, *, as_of=None) -> dict:
     Counts are observed lower bounds when status is unknown/incomplete; only
     complete coverage with a nonempty denominator yields a numeric rate.
     """
-    import stat
+    from .run_records import newest_runs, real_run_directory
 
     from .errors import Denied, LimitExceeded
     from .fs import loads_finite, safe_read, unique_object
@@ -518,24 +517,6 @@ def finish_only_rates(project, *, as_of=None) -> dict:
         for row in ([roles[role]] if role in roles else roles.values()):
             row["reasons"][code] = row["reasons"].get(code, 0) + 1
 
-    def real_dir(path):
-        try:
-            info = path.lstat()
-        except OSError:
-            return False
-        if not stat.S_ISDIR(info.st_mode):
-            return False
-        try:
-            if path.is_symlink():
-                return False
-        except OSError:
-            return False
-        if getattr(info, "st_file_attributes", 0) & 0x400:
-            return False
-        if getattr(info, "st_reparse_tag", 0):
-            return False
-        return True
-
     def read(name):
         nonlocal used_bytes
         allowance = min(MAX_RATE_FILE_BYTES, MAX_RATE_BYTES - used_bytes)
@@ -550,30 +531,15 @@ def finish_only_rates(project, *, as_of=None) -> dict:
             raise ValueError("not an object")
         return value
 
-    def recent(entries):
-        # Publishing a result updates its run directory. Filter old metadata
-        # before retaining candidates; unreadable entries must not disappear.
-        cutoff = start.timestamp()
-        for entry in entries:
-            try:
-                changed = entry.stat(follow_symlinks=False).st_mtime
-            except OSError:
-                changed = float("inf")
-            if changed >= cutoff:
-                yield changed, entry.name
-
     try:
         runs = project.root / "runs"
-        if not real_dir(runs):
-            raise OSError("unsafe runs directory")
-        with os.scandir(runs) as entries:
-            newest = heapq.nlargest(rate_run_limit + 1, recent(entries))
+        newest = newest_runs(runs, rate_run_limit, directories_only=False, since=start.timestamp())
         for _, name in newest:
             if scanned >= rate_run_limit or used_bytes >= MAX_RATE_BYTES:
                 issue("scan_limit")
                 break
             scanned += 1
-            if not real_dir(runs / name):
+            if not real_run_directory(runs / name):
                 issue("unsafe_run_entry")
                 continue
             if not ID.fullmatch(name):
@@ -611,7 +577,7 @@ def finish_only_rates(project, *, as_of=None) -> dict:
                         or parent == name):
                     issue("invalid_identity", child_role)
                     continue
-                if not real_dir(runs / parent):
+                if not real_run_directory(runs / parent):
                     issue("invalid_identity", child_role)
                     continue
                 if missing_result:

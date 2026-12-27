@@ -1084,8 +1084,12 @@ counts flow through collection-index APIs. `runs_scanned` and
 the extra candidate used to detect truncation also fits. These are
 representation/API bounds, not recommended operating values. Increasing a
 window can increase scan work. The usage summary has no whole-report byte cap;
-each individual `result.json`, `child.json` or `error.json` read is
-capped at 1 MiB. The status-rate scan separately keeps fixed safety ceilings
+each `result.json`, `child.json`, `error.json` or `started.json` read is
+capped at 1 MiB. Dispatch attempts use `dispatch_evidence.max_bytes`.
+Both reports skip unsafe or malformed files, including links and duplicate
+JSON keys. An unreadable start leaves the start time unknown for every
+model attributed to that run; it does not discard the usage totals.
+The status-rate scan separately keeps fixed safety ceilings
 of 64 KiB per record and 8 MiB total read content.
 
 ```toml

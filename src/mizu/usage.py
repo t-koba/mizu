@@ -12,9 +12,9 @@ import heapq
 import re
 
 from .config import DispatchEvidence, Usage
-from .run_records import RUN_RECORDS
+from .run_records import RUN_BYTES, RUN_RECORDS, newest_runs
 from .errors import MizuError
-from .fs import read_json
+from .fs import loads_finite, path_present, safe_read_managed, unique_object
 
 _SESSION_KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
 _CACHE_STATUSES = ("known", "partial", "unknown")
@@ -180,23 +180,28 @@ def _affinity_row(run_id: str, attempt: dict):
             "cache_read_share_of_input": cache_read_share(prompt_input, cache_read)}
 
 
-def _collect_cache_affinity(candidates, policy: Usage, dispatch: DispatchEvidence) -> dict:
+def _run_record(root, run, name, maximum=RUN_BYTES):
+    relative = f"runs/{run}/{name}"
+    if not path_present(root / relative):
+        return None
+    record = loads_finite(safe_read_managed(root, relative, maximum), object_pairs_hook=unique_object)
+    if not isinstance(record, dict):
+        raise ValueError("Invalid run record")
+    return record
+
+
+def _collect_cache_affinity(root, candidates, policy: Usage, dispatch: DispatchEvidence) -> dict:
     """Recent shadow view over dispatch-attempts.json; read-only, bounded."""
     attempt_truncated = False
     rows: list = []
     skipped = total = 0
     run_window = candidates[:min(policy.runs_scanned, policy.cache_affinity_runs)]
-    for run_dir in run_window:
-        target = run_dir / "dispatch-attempts.json"
+    for _, run in run_window:
         try:
-            if target.is_symlink():
-                skipped += 1
+            record = _run_record(root, run, "dispatch-attempts.json", dispatch.max_bytes)
+            if record is None:
                 continue
-            if not target.is_file():
-                continue
-            record = read_json(target, max_bytes=dispatch.max_bytes)
-            if (not isinstance(record, dict)
-                    or set(record) != {"schema", "dropped_attempts", "attempts"}
+            if (set(record) != {"schema", "dropped_attempts", "attempts"}
                     or type(record["schema"]) is not int or record["schema"] != DISPATCH_ATTEMPT_SCHEMA
                     or type(record["dropped_attempts"]) is not int
                     or not 0 <= record["dropped_attempts"] <= 2**63 - 1
@@ -217,7 +222,7 @@ def _collect_cache_affinity(candidates, policy: Usage, dispatch: DispatchEvidenc
                     continue
                 total += 1
                 if len(rows) < policy.cache_affinity_rows:
-                    rows.append(_affinity_row(run_dir.name, attempt))
+                    rows.append(_affinity_row(run, attempt))
         except (OSError, ValueError, TypeError, AttributeError, MizuError):
             skipped += 1
     return {"attempts": rows, "total": total,
@@ -236,18 +241,11 @@ def record_time(value) -> float:
         return 0.0
 
 
-def _mtime(path):
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def _day(record, path, tz: dt.tzinfo):
+def _day(record, changed, tz: dt.tzinfo):
     try:
         return dt.datetime.fromisoformat(record["finished_at"]).astimezone(tz).date().isoformat()
-    except (KeyError, ValueError, TypeError):
-        return dt.datetime.fromtimestamp(_mtime(path), tz).date().isoformat()
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        return dt.datetime.fromtimestamp(changed, tz).date().isoformat()
 
 
 def usage_views(model):
@@ -280,29 +278,20 @@ def usage_views(model):
 def summarize(project) -> dict:
     policy = project.config.usage
     tz = project.config.tzinfo
-    candidates = heapq.nlargest(policy.runs_scanned + 1, (p for p in (project.root / "runs").glob("*")
-                                if p.is_dir() and not p.is_symlink()), key=lambda p: (_mtime(p), p.name))
+    try:
+        candidates = newest_runs(project.root / "runs", policy.runs_scanned, directories_only=True)
+    except FileNotFoundError:
+        candidates = []
     truncated = len(candidates) > policy.runs_scanned
     groups, entries = {}, []
     scanned = skipped = unknown_shapes = entry_count = 0
     run_count = unknown_usage_runs = unknown_request_runs = 0
-    for run_dir in candidates[:policy.runs_scanned]:
-        jobs = []
+    for changed, run_id in candidates[:policy.runs_scanned]:
+        views = []
         for name in RUN_RECORDS:
-            target = run_dir / name
             try:
-                if target.is_symlink():
-                    skipped += 1
-                    continue
-                if not target.is_file():
-                    continue
-                # A fixed per-record safety ceiling; there is no whole-report cap.
-                if target.stat().st_size > 1048576:
-                    skipped += 1
-                    continue
-                record = read_json(target)
-                if not isinstance(record, dict):
-                    skipped += 1
+                record = _run_record(project.root, run_id, name)
+                if record is None:
                     continue
                 if isinstance(record.get("model"), dict):
                     run_count += 1
@@ -317,15 +306,22 @@ def summarize(project) -> dict:
                         not normalize(item, str(source.get("engine", "unknown")),
                                       unknown_keys=policy.unknown_keys)["unknown_shape"]
                         for item in usages))
-                    jobs.extend((run_dir.name, record, view) for view in usage_views(record["model"]))
+                    views = usage_views(source)
                 else:
                     continue
                 scanned += 1
                 break  # One canonical model record per run, even after an error rewrite.
-            except (OSError, ValueError, TypeError, AttributeError):
+            except (OSError, ValueError, TypeError, AttributeError, MizuError):
                 skipped += 1
-        for run_id, record, model in jobs:
-            day = _day(record, run_dir, tz)
+        if not views:
+            continue
+        day = _day(record, changed, tz)
+        try:
+            started = _run_record(project.root, run_id, "started.json")
+        except (OSError, ValueError, MizuError):
+            skipped += 1
+            started = None
+        for model in views:
             provider, model_id, engine = (str(model.get(k, "unknown")) for k in ("provider", "model", "engine"))
             key = (day, provider, model_id)
             group = groups.setdefault(key, {"day": day, "provider": provider, "model": model_id,
@@ -339,7 +335,7 @@ def summarize(project) -> dict:
             requests = model.get("requests", 0)
             requests = requests if type(requests) is int and requests >= 0 else 0
             entry = {"run": run_id, "role": record.get("role", "unknown"),
-                     "day": day, "finished_at": record.get("finished_at"), "started_at": None,
+                     "day": day, "finished_at": record.get("finished_at"), "started_at": started.get("started_at") if started else None,
                      "status": record.get("status", "unknown"), "engine": engine, "provider": provider,
                      "model": model_id, "requests": requests, "request_unit": unit,
                      **dict.fromkeys(_FIELDS, 0), "unknown_shapes": 0}
@@ -365,12 +361,6 @@ def summarize(project) -> dict:
                     group["unknown_shapes"] += 1
                     entry["unknown_shapes"] += 1
                     unknown_shapes += 1
-            try:
-                if "/" not in run_id:
-                    started = read_json(run_dir / "started.json", {})
-                    entry["started_at"] = started.get("started_at") if isinstance(started, dict) else None
-            except (OSError, ValueError, TypeError, AttributeError):
-                skipped += 1
             entry_count += 1
             key = (record_time(entry.get("finished_at")), entry["run"])
             value = (*key, entry_count, entry)
@@ -382,7 +372,7 @@ def summarize(project) -> dict:
     ordered = sorted(groups.values(), key=lambda g: (g["day"], g["provider"], g["model"]))
     totals = {field: sum(g[field] for g in ordered) for field in ("runs", "requests", *_FIELDS, "unknown_usage_runs", "unknown_request_runs")}
     totals.update(runs=run_count, unknown_usage_runs=unknown_usage_runs, unknown_request_runs=unknown_request_runs)
-    affinity = _collect_cache_affinity(candidates, policy, project.config.dispatch_evidence)
+    affinity = _collect_cache_affinity(project.root, candidates, policy, project.config.dispatch_evidence)
     return {"project": project.name, "groups": ordered, "totals": totals,
             "recent_entries": recent, "entries_truncated": entry_count > policy.recent_entries,
             "scanned_records": scanned, "skipped_records": skipped, "unknown_shapes": unknown_shapes,

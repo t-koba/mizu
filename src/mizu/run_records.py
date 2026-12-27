@@ -1,5 +1,7 @@
 """Lifecycle evidence shared by admission, recovery and retention."""
 import datetime as dt
+import heapq
+import os
 import re
 import stat
 import time
@@ -13,6 +15,42 @@ RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 # Per-run envelopes carrying activity and usage. Presence alone is not
 # terminal proof (e.g. a prepared result still needs publication).
 RUN_RECORDS = ("result.json", "child.json", "error.json")
+
+
+def _directory(info):
+    return (stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+            and not getattr(info, "st_reparse_tag", 0))
+
+
+def real_run_directory(path):
+    try:
+        return _directory(path.lstat())
+    except OSError:
+        return False
+
+
+def newest_runs(runs, limit, *, directories_only, since=float("-inf")):
+    """Bound metadata to the newest window plus one truncation witness.
+
+    Usage samples directories. Health also needs unsafe or unreadable entries
+    to suppress an incomplete rate. Neither trusts metadata to authorize reads.
+    """
+    if not _directory(runs.lstat()):
+        raise OSError("Unsafe runs directory")
+
+    def candidates(entries):
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                if not directories_only:
+                    yield float("inf"), entry.name
+                continue
+            if info.st_mtime >= since and (not directories_only or _directory(info)):
+                yield info.st_mtime, entry.name
+
+    with os.scandir(runs) as entries:
+        return heapq.nlargest(limit + 1, candidates(entries))
 
 
 def matches_seal(snapshot, finish) -> bool:
