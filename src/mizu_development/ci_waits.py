@@ -119,7 +119,7 @@ def normalize_publication(value, *, snapshots, branch=None, stored=False):
 
 
 def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_distance=None,
-               receipt_keys=None, ancestry_distance=None, resumed=None):
+               receipt_keys=None, ancestry_distance=None, resumed=None, selection=None):
     if wait["kind"] == "ci":
         if observed_snapshot is not None or ancestry_distance is not None or resumed is not None:
             raise Denied("Receipt-pinned CI evidence cannot carry snapshot ancestry")
@@ -138,6 +138,9 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
             snapshot = store.snapshots.verify_descendant_distance(
                 wait["snapshot_id"], observed_snapshot["snapshot_id"], ancestry_distance)
             distance = ancestry_distance
+        elif selection is not None:
+            snapshot = selection.binding(observed_snapshot['snapshot_id'])
+            distance = selection.distance(wait['snapshot_id'], snapshot['id'])
         elif wait_distance is None:
             snapshot, distance = store.snapshots.require_descendant_proof(
                 wait["snapshot_id"], observed_snapshot["snapshot_id"])
@@ -1138,7 +1141,7 @@ def delivery(store, role, *, limit=10, persist_notices=True):
 
 
 def _candidates(store, item, descendants, *, newest_first=False, wait_distance=None,
-                receipt_keys=None, resume=None):
+                receipt_keys=None, resume=None, selection=None):
     """Merge rolling history and exact receipt snapshots; strict discovery needs exact negatives."""
     wait = item["wait"]
     if wait["kind"] == "ci":
@@ -1148,7 +1151,10 @@ def _candidates(store, item, descendants, *, newest_first=False, wait_distance=N
     if descendants:
         # History order is not ancestry. Ordinary polling skips ineligible or
         # corrupt manifests so they cannot consume the status window.
-        if wait_distance is None:
+        if selection is not None:
+            def distance(sid):
+                return selection.distance(wait['snapshot_id'], sid)
+        elif wait_distance is None:
             try:
                 distance = store.snapshots._descendant_distance_from(wait["snapshot_id"])
             except (Denied, LimitExceeded, OSError, ValueError):
@@ -1159,7 +1165,7 @@ def _candidates(store, item, descendants, *, newest_first=False, wait_distance=N
         history = store.snapshots._history_ids()[-store.snapshots.history_index:]
         keys = receipt_keys if receipt_keys is not None else _receipt_keys(store)
         try:
-            receipts = keys.snapshot_receipts(wait["branch"], store.snapshots,
+            receipts = keys.snapshot_receipts(wait["branch"], selection or store.snapshots,
                                               strict=wait_distance is not None)
         except (Denied, LimitExceeded, OSError, ValueError):
             if wait_distance is not None:
@@ -1190,18 +1196,18 @@ def _candidates(store, item, descendants, *, newest_first=False, wait_distance=N
             yield sid, sid
 
 
-def _candidate_wait(store, wait, candidate, *, receipt_cache=None, wait_distance=None,
+def _candidate_wait(store, wait, candidate, *, receipt_cache=None, selection=None,
                      receipt_keys=None, item=None, proofs=None):
     observed = resumed = None
     if isinstance(candidate, tuple):
         snapshot, distance, proof = proofs.resolve(item, candidate)
         resumed = snapshot, distance, proof, candidate[1]
     elif candidate is not None:
-        snapshot = store.snapshots.get(candidate)
+        snapshot = selection.binding(candidate) if selection else store.snapshots.get(candidate)
     if candidate is not None:
         observed = {"snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]}
     return _resolved(store, wait, observed, receipt_cache=receipt_cache, resumed=resumed,
-                     wait_distance=wait_distance, receipt_keys=receipt_keys)
+                     selection=selection, receipt_keys=receipt_keys)
 
 
 def _request_batches(store, publication_id, sha, cache=None):
@@ -1363,10 +1369,16 @@ def _poll_error_code(exc):
     return "invalid"
 
 
-def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, distances=None,
+def _selection(store):
+    from mizu.snapshot import SnapshotSelection
+    return SnapshotSelection(store.snapshots, getattr(store, '_selection_facts', {}))
+
+
+def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, selection=None,
                       receipt_keys=None, proofs=None, advance=False):
     """Stream eligible receipt-resolved candidates, retaining no waiter list."""
     resume = (lambda item, receipt: proofs.candidate(item, receipt, advance=advance)) if proofs else None
+    selection = selection or _selection(store)
     for item in _poll_items(store):
         try:
             if _evidence(store, item) is not None:
@@ -1376,18 +1388,11 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, d
             if len(errors) < limit:
                 errors.append(_poll_error_code(exc))
             continue
-        for _, candidate in _candidates(store, item, descendants, receipt_keys=receipt_keys, resume=resume):
+        for _, candidate in _candidates(store, item, descendants, receipt_keys=receipt_keys,
+                                        resume=resume, selection=selection):
             try:
-                wait_distance = None
-                if isinstance(candidate, str) and distances is not None:
-                    sid = item["wait"]["snapshot_id"]
-                    # Bind resolution to this wait, across candidates and both
-                    # passes. Discovery above keeps its ordinary skip policy.
-                    if sid not in distances:
-                        distances[sid] = store.snapshots._descendant_distance_from(sid)
-                    wait_distance = distances[sid]
                 wait = _candidate_wait(store, item["wait"], candidate,
-                                       receipt_cache=receipt_cache, wait_distance=wait_distance,
+                                       receipt_cache=receipt_cache, selection=selection,
                                        receipt_keys=receipt_keys, item=item, proofs=proofs)
                 if wait is not None:
                     yield item, candidate, wait
@@ -1396,6 +1401,7 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, d
             except (Denied, LimitExceeded, OSError, ValueError) as exc:
                 if len(errors) < limit:
                     errors.append(_poll_error_code(exc))
+    store._selection_facts = selection.used
 
 
 def _retry_generation_path(store):
@@ -1432,7 +1438,7 @@ class _Enrollment:
     The polling writer prunes revisions, vanished candidates and settled items.
     Absence means enrollment/retry is needed, including after interrupted writes.
     """
-    def __init__(self, store, epoch, *, receipt_cache=None, receipt_keys=None, proofs=None):
+    def __init__(self, store, epoch, *, selection=None, receipt_cache=None, receipt_keys=None, proofs=None):
         self.store, self.epoch = store, epoch
         self.cached_item, self.cached_keys = None, set()
         self.directory = store.root / "ci-wait-observations"
@@ -1456,10 +1462,11 @@ class _Enrollment:
                 path.unlink()
                 continue
             keys = set()
-            for _, candidate in _candidates(store, item, True, receipt_keys=receipt_keys, resume=resume):
+            for _, candidate in _candidates(store, item, True, receipt_keys=receipt_keys,
+                                            resume=resume, selection=selection):
                 try:
                     wait = _candidate_wait(store, item["wait"], candidate, receipt_cache=receipt_cache,
-                                           receipt_keys=receipt_keys, item=item, proofs=proofs)
+                                           receipt_keys=receipt_keys, item=item, proofs=proofs, selection=selection)
                 except SnapshotNotDescendant:
                     continue
                 if wait is not None:
@@ -1766,7 +1773,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
     after, before = set(), set()
     errors = []
     store = project.work_items
-    receipt_cache, distances = {}, {}  # Never retain resolutions across poll ticks.
+    receipt_cache = {}  # Never retain receipt resolutions across poll ticks.
     request_cache = {}
     ledger = CiRequests(store.root, getattr(store, "ci_request_settings", None))
     # One lazy key inventory per tick: distinct keys share its single index,
@@ -1775,6 +1782,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         store.root, policy=store.publication_evidence)
     descendants = config.vcs.get("ci_wait_descendants", True)
     proofs = ci_ancestry.PollProofs(store)
+    selection = _selection(store)
     pending = project.root / _AUTHOR_PENDING
     records_lock = project.root / "locks" / "records.lock"
     try:
@@ -1807,7 +1815,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     # changed and no retry is queued, so no scan or status read.
                     return {"event": "ci_wait_poll", "ok": True, "polled": 0,
                             "observed": 0, "errors": []}
-                enrollment = _Enrollment(store, epoch, receipt_cache=receipt_cache,
+                enrollment = _Enrollment(store, epoch, selection=selection, receipt_cache=receipt_cache,
                                          receipt_keys=receipt_keys, proofs=proofs)
             except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError) as exc:
                 errors.append(_poll_error_code(exc))
@@ -1832,7 +1840,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
 
         for item, candidate, wait in _poll_candidates(
                 store, descendants, scan_errors, limit,
-                receipt_cache=receipt_cache, distances=distances, receipt_keys=receipt_keys,
+                receipt_cache=receipt_cache, selection=selection, receipt_keys=receipt_keys,
                 proofs=proofs, advance=True):
             target = (wait["branch"], wait["sha"])
             invalidated = (page is not None and wait["branch"] in page["branches"]
@@ -1911,7 +1919,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         # for no effect. Its only other contribution, scan_errors, is already
         # collected by the first pass over the same unchanged store.
         candidates = (_poll_candidates(store, descendants, scan_errors, limit,
-                                       receipt_cache=receipt_cache, distances=distances,
+                                       receipt_cache=receipt_cache, selection=selection,
                                        receipt_keys=receipt_keys, proofs=proofs)
                       if targets else ())
         for item, candidate, wait in candidates:

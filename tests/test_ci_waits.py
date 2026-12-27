@@ -2146,26 +2146,18 @@ class PublicationCiWaitTests(CiWaitFixture):
                 "checks": self.rows("pending", sha=params["sha"])})
             with (patch.object(Publication, "receipt_for_key",
                                wraps=Publication.receipt_for_key) as lookups,
-                  patch.object(snapshots, "_descendant_distance_from",
-                               wraps=snapshots._descendant_distance_from) as distances,
-                  patch.object(ci_waits, "_candidates", wraps=ci_waits._candidates) as discovery):
+                  patch.object(snapshots, "_walk_ancestry", wraps=snapshots._walk_ancestry) as walks):
                 result, _ = self.poll(reader=adapter)
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["observed"], 0)
             self.assertEqual(adapter.call_count, 2 if tick else 1)
             self.assertEqual({call.args[2]["sha"] for call in adapter.call_args_list},
                              {SHA, new_sha} if tick else {SHA})
-            # Discovery deliberately keeps its own skip-policy checker per item
-            # and pass. Only resolution shares one checker per wait snapshot.
-            self.assertEqual(discovery.call_count, 2 * len(items))
-            self.assertTrue(all(call.args == (self.snapshot["id"],)
-                                for call in distances.call_args_list))
-            counts = {"key_lookups": dict(Counter(
-                (call.args[2], call.args[1]) for call in lookups.call_args_list)),
-                      "resolution_closures": distances.call_count - discovery.call_count}
-            with self.subTest(tick=tick):
-                self.assertEqual(counts, {"key_lookups": expected_lists,
-                                          "resolution_closures": 1})
+            # All waiters share a single proof per distinct descendant. A
+            # late receipt changes key resolution, not immutable ancestry.
+            self.assertEqual(walks.call_count, 0 if tick else len(children) + 1)
+            self.assertEqual(dict(Counter((call.args[2], call.args[1])
+                                          for call in lookups.call_args_list)), expected_lists)
             self.assertTrue(all(ci_waits._read(self.store, item) is None for item in items))
 
         # Terminal evidence still uses the late, uncached safety revalidation.
@@ -2687,6 +2679,33 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(candidates, [(one['id'], None), (two['id'], two['id'])])
             self.assertEqual(list(ci_waits._candidates(
                 self.store, {**item, 'wait': child_wait}, True, newest_first=True)), candidates)
+
+    def test_repeat_selection_reuses_snapshot_proofs_not_publication_results(self):
+        self.block()
+        snapshots = self.project.snapshots
+        child = self.descendant('published')
+        self.external_snapshot_receipt(child)
+
+        def selected():
+            errors = []
+            ids = [candidate for _, candidate, _ in ci_waits._poll_candidates(
+                self.store, True, errors, 10)]
+            self.assertEqual(errors, [])
+            return ids
+
+        self.assertEqual(selected(), [child['id']])
+        with patch.object(snapshots, 'get', wraps=snapshots.get) as reads, \
+                patch.object(snapshots, 'binding', wraps=snapshots.binding) as bindings:
+            self.assertEqual(selected(), [child['id']])
+            reads.assert_not_called()
+            # Work history independently validates the original wait pin.
+            self.assertTrue(all(call.args == (self.snapshot['id'],) for call in bindings.call_args_list))
+        newer = self.descendant('pending')
+        with patch.object(snapshots, 'get', wraps=snapshots.get) as reads:
+            self.assertEqual(selected(), [child['id']])
+            reads.assert_called_once_with(newer['id'])
+        self.external_snapshot_receipt(newer, sha='e' * 40)
+        self.assertEqual(selected(), [child['id'], newer['id']])
 
     def test_candidate_discovery_reads_linear_manifests_in_any_history_order(self):
         item = self.block()

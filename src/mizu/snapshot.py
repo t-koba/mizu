@@ -115,6 +115,43 @@ def open_store(root: Path, config, *, create_dirs: bool = True) -> "Snapshots":
                      projection=config.workspace_projection)
 
 
+class SnapshotSelection:
+    """Compact immutable facts for discovery, never evidence of current retention.
+
+    A scan carries forward only facts it still uses. A content ID cannot
+    acquire different ancestry or a different digest. Readers acting on a
+    selected result still validate its manifests through the store.
+    """
+    def __init__(self, snapshots, previous):
+        self.snapshots = snapshots
+        self.root = snapshots.root
+        self.previous = previous
+        self.used = {}
+        self.walks = {}
+
+    def binding(self, sid):
+        if sid not in self.used:
+            fact = self.previous.get(sid)
+            if fact is None:
+                record = self.snapshots.get(sid)
+                fact = {key: record[key] for key in ('id', 'code_digest', 'ancestry')}
+            self.used[sid] = fact
+        return self.used[sid]
+
+    def distance(self, anchor, sid):
+        self.binding(anchor)
+        key = (anchor, sid, self.snapshots.history_index)
+        if key not in self.used:
+            distance = self.previous.get(key)
+            if distance is None:
+                if anchor not in self.walks:
+                    self.walks[anchor] = self.snapshots._descendant_distance_from(
+                        anchor, load_record=self.binding)
+                distance = self.walks[anchor](sid)
+            self.used[key] = distance
+        return self.used[key]
+
+
 class Snapshots:
     def __init__(self, root: Path, *, excludes: tuple[str, ...], max_file: int,
                  max_bytes: int, max_files: int, history_index: int = 128,

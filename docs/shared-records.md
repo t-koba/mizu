@@ -130,7 +130,15 @@ fixed `evidence/publications` path remains watched; a new receipt changes the
 daemon fingerprint and causes admission to recheck exact eligibility.
 Publication alone never closes a wait.
 
-## Resumed descendant CI proofs
+## Descendant CI proofs
+
+For candidate selection the poller keeps compact snapshot facts (identity,
+code digest and ancestry) and proven distances in memory between scans of
+the same project. Each complete scan replaces the previous set with just
+what it used. These facts describe immutable IDs, not current availability.
+Receipt resolution remains local to a tick. Before committing evidence the
+poller checks the current waiter, manifests and publication again without
+the selection memo; audit and recovery likewise validate retained contents.
 
 For exact snapshot-bearing receipts beyond one lift window, the poll writer
 keeps one host-only, checksummed checkpoint per item revision and receipt under
