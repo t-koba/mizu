@@ -26,6 +26,11 @@ def binding(row):
     return {} if row is None else {"continuation": identity(row)}
 
 
+def committed_handoff(project, role):
+    """A committed successor preempts ordinary demand only for its writer."""
+    return ready(project.snapshots, role.name) if role.workspace == "write" else None
+
+
 def ready(store, role):
     """Read the root intent only; a linked child is never independently ready."""
     return PendingUnits(pointer_at(store.root)).roots.get(role)
