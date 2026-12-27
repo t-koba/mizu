@@ -26,9 +26,10 @@ import datetime
 import json
 import re
 
-from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical, identifier, now
+from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.fs import canonical, identifier, now, path_present
 from . import work_review
+from .work_history import _queue_read_stable
 from .work_queue_store import QueueWorkStore
 from .creation import ITEM_ID
 
@@ -48,7 +49,7 @@ PLAN = "plan"
 _RECORD_FIELDS = frozenset({"rev", "generation", "items", "rationale", "actor",
                            "updated_at", "run"})
 _FAILURES = (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError,
-             Denied, LimitExceeded)
+             Busy, Denied, LimitExceeded)
 
 
 def _validate_items(items) -> list:
@@ -87,9 +88,9 @@ def _validate_run(value) -> str:
     return value
 
 
-def _validate_record(record: dict) -> dict:
+def _validate_record(record: dict, head: int) -> dict:
     if (not isinstance(record, dict) or set(record) != _RECORD_FIELDS
-            or type(record["rev"]) is not int or record["rev"] < 1):
+            or type(record["rev"]) is not int or record["rev"] != head):
         raise Denied("Invalid work-order record")
     _validate_run(record["run"])
     identifier(record["actor"])
@@ -110,25 +111,29 @@ def _validate_record(record: dict) -> dict:
     return record
 
 
-def _declaration(project):
-    queues = getattr(getattr(project, "config", None), "queues", None)
-    declaration = queues.get(QUEUE) if hasattr(queues, "get") else None
-    if declaration is None:
-        raise Denied("Work-order queue is not declared")
-    return declaration
-
-
 def _read_stored(project) -> dict:
-    """Read the newest plan message; older count-retained messages are history."""
-    absent = {"status": "absent", "rev": 0, "record": None}
+    """Bind the current plan to the host append at its absolute revision."""
     try:
-        declaration = _declaration(project)
+        declaration = project.config.queues.get(QUEUE)
+        if declaration is None or declaration.write != ("host",):
+            raise Denied("Work order requires a host-only writer")
         store = project.kernel_queues
-        history = store._history(QUEUE)
-        head = 0 if history is None else history[0]
-        if head == 0:
-            return absent
-        row = store._retained_row(QUEUE, head)
+        if store._grant(QUEUE, "host", write=False) != declaration:
+            raise Denied("Work-order declaration changed")
+        with _queue_read_stable(project.root):
+            history = store._history(QUEUE)
+            head = 0 if history is None else history[0]
+            if not head:
+                # A lost head must not reset CAS to zero over retained plans.
+                if history is not None:
+                    next(store._retained_rows(QUEUE, *history), None)
+                return {"status": "absent", "rev": 0, "record": None}
+            if path_present(store._body_path(QUEUE, head + 1)):
+                raise Denied("Work-order head trails retained messages")
+            row = store._retained_row(QUEUE, head)
+        if (row["author"] != "host" or row["refs"] or row["deliver_at"] is not None
+                or "replaces" in row or set(row["body"]) != {PLAN}):
+            raise Denied("Invalid work-order message")
         body = store._body(declaration, row["body"])
         raw = body.get(PLAN)
         if not isinstance(raw, str):
@@ -136,7 +141,7 @@ def _read_stored(project) -> dict:
         record = json.loads(raw)
         if not isinstance(record, dict) or canonical(record).decode("utf-8") != raw:
             raise Denied("Noncanonical work-order record")
-        record = _validate_record(record)
+        record = _validate_record(record, head)
         return {"status": "current", "rev": record["rev"], "record": record}
     except _FAILURES:
         return {"status": "unavailable", "rev": None, "record": None}
@@ -220,7 +225,6 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
     if opening_generation is None:
         raise Denied("Stale work-order review; re-read before recording")
     work_review.validate_generation(opening_generation)
-    _declaration(project)
     from mizu.fs import lock as _lock
     with _lock(project.root / "locks" / "records.lock"):
         stored = _read_stored(project)

@@ -59,7 +59,7 @@ class WorkOrderTests(Fixture):
         delta = json.loads(prompt_delta_for(ctx))
         self.assertEqual(full["work_order"]["status"], "absent")
         self.assertEqual(delta["work_order"]["status"], "absent")
-        self.assertEqual(self.project.work_order_status()["status"], "absent")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "absent")
         frozen = work_review.frozen_generation(ctx)
         opening = work_review.capture_opening(ctx)
         self.assertEqual(frozen, digest(canonical([
@@ -74,19 +74,19 @@ class WorkOrderTests(Fixture):
         ctx2 = self.context("worker")
         self.assertEqual(json.loads(prompt_for(ctx2))["work_order"]["status"], "current")
         self.assertEqual(json.loads(prompt_delta_for(ctx2))["work_order"]["status"], "current")
-        self.assertEqual(self.project.work_order_status()["status"], "current")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "current")
         # New actionable arrival moves both prompts and status to review_due.
         self.project.work_items.create(idempotency_key="b1", title="B", actor="worker")
         ctx3 = self.context("worker")
         self.assertEqual(json.loads(prompt_for(ctx3))["work_order"]["status"], "review_due")
         self.assertEqual(json.loads(prompt_delta_for(ctx3))["work_order"]["status"], "review_due")
-        self.assertEqual(self.project.work_order_status()["status"], "review_due")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "review_due")
         # Corrupt store fails closed everywhere, never empty/current.
         self.append_plan("{corrupt")
         ctx4 = self.context("worker")
         self.assertEqual(json.loads(prompt_for(ctx4))["work_order"]["status"], "unavailable")
         self.assertEqual(json.loads(prompt_delta_for(ctx4))["work_order"]["status"], "unavailable")
-        self.assertEqual(self.project.work_order_status()["status"], "unavailable")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "unavailable")
 
     def test_status_cli_process_preserves_blocked_work_and_order_diagnostics(self):
         store = self.project.work_items
@@ -143,7 +143,7 @@ class WorkOrderTests(Fixture):
         shown = original_prompt["work_order"]
         ctx.handle("work_order", {"items": [off_page], "rationale": "reviewed",
                                   "expected_rev": 0, "expected_generation": shown["opening_generation"]})
-        self.assertEqual(self.project.work_order_status()["status"], "current")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "current")
         self.project.work_items.transition(off_page, expected_rev=1, actor="worker",
                                            status="open", scope="new off-page scope", reason="revise scope")
         new_page, new_fingerprint, new_ready = open_pages.opening_pages(
@@ -160,7 +160,7 @@ class WorkOrderTests(Fixture):
         fresh = self.context("worker")
         self.assertEqual(json.loads(prompt_for(fresh))["work_order"]["status"], "review_due")
         self.assertEqual(json.loads(prompt_delta_for(fresh))["work_order"]["status"], "review_due")
-        self.assertEqual(self.project.work_order_status()["status"], "review_due")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "review_due")
 
     def test_arrival_during_hint_lookup_is_in_both_opening_pages(self):
         store = self.project.work_items
@@ -201,7 +201,7 @@ class WorkOrderTests(Fixture):
         fresh = self.context("worker")
         self.assertEqual(json.loads(prompt_for(fresh))["work_order"]["status"], "review_due")
         self.assertEqual(json.loads(prompt_delta_for(fresh))["work_order"]["status"], "review_due")
-        self.assertEqual(self.project.work_order_status()["status"], "review_due")
+        self.assertEqual(plan.status_for_project(self.project)["status"], "review_due")
 
     def test_displayed_absent_generation_creates_first_plan_for_both_prompts(self):
         from mizu.unit_prompts import prompt_for, prompt_delta_for
@@ -366,7 +366,7 @@ class WorkOrderTests(Fixture):
                                   "rationale": "explicit", "expected_rev": 0, "expected_generation": frozen})
         after = [row["id"] for row in open_pages.page_ready(self.project.work_items, limit=100, role_name="worker")["items"]]
         self.assertEqual(before, after)
-        stored = self.project.work_order_status()
+        stored = plan.status_for_project(self.project)
         self.assertEqual(stored["items"], json.loads(prompt_for(self.context("worker")))["work_order"]["items"])
 
     def test_non_writer_sees_no_plan_and_cannot_record(self):
@@ -550,14 +550,14 @@ class WorkOrderTests(Fixture):
                                   "expected_rev": shown["rev"],
                                   "expected_generation": shown["opening_generation"]})
         with patch("mizu_development.ci_observation.read_json", side_effect=OSError("unreadable cache")) as read:
-            status = self.project.work_order_status()
+            status = plan.status_for_project(self.project)
             self.assertTrue(read.called, "configured wake subjects must attempt the unreadable cache")
             self.assertEqual(status["status"], "current")
             self.assertEqual(status["generation"], shown["opening_generation"])
             self.assertEqual(work_review.frozen_generation(self.context("worker")), shown["opening_generation"])
             # Cache unreadability must not mask a real inventory change.
             self.project.work_items.create(idempotency_key="real-change", title="B", actor="worker")
-            changed = self.project.work_order_status()
+            changed = plan.status_for_project(self.project)
             self.assertEqual(changed["status"], "review_due")
             self.assertNotEqual(changed["current_generation"], shown["opening_generation"])
             self.assertEqual(work_review.frozen_generation(self.context("worker")), changed["current_generation"])
@@ -684,8 +684,18 @@ class WorkOrderTests(Fixture):
         args = self._order_args(ctx, [item["id"]])
         ctx.handle("work_order", args)
         valid = self.stored()["record"]
+        directory = self.project.root / "queues" / plan.QUEUE
+        path = next((directory / "messages").glob("*.json"))
+        message = json.loads(path.read_bytes())
+        head = directory / "head.json"
+        saved = head.read_bytes()
+        head.unlink()
+        self.assertEqual(plan.status_for_project(self.project)["status"], "unavailable")
+        head.write_bytes(saved)
+        write_json(path, dict(message, author="role:reviewer"))
+        self.assertEqual(ctx.handle("work_order_read", {})["status"], "unavailable")
         malformed = ["{broken", "[]\n", canonical(valid).decode("utf-8") + "\n"]
-        for field, value in (("schema", True), ("schema", 3), ("rev", 0), ("rev", True),
+        for field, value in (("schema", True), ("schema", 3), ("rev", 2), ("rev", True),
                              ("generation", "bad"), ("items", [item["id"], item["id"]]),
                              ("rationale", " "), ("actor", "../worker"),
                              ("updated_at", "bad"), ("updated_at", "2026-01-01"),
@@ -696,10 +706,10 @@ class WorkOrderTests(Fixture):
         malformed.append(canonical(missing_run).decode("utf-8"))
         for raw in malformed:
             with self.subTest(raw=raw[:80]):
-                self.append_plan(raw)
+                write_json(path, dict(message, body={plan.PLAN: raw}))
                 self.assertEqual(self.stored()["status"], "unavailable")
                 self.assertEqual(plan.projection_for(ctx), {"status": "unavailable", "rev": None, "generation": None})
-                self.assertEqual(self.project.work_order_status()["status"], "unavailable")
+                self.assertEqual(plan.status_for_project(self.project)["status"], "unavailable")
                 with self.assertRaisesRegex(Denied, "Work order is unavailable"):
                     ctx.handle("work_order", dict(args, expected_rev=0))
                 self.assertEqual(self.stored()["status"], "unavailable")

@@ -503,10 +503,9 @@ receipt a current notice can replay. Startup does not certify preparation.
 The `work_order` queue holds a display-only ordered plan; the work-item ledger
 remains authoritative. Its newest message is the current plan: exactly `rev`,
 `generation`, ordered `items`, `rationale`, `actor`, `updated_at` and the
-runtime-supplied 32-hex `run` identity, bounded to 8,192 bytes. The deployment
-declares the queue (the shipped example declares host write, host/operator read
-and `retain_last = 1`), so the kernel owns storage, atomic append and count
-retention. An empty queue reads `absent`; an undeclared queue or a malformed
+runtime-supplied 32-hex `run` identity, bounded to 8,192 bytes. Grant the host read access and exclusive write access (the example also
+allows operator reads and sets `retain_last = 1`). Each revision must match
+the sequence of its host append; never copy a plan into a new message. An empty queue reads `absent`; an undeclared queue or a malformed
 message reads `unavailable` and refuses writes, never an empty/current plan.
 
 Normal `work_order` writes append a revision under `records.lock` with the exact

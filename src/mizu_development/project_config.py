@@ -36,3 +36,14 @@ def open_work_store(project, *, read_only):
             store.check_source()
         work_notices.recover(store)
     return store
+
+
+def work_status(project, snapshot):
+    """Keep the recorded idle diagnostic independent of live work and plan reads."""
+    from mizu.config import wait_writer_roles
+    from . import finish, open_pages, work_order
+
+    return {"idle_with_open_work": finish.idle_with_open_work(snapshot),
+            "blocked_work": open_pages.blocked_liveness(
+                project.work_items, writer_roles=wait_writer_roles(project.config, project.roles)),
+            "work_order": work_order.status_for_project(project)}

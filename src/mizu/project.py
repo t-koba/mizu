@@ -11,10 +11,9 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import open_pages, project_config
+from mizu_development import project_config
 from .budget import Budget
-from .config import (Config, ProjectImport, keys, strings,
-                     wait_writer_roles)
+from .config import Config, ProjectImport, keys, strings
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
 from .check_job_index import CHECK_JOBS, CheckJobSource
@@ -275,22 +274,6 @@ class Project(ProjectSettings):
             result[name] = row
         return result
 
-    def work_order_status(self) -> dict:
-        """Operator-readable freshness for the writer's explicit order.
-
-        Never writes or refreshes the work-order plan, or changes scheduling.
-        Fresh source projections retain their existing lock, recovery and
-        pruning behavior. ``absent`` means no plan, ``current`` means the
-        stored generation equals the present writer inputs, ``review_due``
-        means inputs moved, and ``unavailable`` means corrupt/unsafe state or
-        an uncomputable present (fail closed, never empty/current).
-        """
-        try:
-            from mizu_development import work_order as _plan
-            return _plan.status_for_project(self)
-        except Exception:
-            return {"status": "unavailable", "rev": None, "generation": None}
-
     def status(self) -> dict:
         from .admission import waiting as admission_waiting
         from .check_jobs import deferrals, outstanding
@@ -315,15 +298,7 @@ class Project(ProjectSettings):
                            "not_applicable" if session_scope == "ephemeral" else
                            "conditional" if session_scope == "conditional" else "unknown")
         progress_disposition_value = progress_disposition(snapshot, self.config, progress_role)
-        # Recorded-at-finish diagnostic: no live ledger read, so later work
-        # creation, drops, or due transitions cannot retroactively mark the
-        # old run idle. The observation was bound into the progress record
-        # when this snapshot was created.
-        from mizu_development.finish import idle_with_open_work
-        idle_diagnostic = idle_with_open_work(snapshot)
-        work_status = {"blocked_work": open_pages.blocked_liveness(
-            self.work_items, writer_roles=wait_writer_roles(self.config, self.roles)),
-            "work_order": self.work_order_status()}
+        work_status = project_config.work_status(self, snapshot)
         try:
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(
@@ -351,7 +326,6 @@ class Project(ProjectSettings):
                                           "session_scope": session_scope,
                                           "no_progress_count": progress_count,
                                           "after": self.config.limits.no_progress_recovery_after}},
-                "idle_with_open_work": idle_diagnostic,
                 "finish_only_unit_rate": finish_only_rates(self),
                 "goal_digest": snapshot.get("goal_digest"), "wake_at": snapshot.get("wake_at"),
                 # A role the check queue holds now, with the bound that ends it.
