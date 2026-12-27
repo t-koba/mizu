@@ -12,7 +12,6 @@ import re
 import stat
 
 from . import ci_delivery as pins
-from mizu_development import work_wait_results
 from . import message_acks
 from .errors import Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier,
@@ -20,8 +19,17 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, d
 from .shared_records import MANIFEST_ROWS, Delivery, SharedRecords, receipt_skip
 
 DIRECTORY = 'delivery-settlements'
-#: Receipt-pinned waits and optional successful message-ack appends.
-FAMILIES = frozenset({'messages', *work_wait_results.SHARED})
+_FAMILIES = None
+
+
+def _families():
+    """Receipt-pinned wait families plus optional message-ack appends."""
+    global _FAMILIES
+    if _FAMILIES is None:
+        from mizu_development import project_config
+
+        _FAMILIES = frozenset({'messages', *project_config.shared_families()})
+    return _FAMILIES
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'schema', 'run', 'role', 'manifests', 'selected', 'effects', 'closed', 'finalized'}
 _STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded', 'source-unavailable'}
@@ -40,7 +48,7 @@ def _validate(row, run):
         raise Denied('Invalid delivery settlement binding')
     identifier(row['role'])
     manifests = row['manifests']
-    if (type(manifests) is not dict or not any(manifests.values()) or not manifests.keys() <= FAMILIES
+    if (type(manifests) is not dict or not any(manifests.values()) or not manifests.keys() <= _families()
             or type(row['effects']) is not dict or row['effects'].keys() != manifests.keys()):
         raise Denied('Invalid delivery settlement families')
     selected = row['selected']

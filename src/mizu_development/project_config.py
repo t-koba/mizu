@@ -62,6 +62,13 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def shared_families():
+    """Deployment shared-record families for host delivery settlement."""
+    from .work_wait_results import SHARED
+
+    return frozenset(SHARED)
+
+
 def open_page():
     """Deployment open-work page key for host prompt projection."""
     from .work_rows import OPEN_PAGE
