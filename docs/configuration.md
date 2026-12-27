@@ -1437,8 +1437,8 @@ for its persisted cursor and recovery semantics.
 
 By default no execution stages stored directories. To opt in, include or
 adapt [persistent.toml](../examples/development/persistent.toml). One
-`[persistent.<name>]` declaration can specify nonempty `paths`: unique
-snapshot-excluded top-level directory names (1–255 ASCII letters, digits,
+`[persistent.<name>]` declaration can specify nonempty `paths` (at most
+32): unique snapshot-excluded top-level directory names (1–255 ASCII letters, digits,
 `_`, `-` or `.`, starting with a letter or digit). The paths share one
 identity and lock so links between trees can be accounted for together.
 Omitted or empty `paths` does not enable staging.

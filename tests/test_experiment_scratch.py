@@ -142,6 +142,22 @@ class ScratchTests(Fixture):
         # Same request in one run remains one demand, not a cross-job cache hit.
         self.assertEqual(self.submit(ctx)['id'], first['id'])
 
+    def test_legacy_record_without_staged_set_records_it_at_execution(self):
+        ctx = self.context()
+        job = self.submit(ctx)
+        path = check_jobs.root(self.project) / job['id'] / 'job.json'
+        record = read_json(path)
+        record.pop('staged_paths')
+        record['shared_key'] = 'a' * 64
+        write_json(path, record)
+        self.assertTrue(check_jobs.reusable(record))
+        self.assertEqual(self.run_job()['status'], 'completed')
+        stored = check_jobs.read(self.project, job['id'])
+        self.assertEqual(stored['staged_paths'], ['target', 'cache'])
+        self.assertIsNone(stored['shared_key'])
+        self.assertFalse(check_jobs.reusable(stored))
+        self.assertFalse(check_jobs.available(ctx))
+
     def test_cache_lock_precedes_slot_and_does_not_block_unrelated_work(self):
         scratch = self.submit()
         ordinary = check_jobs.submit(self.context(), 'unrelated', kind='exec')

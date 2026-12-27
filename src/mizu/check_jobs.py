@@ -1992,6 +1992,13 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
                                                   'environment': job['environment'], 'cache_input': current_cache}))
         else:
             job['shared_key'] = None
+    if job['kind'] == 'experiment' and project.config.staged_paths('experiment'):
+        # A record minted before declaration-driven staging may lack the
+        # staged set or carry a shared_key. Staging happens for this
+        # execution, so record the set and end reuse/sharing here; the
+        # running save below persists both.
+        job['staged_paths'] = list(project.config.staged_paths('experiment'))
+        job['shared_key'] = None
     if cancel_requested():
         return finalize(status='cancelled', finished_at=now())
     job.update(status='running', started_at=now())

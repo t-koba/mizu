@@ -38,6 +38,7 @@ MAX_DECLARATIONS = 64
 MAX_IDENTITY_KEYS = 32
 MAX_STRING = 255
 MAX_MOUNT_RULES = 64
+MAX_STAGED_PATHS = 32
 MODES = ("ro", "rw")
 _DECLARATION_KEYS = frozenset({"identity_from", "identity_value", "mounts", "paths"})
 _MOUNT_KEYS = frozenset({"mode", "when"})
@@ -157,10 +158,11 @@ def parse_persistent(raw: Any) -> Mapping[str, PersistentDirectory]:
         mounts = tuple(_mount(rule, f"{where}.mounts[{index}]")
                        for index, rule in enumerate(raw_mounts))
         paths = spec.get("paths", [])
-        if (not isinstance(paths, list)
-                or any(not isinstance(path, str) or len(path) > MAX_STRING
-                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", path)
-                       for path in paths) or len(set(map(Path, paths))) != len(paths)):
+        if not isinstance(paths, list) or len(paths) > MAX_STAGED_PATHS:
+            raise ConfigError(f"{where}.paths must list at most {MAX_STAGED_PATHS} paths")
+        if (any(not isinstance(path, str) or len(path) > MAX_STRING
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", path)
+                for path in paths) or len(set(map(Path, paths))) != len(paths)):
             raise ConfigError(f"{where}.paths must be unique top-level directory names")
         if paths:
             if any(item.paths for item in result.values()):

@@ -514,6 +514,18 @@ class ConfigWiring(Fixture):
         with self.assertRaises(ConfigError):
             parse_persistent({"one": group, "two": group})
 
+    def test_staged_path_count_bound_is_enforced_at_parse(self):
+        from mizu.config import ConfigError
+        from mizu.kernel import parse_persistent
+        def declaration(count):
+            return {"artifacts": {
+                "paths": [f"tree{index}" for index in range(count)],
+                "identity_from": ["execution"],
+                "mounts": [{"mode": "rw", "when": {"kind": "verify"}}]}}
+        self.assertEqual(len(parse_persistent(declaration(32))["artifacts"].paths), 32)
+        with self.assertRaisesRegex(ConfigError, "at most 32 paths"):
+            parse_persistent(declaration(33))
+
     def test_declared_table_is_exposed_on_config(self):
         self.file.write_text(self.file.read_text() + '''
 [persistent.artifact]
