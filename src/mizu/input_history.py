@@ -129,7 +129,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import Denied
-from .fs import MAX_FRAME, canonical, digest, identifier, mkdir, now
+from .fs import MCP_RESULT_BYTES, canonical, digest, identifier, mkdir, now
 
 #: Explicit per-role opt-in capability and grant name.
 CAPABILITY = "input_history"
@@ -666,7 +666,7 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     if current_prompt_id is not None:
         if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
             current_prompt_id = None
-    active_bound = bound if bound is not None else MAX_FRAME - 1024
+    active_bound = bound if bound is not None else MCP_RESULT_BYTES
     path = _index_path(project, role_name)
     if not path.exists():
         if parsed is not None and parsed[0] != 0:
@@ -875,7 +875,7 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
             if offset == total:
                 window, window_start = b"", offset
             else:
-                active_bound = bound if bound is not None else MAX_FRAME - 1024
+                active_bound = bound if bound is not None else MCP_RESULT_BYTES
                 budget = max(1, min(limit, active_bound))
                 while True:
                     window_end = min(total, offset + budget + 4)
@@ -940,7 +940,7 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
                         "historical": True, "trust": _UNTRUSTED_NOTE,
                         "created_at": row["created_at"],
                         "provenance": provenance}
-            if _response_size(response) > (bound if bound is not None else MAX_FRAME - 1024):
+            if _response_size(response) > (bound if bound is not None else MCP_RESULT_BYTES):
                 raise Denied("Input history metadata exceeds the configured response bound")
             return response
     except Denied:
@@ -959,16 +959,12 @@ def op_list(context, args: dict) -> dict:
         raise _Denied("Role has no capability: input_history_list")
     cursor = args.get("cursor", None)
     limit = args.get("limit", DEFAULT_LIST_LIMIT)
-    try:
-        active_bound = context.config.limits.tool_response_bytes
-    except Exception:
-        active_bound = None
     current_prompt_id = getattr(context, "_input_history_prompt_id", None)
     if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
         current_prompt_id = None
     with _use_context_db(context) as db:
         return list_page(context.project, context.role.name, cursor=cursor, limit=limit,
-                         bound=active_bound, current_prompt_id=current_prompt_id,
+                         bound=context.config.limits.response_bound, current_prompt_id=current_prompt_id,
                          source=args.get("source"), _db=db)
 
 
@@ -976,15 +972,11 @@ def op_read(context, args: dict) -> dict:
     if not enabled(getattr(context.role, "capabilities", ())):
         from .errors import Denied as _Denied
         raise _Denied("Role has no capability: input_history_read")
-    try:
-        active_bound = context.config.limits.tool_response_bytes
-    except Exception:
-        active_bound = None
     with _use_context_db(context) as db:
         return read_page(context.project, context.role.name, args["id"],
                          offset=args.get("offset", 0),
                          limit=args.get("limit", MAX_PAGE_BYTES),
-                         bound=active_bound, _db=db)
+                         bound=context.config.limits.response_bound, _db=db)
 
 
 def _capture_provenance(context, extra=None) -> dict:

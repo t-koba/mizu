@@ -11,10 +11,10 @@ from support import Fixture
 from mizu.cli import _cmd_editor_export
 from mizu.config import (Editor, MAX_EDITOR_SEARCH_MATCH_CHARS, TOML_INTEGER_MAX, load)
 from mizu import daemon_wake, editor as editor_module
-from mizu.editor import (Capsule, EDITOR_RESPONSE_BYTES, EDITOR_SEARCH_SETTINGS_BYTES,
+from mizu.editor import (Capsule, EDITOR_SEARCH_SETTINGS_BYTES,
                          export, export_public_source, serve)
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
-from mizu.fs import MAX_FRAME, PREVIEW_BYTES, READ_PAGE_CHARS, canonical, digest, lock, read_json, write_json
+from mizu.fs import MAX_FRAME, MCP_RESULT_BYTES, PREVIEW_BYTES, READ_PAGE_CHARS, canonical, digest, lock, read_json, write_json
 
 
 def search_fields(policy):
@@ -243,7 +243,6 @@ read = ["role:worker"]
 
     def test_response_budget_includes_matches_skipped_and_real_mcp_envelope(self):
         policy = Editor(TOML_INTEGER_MAX, TOML_INTEGER_MAX, MAX_EDITOR_SEARCH_MATCH_CHARS)
-        self.assertEqual(EDITOR_RESPONSE_BYTES, MAX_FRAME // 4)
         capsule = self.capsule({'a': b'needle\n'}, policy)
         # Control-heavy and multibyte payloads exercise JSON escaping; metadata
         # names are synthetic (no host path-length or filename assumptions).
@@ -257,7 +256,7 @@ read = ["role:worker"]
                 with patch.object(capsule, 'read', return_value=text) as read:
                     result = capsule.call('search_files', {'query': 'needle'})
                 self.assertTrue(result['truncated'])
-                self.assertLessEqual(len(canonical(result)), EDITOR_RESPONSE_BYTES)
+                self.assertLessEqual(len(canonical(result)), MCP_RESULT_BYTES)
                 rows = result['skipped'] if mode == 'skipped' else result['matches']
                 self.assertGreater(len(rows), 0)
                 self.assertLess(len(rows), len(names))

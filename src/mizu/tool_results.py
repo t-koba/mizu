@@ -13,7 +13,7 @@ The page is served from the copy retained under the run, never by executing
 the producing tool again, so a continuation has no side effect and a mutating
 tool is not repeated. Bounds: every response, including its wrapper, is at
 most the configured bytes (minimum 4096) and always small enough that the
-bridge success envelope still fits MAX_FRAME; the retained copy is one file per
+bridge and MCP success envelopes both fit MAX_FRAME; the retained copy is one file per
 oversized result under ``<run>/tool-results``, removed with the run directory
 by run retention. Trust: local run state; the cursor is a content digest valid
 only in the run and for the role that received the first page. Failure:
@@ -28,7 +28,7 @@ import re
 
 from . import message_acks
 from .errors import Denied
-from .fs import MAX_FRAME, canonical, digest, mkdir, read_json, write_json
+from .fs import canonical, digest, mkdir, read_json, write_json
 
 CURSOR = re.compile(r"[0-9a-f]{32}\Z")
 _OVERHEAD = 1024
@@ -54,17 +54,16 @@ def _page(operation: str, cursor: str, text: bytes, offset: int, bound: int) -> 
         excess = len(canonical(response)) - bound
         if excess <= 0 or budget <= 1:
             return NativePage(response)
-        budget = max(1, budget - excess)
+        # Escaping can double the chunk. Subtracting all that expansion
+        # would shrink a quote-heavy page to just the envelope reserve.
+        budget = max(budget // 2, budget - excess)
 
 
 def bounded(context, operation: str, result):
     """Return ``result`` unchanged when within the bound, else its first page."""
     if operation == "finish" or isinstance(result, NativePage):
         return result
-    # The bridge wraps every result in its success envelope, so reserve room
-    # for that envelope even when the deployment chooses the maximum
-    # tool-response size.
-    bound = min(context.config.limits.tool_response_bytes, MAX_FRAME - _OVERHEAD)
+    bound = context.config.limits.response_bound
     rows = (context.message_acks.result(context, operation, result)
             if operation in message_acks.READS else ())
     tracked = any("ack_token" in row for row in rows)
@@ -72,8 +71,6 @@ def bounded(context, operation: str, result):
         text = canonical(result)
     except (TypeError, ValueError):
         return result
-    # Leave enough room for the bridge success envelope, including when the
-    # deployment chooses the maximum tool-response size.
     if len(text) <= bound:
         if tracked:
             context.message_acks.handoff(rows)
@@ -108,7 +105,7 @@ def read(context, arguments: dict) -> dict:
     except UnicodeError:
         raise Denied("Unknown result cursor")
     operation = record["operation"]
-    bound = min(context.config.limits.tool_response_bytes, MAX_FRAME - _OVERHEAD)
+    bound = context.config.limits.response_bound
     tracked = record.get("ack_handoff") is True and operation in message_acks.READS
     response = _page(operation, cursor, text, arguments["offset"], bound)
     if tracked:

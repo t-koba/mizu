@@ -263,7 +263,7 @@ def read(context):
         _retire(root.parent, roles, names, root.name if unchanged else None)
         if not unchanged:
             safe_write(root.parent, _CONFIGURATION, signature)
-    room = context.config.limits.tool_response_bytes - len(canonical(response))
+    room = context.config.limits.response_bound - len(canonical(response))
     for feed in feeds:
         status = _status(feed)
         cost = _metadata_size(feed) + (1 if response["feeds"] else 0)

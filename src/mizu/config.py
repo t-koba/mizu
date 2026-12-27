@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
-from .fs import ID, READ_PAGE_CHARS, canonical, lock_policy
+from .fs import ID, MCP_RESULT_BYTES, READ_PAGE_CHARS, canonical, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 
@@ -588,6 +588,10 @@ class Limits:
     session_max_tokens: int = 0
     session_max_cost_usd: float = 0
     session_max_age_seconds: int = 0
+
+    @property
+    def response_bound(self) -> int:
+        return min(self.tool_response_bytes, MCP_RESULT_BYTES)
 
 
 # Meta-bounds on policy values so a config cannot request unbounded

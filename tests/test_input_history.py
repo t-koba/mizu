@@ -642,8 +642,7 @@ class InputHistoryTests(Fixture):
         self.assertLessEqual(len(canonical(first)), MAX_FRAME - 1024)
         self.assertLessEqual(len(canonical({"ok": True, "result": first})), MAX_FRAME)
         # The history captures exactly the bounded result the model saw.
-        # Reassemble straight from the store: the bounded first page is ~1 MiB,
-        # so paging it back through the tool would burn the run's tool budget.
+        # Reassemble from storage without spending the run's tool budget.
         listing = ctx.handle("input_history_list", {"limit": 8})
         row = next(r for r in listing["records"] if r["kind"] == "tool")
         self.assertEqual(row["provenance"]["operation"], "files")

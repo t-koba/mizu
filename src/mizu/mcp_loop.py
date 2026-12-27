@@ -77,7 +77,7 @@ def serve_stdio(*, input_stream=None, output_stream=None, server_name: str,
             elif method == "tools/call":
                 try:
                     value = call_tool(params.get("name"), params.get("arguments", {}))
-                    result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
+                    result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, separators=(",", ":"))}],
                               "structuredContent": value, "isError": False}
                 except (MizuError, OSError, ValueError, TypeError) as exc:
                     result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}

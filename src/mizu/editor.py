@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import EDITOR_SEARCH_FIELDS, Editor, editor_settings
 from .errors import ConfigError, Denied, LimitExceeded
 from .kernel.queues import MessageRejected
-from .fs import (MAX_FRAME, PREVIEW_BYTES, loads_finite, atomic_write, canonical,
+from .fs import (MCP_RESULT_BYTES, PREVIEW_BYTES, loads_finite, atomic_write, canonical,
                  digest, managed_directory, mkdir, now, path_present, relative_parts, rename_exclusive,
                  safe_read, sync_dir, touch_directory, unique_object, write_json, page, lock)
 from .project import Project
@@ -28,10 +28,7 @@ assert MCP_VERSIONS is not None  # re-exported: single-sourced in protocol.py, f
 BUNDLE_METADATA_BYTES = 16 * 1024 * 1024
 #: Fixed read cap for the three-integer exported settings object, not search policy.
 EDITOR_SEARCH_SETTINGS_BYTES = 4096
-#: Canonical result reserve for MCP's structured + escaped text copies
-#: and JSON-RPC envelope. Independent of operator scan and result-row policy.
-EDITOR_RESPONSE_BYTES = MAX_FRAME // 4
-EDITOR_SEARCH_SKIPPED_BYTES = EDITOR_RESPONSE_BYTES // 4
+EDITOR_SEARCH_SKIPPED_BYTES = MCP_RESULT_BYTES // 4
 
 _OFFSET = {"offset": PAGE_FIELDS["offset"]}
 _PAGING = " For paged JSON, repeat with offset=next_offset and concatenate page strings until next_offset is null."
@@ -173,7 +170,7 @@ class Capsule:
             f"Search literal text in the exported snapshot; scan at most {policy.search_max_bytes} bytes, "
             f"return at most {policy.search_max_matches} matches, clip lines to {policy.search_match_chars} characters. "
             f"Files above {PREVIEW_BYTES} bytes are skipped; canonical results including skipped names "
-            f"are capped at {EDITOR_RESPONSE_BYTES} bytes (truncated on exhaustion).")
+            f"are capped at {MCP_RESULT_BYTES} bytes (truncated on exhaustion).")
         return [{"name": n, "description": description if n == "search_files" else d,
                  "inputSchema": schema} for n, (d, schema) in TOOLS.items()]
 
@@ -206,7 +203,7 @@ class Capsule:
         if data is None:
             value = self._document(name, arguments)
             data = canonical(value)
-            if len(data) <= EDITOR_RESPONSE_BYTES:
+            if len(data) <= MCP_RESULT_BYTES:
                 if offset:
                     raise Denied("Unexpected offset for an unpaged result")
                 return value
@@ -216,7 +213,7 @@ class Capsule:
             raise Denied("Invalid UTF-8 offset for editor result")
         # Canonical JSON contains no raw controls except the final LF. Even
         # when every byte needs escaping, leave room for the page envelope.
-        chunk = data[offset:offset + (EDITOR_RESPONSE_BYTES - 256) // 2].decode("utf-8", "ignore")
+        chunk = data[offset:offset + (MCP_RESULT_BYTES - 256) // 2].decode("utf-8", "ignore")
         end = offset + len(chunk.encode())
         return {"page": chunk, "offset": offset, "next_offset": end if end < len(data) else None,
                 "total_bytes": len(data)}
@@ -245,7 +242,7 @@ class Capsule:
             def append_bounded(rows, item, *, skipped_budget=None):
                 nonlocal result_bytes, skipped_bytes
                 size = len(canonical(item)) - 1 + bool(rows)
-                if (result_bytes + size > EDITOR_RESPONSE_BYTES
+                if (result_bytes + size > MCP_RESULT_BYTES
                         or (skipped_budget is not None
                             and skipped_bytes + size > skipped_budget)):
                     return False

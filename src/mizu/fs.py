@@ -40,6 +40,9 @@ ATOMIC_WRITE_TEMP_PREFIX = ".new-"
 #: MCP/socket LF framing bound shared by the bridge, the MCP proxy and the
 #: Editor capsule server (each rejects anything above it).
 MAX_FRAME = 1024 * 1024
+#: MCP carries one structured copy and one JSON text copy (at most twice
+#: the compact bytes after escaping). Reserve the fourth quarter for framing.
+MCP_RESULT_BYTES = MAX_FRAME // 4
 #: Workspace trees the product reserves for regenerable private evidence.
 #: They hold receipts that are regenerated on demand and never committed,
 #: so a capture leaves them out: the evidence never enters a published

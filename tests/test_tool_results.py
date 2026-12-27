@@ -1,12 +1,15 @@
 """Oversized tool results page at the tool with a machine-usable continuation."""
 import dataclasses
+import io
 import json
+from unittest.mock import Mock, patch
 
 from support import TOOL_DEFINITIONS, Fixture
 from mizu import tool_results
 from mizu.errors import Denied
 from mizu.protocol import tool_definitions
-from mizu.fs import canonical
+from mizu.fs import MAX_FRAME, canonical
+from mizu.mcp_loop import serve_stdio
 
 
 class ToolResultTests(Fixture):
@@ -79,32 +82,36 @@ class ToolResultTests(Fixture):
         with self.assertRaises(Denied):
             tool_results.read(ctx, good)
 
-    def test_handle_pages_through_the_broker_without_repeating_the_tool(self):
-        ctx = self.ctx(4096)
-        calls = []
-        big = {"files": [f"path/{i:05d}.txt" for i in range(2000)]}
-
-        def op(self_, args):
-            calls.append(args)
-            return big
+    def test_handle_pages_through_mcp_without_repeating_the_tool(self):
         from mizu.runtime import Context
-        original = Context._DISPATCH["files"]
-        Context._DISPATCH["files"] = op
-        try:
-            ctx.handle("_hello", {})
-            first = ctx.handle("files", {})
-            self.assertTrue(first["truncated"])
-            text, page = first["page"], first
+        ctx = self.ctx(MAX_FRAME)
+        ctx.handle("_hello", {})
+        big = {"files": ['"' * 300000]}
+
+        def call(name, args):
+            messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+                        {"jsonrpc": "2.0", "id": "\0" * 256, "method": "tools/call",
+                         "params": {"name": name, "arguments": args}}]
+            sink = io.BytesIO()
+            serve_stdio(server_name="test", list_tools=list, call_tool=ctx.handle,
+                        input_stream=io.BytesIO(b"".join(map(canonical, messages))), output_stream=sink)
+            frame = sink.getvalue().splitlines(keepends=True)[1]
+            self.assertLessEqual(len(frame), MAX_FRAME)
+            result = json.loads(frame)["result"]
+            self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+            return result["structuredContent"]
+
+        producer = Mock(return_value=big)
+        with patch.dict(Context._DISPATCH, files=producer):
+            page = call("files", {})
+            chunks = [page["page"]]
             while page["next_offset"] is not None:
                 self.assertEqual(page["continue"]["tool"], "mizu_result_read")
-                page = ctx.handle("result_read", {"cursor": page["continue"]["cursor"],
-                                                  "offset": page["continue"]["offset"]})
-                self.assertLessEqual(len(canonical(page)), 4096)
-                text += page["page"]
-        finally:
-            Context._DISPATCH["files"] = original
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(json.loads(text), big)
+                page = call("result_read", {"cursor": page["continue"]["cursor"],
+                                            "offset": page["continue"]["offset"]})
+                chunks.append(page["page"])
+        producer.assert_called_once()
+        self.assertEqual(json.loads("".join(chunks)), big)
 
     def test_only_the_one_continuation_tool_knows_cursors_and_it_is_tiny(self):
         for name, (_, schema) in TOOL_DEFINITIONS.items():
