@@ -469,6 +469,11 @@ class SharedRecords:
         raw = self._read(self._receipt_name(role, record_id), RECEIPT_BYTES)
         if raw is None:
             return False
+        self._validate_receipt(raw, role, record_id, record_digest)
+        return True
+
+    @staticmethod
+    def _validate_receipt(raw: bytes, role: str, record_id: str, record_digest: str) -> None:
         try:
             receipt = loads_finite(raw)
         except (ValueError, UnicodeError) as exc:
@@ -481,7 +486,6 @@ class SharedRecords:
         _time(receipt["acknowledged_at"])
         if _bytes(receipt, RECEIPT_BYTES) != raw:
             raise Denied("Noncanonical shared record receipt")
-        return True
 
     def acknowledge(self, role: str, selections: list[dict] | None = None, *, manifest: tuple[Delivery, ...]) -> None:
         """Accept only explicit exact selections from the frozen host manifest.

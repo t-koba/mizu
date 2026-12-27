@@ -915,9 +915,10 @@ def _cancellation(item, row):
 
 def _cancel_observation(shared, item):
     identity = _delivery_id(item["id"], item["rev"]) + ":cancelled"
-    if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
+    retained = shared.lookup(identity)
+    if retained is None:
         return None
-    envelope, computed = shared.get(identity)
+    envelope, computed = retained
     rows = parse_status_checks({"checks": envelope["payload"].get("checks")})
     if len(rows) != 1 or envelope != _cancellation(item, rows[0]):
         raise Denied("Invalid CI cancellation observation")
@@ -1018,26 +1019,20 @@ def _envelope(item, event):
             "payload": event}
 
 
-def _existing(shared, envelope):
-    # Read-only eligibility/wake checks must not create records. Exact replay
-    # also handles a previous create-only write whose directory sync failed.
-    if shared._read(shared.record_name(envelope["id"]), RECORD_BYTES) is not None:
-        _, computed = shared.get(envelope["id"])
-        if computed != digest(canonical(envelope)):
-            raise Denied("Shared CI evidence differs from current source")
-        return computed
-    if shared._read(shared._receipt_name(envelope["subject"]["holder"], envelope["id"]),
-                    RECEIPT_BYTES) is not None:
-        raise Denied("Shared CI receipt has no record")
-    return None
-
-
 def _observed(store, item, event):
-    """Validate one host-built envelope against the shared CI wait store."""
+    """Compare the current validated projection with one read of the retained bytes."""
     shared = shared_store(store)
     envelope = _envelope(item, event)
-    shared._validate(envelope)
-    return envelope, _existing(shared, envelope)
+    expected = shared._validate(envelope)
+    identity = envelope["id"]
+    retained = shared._read(shared.record_name(identity), RECORD_BYTES)
+    if retained is not None:
+        if retained != expected:
+            raise Denied("Shared CI evidence differs from current source")
+        return envelope, digest(expected)
+    if shared._read(shared._receipt_name(item["holder"], identity), RECEIPT_BYTES) is not None:
+        raise Denied("Shared CI receipt has no record")
+    return envelope, None
 
 
 def terminal_evidence(store, item, *, sync=False, receipt_keys=None):
@@ -1086,9 +1081,13 @@ def _shared_ack_corrupt(store, item):
         return False
     envelope, computed = observed
     shared = shared_store(store)
-    shared._read(shared._receipt_name(item["holder"], envelope["id"]), RECEIPT_BYTES)
+    # Only classify content after a successful bounded read. Unsafe paths
+    # and unavailable evidence refuse the diagnostic instead.
+    raw = shared._read(shared._receipt_name(item["holder"], envelope["id"]), RECEIPT_BYTES)
+    if raw is None:
+        return False
     try:
-        shared.received(item["holder"], envelope["id"], computed)
+        shared._validate_receipt(raw, item["holder"], envelope["id"], computed)
     except Denied:
         return True
     return False

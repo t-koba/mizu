@@ -151,7 +151,8 @@ def direct_pages(store, role, families, *, limit, freeze, probe=False):
                     if observed is None:
                         continue
                     envelope, computed = observed
-                    if computed is not None and stores[family].received(role, envelope["id"], computed):
+                    # Both routes proved the exact retained source under this lock.
+                    if computed is not None and stores[family]._receipt_matches(role, envelope["id"], computed):
                         continue
                     # Source order keeps a publication notice ahead of its result.
                     order = timestamp_order(item["updated_at"]), item["id"], position
