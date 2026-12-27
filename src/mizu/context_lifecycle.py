@@ -1,7 +1,7 @@
 """Context run-lifecycle: wall/request deadlines, wrap-up bounds and activity accounting.
 
 These methods own one Context's run boundaries -- wall and logical-request
-deadlines, wrap-up admission, drain refusal, activity/CI accounting and the
+deadlines, wrap-up admission, drain refusal, activity/check accounting and the
 bound messages shown to a role. They are mixed back into ``Context``, so every
 existing ``Context.method`` reference and ``patch.object(Context, ...)`` call
 site keeps resolving unchanged. No behaviour, grant or default changes.

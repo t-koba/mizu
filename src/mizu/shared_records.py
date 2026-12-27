@@ -25,7 +25,7 @@ Canonical files are sharded by the record ID's first component under
 ``shared-records/<namespace>/``; long namespace components use a bounded digest
 directory. This generic store has no index or timestamp cursor; source-specific
 derived projections, when needed, are owned outside this module. Users are
-CI-wait deliveries and host publisher records (publication results); both are
+check-wait deliveries and host publisher records (publication results); both are
 work-item and publication mechanisms that later kernel stages replace.
 Managed project directories must remain host-owned during writes, as required by
 fs.atomic_write; safe_read additionally pins read paths on supported platforms.

@@ -2,7 +2,7 @@
 
 Objects and first-writer indexes are immutable. An index selects one exact
 receipt, never a mutable latest verdict. No command output is retained here.
-Local producers and the operator-only trusted CI importer supply bound results.
+Local producers and the operator-only trusted external-check importer supply bound results.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ MAX_INVALID_PRODUCER_DIAGNOSTIC_ENTRIES = 32
 #: One bounded cache diagnostic for each input/output capture phase.
 MAX_CACHE_DIAGNOSTIC_ENTRIES = 2
 _BASE = 'evidence/acceptance'
-# CI inventory includes unindexed objects but never scans local receipts.
+# External-check inventory includes unindexed objects but never scans local receipts.
 _OBJECTS = f'{_BASE}/objects'
 _LOCAL = f'{_BASE}/local'
 
@@ -400,14 +400,14 @@ def _receipt_bytes(value, *, imported=False, deployment=None, mint=False):
     """Validate against the producer partition before hashing or persisting."""
     if imported and deployment is None:
         raise Denied('Imported acceptance receipt requires a deployment')
-    expected = deployment.ci_receipt_schema() if imported else 1
+    expected = deployment.receipt_schema() if imported else 1
     found = value.get('schema') if isinstance(value, dict) else None
     if type(found) is not int or found != expected:
         version = found if type(found) is int else 'invalid'
         raise Denied(f'Misplaced acceptance object or invalid schema: found {version}, expected {expected}')
     try:
         if imported:
-            deployment.validate_ci_receipt(value, mint=mint)
+            deployment.validate_receipt(value, mint=mint)
         else:
             _validate_local(value)
         raw = canonical(value)
@@ -450,7 +450,7 @@ def get(root, receipt_id, *, deployment=None):
     if digest(_receipt_bytes(value, imported=imported, deployment=deployment)) != receipt_id:
         raise Denied('Invalid acceptance receipt identity')
     if imported:
-        deployment.ci_publication_matches(root, value)
+        deployment.publication_matches(root, value)
     return value
 
 
@@ -514,7 +514,7 @@ def _retain(root, value, *, imported=False, deployment=None):
         else:
             if imported:
                 # Receipt retirement holds this same lock through unlink.
-                deployment.ci_publication_matches(root, value)
+                deployment.publication_matches(root, value)
             directory = _directory(root, _OBJECTS if imported else _LOCAL)
             atomic_write(directory / f'{receipt_id}.json', raw, exclusive=True)
         return _select(root, receipt_id, value, deployment=deployment)
@@ -615,7 +615,7 @@ def effective_projection(project, snapshot):
         return None, None
     from .check_jobs import CacheOwned, cache_guard
     # Validate cache safety under exclusion, not as completion identity.
-    # Local selection uses execution-start provenance; CI excludes cache input.
+    # Local selection uses execution-start provenance; receipt-backed selection excludes cache input.
     try:
         with cache_guard(project, blocking=False):
             diagnostic = {}
@@ -625,7 +625,7 @@ def effective_projection(project, snapshot):
             proof, diagnostic = _local_projection(project, code, bound)
             if proof is not None:
                 return proof, None
-            scope = project.config.deployment.ci_bound_scope(project, snapshot, bound)
+            scope = project.config.deployment.bound_scope(project, snapshot, bound)
             if scope is not None:
                 match = lookup(project.root, code, scope, deployment=project.config.deployment)
                 if match is not None:

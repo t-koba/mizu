@@ -1,7 +1,7 @@
 """Bounded, typed live-run references and interruptible run retirement.
 
 Internal to storage.prune; callers hold the project maintenance exclusions.
-No prose, provider CI IDs, historical audit run fields or snapshot references
+No prose, provider check IDs, historical audit run fields or snapshot references
 are roots. Unknown run envelopes are retained, never interpreted as completion.
 """
 from __future__ import annotations

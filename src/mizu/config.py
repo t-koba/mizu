@@ -588,7 +588,7 @@ class Limits:
     work_items_prompt: int = 20
     #: Bulky unchanged row details in resumed persistent-session deltas.
     session_delta_details: str = "elide"
-    #: Operator-selected batch of CI wait events per dispatch (1-100;
+    #: Operator-selected batch of check-wait events per dispatch (1-100;
     #: default 10). The 100-row delivery ceiling stays mechanism.
     wait_events_limit: int = 10
     #: Operator-selected persistent-session rotation bounds. A resumed

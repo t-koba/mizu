@@ -379,7 +379,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
 
 def _capture(context, *, requester=False, cursor=None):
     """Read common facts once. A failed capture is not a rendering failure."""
-    sections, fields, opening = context.config.deployment.ci_opening(context, requester=requester)
+    sections, fields, opening = context.config.deployment.opening_facts(context, requester=requester)
     caps = context.role.capabilities
     payload = {
         "unit": context.role.unit_opening,
@@ -440,7 +440,7 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
 def fitted_opening(context, driver, directory, decoded, prompt):
     """Reduce fitted JSON in place, keeping each delivery and its credit together."""
     from . import opening_delta
-    deliveries = context.config.deployment.ci_deliveries(context.project, context.role.name, decoded)
+    deliveries = context.config.deployment.check_deliveries(context.project, context.role.name, decoded)
     results = [job['id'] for job in decoded.get('check_jobs', [])
                if job.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
     pinned = set(deliveries)

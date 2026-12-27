@@ -218,14 +218,14 @@ def work_detail_page(work, project):
     return detail_page(work, project)
 
 
-def ci_opening(context, *, requester=False):
+def opening_facts(context, *, requester=False):
     """Deployment opening capture for host prompt projection."""
     from .ci_opening import opening
 
     return opening(context, requester=requester)
 
 
-def ci_deliveries(project, role_name, fitted):
+def check_deliveries(project, role_name, fitted):
     """Deployment check deliveries for host prompt fitting."""
     from .ci_opening import deliveries
 
@@ -254,23 +254,23 @@ def deployment_observations(root, directory, template):
     return observations(root, directory, template)
 
 
-def ci_receipt_schema():
-    """Deployment CI receipt schema version for host acceptance checks."""
+def receipt_schema():
+    """Deployment receipt schema version for host acceptance checks."""
     return ci_acceptance.RECEIPT_SCHEMA
 
 
-def validate_ci_receipt(value, *, mint=False):
-    """Deployment CI receipt validation for host acceptance checks."""
+def validate_receipt(value, *, mint=False):
+    """Deployment receipt validation for host acceptance checks."""
     ci_acceptance.validate(value, mint=mint)
 
 
-def ci_publication_matches(root, value):
-    """Deployment CI publication binding for host acceptance reads."""
+def publication_matches(root, value):
+    """Deployment publication binding for host acceptance reads."""
     ci_acceptance.publication_matches(root, value)
 
 
-def ci_bound_scope(project, snapshot, local):
-    """Deployment CI acceptance scope for host receipt selection."""
+def bound_scope(project, snapshot, local):
+    """Deployment receipt acceptance scope for host receipt selection."""
     return ci_acceptance.bound(project, snapshot, local)
 
 
