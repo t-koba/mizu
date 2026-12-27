@@ -166,7 +166,8 @@ def parse_persistent(raw: Any) -> Mapping[str, PersistentDirectory]:
             if any(item.paths for item in result.values()):
                 raise ConfigError("Only one persistent directory may stage paths")
             if identity_from != ("execution",) or any(
-                    rule.mode != "rw" or set(rule.when) != {"kind"} for rule in mounts):
+                    rule.mode != "rw" or not {"kind"} <= set(rule.when) <= {"kind", "path"}
+                    or rule.when.get("path", paths[0]) not in paths for rule in mounts):
                 raise ConfigError(f"{where}: staged paths require execution identity and rw rules by kind")
         result[name] = PersistentDirectory(name=name, identity_from=identity_from,
                                            identity_value=identity_value, mounts=mounts, paths=tuple(paths))

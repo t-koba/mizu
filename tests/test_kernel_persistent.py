@@ -488,6 +488,21 @@ class ConfigWiring(Fixture):
         self.assertEqual(configured.staged_paths("verify"), ("target",))
         self.assertEqual(scratch_selection(configured, ["target"]), ("target",))
         self.assertFalse(configured.staged_paths("exec"))
+        # A rule may scope one kind to a single declared path.
+        scoped = parse_persistent({"artifacts": {
+            "identity_from": ["execution"], "paths": ["target", "cache"],
+            "mounts": [{"mode": "rw", "when": {"kind": "verify"}},
+                       {"mode": "rw", "when": {"kind": "experiment", "path": "cache"}}]}})
+        holder = dataclasses.replace(configured, persistent=scoped)
+        self.assertEqual(holder.staged_paths("verify"), ("target", "cache"))
+        self.assertEqual(holder.staged_paths("experiment"), ("cache",))
+        self.assertEqual(scratch_selection(holder, ["cache"]), ("cache",))
+        with self.assertRaises(Denied):
+            scratch_selection(holder, ["target"])
+        with self.assertRaises(ConfigError):
+            parse_persistent({"artifacts": {
+                "identity_from": ["execution"], "paths": ["target"],
+                "mounts": [{"mode": "rw", "when": {"kind": "verify", "path": "other"}}]}})
         raw = tomllib.loads(example)["persistent"]
         group = raw["artifacts"]
         group["mounts"] = [{"mode": "rw", "when": {"kind": "verify"}}]

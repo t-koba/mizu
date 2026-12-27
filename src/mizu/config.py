@@ -1307,11 +1307,16 @@ class Config:
         return next((item for item in self.persistent.values() if item.paths), None)
 
     def staged_paths(self, kind: str) -> tuple[str, ...]:
+        """Declared paths a first-matching rw rule grants to this kind.
+
+        A rule may name one ``path``; a kind-only rule grants every path.
+        """
         from .kernel.persistence import mount_mode
         item = self.staged_directory
-        if item is not None and mount_mode(item, {"kind": kind}) == "rw":
-            return item.paths
-        return ()
+        if item is None:
+            return ()
+        return tuple(path for path in item.paths
+                     if mount_mode(item, {"kind": kind, "path": path}) == "rw")
 
     def lock_policy(self):
         """Scope this config's lock deadline and retry cadence.

@@ -388,7 +388,8 @@ The optional [development declaration](../examples/development/persistent.toml)
 preserves incremental artifacts in `target`. Exclude all selected paths from
 source snapshots. The `verify` rule stages the entire group for verification;
 the `experiment` rule permits a queued custom experiment to select a subset
-through `scratch_paths`. Either rule may be omitted independently. Every job using a cache takes the same project
+through `scratch_paths`. A rule may also name one `path`, granting only that
+tree to its kind. Either rule may be omitted independently. Every job using a cache takes the same project
 cache exclusion; unrelated checks can pass a cache-blocked job without consuming
 that cache or bypassing the shared compute bound. One project cache owner moves
 selected directories into the frozen workspace and back after clean completion;
