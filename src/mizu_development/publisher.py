@@ -10,7 +10,7 @@ from functools import partial
 
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import DIGEST, PREVIEW_BYTES, canonical, digest, lock, now
-from mizu.shared_records import KindPolicy, ScanProgress, SharedRecords, _name
+from mizu.shared_records import KindPolicy, SharedRecords, _name
 
 PUBLISHER = 'publisher.cli'
 
@@ -120,12 +120,10 @@ def retained_snapshots(project, skipped):
     """Only a complete scan of validated sources can authorize reclamation."""
     ids = set()
     limit = project.config.limits.host_record_reference_scan_entries
-    progress = ScanProgress()
     root = project.root
     try:
         shared = store(root, project.snapshots, project.config.record_kinds)
-        with contextlib.closing(shared.records(namespace="host", scan_limit=limit,
-                                               scan_progress=progress)) as records:
+        with contextlib.closing(shared.records(namespace="host", scan_limit=limit)) as records:
             for envelope, _ in records:
                 subject, payload = envelope['subject'], envelope['payload']
                 if envelope['id'] != _id(envelope['kind'], subject):
@@ -133,9 +131,6 @@ def retained_snapshots(project, skipped):
                 ids.add(subject['snapshot_id'])
                 if payload['outcome'] == 'superseded':
                     ids.add(payload['replacement']['snapshot_id'])
-        # No lookahead at the limit: exact EOF is also unproven.
-        if progress.entries_examined == limit:
-            skipped.add(root / 'shared-records' / 'host')
     except (Denied, LimitExceeded, OSError, ValueError):
         skipped.add(root / 'shared-records' / 'host')
     return ids

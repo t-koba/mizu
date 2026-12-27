@@ -39,9 +39,7 @@ import json
 import os
 import re
 import stat
-from contextlib import closing
 from dataclasses import asdict, dataclass
-from itertools import islice
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -57,6 +55,16 @@ RECORD_NAME_MAX_CHARS = 256
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*(?:[./:][a-z0-9][a-z0-9_-]*)+\Z")
 _ENVELOPE = {"schema", "id", "kind", "created_at", "writer", "subject", "payload"}
 _BINDING = {"role", "record_id", "record_digest", "ack_token"}
+
+
+def _decode(raw: bytes) -> dict:
+    try:
+        envelope = loads_finite(raw)
+    except (ValueError, RecursionError) as exc:
+        raise Denied("Corrupt shared record JSON") from exc
+    if type(envelope) is not dict or set(envelope) != _ENVELOPE:
+        raise Denied("Invalid shared record envelope")
+    return envelope
 
 
 def _name(value: str, *, kind: bool = False) -> str:
@@ -145,13 +153,6 @@ class KindPolicy:
     writers: frozenset[str]
     validate: Callable[[dict, dict], None]
     maximum: int = RECORD_BYTES
-
-
-@dataclass
-class ScanProgress:
-    """Directory-entry count for one explicitly bounded namespace scan."""
-
-    entries_examined: int = 0
 
 
 @dataclass(frozen=True)
@@ -296,10 +297,7 @@ class SharedRecords:
         raw = self._read(name, RECORD_BYTES)
         if raw is None:
             return None
-        try:
-            envelope = loads_finite(raw)
-        except (ValueError, UnicodeError) as exc:
-            raise Denied("Corrupt shared record JSON") from exc
+        envelope = _decode(raw)
         if self._validate(envelope) != raw or envelope["id"] != record_id:
             raise Denied("Shared record canonical identity mismatch")
         if sync:
@@ -332,88 +330,45 @@ class SharedRecords:
         (self.root / name).unlink()
         sync_dir((self.root / name).parent)
 
-    def records(self, *, namespace: str | None = None, scan_limit: int | None = None,
-                scan_progress: ScanProgress | None = None):
-        """Scan this store's declared kinds only, without a second index/queue.
+    def records(self, *, namespace: str, scan_limit: int):
+        """Stream one partition; only EOF before the raw-entry limit proves completeness.
 
-        Other source families retain their own validators and lifecycle. Unsafe
-        files, malformed JSON and mismatched canonical identities fail closed.
-        Each enumerated envelope is validated once from its scanned bytes; no
-        second read is issued. ``namespace`` restricts the scan to a single
-        ``shared-records/<namespace>/`` partition (for example ``"host"``).
-        An optional ``scan_limit`` is only valid for a single namespace. It
-        preserves filesystem enumeration order rather than sorting complete
-        directories. Reserved ``fs.atomic_write`` staging names are skipped but
-        still consume an entry; optional ``scan_progress`` reports the number
-        of raw entries examined.
+        Charge staging names and other namespaces sharing this partition too.
+        Never spend an extra directory read to distinguish exact fit from overflow.
         """
-        if (scan_limit is not None
-                and (namespace is None or type(scan_limit) is not int or scan_limit < 1)):
+        if type(scan_limit) is not int or scan_limit < 1:
             raise Denied("Invalid shared record scan limit")
-        if (scan_progress is not None
-                and (not isinstance(scan_progress, ScanProgress)
-                     or namespace is None or scan_limit is None)):
-            raise Denied("Invalid shared record scan progress")
-        if scan_progress is not None:
-            scan_progress.entries_examined = 0
-        prefix = "shared-records" if namespace is None else f"shared-records/{_partition(namespace)}"
+        prefix = f"shared-records/{_partition(namespace)}"
         if not self._parents(f"{prefix}/entry.json"):
             return
-        directory = self.root / prefix
-
-        def paths():
-            if namespace is None:
-                yield from sorted(path for path in directory.rglob("*.json")
-                                  if path.parent != directory)
-            elif scan_limit is None:
-                yield from sorted(directory.glob("*.json"))
-            else:
-                with os.scandir(directory) as entries:
-                    for entry in islice(entries, scan_limit):
-                        if scan_progress is not None:
-                            scan_progress.entries_examined += 1
-                        if entry.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
-                            try:
-                                info = os.stat(entry.path, follow_symlinks=False)
-                            except FileNotFoundError:
-                                # A live atomic publisher may have moved its
-                                # stage after scandir yielded the name.
-                                continue
-                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                                raise Denied("Invalid shared record filename")
-                            continue
-                        if not entry.name.endswith(".json"):
-                            raise Denied("Invalid shared record filename")
-                        yield directory / entry.name
-
-        with closing(paths()) as candidates:
-            for path in candidates:
-                try:
-                    name = path.relative_to(self.root).as_posix()
-                except ValueError as exc:
-                    raise Denied("Shared record filename identity mismatch") from exc
-                raw = self._read(name, RECORD_BYTES)
-                if raw is None:
-                    raise Denied("Shared record is unavailable")
-                try:
-                    envelope = loads_finite(raw)
-                except (ValueError, TypeError, UnicodeError) as exc:
-                    raise Denied("Corrupt shared record JSON") from exc
-                if type(envelope) is not dict or set(envelope) != _ENVELOPE:
-                    raise Denied("Invalid shared record envelope")
+        with os.scandir(self.root / prefix) as entries:
+            for _ in range(scan_limit):
+                entry = next(entries, None)
+                if entry is None:
+                    return
+                if entry.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+                    try:
+                        info = os.stat(entry.path, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # A live publisher moved its stage.
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise Denied("Invalid shared record filename")
+                    continue
+                if not entry.name.endswith(".json"):
+                    raise Denied("Invalid shared record filename")
+                name = f"{prefix}/{entry.name}"
+                raw = safe_read(self.root, name, RECORD_BYTES)
+                envelope = _decode(raw)
                 _name(envelope["kind"], kind=True)
-                record_id = _name(envelope["id"])
+                record_id = envelope["id"]
                 if name != self.record_name(record_id):
                     raise Denied("Shared record filename identity mismatch")
-                if namespace is not None and _namespace(record_id) != namespace:
-                    continue
-                if envelope["kind"] not in self.policies:
-                    if namespace is not None:
-                        raise Denied("Undeclared kind in shared record namespace")
+                if _namespace(record_id) != namespace:
                     continue
                 if self._validate(envelope) != raw:
                     raise Denied("Shared record canonical identity mismatch")
                 yield envelope, digest(raw)
+        raise LimitExceeded("Shared record scan reached its entry limit")
 
     def delivery_page(self, role, envelopes, *, writer=None):
         """Fit an ordered prefix of eligible envelopes; only a writer freezes it.

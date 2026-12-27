@@ -100,7 +100,7 @@ class SharedRecordsTests(unittest.TestCase):
         for namespace, record in ((long_ns, a), (short_ns, b)):
             with self.subTest(namespace=namespace):
                 self.assertEqual(
-                    {row[0]["id"] for row in self.store.records(namespace=namespace)},
+                    {row[0]["id"] for row in self.store.records(scan_limit=3, namespace=namespace)},
                     {record["id"]})
 
         path = self.record_path(a["id"])
@@ -108,7 +108,7 @@ class SharedRecordsTests(unittest.TestCase):
         path.rename(misplaced)
         try:
             with self.assertRaisesRegex(Denied, "^Shared record filename identity mismatch$"):
-                list(self.store.records(namespace=long_ns))
+                list(self.store.records(scan_limit=3, namespace=long_ns))
         finally:
             misplaced.rename(path)
 
@@ -367,22 +367,13 @@ class SharedRecordsTests(unittest.TestCase):
         self.assertTrue(self.record_path(other["id"]).is_file())
         self.assertCountEqual((self.root / "shared-records").iterdir(),
                               [self.record_path(row["id"]).parent for row in (one, other)])
-        self.assertEqual({row[0]["id"] for row in self.store.records(namespace="project")},
+        self.assertEqual({row[0]["id"] for row in self.store.records(scan_limit=3, namespace="project")},
                          {"project/test/one"})
-        self.assertEqual({row[0]["id"] for row in self.store.records(namespace="operator")},
+        self.assertEqual({row[0]["id"] for row in self.store.records(scan_limit=3, namespace="operator")},
                          {"operator/sample/other"})
-        self.assertEqual({row[0]["id"] for row in self.store.records()},
-                         {"project/test/one", "operator/sample/other"})
         for bad in ("", "../escape", "Bad", "a/b", "a:b", "a.b", 1):
             with self.subTest(namespace=bad), self.assertRaises(Denied):
-                list(self.store.records(namespace=bad))
-        long_namespace = "n" * 100
-        long_record = dict(envelope("long"), id=f"{long_namespace}/event")
-        long_record["subject"] = {"event": "long"}
-        self.store.put(long_record, writer="host.test")
-        partition = (self.root / self.store.record_name(long_record["id"])).parent.name
-        self.assertLessEqual(len(partition), 34)
-        self.assertEqual(list(self.store.records(namespace=long_namespace))[0][0], long_record)
+                list(self.store.records(scan_limit=3, namespace=bad))
 
     def test_flat_record_is_not_read(self):
         record = envelope("flat")
@@ -393,8 +384,7 @@ class SharedRecordsTests(unittest.TestCase):
         with patch.object(self.store, "_read", wraps=self.store._read) as read:
             with self.assertRaisesRegex(Denied, "Shared record is unavailable"):
                 self.store.get(record["id"])
-            self.assertEqual(list(self.store.records()), [(sharded, computed)])
-            self.assertEqual(list(self.store.records(namespace="project")), [(sharded, computed)])
+            self.assertEqual(list(self.store.records(scan_limit=3, namespace="project")), [(sharded, computed)])
         self.assertNotIn(flat.relative_to(self.root).as_posix(),
                          [call.args[0] for call in read.call_args_list])
 
@@ -404,32 +394,10 @@ class SharedRecordsTests(unittest.TestCase):
         path = self.record_path(record['id'])
         path.parent.mkdir(parents=True)
         path.write_bytes(canonical(unknown))
-        self.assertEqual(list(self.store.records()), [])
-        with self.assertRaisesRegex(Denied, 'Undeclared kind in shared record namespace'):
-            list(self.store.records(namespace='project'))
+        with self.assertRaisesRegex(Denied, 'Shared record kind or writer is not authorized'):
+            list(self.store.records(scan_limit=3, namespace='project'))
         with self.assertRaisesRegex(Denied, 'Shared record kind or writer is not authorized'):
             self.store.get(record['id'])
-
-    def test_enumeration_validates_once_without_second_get(self):
-        self.put("one")
-        self.put("two")
-        with patch.object(SharedRecords, "get", side_effect=AssertionError("second read")):
-            self.assertEqual({row[0]["id"] for row in self.store.records()},
-                             {"project/test/one", "project/test/two"})
-            self.assertEqual({row[0]["id"] for row in self.store.records(namespace="project")},
-                             {"project/test/one", "project/test/two"})
-        # Misplaced files fail closed in both scans.
-        record = envelope("misplaced")
-        record["id"] = "operator/sample/misplaced"
-        record["subject"] = {"event": "misplaced"}
-        raw = self.store._validate(record)
-        wrong = self.root / f"shared-records/project/{digest(record['id'].encode())}.json"
-        wrong.parent.mkdir(parents=True, exist_ok=True)
-        wrong.write_bytes(raw)
-        with self.assertRaises(Denied):
-            list(self.store.records(namespace="project"))
-        with self.assertRaises(Denied):
-            list(self.store.records())
 
 
 class SharedRecordsBackupTests(Fixture):

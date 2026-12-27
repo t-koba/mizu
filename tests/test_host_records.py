@@ -10,7 +10,7 @@ from mizu_development import publisher
 from mizu_development import ci_waits, work_wait_results
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.fs import PREVIEW_BYTES, canonical, now
+from mizu.fs import ATOMIC_WRITE_TEMP_PREFIX, PREVIEW_BYTES, canonical, now
 from mizu.project import Project
 from mizu.runtime import _role_events_due
 from mizu.storage import audit, reclaim
@@ -171,7 +171,9 @@ class HostRecordTests(CiWaitFixture):
         orphan_object.write_bytes(b"orphan")
         self.project.set_control(paused=True)
 
-        for budget, should_be_incomplete in ((3, False), (2, True), (1, True)):
+        stage = self.project.root / "shared-records" / "host" / (ATOMIC_WRITE_TEMP_PREFIX + "test")
+        stage.write_bytes(b"incomplete")
+        for budget, should_be_incomplete in ((4, False), (3, True), (1, True)):
             limits = dataclasses.replace(
                 self.config.limits, host_record_reference_scan_entries=budget)
             config = dataclasses.replace(self.config, limits=limits)
