@@ -205,11 +205,11 @@ def shared_families():
     return frozenset(SHARED)
 
 
-def open_page():
-    """Deployment open-work page key for host prompt projection."""
-    from .work_rows import OPEN_PAGE
+def detail_pages(config):
+    """Bounded opening inventories whose previews have an exact by-ID read."""
+    from .work_rows import OPEN_PAGE, PREVIEW_KEYS
 
-    return OPEN_PAGE
+    return {OPEN_PAGE: (config.limits.work_items_prompt, PREVIEW_KEYS, "work_items_read")}
 
 
 def opening_rows():
@@ -217,13 +217,6 @@ def opening_rows():
     from .work_rows import OPENING_ROWS
 
     return OPENING_ROWS
-
-
-def work_detail_page(work, project):
-    """Deployment work detail page for host prompt projection."""
-    from .work_rows import detail_page
-
-    return detail_page(work, project)
 
 
 def opening_facts(context, *, requester=False):

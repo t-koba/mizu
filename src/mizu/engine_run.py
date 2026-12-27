@@ -1135,17 +1135,17 @@ class EngineRunMixin:
             results=opening_results, deliveries=deliveries)
         dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
                                              session_key, rotation, session_dir)
-        work_items_page = decoded.get("open_work_items")
+        inventories = {}
+        for name in context.config.deployment.detail_pages(context.config):
+            page = decoded.get(name)
+            inventories[name] = None if page is None else {
+                "shown": len(page["items"]), "total": page["total"],
+                "overflow_count": page["overflow_count"], "truncated": page["truncated"]}
         write_json(run_dir / "prompt_projection.json",
                    {"run": run_id, "role": role_name, "profile": role.profile, "snapshot": snapshot["id"],
                     "recent_snapshots": len(decoded.get("recent_snapshots", [])),
                     "queues": len(decoded.get("queues", [])),
-                    # None: this role's prompt carries no work-item inventory.
-                    "open_work_items": None if work_items_page is None else {
-                        "shown": len(work_items_page["items"]),
-                        "total": work_items_page["total"],
-                        "overflow_count": work_items_page["overflow_count"],
-                        "truncated": work_items_page["truncated"]},
+                    **inventories,
                     "wait_events": len(decoded.get("wait_events", [])),
                     "acceptance_commands": len(decoded.get("acceptance_commands", [])),
                     "section_bytes": section_bytes,

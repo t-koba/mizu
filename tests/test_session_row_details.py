@@ -17,6 +17,11 @@ from mizu.runtime import Engine, session_prompt
 from mizu.unit_prompts import _row_detail_projection, fitted_opening
 
 
+def project_rows(ctx, work, checks, prior=None):
+    projected = _row_detail_projection(ctx, {"open_work_items": work, **checks}, prior)
+    return projected.pop("open_work_items"), projected
+
+
 class RowProjectionTests(Fixture):
     def test_intact_history_reuses_work_across_clock_ticks_not_liveness_changes(self):
         ctx = self.context('worker')
@@ -49,8 +54,7 @@ class RowProjectionTests(Fixture):
         def opening(command):
             checks = {'check_jobs': [{'id': 'b' * 64, 'status': 'queued',
                                       'command_preview': [command]}], 'shared_checks': []}
-            _, data = _row_detail_projection(ctx, {'items': []}, checks,
-                                             getattr(ctx, 'prompt_row_fingerprints', None))
+            data = _row_detail_projection(ctx, checks, getattr(ctx, 'prompt_row_fingerprints', None))
             display, index, *_ = fitted_opening(ctx, driver, ctx.run_dir, data, json.dumps(data))
             ctx.opening_baseline = {'identity': identity, 'sections': index}
             return json.loads(display)
@@ -76,14 +80,14 @@ class RowProjectionTests(Fixture):
                   'check_continuation': {'id': job['id']},
                   'check_discovery': {'coverage_complete': False, 'summaries_omitted': 2}}
         original = copy.deepcopy((work, checks))
-        full = _row_detail_projection(ctx, work, checks)
+        full = project_rows(ctx, work, checks)
         self.assertEqual((work, checks), original)
         self.assertIn('details_reference', full[0]['items'][0])
         self.assertIn('details_reference', full[1]['check_jobs'][0])
         self.assertNotIn('details_unchanged', full[0]['items'][0])
         prior = ctx.prompt_row_fingerprints
         work['items'][0].update(age_seconds=6, doing_age_seconds=11, blocked_age_seconds=21)
-        small_work, small_checks = _row_detail_projection(ctx, work, checks, prior)
+        small_work, small_checks = project_rows(ctx, work, checks, prior)
         for source, small in ((work['items'], small_work['items']),
                               (checks['check_jobs'], small_checks['check_jobs'])):
             self.assertEqual(len(source), len(small))
@@ -108,7 +112,7 @@ class RowProjectionTests(Fixture):
                              ('description_preview', 'Different'), ('wait', None)):
             changed = copy.deepcopy(work)
             changed['items'][0][field] = value
-            row = _row_detail_projection(ctx, changed, checks, prior)[0]['items'][0]
+            row = project_rows(ctx, changed, checks, prior)[0]['items'][0]
             if field != 'description_preview':
                 self.assertEqual(row[field], value)
             self.assertIn('details_reference', row)
@@ -116,13 +120,13 @@ class RowProjectionTests(Fixture):
         changed_checks = copy.deepcopy(checks)
         changed_checks['check_jobs'][0]['status'] = 'running'
         changed_checks['shared_checks'].append({**job, 'id': 'd' * 32})
-        _, projected = _row_detail_projection(ctx, work, changed_checks, prior)
+        _, projected = project_rows(ctx, work, changed_checks, prior)
         self.assertEqual(projected['check_jobs'][0]['status'], 'running')
         self.assertNotIn('details_unchanged', projected['check_jobs'][0])
         self.assertEqual(projected['shared_checks'], changed_checks['shared_checks'])
         ctx.config = dataclasses.replace(ctx.config, limits=dataclasses.replace(
             ctx.config.limits, session_delta_details='full'))
-        self.assertEqual(_row_detail_projection(ctx, work, checks, prior), (work, checks))
+        self.assertEqual(project_rows(ctx, work, checks, prior), (work, checks))
         self.assertEqual(checks, original[1])  # projection never mutates discovery.
 
     def test_only_exact_read_capabilities_allow_compaction(self):
@@ -133,9 +137,9 @@ class RowProjectionTests(Fixture):
                                  'error': 'Failure details'}], 'shared_checks': []}
         for reads in ((), ('work_items_read',), ('check_job',), ('work_items_read', 'check_job')):
             ctx.role = dataclasses.replace(ctx.role, capabilities=tuple(caps | set(reads)))
-            _row_detail_projection(ctx, work, checks)
+            project_rows(ctx, work, checks)
             for prior in (None, ctx.prompt_row_fingerprints):
-                projected, jobs = _row_detail_projection(ctx, work, checks, prior)
+                projected, jobs = project_rows(ctx, work, checks, prior)
                 for row, preview, cap in ((projected['items'][0], 'description_preview', 'work_items_read'),
                                            (jobs['check_jobs'][0], 'command_preview', 'check_job')):
                     with self.subTest(reads=reads, prior=prior is not None, cap=cap):
@@ -258,9 +262,9 @@ class SessionRowDetailsTests(Fixture):
         self.assertTrue(candidate['requires_input_check'])
 
         work = {'items': []}
-        _row_detail_projection(ctx, work, checks)
+        project_rows(ctx, work, checks)
         prior = ctx.prompt_row_fingerprints
-        _, delta_checks = _row_detail_projection(ctx, work, checks, prior)
+        _, delta_checks = project_rows(ctx, work, checks, prior)
         delta = next(row for row in delta_checks['shared_checks'] if row['id'] == self.job['id'])
         self.assertIn('command_preview', delta)
         self.assertNotIn('details_unchanged', delta)

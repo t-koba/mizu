@@ -210,8 +210,8 @@ def session_row_details(context: Context, last, grant) -> dict | None:
         return None
     try:
         rows = last["row_details"]
-        bounds = {context.config.deployment.open_page(): context.config.limits.work_items_prompt,
-                  "check_jobs": check_jobs.MAX_CHECK_JOB_PROJECTION_ROWS}
+        bounds = {key: spec[0] for key, spec in context.config.deployment.detail_pages(context.config).items()}
+        bounds["check_jobs"] = check_jobs.MAX_CHECK_JOB_PROJECTION_ROWS
         if not isinstance(rows, dict) or rows.keys() != bounds.keys():
             return None
         for group, bound in bounds.items():
@@ -234,13 +234,13 @@ def session_row_evidence(context: Context, grant) -> dict | None:
     return rows
 
 
-def _row_detail_projection(context: Context, work: dict, checks: dict, prior=None) -> tuple:
+def _row_detail_projection(context: Context, facts: dict, prior=None) -> dict:
     """Fingerprint only rows whose previews are replaced by exact reads."""
     fingerprints = {}
     context.prompt_row_fingerprints = fingerprints
 
     def project(group, rows, previews, capability, **arguments):
-        page = fingerprints[group] = {}
+        page = fingerprints[group]
         if (context.config.limits.session_delta_details != "elide"
                 or capability not in context.role.capabilities):
             return rows
@@ -258,10 +258,18 @@ def _row_detail_projection(context: Context, work: dict, checks: dict, prior=Non
             projected.append(row)
         return projected
 
+    payload = facts.copy()
+    for name, (_, previews, capability) in context.config.deployment.detail_pages(context.config).items():
+        fingerprints[name] = {}
+        if name in facts:
+            page = facts[name]
+            payload[name] = {**page, "items": project(name, page["items"], previews, capability)}
     # Joining a shared candidate requires revalidation, not just a read grant.
-    owned = project("check_jobs", checks["check_jobs"], {"command_preview", "error"},
-                    "check_job", action="result")
-    return context.config.deployment.work_detail_page(work, project), {**checks, "check_jobs": owned}
+    fingerprints["check_jobs"] = {}
+    if "check_jobs" in facts:
+        payload["check_jobs"] = project("check_jobs", facts["check_jobs"], {"command_preview", "error"},
+                                        "check_job", action="result")
+    return payload
 
 
 def _prompt_run_identity(context: Context) -> dict:
@@ -397,12 +405,11 @@ def _capture(context, *, requester=False, cursor=None):
     if "queues" in sections:
         payload.update(queues=list(getattr(context, "queues", [])),
                        operator_messages=_operator_messages_projection(context))
-    if context.config.deployment.open_page() in sections:
-        payload[context.config.deployment.open_page()] = opening[context.config.deployment.open_page()]
+    for name in context.config.deployment.opening_rows():
+        if name in sections:
+            payload[name] = opening[name]
     payload.update(_event_sections(context, opening))
     payload.update(_wait_delivery(context))
-    if "ready_work" in sections:
-        payload["ready_work"] = opening["ready_work"]
     if "check_jobs" in sections:
         payload.update(check_jobs.prompt_projection(context))
     if "acceptance" in sections:
@@ -419,14 +426,8 @@ def _capture(context, *, requester=False, cursor=None):
 def _render(context, captured, *, delta=False, grant_transition=None, prior_rows=None):
     """Render a copy so a full fallback drops all delta-only claims."""
     facts, tail = captured
-    payload = {**facts, **(grant_transition or {})}
-    work, checks = _row_detail_projection(
-        context, facts.get(context.config.deployment.open_page(), {"items": []}),
-        {"check_jobs": facts.get("check_jobs", [])}, prior_rows)
-    if context.config.deployment.open_page() in facts:
-        payload[context.config.deployment.open_page()] = work
-    if "check_jobs" in facts:
-        payload.update(checks)
+    payload = _row_detail_projection(context, facts, prior_rows)
+    payload.update(grant_transition or {})
     if delta:
         payload["snapshot_delta"] = {key: context.snapshot[key] for key in ("id", "code_digest")}
     else:

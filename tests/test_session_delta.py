@@ -82,6 +82,10 @@ class SessionDeltaTests(Fixture):
         record = projection(self, result["run"])
         self.assertEqual(record["prompt_mode"], "full")
         self.assertTrue(record["session_key"])
+        page = decoded["open_work_items"]
+        self.assertEqual(record["open_work_items"], {
+            "shown": len(page["items"]), "total": page["total"],
+            "overflow_count": page["overflow_count"], "truncated": page["truncated"]})
 
     def test_new_writer_next_admits_continuation_without_rotating(self):
         from mizu.runtime import should_run
