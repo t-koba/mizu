@@ -377,7 +377,7 @@ class WorkOrderTests(Fixture):
         ctx.handle("work_order", {"items": [a["id"]], "rationale": "solo",
                                   "expected_rev": 0, "expected_generation": frozen})
         reporter = self.context("reporter")
-        self.assertIsNone(json.loads(prompt_for(reporter)).get("work_order"))
+        self.assertNotIn("work_order", json.loads(prompt_for(reporter)))
         with self.assertRaises(Denied):
             reporter.handle("work_order", {"items": [a["id"]], "rationale": "x",
                                            "expected_rev": 0, "expected_generation": "0" * 64})
@@ -469,7 +469,7 @@ class WorkOrderTests(Fixture):
                 with self.subTest(role=role, builder=build), patch.object(
                         work_review, "generation_from_captured", side_effect=AssertionError("unexpected hash")) as hashed:
                     shown = json.loads(build(self.context(role)))
-                    self.assertIsNone(shown["work_order"])
+                    self.assertNotIn("work_order", shown)
                     self.assertIn("ready_work", shown)
                     hashed.assert_not_called()
 

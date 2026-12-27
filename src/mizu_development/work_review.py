@@ -133,10 +133,12 @@ def capture_opening(context, *, poll=None, sections=None) -> dict:
     event_signature = None
     if sections is None:
         sections = prompt_sections.included(context.role)
-    # A narrowed tool surface cannot discard a configured progress baseline.
+    # A narrowed tool surface cannot discard a configured progress baseline,
+    # but a role configured without work grants needs no inventory capture:
+    # its writer finish observation still records ready-work existence.
     name = context.role.name
     configured = context.config.roles.get(name)
-    if (context.role.workspace == "write" or caps & WORK_CAPABILITIES
+    if (caps & WORK_CAPABILITIES
             or configured and not WORK_CAPABILITIES.isdisjoint(configured.capabilities)
             or "open_work_items" in sections or "ready_work" in sections):
         store = QueueWorkStore(context.project)

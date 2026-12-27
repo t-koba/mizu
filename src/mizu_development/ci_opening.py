@@ -191,7 +191,9 @@ def opening(context, *, requester=False):
     # Freeze the review only after driver observations enter the displayed queues.
     inputs = work_review.capture_opening(context, poll=raw, sections=sections)
     if "work_order" in sections:
-        fields["work_order"] = work_order.projection_for(context)
+        plan = work_order.projection_for(context)
+        if plan is not None:
+            fields["work_order"] = plan
     return sections, fields, inputs
 
 

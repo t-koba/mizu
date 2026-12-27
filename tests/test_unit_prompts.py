@@ -93,6 +93,24 @@ class UnitPromptSeamTests(Fixture):
                                       "coverage_complete", "unknown_blocked",
                                       "held_pending_waits"])
 
+    def test_writer_without_configured_work_grants_skips_inventory_capture(self):
+        import dataclasses
+        from mizu.unit_prompts import prompt_for
+        from mizu_development.driver_config import WORK_CAPABILITIES
+        self.project.work_items.create(idempotency_key="unseen", title="Unseen", actor="worker")
+        worker = self.config.roles["worker"]
+        stripped = dataclasses.replace(worker, capabilities=tuple(
+            c for c in worker.capabilities if c not in WORK_CAPABILITIES))
+        self.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": stripped})
+        self.project.config = self.config
+        ctx = self.context("worker")
+        with patch.object(open_pages, "opening_pages", wraps=open_pages.opening_pages) as scan:
+            payload = json.loads(prompt_for(ctx))
+        scan.assert_not_called()
+        self.assertIsNone(ctx.ready_work_signature)
+        for section in ("open_work_items", "ready_work", "work_order"):
+            self.assertNotIn(section, payload)
+
     def test_full_delta_compaction_preserves_metadata_and_reduces_utf8_bytes(self):
         import copy
         import dataclasses
