@@ -184,6 +184,26 @@ class ScratchTests(Fixture):
         slot = self.config.data / 'check-slots/0.lock'
         self.assertLess(attempts.index(cache_lock), attempts.index(slot))
 
+    def test_storage_preflight_precedes_every_move(self):
+        # Selection order is canonical: an invalid target must not cost us cache.
+        (self.cache / 'cache').mkdir(parents=True)
+        (self.cache / 'target').write_text('not a directory')
+        check_jobs.submit(self.context(), 'compile', scratch_paths=['cache', 'target'])
+        with patch('mizu.check_jobs.cleanup'):
+            self.assertEqual(self.run_job()['status'], 'interrupted')
+        self.assertTrue((self.cache / 'cache').is_dir())
+
+        outside = self.root / 'outside'
+        self.cache.rename(outside)
+        (outside / 'target').unlink()
+        (outside / 'target').mkdir()
+        self.directory_link(self.cache, outside)
+        self.submit()
+        with patch('mizu.check_jobs.cleanup'), patch.object(FakeSandbox, 'execute') as execute:
+            self.assertEqual(self.run_job()['status'], 'interrupted')
+            execute.assert_not_called()
+        self.assertTrue((outside / 'target').is_dir())
+
     def test_cancellation_interruption_and_timeout_discard_staged_scratch(self):
         for action in ('cancel', 'stop', 'raise', 'timeout'):
             with self.subTest(action=action):

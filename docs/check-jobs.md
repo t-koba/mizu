@@ -82,7 +82,11 @@ At execution time the runner takes the project's existing `check-cache.lock`
 cannot hold a compute slot or stop unrelated no-cache work. Selected paths must
 be excluded from snapshots. The runner moves only those trees from
 `check-cache/<execution>` into the job-private frozen `input/<name>`, creating
-empty directories when no prior artifact exists. Persistent cache directories
+empty directories when no prior artifact exists. Before the first move the
+runner checks the storage and workspace paths for links or reparse points,
+requires every existing selected entry to be a directory and every destination
+to be absent. A failed preflight leaves stored trees in place. The moves are
+individual renames, not a transaction across crashes. Persistent cache directories
 are never container mounts. `/workspace` remains read-only and `/work` remains
 the configured size-bounded tmpfs; only selected `input/<name>` directories are
 bound read-write at `/work/<name>`. For example, with a configured, excluded

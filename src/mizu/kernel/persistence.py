@@ -232,6 +232,38 @@ def _directory(path: Path, *, create: bool) -> None:
     _path_info(path, stat.S_IFDIR)
 
 
+def stage_directories(root: Path, source: Path, destination: Path, names: tuple[str, ...], *,
+                      create_missing: bool) -> None:
+    """Move a selection between disjoint, quiescent trees under host exclusion.
+
+    Validate the entire selection before moving anything. Each rename is
+    atomic, not the batch: the owner must handle interrupted transfers.
+    """
+    if source.is_relative_to(destination) or destination.is_relative_to(source):
+        raise Denied("Overlapping directory trees")
+    for base in (source, destination):
+        current = root
+        for part in fs.relative_parts(base.relative_to(root).as_posix()):
+            current /= part
+            if _path_info(current, stat.S_IFDIR, missing_ok=True) is None:
+                break
+    moves = {}
+    for name in names:
+        if len(fs.relative_parts(name)) != 1:
+            raise Denied("Expected a top-level directory name")
+        target = destination / name
+        if target in moves or fs.path_present(target):
+            raise Denied("Directory destination is occupied")
+        previous = source / name
+        moves[target] = previous if _path_info(previous, stat.S_IFDIR, missing_ok=True) else None
+    fs.mkdir(destination)
+    for target, previous in moves.items():
+        if previous is not None:
+            previous.replace(target)
+        elif create_missing:
+            target.mkdir(mode=0o700)
+
+
 def _is_complete(instance: Path, complete: bytes, maximum: int) -> bool:
     # Compare exact canonical bytes: malformed or noncanonical records, stale
     # identities, and incomplete records are not proof of completion.

@@ -22,6 +22,7 @@ from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
+from .kernel.persistence import stage_directories
 from .ledger import generation as _index_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
@@ -1876,7 +1877,6 @@ def _execute(project, job, stop, sandbox_factory, slot):
     cache = cache_base(project, execution=job['execution'])
     workspace, scratch_paths, results, record = _execute_run(
         project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested)
-    _execute_publish(project, job, directory, cache, workspace, record)
     return _execute_finalize(project, job, stop, cache, workspace, record, results,
                              scratch_paths, cancel_requested, scratch_failed)
 
@@ -1946,6 +1946,7 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
 
 def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested):
     record, results, scratch_paths = None, None, None
+    staged_cache = None
     # A job-specific container role prevents ordinary role cleanup from deleting
     # a check after the requesting model unit has ended.
     sandbox = sandbox_factory(project.config, project.root, job_role(job['id']), directory,
@@ -1959,16 +1960,12 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
         if scratch_paths and job['kind'] != 'experiment':
             raise Denied('Scratch requires a custom queued experiment')
         cache_names = project.config.sandbox.check_cache_paths if job['kind'] == 'verify' else scratch_paths
-        for name in cache_names:
-            if not project.snapshots.excluded(name) or (workspace / name).exists() or (workspace / name).is_symlink():
-                raise Denied('Build cache must be excluded from source: ' + name)
-            previous = cache / name
-            if previous.exists() or previous.is_symlink():
-                if previous.is_symlink() or not previous.is_dir():
-                    raise Denied('Build cache is not a directory')
-                previous.replace(workspace / name)
-            if scratch_paths:
-                mkdir(workspace / name)
+        if cache_names:
+            if not all(project.snapshots.excluded(name) for name in cache_names):
+                raise Denied('Persistent directories must be excluded from source')
+            stage_directories(project.root, cache, workspace, cache_names,
+                              create_missing=bool(scratch_paths))
+            staged_cache = cache
         results = []
         for command in job['commands']:
             if stop.is_set():
@@ -2016,6 +2013,7 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
                 error=('Container cleanup requires recovery: ' + str(cleanup_exc))
                 [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
             )
+    _execute_publish(project, job, directory, staged_cache, workspace, record)
     return workspace, scratch_paths, results, record
 
 
@@ -2028,7 +2026,7 @@ def _execute_publish(project, job, directory, cache, workspace, record):
         # rebuild next time. Only a completed check rebinds the cache.
         cache_names = project.config.sandbox.check_cache_paths if job['kind'] == 'verify' else []
         completed = job['status'] == 'completed'
-        if cache_names:
+        if cache_names and cache is not None:
             try:
                 mkdir(cache)
                 for name in cache_names:
@@ -2051,8 +2049,9 @@ def _execute_publish(project, job, directory, cache, workspace, record):
                         reset_cache(project)  # Also discard partially collected outputs.
                     except Denied:
                         pass  # The explicit refusal already excludes acceptance.
-            # Only a completed check keeps its tree's source identity; an
-            # unfinished one discards the prepared identity with its job.
+        if cache_names:
+            # A failed preflight must retire its hint without publishing any
+            # directory that was already in the frozen input.
             keep_cache_identity(project, directory, record)
             if record is not None and job.get('cache_diagnostics'):
                 # An interrupted job may have diagnostics from before the
@@ -2093,13 +2092,10 @@ def _execute_finalize(project, job, stop, cache, workspace, record, results, scr
             if job.get('scratch_paths') and job['status'] != 'cleanup_failed' and workspace.exists():
                 if job['status'] == 'completed' and clean_scratch:
                     try:
-                        mkdir(cache)
-                        for name in scratch_paths:
-                            artifact = workspace / name
-                            if artifact.is_dir() and not artifact.is_symlink():
-                                artifact.replace(cache / name)
+                        stage_directories(project.root, workspace, cache, scratch_paths,
+                                          create_missing=False)
                         workspace.rmdir()
-                    except OSError as exc:
+                    except (OSError, Denied) as exc:
                         scratch_failed(exc)
                 else:
                     discard_scratch = True

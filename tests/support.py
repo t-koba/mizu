@@ -372,6 +372,14 @@ def ci_binding(identity, publication):
 
 
 class Fixture(unittest.TestCase):
+    def directory_link(self, path, target):
+        if os.name == 'nt':
+            result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(path), str(target)],
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, 'Junction creation failed')
+        else:
+            path.symlink_to(target, target_is_directory=True)
+
     @property
     def project(self):
         return self._project

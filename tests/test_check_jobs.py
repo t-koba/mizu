@@ -2042,23 +2042,31 @@ class CacheInputTests(CheckJobFixture):
         self.project.snapshots.excludes = self.config.exclude
         self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
 
-    def test_an_unfinished_check_returns_its_cache_tree(self):
+    def test_unfinished_check_returns_only_successfully_staged_directories(self):
         self.seed('previous')
-        workspace = self.root / 'workspace'
-        workspace.mkdir()
-        # The runner stages the retained tree into the workspace before the run.
-        self.cache.replace(workspace / 'target')
-        (workspace / 'target' / 'object').write_text('built')
-        directory = self.root / 'job-1'
-        directory.mkdir()
-        job = {'id': 'job-1', 'kind': 'verify', 'status': 'cancelled'}
-        record = {}
-        check_jobs._execute_publish(self.project, job, directory, self.cache.parent,
-                                    workspace, record)
-        self.assertEqual(job['status'], 'cancelled')
+        _, job = self.submit()
+        directory = check_jobs.root(self.project) / job['id']
+        occupied = directory / 'input/target'
+        occupied.mkdir()
+        (occupied / 'object').write_text('not staged')
+        with patch('mizu.check_jobs.cleanup'):
+            self.assertEqual(self.run_job()['status'], 'interrupted')
+        self.assertFalse(FakeSandbox.calls)
+        self.assertEqual((self.cache / 'object').read_text(), 'previous')
+        self.assertFalse((directory / check_jobs.PENDING_IDENTITY_NAME).exists())
+
+        ctx, job = self.submit()
+
+        class Cancelled(FakeSandbox):
+            def execute(inner, workspace, script, **kwargs):
+                (workspace / 'target/object').write_text('built')
+                check_jobs.cancel(ctx, job['id'])
+                return super().execute(workspace, script, **kwargs)
+
+        self.assertEqual(self.run_job(Cancelled)['status'], 'cancelled')
         self.assertEqual((self.cache / 'object').read_text(), 'built')
+        record = read_json(check_jobs.root(self.project) / job['id'] / 'result.json')
         self.assertNotIn('cache_output', record)
-        self.assertFalse((directory / 'result.json').exists())
 
     def test_an_interrupted_check_keeps_diagnostics_on_the_job(self):
         self.seed('previous')
@@ -3214,15 +3222,6 @@ class CacheInputTests(CheckJobFixture):
         self.cache.rmdir()
         self.cache.symlink_to(external.parent, target_is_directory=True)
         self.assertIsNone(self.fingerprint())
-
-    def directory_link(self, path, target):
-        if os.name == 'nt':
-            import subprocess
-            result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(path), str(target)],
-                                    capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0, 'Junction creation failed')
-        else:
-            path.symlink_to(target, target_is_directory=True)
 
     def test_preexisting_directory_link_recovers_without_following_target(self):
         outside = self.root / 'outside-cache'
