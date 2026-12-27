@@ -15,8 +15,9 @@ import time
 from copy import deepcopy
 
 from mizu.kernel.queues import INTEGER_LIMIT
-from mizu.config import (BOUND_OUTCOME, is_outcome_name, recorded_finish_effects,
+from mizu.config import (recorded_finish_effects,
                          role_no_progress_backoff_seconds, role_progress_signals)
+from mizu.run_records import requires_successor
 from mizu.errors import Denied
 from mizu.fs import DIGEST, ID, canonical
 
@@ -41,28 +42,6 @@ _SEAL_FIELDS = _CURSOR_FIELDS | {"ready_inventory", "parked_with_undelivered_fac
 
 class ObsoleteProgressRecord(Denied):
     """A retired progress schema or field requires external rewrite."""
-
-
-def matches_seal(snapshot, finish) -> bool:
-    """Bind run evidence to the immutable finish, independent of today's policy."""
-    if not isinstance(finish, dict):
-        return False
-    try:
-        effects = recorded_finish_effects(finish)
-    except Denied:
-        return False
-    if "bound" in finish and (finish["outcome"] != BOUND_OUTCOME or not is_outcome_name(finish["bound"])):
-        return False
-    return (effects == snapshot["finish_effects"]
-            and all(isinstance(finish.get(key), str) and finish[key] == snapshot[key]
-                    for key in ("summary", "state", "outcome"))
-            and ("next_step" in finish) == ("next_step" in snapshot)
-            and finish.get("next_step") == snapshot.get("next_step"))
-
-
-def requires_successor(finish) -> bool:
-    """A host yield freezes this obligation even if the writer is later revoked."""
-    return "bound" not in finish and recorded_finish_effects(finish)["continuation"]
 
 
 def authorize_handoff(owner, record, finish) -> None:

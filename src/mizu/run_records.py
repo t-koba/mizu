@@ -4,7 +4,7 @@ import re
 import stat
 import time
 
-from .config import is_outcome_name
+from .config import BOUND_OUTCOME, is_outcome_name, recorded_finish_effects
 from .errors import Denied
 from .fs import DIGEST, identifier, read_json
 
@@ -13,6 +13,29 @@ RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 # Per-run envelopes carrying activity and usage. Presence alone is not
 # terminal proof (e.g. a prepared result still needs publication).
 RUN_RECORDS = ("result.json", "child.json", "error.json")
+
+
+def matches_seal(snapshot, finish) -> bool:
+    """Bind run evidence to the immutable finish, independent of today's policy."""
+    if not isinstance(finish, dict):
+        return False
+    try:
+        effects = recorded_finish_effects(finish)
+    except Denied:
+        return False
+    if "bound" in finish and (finish["outcome"] != BOUND_OUTCOME or not is_outcome_name(finish["bound"])):
+        return False
+    return (effects == snapshot["finish_effects"]
+            and all(isinstance(finish.get(key), str) and finish[key] == snapshot[key]
+                    for key in ("summary", "state", "outcome"))
+            and ("next_step" in finish) == ("next_step" in snapshot)
+            and finish.get("next_step") == snapshot.get("next_step"))
+
+
+def requires_successor(finish) -> bool:
+    """A host yield freezes this obligation even if the writer is later revoked."""
+    return "bound" not in finish and recorded_finish_effects(finish)["continuation"]
+
 
 
 def stamp(value):
@@ -173,7 +196,6 @@ def writer_terminal(store, started, records, *, publishing=None):
     Publication requires a lone prepared result for the stored candidate.
     Recovery also accepts interruptions and never treats preparation as final.
     """
-    from mizu_development.progress import matches_seal
     result = records.get("result.json")
     prepared = result is not None and result.get("status") == "prepared"
     if publishing is not None and (not prepared or "error.json" in records

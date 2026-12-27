@@ -5,10 +5,9 @@ The marker is local coordination data, not a model-controlled tool surface.
 """
 from __future__ import annotations
 
-from .run_records import RUN_BYTES, RUN_ID, writer_start
+from .run_records import RUN_BYTES, RUN_ID, matches_seal, requires_successor, writer_start
 from .snapshot import pointer_at
 from .pending_units import PendingUnits
-from mizu_development.progress import matches_seal, requires_successor
 from .errors import Denied
 from .fs import DIGEST, ID, canonical, lock, read_json, sync_dir, write_json
 
