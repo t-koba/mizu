@@ -14,7 +14,7 @@ from .engine_channel import Channel
 from .config import system_context_text
 from .engine_config import effective, connected_servers, mizu_server, resource_digest, session_record, save_session
 from .errors import ConfigError, ProtocolError, ModelFailure
-from .fs import mkdir, write_json
+from .fs import mkdir, path_present, rename_exclusive, write_json
 from .process import environment
 from .protocol import tool_definitions
 from .startup import RUNTIME_ENDPOINT, record_startup, startup_bound
@@ -139,7 +139,7 @@ def _stage_skill_source(source: Path, target: Path, expected: str) -> None:
     verifies identical, so an interrupted copy never leaves a trusted partial
     target behind; a later dispatch retries from the same reviewed source.
     """
-    if os.path.lexists(target):
+    if path_present(target):
         _verify_staged_skill(source, target, expected)
         return
     staging = Path(tempfile.mkdtemp(prefix='.staging-', dir=target.parent))
@@ -158,11 +158,11 @@ def _stage_skill_source(source: Path, target: Path, expected: str) -> None:
         # so a source that changed mid-copy (a new symlink, for example) is
         # refused while the published path is still untouched.
         _verify_staged_skill(source, staging, expected)
-        if os.path.lexists(target):
-            # A sequential dispatch published first; reuse it when identical.
+        try:
+            rename_exclusive(staging, target)
+        except FileExistsError:
+            # A concurrent publisher won. Verify its copy, not just ours.
             _verify_staged_skill(source, target, expected)
-        else:
-            os.rename(staging, target)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 

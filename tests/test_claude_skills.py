@@ -291,6 +291,28 @@ class ClaudeSkillStagingTests(Fixture):
                 else:
                     self.assertEqual(sorted(item.name for item in target.iterdir()), marker)
 
+    def test_concurrent_skill_publication_reuses_only_verified_content(self):
+        from mizu.fs import rename_exclusive
+        ctx = self.context('consult')
+        source = self.write_file_skill()
+        config = self.config_with_skills(ctx, [source])
+        target = self.session_controller(ctx, config) / '.claude/skills' / source.stem
+
+        def compete(stage, path):
+            path.mkdir()
+            if identical:
+                shutil.copy2(source, path / 'SKILL.md')
+            rename_exclusive(stage, path)
+
+        with unittest.mock.patch('mizu.claude.rename_exclusive', compete):
+            identical = False
+            with self.assertRaises(ConfigError):
+                self.execute(ctx, config)
+            target.rmdir()  # the untrusted winner was not replaced
+            identical = True
+            self.assertEqual(self.execute(ctx, config)['requests'], 1)
+        self.assertEqual(list(target.parent.iterdir()), [target])
+
     def test_interrupted_copy_leaves_no_trusted_target(self):
         ctx = self.context('consult')
         source = self.write_tree_skill()
