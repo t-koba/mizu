@@ -555,11 +555,30 @@ class OperationsTests(Fixture):
                 install.link_atomically(link, directory / "b")
             self.assertEqual(replacer.call_count, 2)
 
-    def test_backup_verify_counts_members(self):
-        from mizu.storage import backup
+    def test_backup_publishes_only_after_verification_and_never_overwrites(self):
+        from mizu import storage
+        from mizu.fs import rename_exclusive
         self.project.set_control(paused=True)
-        result = backup(self.project, self.root / "verified.tar.gz", verify=True)
-        self.assertGreater(result["members"], 0)
+        target = self.root / "verified.tar.gz"
+        add = storage._add_record
+
+        def duplicate(archive, name, contents):
+            add(archive, name, contents)
+            if name == "backup.json":
+                add(archive, name, contents)
+
+        with patch.object(storage, "_add_record", duplicate), self.assertRaisesRegex(Denied, "duplicate"):
+            backup(self.project, target, verify=True)
+        self.assertFalse(target.exists())
+
+        def race(source, destination):
+            destination.write_bytes(b"winner")
+            rename_exclusive(source, destination)
+
+        with patch("mizu.storage.rename_exclusive", side_effect=race), self.assertRaises(Denied):
+            backup(self.project, target)
+        self.assertEqual(target.read_bytes(), b"winner")
+        self.assertFalse(list(self.root.glob(".backup-*")))
 
     def test_smoke_never_raises_operator_budget(self):
         import dataclasses

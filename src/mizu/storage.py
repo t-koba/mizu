@@ -19,6 +19,7 @@ import tempfile
 import time
 import tomllib
 import uuid
+import zlib
 from pathlib import Path
 
 from .delegation_jobs import DelegationJobs
@@ -28,7 +29,7 @@ from .run_records import RUN_RECORDS, isolated_child_start
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, path_present, read_json,
-                 reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
+                 rename_exclusive, reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
 from . import acceptance, lock_diagnostics
 from .project import (Project, _check_project_paths, _directory_identity,
                       _discard_project_stage, _project_parents, check_project_settings, read_goal, settings_bytes)
@@ -134,9 +135,29 @@ def _add_record(archive, name, contents):
     archive.addfile(info, io.BytesIO(contents))
 
 
+def _verify_backup(raw, expected, files, deployment):
+    """Re-read the staged archive using restore's member rules, through the gzip trailer."""
+    raw.seek(0)
+    seen = set()
+    try:
+        with gzip.GzipFile(fileobj=raw, mode="rb") as decoded:
+            with tarfile.open(fileobj=decoded, mode="r:") as archive:
+                for member in archive:
+                    _validated_backup_member(member, seen, files, deployment)
+            # Tar iteration stops at the end marker, before the gzip CRC.
+            while decoded.read(RESTORE_CHUNK_BYTES):
+                pass
+    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError) as exc:
+        raise Denied("Backup verification failed") from exc
+    if len(seen) != expected:
+        raise Denied("Backup member count changed during verification")
+
+
 def backup(project: Project, destination: Path, *, verify: bool = False) -> dict:
-    destination = destination.resolve()
-    if destination.exists() or destination == project.root or project.root in destination.parents:
+    # Resolve the containing directory, never a dangling final symlink.
+    destination = destination.parent.resolve() / destination.name
+    root = project.root.resolve()
+    if path_present(destination) or destination == root or root in destination.parents:
         raise Denied("Backup must be a new file outside the project tree")
     mkdir(destination.parent)
     if shutil.disk_usage(destination.parent).free < project.config.limits.free_disk_mb * MEBIBYTE_BYTES:
@@ -173,15 +194,13 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
         captured = project.snapshots.capture_files(project.workspace)
         checkpoint = project.snapshots.create(captured, goal=project.goal, state=project.snapshots.get()["state"],
                                               run=None, outcome="wait", summary="Operator backup checkpoint; not published")
+        files = _backup_files(project.config.deployment)
         fd, name = tempfile.mkstemp(prefix=".backup-", dir=destination.parent)
-        os.close(fd)
         temporary = Path(name)
         try:
-            # fsync the writable handle before linking: fsync on a
-            # read-only descriptor fails on Windows, and durability must
-            # precede the link so the new name never points at unwritten data.
-            with lock(project.root / "locks/acceptance.lock"), temporary.open("w+b") as raw:
-                with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+            with os.fdopen(fd, "w+b") as raw:
+                with lock(project.root / "locks/acceptance.lock"), \
+                        tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
                     # Unsafe evidence links may not disappear while their settlement
                     # pins remain. Unrelated links and regenerable output stay omitted.
                     # Run inputs are reproducible; source trees may also contain input/
@@ -221,7 +240,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         except FileNotFoundError:
                             continue
                         archive.add(path, arcname=child, recursive=True, filter=safe)
-                    for name, limit in _backup_files(project.config.deployment).items():
+                    for name, limit in files.items():
                         if path_present(project.root / name):
                             _add_record(archive, name, safe_read(project.root, name, limit))
                     if role_state_present:
@@ -244,25 +263,18 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                     _add_record(archive, "backup.json", metadata)
                 raw.flush()
                 os.fsync(raw.fileno())
+                if verify:
+                    member_count = len(archive.members)
+                    del archive  # release the writer's member list before re-reading
+                    _verify_backup(raw, member_count, files, project.config.deployment)
             try:
-                os.link(temporary, destination)
+                rename_exclusive(temporary, destination)
             except FileExistsError:
                 raise Denied("Backup must be a new file outside the project tree") from None
-            except (AttributeError, NotImplementedError, OSError):
-                # Exclusive creation still refuses a concurrent destination.
-                try:
-                    with temporary.open("rb") as source, destination.open("xb") as output:
-                        shutil.copyfileobj(source, output)
-                        output.flush()
-                        os.fsync(output.fileno())
-                except FileExistsError:
-                    raise Denied("Backup must be a new file outside the project tree") from None
-            sync_dir(destination.parent)
-            if verify:
-                with tarfile.open(destination, "r:gz") as archive:
-                    member_count = sum(1 for _ in archive)
-        finally:
+        except BaseException:
             temporary.unlink(missing_ok=True)
+            raise
+        sync_dir(destination.parent)
     result = {"archive": str(destination), "checkpoint": checkpoint["id"],
               "note": "Contains private code and model conversations. Credentials/configuration excluded. Protect this archive."}
     if verify:

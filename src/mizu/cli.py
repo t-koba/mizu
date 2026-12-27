@@ -161,7 +161,7 @@ def _storage_commands(sub) -> None:
     p.add_argument("project", help="Managed project name")
     p.add_argument("destination", type=Path, help="New archive file")
     p.add_argument("--verify", action="store_true",
-                    help="Re-list archive members and report count versus the default restore limit")
+                    help="Check staged archive members and gzip integrity before publication; report count versus the default restore limit")
     p = sub.add_parser("restore", help="Restore a private checkpoint into a new, unarmed project")
     p.add_argument("project", help="New project name")
     p.add_argument("--archive", type=Path, required=True, help="Backup archive")
