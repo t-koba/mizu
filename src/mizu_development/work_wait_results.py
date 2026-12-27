@@ -11,7 +11,8 @@ from mizu_development import lifecycle, work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu_development import vcs
 from mizu_development import vcs_responses
-from mizu_development import ci_delivery, ci_waits, proposal_waits
+from mizu import ci_delivery
+from mizu_development import ci_waits, proposal_waits
 from mizu.shared_records import complete_selected, validate_selected
 from mizu.errors import Denied, MizuError
 

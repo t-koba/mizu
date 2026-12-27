@@ -16,7 +16,8 @@ from time import time
 
 from mizu_development import lineage
 from mizu_development import vcs
-from mizu_development import author_notices, ci_delivery
+from mizu import ci_delivery
+from mizu_development import author_notices
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded

@@ -143,7 +143,7 @@ def rollback(root, run, attempted):
     """Best effort after proven noncommit; supersession retries orphan removal."""
     if not attempted:
         return
-    from .ci_waits import _shared_store
+    from mizu_development.ci_waits import _shared_store
     shared = _shared_store(root)
     for entry in attempted:
         with suppress(Denied, LimitExceeded, OSError, ValueError):
@@ -156,7 +156,7 @@ def release(root, row):
     entries = row['manifests'].get(FAMILY)
     if not entries:
         return
-    from .ci_waits import _shared_store
+    from mizu_development.ci_waits import _shared_store
 
     shared = _shared_store(root)
     for raw in entries:

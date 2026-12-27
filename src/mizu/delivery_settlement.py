@@ -11,7 +11,8 @@ from dataclasses import asdict
 import re
 import stat
 
-from mizu_development import ci_delivery as pins, work_wait_results
+from . import ci_delivery as pins
+from mizu_development import work_wait_results
 from . import message_acks
 from .errors import Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier,
