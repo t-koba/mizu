@@ -388,23 +388,9 @@ def backup_preflight(root, scan, *, deployment=None):
                 if receipt_key in verified_receipts:
                     continue
                 verified_receipts.add(receipt_key)
-                receipt_raw = source_store._read(
-                    source_store._receipt_name(entry["role"], record_id), shared_records.RECEIPT_BYTES)
-                if receipt_raw is None:
+                if not source_store._receipt_matches(*receipt_key):
                     raise Denied("Backup refused: missing settlement success receipt")
-                try:
-                    receipt = shared_records.loads_finite(receipt_raw)
-                except (ValueError, TypeError, UnicodeError) as exc:
-                    raise Denied("Backup refused: corrupt settlement success receipt") from exc
-                if (type(receipt) is not dict
-                        or set(receipt) != {"role", "record_id", "record_digest", "acknowledged_at"}
-                        or receipt["role"] != entry["role"]
-                        or receipt["record_id"] != record_id
-                        or receipt["record_digest"] != expected):
-                    raise Denied("Backup refused: mismatched settlement success receipt")
-                shared_records._time(receipt["acknowledged_at"])
-                if shared_records._bytes(receipt, shared_records.RECEIPT_BYTES) != receipt_raw:
-                    raise Denied("Backup refused: noncanonical settlement success receipt")
+
 
 def recover(project, settled, temporary):
     """Under maintenance exclusions, replay closed message appends and terminal cleanup, and abandon temps.

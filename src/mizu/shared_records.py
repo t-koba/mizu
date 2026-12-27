@@ -115,7 +115,7 @@ def _time(value: str) -> None:
 
 def _json(value, depth=0) -> None:
     # Refuse Python-only values/coercions, not just non-finite JSON numbers.
-    if depth > MAX_JSON_DEPTH:
+    if depth >= MAX_JSON_DEPTH and type(value) in (dict, list):
         raise Denied("Record JSON exceeds nesting bound")
     if type(value) is dict:
         for key, child in value.items():
@@ -135,7 +135,6 @@ def _bytes(value, maximum: int) -> bytes:
         raw = canonical(value)
         if len(raw) > maximum:
             raise LimitExceeded("Shared record exceeds byte bound")
-        loads_finite(raw)
         return raw
     except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
         raise Denied("Invalid shared record JSON") from exc
@@ -251,9 +250,9 @@ class SharedRecords:
         raw = _bytes(envelope, policy.maximum)
         # The trusted validator sees a detached copy; its mutation cannot change
         # either the caller's envelope or the bytes about to be published.
-        copy = loads_finite(raw)
+        copy = _decode(raw)
         policy.validate(copy["subject"], copy["payload"])
-        if canonical(copy) != raw:
+        if _bytes(copy, policy.maximum) != raw:
             raise Denied("Shared record validator mutated content")
         return raw
 
@@ -265,13 +264,13 @@ class SharedRecords:
         name = self.record_name(envelope["id"])
         self._parents(name, create=True)
         existing = self._read(name, RECORD_BYTES)
-        if existing is not None:
-            self.get(envelope["id"])
-            if existing != raw:
-                raise Denied("Shared record identity conflict")
-            return digest(raw)
-        atomic_write(self.root / name, raw, exclusive=True)
-        self.get(envelope["id"], expected_digest=digest(raw))
+        if existing is None:
+            atomic_write(self.root / name, raw, exclusive=True)
+            existing = self._read(name, RECORD_BYTES)
+        # Exact byte equality with the authenticated, validated envelope
+        # proves the retained identity on both creation and replay.
+        if existing != raw:
+            raise Denied("Shared record identity conflict")
         return digest(raw)
 
     def get(self, record_id: str, *, expected_digest: str | None = None) -> tuple[dict, str]:
@@ -313,16 +312,19 @@ class SharedRecords:
         """
         _token(role, record_id, expected_digest)
         name, receipt = self.record_name(record_id), self._receipt_name(role, record_id)
-        if self._read(name, RECORD_BYTES) is None:
+        retained = self.lookup(record_id)
+        if retained is None:
             if self._read(receipt, RECEIPT_BYTES) is not None:
                 raise Denied("Shared record receipt has no record")
             if self._parents(name):
                 sync_dir((self.root / name).parent)
             return
-        envelope, computed = self.get(record_id, expected_digest=expected_digest)
+        envelope, computed = retained
+        if computed != expected_digest:
+            raise Denied("Shared record digest mismatch")
         if envelope["writer"] != writer:
             raise Denied("Shared record authenticated writer mismatch")
-        if self.received(role, record_id, computed):
+        if self._receipt_matches(role, record_id, computed):
             (self.root / receipt).unlink()
         # Persist receipt removal (also on retry) before removing its record.
         if self._parents(receipt):
@@ -460,6 +462,10 @@ class SharedRecords:
         """Check exact receipt; unsafe/corrupt data raises, never counts as ack."""
         _token(role, record_id, record_digest)
         self.get(record_id, expected_digest=record_digest)
+        return self._receipt_matches(role, record_id, record_digest)
+
+    def _receipt_matches(self, role: str, record_id: str, record_digest: str) -> bool:
+        """Check just the receipt after the caller has verified its source."""
         raw = self._read(self._receipt_name(role, record_id), RECEIPT_BYTES)
         if raw is None:
             return False
@@ -514,7 +520,9 @@ class SharedRecords:
                 # A concurrent exact retry may have a different timestamp.
                 if not self.received(role, entry.record_id, entry.record_digest):
                     raise
-            self.received(role, entry.record_id, entry.record_digest)
+            else:
+                if not self.received(role, entry.record_id, entry.record_digest):
+                    raise Denied("Shared record receipt is unavailable")
 
 
 def validate_selected(context, shared, manifest, tokens, family):

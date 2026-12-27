@@ -324,6 +324,9 @@ class SharedRecordsTests(unittest.TestCase):
         def racing_write(path, raw, *, exclusive):
             atomic_write(path, canonical(first), exclusive=True)
             atomic_write(path, raw, exclusive=exclusive)
+        # A successful write return alone is not proof of a retained receipt.
+        with patch("mizu.shared_records.atomic_write"), self.assertRaises(Denied):
+            self.store.acknowledge("worker", [selected], manifest=manifest)
         with patch("mizu.shared_records.atomic_write", side_effect=racing_write):
             self.store.acknowledge("worker", [selected], manifest=manifest)
         self.assertEqual(self.receipt_path("worker", record["id"]).read_bytes(), canonical(first))

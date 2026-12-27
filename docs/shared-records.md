@@ -180,8 +180,9 @@ A SharedRecords envelope has exactly `schema` (1), `id`, `kind`, `created_at`,
 `writer`, `subject` and `payload`. Its digest is SHA-256 of the canonical
 record. The host authenticates the writer; kind policy restricts writers,
 validates structured fields and bounds the size. Project-local identities bind
-source events, never prose or arrival time. An identical retry is idempotent;
-conflicting content under the same ID is refused.
+source events, never prose or arrival time. On creation and replay the host compares
+retained bytes with the validated canonical envelope. An identical retry is
+idempotent; conflicting content under the same ID is refused.
 
 Direct delivery and wake probes use the same selection:
 
@@ -197,7 +198,8 @@ Direct delivery and wake probes use the same selection:
 - The host freezes the selected role, record IDs, digests and tokens. Only
   explicit selections from this unit's manifest can produce receipts at
   successful completion. Reading, waking and finishing alone acknowledge
-  nothing. Exact receipt replay is safe; there is no time watermark.
+  nothing. The host verifies the retained receipt before reporting success,
+  including after a concurrent retry. There is no time watermark.
 - A changed holder, route or wait revision affects new deliveries, not the
   validity of a frozen acknowledgement. The latter checks the retained
   envelope, not the mutable source, and never revives an obsolete wait.
