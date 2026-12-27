@@ -62,6 +62,27 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def evaluate_daemon(read):
+    """Deployment wake precedence for host daemon-readiness probes."""
+    from .scheduling import evaluate_daemon as evaluate
+
+    return evaluate(read)
+
+
+def dispatch_facts(**kwargs):
+    """Deployment dispatch facts built by host dispatch preparation."""
+    from .scheduling import DispatchFacts
+
+    return DispatchFacts(**kwargs)
+
+
+def evaluate_dispatch(facts):
+    """Deployment dispatch decision for host dispatch preparation."""
+    from .scheduling import evaluate_dispatch as evaluate
+
+    return evaluate(facts)
+
+
 def validate_progress(value, *, writer=None):
     """Deployment progress codec validation for host seal checks."""
     from .progress import validate_progress as validate

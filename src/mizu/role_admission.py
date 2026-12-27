@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development.scheduling import evaluate_daemon
+from mizu_development import project_config
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
@@ -225,4 +225,4 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             raise RuntimeError(f"scheduler evaluator requested unknown fact: {needed!r}")
         return value
 
-    return evaluate_daemon(read)
+    return project_config.evaluate_daemon(read)

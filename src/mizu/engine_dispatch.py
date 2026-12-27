@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
-from mizu_development.scheduling import DispatchFacts, evaluate_dispatch
+from mizu_development import project_config
 from .errors import Denied
 from mizu_development.finish import WakeBase
 from .role_admission import _wake_rule_due
@@ -90,21 +90,21 @@ class EngineDispatchMixin:
             rule_events.add(consumer_wake)
         wake_rule_due = bool(role.wake_rules and _wake_rule_due(
             base, time.time(), event_kinds=rule_events))
-        facts = DispatchFacts(
+        facts = project_config.dispatch_facts(
             event_trigger=bool(event_trigger), continuation=continuation,
             on_change=role.on_change, code_unchanged=code_unchanged,
             has_code_event=has_code_event, has_message=message_wake,
             consumer_wake=consumer_wake, has_unit_failure=unit_failure_wake,
             has_wait=has_wait, wake_rule_due=wake_rule_due,
             wake_rule_only=event_rule_only, operator_woke=operator_woke and base.observer)
-        if event_trigger and evaluate_dispatch(facts).skipped == "no-event":
+        if event_trigger and project_config.evaluate_dispatch(facts).skipped == "no-event":
             return {"skip": {"skipped": "no-event", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
         goal_changed = base.goal_changed()
         deadline = base.wait_deadline()
         prior_wait_expired = deadline is not None and time.time() >= deadline
         next_task, progress_self_admits = base.self_admission(self.config)
-        _dispatch = evaluate_dispatch(dataclasses.replace(
+        _dispatch = project_config.evaluate_dispatch(dataclasses.replace(
             facts, explicit_wake=operator_woke or goal_changed or prior_wait_expired,
             progress_self_admits=bool(progress_self_admits), has_next_task=bool(next_task)))
         if _dispatch.skipped == "unchanged":
