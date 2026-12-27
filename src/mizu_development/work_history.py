@@ -124,7 +124,7 @@ def _pointer(store, hid):
 
 def _link(store, message, hid, seq, body=None):
     if body is None:
-        body = store._body(store.queues[HISTORY_QUEUE], message["body"])
+        body = store.queues[HISTORY_QUEUE].validate_body(message["body"])
     item, ordinal = body.get("item"), body.get("ordinal")
     if (history_id(item, ordinal) != hid or message["id"] != hid or message["seq"] != seq
             or message["author"] != "host" or message.get("replaces") or message.get("deliver_at")

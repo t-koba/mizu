@@ -134,7 +134,7 @@ def _read_stored(project) -> dict:
         if (row["author"] != "host" or row["refs"] or row["deliver_at"] is not None
                 or "replaces" in row or set(row["body"]) != {PLAN}):
             raise Denied("Invalid work-order message")
-        body = store._body(declaration, row["body"])
+        body = declaration.validate_body(row["body"])
         raw = body.get(PLAN)
         if not isinstance(raw, str):
             raise Denied("Invalid work-order record")

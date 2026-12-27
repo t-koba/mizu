@@ -37,7 +37,7 @@ def bind(queues, item, bodies):
     """Validate the selected bodies and bind identities to the actual head."""
     result = {}
     for name, body in bodies.items():
-        queues._body(queues._decl(name), body)
+        queues._decl(name).validate_body(body)
         result[name] = message_id(name, item["id"], item["rev"]), body
     return result
 

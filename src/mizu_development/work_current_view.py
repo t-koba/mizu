@@ -344,7 +344,7 @@ def _place(view, state, item_id, entry):
 def _fold(work, store, view, row, state):
     if "removed" in row or row.get("replaced_by") is not None:
         raise Unfoldable("work history row is no longer live")
-    body = store._body(_history_decl(work.queues), row["body"])
+    body = _history_decl(work.queues).validate_body(row["body"])
     item_id, ordinal = body.get("item"), body.get("ordinal")
     hid = history_id(item_id, ordinal)
     if _pointer(store, hid) != row["seq"]:
@@ -440,7 +440,7 @@ def _history_event(work, store, row):
         raise Denied("Work history row is no longer live")
     if type(row.get("seq")) is not int or not isinstance(row.get("body"), dict):
         raise Denied("Malformed work history row")
-    body = store._body(_history_decl(work.queues), row["body"])
+    body = _history_decl(work.queues).validate_body(row["body"])
     item_id, ordinal = body.get("item"), body.get("ordinal")
     hid = history_id(item_id, ordinal)
     if _pointer(store, hid) != row["seq"]:

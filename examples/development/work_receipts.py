@@ -97,7 +97,7 @@ def _scan(items, queues, routes, heads, selected, apply, pending, *, project=Non
                 role = actor.removeprefix("role:")
                 token = source.token(role)
                 receipt = source.body(actor, token)
-                queues._body(queues._decl(decl.ack_queue), receipt)
+                queues._decl(decl.ack_queue).validate_body(receipt)
                 ack = _exists(queues, decl.ack_queue, token[:32], receipt, [mid])
                 if ack and not present:
                     raise Denied("Acknowledgement without a live work notice")
