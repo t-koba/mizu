@@ -1734,6 +1734,10 @@ def _run_one(project, stop, sandbox_factory, invalid, *, reconcile=True):
         return {'status': 'deferred'}
     # A declaration can disappear with no job pending. Reconcile once per
     # batch, before disk admission. A busy owner must not block other jobs.
+    if reconcile and (project.root / 'persistent').exists():
+        from .command_storage import command_storage
+        with contextlib.suppress(Busy, Denied, LimitExceeded), command_storage(project):
+            pass
     if reconcile and (project.root / 'staged').exists():
         guard = project.root / 'locks/check-cache.lock'
         # A configuration that changed under this process must not mutate

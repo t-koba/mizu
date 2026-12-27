@@ -257,21 +257,13 @@ body = {type = "string", max = 16384, required = true}
 # docs/kernel.md#drivers for schema, bounds and trust.
 # [drivers]
 
-# Persistent directories are declared [persistent.<name>] tables; absent by
-# default. Identity comes from bounded facts or, only where those cannot be
-# established, an explicit literal. Mounts are ordered fact equalities with
-# mode "ro" or "rw"; no matching rule grants no mount. No current flow consumes
-# these declarations yet: wiring existing flows comes in a later slice. See
-# docs/kernel.md#declared-persistent-directories.
-# [persistent]
+# Optional one-shot command mounts under /persistent/<name>. See
+# docs/configuration.md#persistent-command-directories. Rules are first-match.
 # [persistent.shared]
-# List every compatibility fact; mtime is included only as a selected fact.
-# identity_from = ["tier", "stage"]
-# For a literal identity, omit identity_from and set identity_value instead:
-# identity_value = "fixed-identity"
+# identity_from = ["image"]
 # mounts = [
-#     {mode = "ro", when = {tier = "shared"}},
-#     {mode = "rw", when = {tier = "local", stage = "active"}},
+#     {mode = "rw", when = {role = "worker", kind = "experiment"}},
+#     {mode = "ro", when = {role = "reviewer", kind = "exec"}},
 # ]
 
 # Host publisher outcomes for publication_ci waits default closed (record_kinds

@@ -351,7 +351,7 @@ class Sandbox:
 
     def argv(self, name: str, workspace: Path | None, script: str | tuple[str, ...], *, writable: bool,
              experiment: bool = False, source_receipt: str | None = None,
-             staged_paths: tuple[str, ...] = ()) -> list[str]:
+             staged_paths: tuple[str, ...] = (), persistent=None) -> list[str]:
         """Build the container argv from fixed floors plus policy selections.
 
         Schema/bounds: fixed floor (read-only root, cap-drop, no-new-privs,
@@ -398,6 +398,10 @@ class Sandbox:
         for mount in cfg.mounts:
             command += bind_args(mount["source"], mount["target"],
                                  readonly=True, selinux=selinux, linux=linux)
+        for key, access in (persistent or {}).items():
+            self._validate_mount_paths(str(access.path), rejected)
+            command += bind_args(str(access.path), "/persistent/" + key, readonly=access.mode == "ro",
+                                 selinux=selinux, linux=linux)
         if experiment:
             command.extend(["--tmpfs", f"/work:rw,nosuid,nodev,size={cfg.temporary_mb}m,mode=1777",
                             "--workdir", "/work"])
@@ -421,7 +425,7 @@ class Sandbox:
     def execute(self, workspace: Path | None, script: str | tuple[str, ...], *, writable: bool,
                 experiment: bool = False, timeout: int | None = None,
                 source_receipt: str | None = None, staged_paths: tuple[str, ...] = (),
-                input_data: bytes = b"", owner_marker: Path | None = None) -> dict:
+                input_data: bytes = b"", owner_marker: Path | None = None, persistent=None) -> dict:
         """Run a workspace script, or trusted argv with raw stdin and no workspace.
 
         A supervising worker owner may reserve one container name via an empty
@@ -464,14 +468,21 @@ class Sandbox:
                   "mounts": [{"source": m["source"], "target": m["target"]}
                              for m in (() if direct else self.config.sandbox.mounts)],
                   "env_keys": [] if direct else sorted(self.config.sandbox.env)}
+        if persistent:
+            if direct:
+                raise Denied("Persistent mounts require a workspace")
+            record["persistent"] = {key: {"mode": access.mode, "identity": access.identity,
+                                          "was_complete": access.was_complete}
+                                    for key, access in persistent.items()}
         if staged_paths:
             record["staged_paths"] = list(staged_paths)
         write_json(self.run_dir / "commands" / f"{operation}.started.json", record)
         launched = False
+        owners = []
         try:
             assert_no_checkpoint(self.config, env)
             argv = self.argv(name, workspace, script, writable=writable,
-                             experiment=experiment, source_receipt=source_receipt, staged_paths=staged_paths)
+                             experiment=experiment, source_receipt=source_receipt, staged_paths=staged_paths, persistent=persistent)
             if source_receipt is not None:
                 # This only reads run-local evidence. No URL, model path, cache,
                 # adapter, extraction or execution of source content is involved.
@@ -483,6 +494,9 @@ class Sandbox:
                 write_json(self.run_dir / "commands" / f"{operation}.started.json", record)
             if owner_marker is not None:
                 owner_marker.touch(exist_ok=False)
+            for access in (persistent or {}).values():
+                write_json(access.owner, {"container": name}, exclusive=True)
+                owners.append(access.owner)
             launched = True
             result = run(argv, timeout=timeout, maximum=self.config.limits.output_bytes,
                          cancel=self.cancel, env=env, input_data=input_data,
@@ -498,6 +512,9 @@ class Sandbox:
                     record["cleanup_error"] = error
                 elif owner_marker is not None:
                     owner_marker.unlink()
+                if not error or not launched:
+                    for path in owners:
+                        path.unlink()
         record["finished_at"] = now()
         write_json(self.run_dir / "commands" / f"{operation}.json", record)
         if record.get("cleanup_error"):

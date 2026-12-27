@@ -1510,7 +1510,7 @@ def _sandbox(data: dict) -> Sandbox:
         if not target.startswith("/") or any(c in target for c in ("\x00", "\n", ",", "\\")) or ".." in PurePosixPath(target).parts:
             raise ConfigError(f"{where}.target must be an absolute POSIX path without parent references")
         normalized = "/" + "/".join(part for part in PurePosixPath(target).parts if part not in ("/", "//"))
-        reserved = ("/workspace", "/work", "/tmp", "/root", "/proc", "/sys", "/dev", "/run",
+        reserved = ("/persistent", "/workspace", "/work", "/tmp", "/root", "/proc", "/sys", "/dev", "/run",
                     "/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc")
         if normalized == "/" or any(normalized == p or normalized.startswith(p + "/") for p in reserved):
             raise ConfigError(f"{where}.target must not overlay system or harness paths: {target}")
@@ -2099,6 +2099,14 @@ def load(file: Path) -> Config:
             if not _queue_allows(queues[_rule.queue].read, f"role:{_role_name}"):
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = parse_persistent(data.get("persistent", {}))
+    for declaration in persistent.values():
+        if declaration.paths:
+            continue
+        if set(declaration.identity_from) - {"execution", "image"} or any(
+                set(rule.when) - {"kind", "role"} for rule in declaration.mounts):
+            raise ConfigError(f"persistent.{declaration.name} uses unsupported command facts")
+        if "image" in declaration.identity_from and not sandbox.image:
+            raise ConfigError(f"persistent.{declaration.name} requires a pinned sandbox.image")
     drivers = parse_drivers(data.get("drivers", {}), queues, set(roles))
     settings = project_config.driver_config.parse(data, queues, roles, drivers)
     editor = editor_settings(data.get("editor", {}), queues)

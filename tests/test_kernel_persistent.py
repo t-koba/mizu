@@ -475,6 +475,57 @@ class Liveness(unittest.TestCase):
 
 
 class ConfigWiring(Fixture):
+    def test_command_mount_evidence_replacement_removal_and_cleanup_fence(self):
+        from mizu.command_storage import command_storage
+        from mizu.process import Result
+
+        base = self.file.read_text()
+        def configure(key):
+            self.file.write_text(base + (f'''
+[persistent.objects]
+identity_value = "{key}"
+mounts = [
+  {{ mode = "rw", when = {{ role = "worker", kind = "experiment" }} }},
+  {{ mode = "ro", when = {{ role = "reviewer", kind = "exec" }} }},
+]
+''' if key else ''))
+            self.config = self.project.config = load(self.file)
+
+        def invoke(role, op):
+            ctx = self.context(role)
+            result = ctx._op_exec_experiment(op, {"script": "true"})
+            return fs.read_json(ctx.run_dir / 'commands' / (result['id'] + '.json'))
+
+        configure('first')
+        root = self.project.root / 'persistent/state-objects'
+        old = root / digest(b'first')
+        with patch('mizu.sandbox.assert_no_checkpoint'), patch('mizu.sandbox.remove_container', return_value=None) as cleanup, \
+             patch('mizu.sandbox.run', return_value=Result(0, '', '', 'exited', 0)) as run:
+            self.assertNotIn('persistent', invoke('worker', 'exec'))
+            self.assertFalse(root.exists())
+            with self.assertRaises(Denied):
+                invoke('reviewer', 'exec')
+            record = invoke('worker', 'experiment')
+            self.assertEqual(record['persistent']['objects'],
+                             {'mode': 'rw', 'identity': 'first', 'was_complete': False})
+            self.assertIn('/persistent/objects', ' '.join(run.call_args.args[0]))
+            self.assertTrue(invoke('reviewer', 'exec')['persistent']['objects']['was_complete'])
+            self.assertRegex(' '.join(run.call_args.args[0]), '/persistent/objects(:ro|,readonly)')
+            configure('second')
+            cleanup.return_value = 'uncertain'
+            with self.assertRaisesRegex(Denied, 'cleanup failed'):
+                invoke('worker', 'experiment')
+            self.assertFalse(old.exists())
+            with self.assertRaisesRegex(Denied, 'recovery'):
+                invoke('worker', 'experiment')
+            configure(None)
+            with self.assertRaisesRegex(Denied, 'recovery'), command_storage(self.project):
+                pass
+            new = root / digest(b'second')
+            (new / 'owner').unlink()
+            with command_storage(self.project):
+                self.assertFalse(new.exists())
+
     def test_absent_persistent_table_is_empty(self):
         self.assertEqual(dict(self.config.persistent), {})
 
@@ -524,29 +575,14 @@ class ConfigWiring(Fixture):
         with self.assertRaisesRegex(ConfigError, "at most 32 paths"):
             parse_persistent(declaration(33))
 
-    def test_declared_table_is_exposed_on_config(self):
+    def test_configuration_rejects_unavailable_identity_facts(self):
         self.file.write_text(self.file.read_text() + '''
 [persistent.artifact]
-identity_from = ["tier", "stage"]
-mounts = [
-    {mode = "ro", when = {tier = "shared"}},
-    {mode = "rw", when = {tier = "local", stage = "active"}},
-]
-
-[persistent.fixed]
-identity_value = "fixed-identity"
+identity_from = ["tier"]
 mounts = []
 ''')
-        configured = load(self.file)
-        self.assertEqual(set(configured.persistent), {"artifact", "fixed"})
-        declaration = configured.persistent["artifact"]
-        self.assertIsInstance(declaration, PersistentDirectory)
-        self.assertEqual(declaration.identity_from, ("tier", "stage"))
-        facts = {"tier": "local", "stage": "active"}
-        self.assertEqual(identity_for(declaration, facts),
-                         digest(canonical({"tier": "local", "stage": "active"})))
-        self.assertEqual(mount_mode(declaration, facts), "rw")
-        self.assertEqual(identity_for(configured.persistent["fixed"], None), "fixed-identity")
+        with self.assertRaisesRegex(ConfigError, "unsupported command facts"):
+            load(self.file)
 
 
 if __name__ == "__main__":

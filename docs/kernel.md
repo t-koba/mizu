@@ -976,7 +976,8 @@ observation append path.
 ## Declared persistent directories
 
 A `[persistent.<name>]` declaration names a directory without assigning a
-host path. Optional `paths` select [staged child directories](configuration.md#staged-persistent-directories). Choose exactly one identity source: a nonempty `identity_from` list
+host path. See [command mounts](configuration.md#persistent-command-directories)
+for the facts supported by project configuration. Optional `paths` select [staged child directories](configuration.md#staged-persistent-directories). Choose exactly one identity source: a nonempty `identity_from` list
 whose facts are digested using `fs.canonical` and `fs.digest`, or an explicit
 `identity_value` literal used only where facts cannot be established. Combining
 the two is refused so a literal cannot silently override a declared manifest.
@@ -1006,7 +1007,8 @@ No match yields `None` without evaluating identity facts or touching storage.
 A match yields a `PersistentAccess` with `path`, `identity`, `mode`, and
 `was_complete`, or fails closed:
 
-- `ro` holds a shared lock for the whole context. It requires an existing real
+- `ro` holds a shared lock for the whole context (`exclusive=True` takes
+  the writer lock instead, for callers maintaining an exclusive owner marker). It requires an existing real
   data directory and a matching `complete` record. Missing, incomplete,
   mismatched, oversized, or corrupt state is refused without creating files.
 - `rw` holds the same lock exclusively. It validates or creates the data

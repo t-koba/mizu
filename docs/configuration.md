@@ -1433,6 +1433,46 @@ unscheduled `on_change` role without decision/work-item subscriptions is still
 woken by published-code changes; see the [scheduling contract](scheduling.md)
 for its persisted cursor and recovery semantics.
 
+## Persistent command directories
+
+By default one-shot commands have no persistent mounts. A `[persistent.<name>]`
+without staged paths grants access at `/persistent/<name>` only to matching
+synchronous `exec` and `experiment` commands (including receipt experiments).
+The namespace is reserved. Persistent shell sessions, queued jobs, verification
+and workspace-free helpers never inherit these mounts. Use [staged directories](#staged-persistent-directories)
+for queued storage instead.
+
+```toml
+[persistent.shared]
+identity_from = ["image"]
+mounts = [
+    {mode = "rw", when = {role = "worker", kind = "experiment"}},
+    {mode = "ro", when = {role = "reviewer", kind = "exec"}},
+]
+```
+
+First matching rule wins; omitted `role` or `kind` matches all values. Grant
+only between roles that trust each other's data. Choose `image` (pinned
+`sha256:` digest), `execution` (the sandbox execution key described below),
+or both. Neither binds workspace contents. Where no fact establishes
+compatibility, replace `identity_from` with `identity_value = "..."` and
+change the literal when the data becomes incompatible.
+
+Each command holds exclusive use through container removal, including readers.
+Contention refuses the call. Command evidence records each name, identity,
+mode and previous completion state. Only exit zero with successful cleanup
+marks writable data complete. A reader requires complete data; a writer may
+recover incomplete data. Acquisition is not transactional across declarations:
+a later failure can leave earlier writable directories incomplete.
+
+On matching admission and at check-runner reconciliation, the host retires
+superseded and removed instances before publishing changed ownership in
+`persistent/current`. A busy instance defers retirement. After host death or
+uncertain cleanup, an `owner` file beside the instance's `data/` blocks both
+reuse and deletion. Stop services and confirm the recorded container and
+launcher are gone before removing that marker. Never remove lock files or
+edit the ownership map. Treat the data as disposable, not durable evidence.
+
 ## Staged persistent directories
 
 By default no execution stages stored directories. To opt in, include or

@@ -103,6 +103,10 @@ class PersistentAccess:
     _committed: bool = dataclasses.field(default=False, init=False, repr=False, compare=False)
     _active: bool = dataclasses.field(default=True, init=False, repr=False, compare=False)
 
+    @property
+    def owner(self) -> Path:
+        return self.path.parent / "owner"
+
     def commit(self) -> None:
         """Signal successful writable use; publication waits for normal context exit."""
         if not self._active:
@@ -392,7 +396,7 @@ def _is_complete(instance: Path, complete: bytes, maximum: int) -> bool:
 @contextlib.contextmanager
 def access_persistent(root: Path, declaration: PersistentDirectory, facts: Mapping[str, str],
                       execution_facts: Mapping[str, str], *,
-                      blocking: bool = True) -> Iterator[PersistentAccess | None]:
+                      exclusive: bool = False, blocking: bool = True) -> Iterator[PersistentAccess | None]:
     """Access a declared instance under a trusted, host-only storage root.
 
     Expose only the yielded path in the selected mode and only for the context
@@ -414,10 +418,11 @@ def access_persistent(root: Path, declaration: PersistentDirectory, facts: Mappi
     info = _path_info(guard, stat.S_IFREG, missing_ok=writable)
     if info is not None and info.st_nlink != 1:
         raise Denied("Persistent lock must not be hardlinked")
-    acquire = fs.lock if writable else fs.shared_lock
+    acquire = fs.lock if writable or exclusive else fs.shared_lock
     with acquire(guard, blocking=blocking, create=writable):
         instance = base / fs.digest(identity.encode("utf-8"))
         _directory(instance, create=writable)
+        _require_idle(instance)
         path = instance / "data"
         existed = _path_info(path, stat.S_IFDIR, missing_ok=writable) is not None
         complete = fs.canonical({"identity": identity, "status": "complete"})
@@ -474,6 +479,7 @@ def remove_unreferenced_instance(root: Path, instance: tuple[str, str],
         # candidate while this caller waited.
         if _path_info(directory, stat.S_IFDIR, missing_ok=True) is None:
             return False
+        _require_idle(directory)
         live = is_referenced(name, identity)
         if type(live) is not bool:
             raise Denied("reference check must return a boolean")
@@ -510,3 +516,36 @@ def unreferenced(instances: Iterable[tuple[str, str]],
     """Instances with no reference, irrespective of who holds the references."""
     live = _pairs(referenced, "reference")
     return frozenset(pair for pair in _pairs(instances, "instance") if pair not in live)
+
+
+def _require_idle(instance: Path) -> None:
+    if _path_info(instance / "owner", stat.S_IFREG, missing_ok=True) is not None:
+        raise Denied("Persistent directory requires container recovery")
+
+
+def select_instances(root: Path, desired: dict[str, str], guard: Path,
+                     validate_change: Callable[[], None]) -> None:
+    """Reconcile a bounded ownership map before admission under caller exclusion."""
+    if not fs.held(guard):
+        raise Denied("Persistent selection requires exclusion")
+    _directory(root, create=True)
+    raw = b"{}\n"
+    if _path_info(root / "current", stat.S_IFREG, missing_ok=True) is not None:
+        # UTF-8/JSON escaping uses at most six bytes per character.
+        raw = fs.safe_read(root, "current", MAX_DECLARATIONS * (6 * MAX_STRING + 80))
+    try:
+        old = fs.loads_finite(raw)
+        if not isinstance(old, dict) or fs.canonical(old) != raw:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise Denied("Invalid persistent ownership record") from None
+    for entries in (old, desired):
+        if len(entries) > MAX_DECLARATIONS:
+            raise Denied("Invalid persistent ownership count")
+        _pairs(entries.items(), "persistent ownership")
+    if old != desired:
+        validate_change()
+        for pair in unreferenced(old.items(), desired.items()):
+            remove_unreferenced_instance(root, pair, lambda name, key: desired.get(name) == key,
+                                         blocking=False)
+        fs.safe_write(root, "current", fs.canonical(desired))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import check_jobs
+from .command_storage import command_storage
 from .errors import Denied
 from .fs import text_preview, write_json
 
@@ -29,8 +30,16 @@ def exec_experiment(context, op: str, args: dict) -> dict:
     if op == "exec" and context.role.persistent_exec:
         result = context.persistent_execute(args["script"])
     else:
-        result = context.sandbox.execute(context.workspace, args["script"],
-                                         writable=context.role.workspace == "write", experiment=op == "experiment", **source)
+        with command_storage(context.project, context.role.name, op) as mounts:
+            if mounts:
+                source["persistent"] = mounts
+            result = context.sandbox.execute(context.workspace, args["script"],
+                                             writable=context.role.workspace == "write",
+                                             experiment=op == "experiment", **source)
+            if mounts and result["reason"] == "exited" and result["exit_code"] == 0:
+                for access in mounts.values():
+                    if access.mode == "rw":
+                        access.commit()
     if op == "experiment":
         science = {key: args.get(key, "") for key in ("question", "comparison", "measure")}
         write_json(context.run_dir / "experiments" / f"{result['id']}.json", {**science, "command": result})
