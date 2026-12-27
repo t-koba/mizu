@@ -6,8 +6,9 @@ with the source publication or after proving terminal execution of a root.
 import stat
 
 from .errors import Busy, Denied
-from .fs import DIGEST, ID, canonical, digest, lock, now, publish_pointer, read_json, sync_dir, write_json
-from .run_records import RUN_BYTES, RUN_ID, require_unit_start, writer_records, writer_start, writer_terminal
+from .fs import DIGEST, ID, canonical, digest, lock, now, publish_pointer, write_json
+from .run_activity import clear_active
+from .run_records import RUN_ID, require_unit_start, writer_records, writer_start, writer_terminal
 from .snapshot import pointer_at
 
 MAX_PENDING = 64
@@ -184,11 +185,7 @@ def recover(store, row):
         if canonical(records) != canonical(writer_records(directory)):
             raise Denied("Continuation evidence changed during recovery")
         write_json(directory / "result.json", result, exclusive=previous is None)
-    active = store.root / "active" / (row["role"] + ".json")
-    active_record = read_json(active, {}, max_bytes=RUN_BYTES)
-    if isinstance(active_record, dict) and active_record.get("run") == row["successor"]:
-        active.unlink()
-        sync_dir(active.parent)
+    clear_active(store.root, row["role"], row["successor"], durable=True)
     settle(store, row)
     return result
 

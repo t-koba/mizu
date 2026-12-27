@@ -234,6 +234,8 @@ class Project(ProjectSettings):
         from .check_jobs import deferrals, outstanding
         from .selection import project_status
         from .storage import automatic_prune_status
+        from .run_activity import active_view
+        from .run_records import recorded_roles
         from .run_health import finish_only_rates, health_records, observed_facts
         from . import scoped_pause as _scoped_pause
         snapshot = self.snapshots.get()
@@ -301,7 +303,8 @@ class Project(ProjectSettings):
                 # so an unmet configured retention is visible where health is read.
                 "automatic_prune": automatic_prune_status(self),
                 "health": dict(health_records(self)),
-                "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
+                "active": {role: view["record"] for role in recorded_roles(self.root, "active")
+                           if (view := active_view(self.root, role))["status"] != "absent"},
                 "queues": self.queue_status(),
                 **status_fields,
                 "budget": {"used_requests": budget["used"], "limit_requests": budget["limit"],

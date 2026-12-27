@@ -8,13 +8,24 @@ import time
 
 from .config import BOUND_OUTCOME, is_outcome_name, recorded_finish_effects
 from .errors import Denied
-from .fs import DIGEST, identifier, read_json
+from .fs import DIGEST, ID, identifier, managed_directory, read_json
 
 RUN_BYTES = 1024 * 1024
 RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 # Per-run envelopes carrying activity and usage. Presence alone is not
 # terminal proof (e.g. a prepared result still needs publication).
 RUN_RECORDS = ("result.json", "child.json", "error.json")
+
+
+def recorded_roles(root, directory):
+    """List existing role records, including retired roles, without following directory links."""
+    try:
+        if managed_directory(root, directory):
+            for path in (root / directory).glob("*.json"):
+                if ID.fullmatch(path.stem):
+                    yield path.stem
+    except (Denied, OSError):
+        return
 
 
 def _directory(info):

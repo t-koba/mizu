@@ -295,13 +295,14 @@ provider-side wait. Tool spans cover Mizu bridge operations; the three
 Opaque provider work and native tools are not timed. The aggregate is persisted
 at run boundaries and does not report global concurrency. A live gauge of the
 same buckets is published alongside: whenever the current bucket changes, the
-runtime best-effort rewrites `active/<role>.json` with `activity` (the current
-bucket), `activity_since` (when the bucket started), and cumulative
-`activity_seconds` plus `activity_total_seconds`. The gauge preserves the
-admission fields (`run`, `role`, `started_at`) and never overwrites a record
-whose run id no longer matches, so a superseded write cannot clobber a newer
-run. Explain surfaces the gauge read-only in the `active` block; `yieldability`
-remains `unknown` because the gauge is an observation, not a scheduler verdict.
+runtime best-effort replaces `runs/<run>/activity.json` with `activity` (the
+current bucket), `activity_since`, `activity_seconds` and `activity_total_seconds`.
+Admission alone owns `active/<role>.json` (`run`, `role`, `started_at`) under
+role exclusion. A child or superseded run writes only its own gauge. Status
+and explain join the pointer to a matching top-level gauge at read time;
+missing or unreadable gauges leave just the admission fields. Each read is
+bounded to 64 KiB. The view is not atomic and `yieldability` remains `unknown`:
+activity is an observation, not a scheduler verdict.
 
 ## State and history
 

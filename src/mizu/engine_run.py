@@ -1011,7 +1011,7 @@ class EngineRunMixin:
         _bound_started_evidence(started, evidence.queue, evidence.cap)
         engine_admission.start_unit(project.snapshots, continuation, started)
         _observe_unit(self.config, state, started)
-        self._activate(stack, project, role_name, run_id, started_at)
+        engine_admission.activate(stack, project, role_name, run_id, started_at)
         if wait_events:
             write_json(run_dir / "wait-events.json",
                        {"run": run_id, "role": role_name, "admission": admission,

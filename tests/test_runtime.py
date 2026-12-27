@@ -849,23 +849,26 @@ class PromptProjectionTests(Fixture):
                 self.assertIn("open_work_items", json.loads(prompt))
                 self.assertEqual(json.loads(prompt)["open_work_items"]["overflow_count"], 0)
 
-    def test_active_record_reports_current_activity(self):
-        import json
-        from mizu.fs import read_json
-        from support import history_write_json as write_json
-        ctx = self.context("worker")
-        active = ctx.project.root / "active" / "worker.json"
-        write_json(active, {"run": ctx.run_dir.name, "role": "worker",
-                            "started_at": "2026-10-18T00:00:00+00:00"})
-        ctx.handle("read", {"path": "app.py"})
-        record = read_json(active)
-        self.assertEqual(record["run"], ctx.run_dir.name)
-        self.assertEqual(record["role"], "worker")
-        self.assertIn("tool:read", record["activity_seconds"])
-        # The active file is a live gauge, not a stable contract: only the
-        # current bucket is asserted for presence, not an exact value.
-        self.assertIn(record["activity"], {"tool:read", "other"})
-        self.assertIn("activity_since", record)
+    def test_live_activity_follows_the_admitted_run_without_rewriting_its_pointer(self):
+        from mizu.explain import explain
+        active = self.project.root / "active" / "worker.json"
+        replacement = "b" * 32
+
+        def observe(ctx, *_):
+            pointer = read_json(active)
+            ctx.handle("read", {"path": "app.py"})
+            self.assertEqual(read_json(active), pointer)
+            view = self.project.status()["active"]["worker"]
+            self.assertEqual(view["run"], ctx.run_dir.name)
+            self.assertIn("tool:read", view["activity_seconds"])
+            self.assertEqual(explain(self.config, self.project, "worker")["role_facts"]["active"]["record"], view)
+            # Even a gauge copied under another run must not be attributed to it.
+            write_json(active, {**pointer, "run": replacement})
+            write_json(ctx.run_dir.parent / replacement / "activity.json", read_json(ctx.run_dir / "activity.json"))
+            self.assertNotIn("activity", self.project.status()["active"]["worker"])
+
+        Engine(self.config, driver=ScriptDriver(observe)).run(self.project, "worker")
+        self.assertEqual(read_json(active)["run"], replacement)
 
     def test_child_activity_is_published_without_overwriting_role_owner(self):
         from mizu.fs import read_json
@@ -882,50 +885,6 @@ class PromptProjectionTests(Fixture):
         self.assertEqual(child["run"], ctx.run_dir.name)
         self.assertEqual(child["activity"], "tool:read")
         self.assertEqual(read_json(active), owner)
-
-    def test_activity_gauge_matches_parent_record(self):
-        from mizu.fs import read_json
-        from support import history_write_json as write_json
-        ctx = self.context("worker")
-        active = ctx.project.root / "active" / "worker.json"
-        write_json(active, {"run": ctx.run_dir.name, "role": "worker"})
-        ctx._activity_change(lambda: setattr(ctx, "_activity_operation", "verify"))
-        gauge = read_json(ctx.run_dir / "activity.json")
-        for key in ("activity", "activity_since", "activity_seconds", "activity_total_seconds"):
-            self.assertEqual(gauge[key], read_json(active)[key])
-
-    def test_active_record_ignores_superseded_run_and_explain_tolerates_legacy(self):
-        from mizu.fs import read_json
-        from support import history_write_json as write_json
-        from mizu.explain import explain
-        ctx = self.context("worker")
-        active = ctx.project.root / "active" / "worker.json"
-        write_json(active, {"run": "not-this-run", "role": "worker",
-                            "started_at": "2026-10-18T00:00:00+00:00"})
-        ctx._activity_change(lambda: setattr(ctx, "_activity_operation", "read"))
-        # A superseded run id is never overwritten by a stale context.
-        self.assertEqual(read_json(active)["run"], "not-this-run")
-        # A legacy record without activity keys still explains as current.
-        write_json(active, {"run": ctx.run_dir.name, "role": "worker",
-                            "started_at": "2026-10-18T00:00:00+00:00"})
-        reported = explain(self.config, ctx.project, "worker")["role_facts"]["active"]
-        self.assertEqual(reported["status"], "current")
-        self.assertNotIn("activity", reported["record"])
-
-    def test_explain_reports_live_activity(self):
-        from mizu.fs import read_json
-        from support import history_write_json as write_json
-        from mizu.explain import explain
-        ctx = self.context("worker")
-        active = ctx.project.root / "active" / "worker.json"
-        write_json(active, {"run": ctx.run_dir.name, "role": "worker",
-                            "started_at": "2026-10-18T00:00:00+00:00"})
-        ctx._activity_change(lambda: setattr(ctx, "_activity_operation", "read"))
-        reported = explain(self.config, ctx.project, "worker")["role_facts"]["active"]
-        self.assertEqual(reported["status"], "current")
-        self.assertEqual(reported["record"]["activity"], "tool:read")
-        self.assertIn("tool:read", reported["record"]["activity_seconds"])
-        self.assertIn("activity_since", reported["record"])
 
     def test_exact_snapshot_references_are_pinned(self):
         import json

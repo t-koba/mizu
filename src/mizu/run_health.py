@@ -408,14 +408,9 @@ def _write_health(project, role_name, record):
 
 
 def health_records(project):
-    """Include retired roles; never enumerate through a directory link."""
-    try:
-        if managed_directory(project.root, "health"):
-            for path in (project.root / "health").glob("*.json"):
-                if ID.fullmatch(path.stem):
-                    yield path.stem, read_health(project, path.stem)
-    except (Denied, OSError):
-        return
+    from .run_records import recorded_roles
+    for role in recorded_roles(project.root, "health"):
+        yield role, read_health(project, role)
 
 
 def reset_health(project):

@@ -427,7 +427,8 @@ def reset_role_sessions(config, project, role_name: str) -> dict:
         raise ConfigError("Invalid role name for session reset")
     if role_name not in config.roles:
         raise ConfigError(f"Session reset role is not configured: {role_name}")
-    if (project.root / "active" / f"{role_name}.json").exists():
+    from .run_activity import active_pointer
+    if active_pointer(project.root, role_name) is not None:
         raise Denied(f"Session reset refused: role {role_name} has an active run")
     sessions_dir = project.root / "sessions" / role_name
     removed_sessions = sorted(d.name for d in sessions_dir.iterdir()) if sessions_dir.is_dir() else []

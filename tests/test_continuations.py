@@ -525,14 +525,8 @@ class EngineContinuationTests(ContinuationFixture):
         self.assertEqual((directory / ".new-abandoned").read_bytes(), b"uncommitted start bytes")
 
     def test_crash_after_started_before_active_pointer_never_dispatches(self):
-        from mizu import runtime
         original, _ = self.committed()
-        write = runtime.write_json
-        def crash(path, value, **kwargs):
-            if path == self.project.root / "active/worker.json":
-                raise OSError("crash before active pointer")
-            return write(path, value, **kwargs)
-        with patch.object(runtime, "write_json", side_effect=crash):
+        with patch("mizu.run_activity.safe_write", side_effect=OSError("crash before active pointer")):
             with self.assertRaisesRegex(OSError, "crash before active pointer"):
                 self.engine.run(self.project, "worker")
         started = read_json(self.store.root / "runs" / original["successor"] / "started.json")
@@ -574,7 +568,8 @@ class EngineContinuationTests(ContinuationFixture):
         result["continuation"] = identity(original)
         write_json(directory / "result.json", result)
         before = (directory / "started.json").read_bytes(), (directory / "result.json").read_bytes()
-        write_json(self.project.root / "active/worker.json", {"run": original["successor"]})
+        write_json(self.project.root / "active/worker.json",
+                   {"run": original["successor"], "role": "worker", "started_at": now()})
         _, later = self.seal(outcome="wait")
         self.store.publish(later)
         self.assertEqual(self.engine.run(self.project, "worker"), result)

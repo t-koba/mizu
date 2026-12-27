@@ -14,6 +14,7 @@ from pathlib import Path
 from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import loads_finite, now, safe_read_managed, unique_object
+from .run_activity import active_view
 from .wake_evidence import WakeSample
 
 # These records are small control-plane facts, never histories or logs.
@@ -79,21 +80,15 @@ def _control(project) -> dict:
     return {"status": "current", "record": selected}
 
 
-def _role_record(project, role: str, directory: str, fields: tuple[str, ...]) -> dict:
-    status, record = _read_record(project.root, f"{directory}/{role}.json")
+def _health(project, role):
+    fields = ("consecutive_failures", "last_run", "updated_at")
+    status, record = _read_record(project.root, f"health/{role}.json")
     if status != "current":
         return {"status": status, "record": None}
     selected = {key: record[key] for key in fields if key in record}
-    if directory == "health":
-        if ("consecutive_failures" not in selected or
-                type(selected["consecutive_failures"]) is not int or selected["consecutive_failures"] < 0):
-            return {"status": "unavailable", "record": None}
-        if "last_run" in selected and selected["last_run"] is not None and not _run_id(selected["last_run"]):
-            return {"status": "unavailable", "record": None}
-        if "updated_at" not in selected or not _timestamp(selected["updated_at"]):
-            return {"status": "unavailable", "record": None}
-    elif (selected.get("role") != role or not _run_id(selected.get("run"))
-          or not _timestamp(selected.get("started_at"))):
+    if (type(selected.get("consecutive_failures")) is not int or selected["consecutive_failures"] < 0
+            or selected.get("last_run") is not None and not _run_id(selected["last_run"])
+            or not _timestamp(selected.get("updated_at"))):
         return {"status": "unavailable", "record": None}
     return {"status": "current", "record": selected}
 
@@ -172,7 +167,7 @@ def _selection(config, role) -> dict:
 def _last_outcome(project, health, role_name: str) -> dict:
     """Report the last completed run outcome from one bounded run-record read.
 
-    Schema: ``health`` is the ``_role_record`` health projection; its record
+    Schema: ``health`` is the ``_health`` projection; its record
     may carry ``last_run``. Reads only ``runs/<id>/result.json`` then
     ``runs/<id>/error.json`` through the bounded record reader and reports
     scalar ``kind``/``status``/``finished_at``. Identity: the record must
@@ -259,11 +254,8 @@ def explain(config, project, role_name: str) -> dict:
     snapshot = _snapshot(base, config, role_name)
     disposition = (config.deployment.progress_disposition(base.record, config, role_name)
                    if base.observer or snapshot["status"] == "current" else "unavailable")
-    health = _role_record(project, role_name, "health",
-                          ("consecutive_failures", "last_run", "updated_at"))
-    active = _role_record(project, role_name, "active",
-                            ("run", "role", "started_at", "activity",
-                             "activity_since", "activity_seconds", "activity_total_seconds"))
+    health = _health(project, role_name)
+    active = active_view(project.root, role_name)
     triggers = {"configured_profile": role.profile, "selector": role.selector,
                 "daemon": role.daemon, "interval_seconds": role.interval_seconds,
                 "calendar": list(role.calendar), "on_change": role.on_change,

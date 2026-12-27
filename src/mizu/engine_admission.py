@@ -14,6 +14,7 @@ from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Busy, Cancelled, Denied, InfraExceeded, RunDeadlineExceeded
 from .fs import ID, held, mkdir, sync_dir, write_json
 from .project import Project
+from .run_activity import activate
 from .wake_evidence import read_cursor
 
 
@@ -110,17 +111,6 @@ class EngineAdmissionMixin:
         recovery = safe_point.guard(project.snapshots, role_name) if role.workspace == "write" else None
         return elapsed, recovery
 
-    @staticmethod
-    def _activate(stack, project, role_name, run_id, started_at):
-        """The role lock owns the active pointer, including across selector retries."""
-        from .runtime import write_json
-        path = project.root / "active" / f"{role_name}.json"
-        def clear():
-            with contextlib.suppress(OSError):
-                path.unlink(missing_ok=True)
-        stack.callback(clear)
-        write_json(path, {"run": run_id, "role": role_name, "started_at": started_at})
-
     def _selection_retry_wait(self, context, project: Project, stack: contextlib.ExitStack,
                               selection_role: Role, role_name: str, wait_seconds: float,
                               *, next_delay=None) -> None:
@@ -175,6 +165,6 @@ class EngineAdmissionMixin:
         elif read_cursor(project, role_name) != context.role_cursor:
             raise Denied("Observer completion changed during selection retry; start a new unit")
         if context._run_started_at is not None:
-            self._activate(stack, project, role_name, context.run_dir.name, context._run_started_at)
+            activate(stack, project, role_name, context.run_dir.name, context._run_started_at)
         context._admission_id = identities[-1] if identities else None
         context._slot_lease = True
