@@ -939,46 +939,52 @@ class SessionContinuityTests(Fixture):
         self.assertNotEqual(self._key("worker", before_settings), before)
 
     def test_reset_clears_sessions_and_stores(self):
-        from mizu.engine_config import reset_role_sessions
-        from mizu.pi_durable_store import store_path_for
+        from mizu.cli import execute, parser
         sessions = self.project.root / "sessions" / "worker"
         (sessions / "abc123").mkdir(parents=True)
         (sessions / "abc123" / "session.json").write_text("{}")
         store = store_path_for(self.config.data, "sample", "worker", "abc123")
         store.parent.mkdir(parents=True)
         store.write_text("x")
-        receipt = reset_role_sessions(self.config, self.project, "worker")
-        self.assertEqual(receipt["removed_sessions"], ["abc123"])
-        self.assertEqual(receipt["removed_stores"], ["abc123"])
+        args = parser().parse_args(["--config", str(self.file), "session", "reset",
+                                    "sample", "--role", "worker"])
+        receipt = execute(args)
+        self.assertEqual(receipt, {"role": "worker", "project": "sample",
+                                   "removed_sessions": ["abc123"], "removed_stores": ["abc123"]})
         self.assertFalse(sessions.exists())
         self.assertFalse(store.exists())
 
+    def test_reset_checks_both_roots_before_removing_either(self):
+        from mizu.engine_config import reset_role_sessions
+        from mizu.errors import Denied
+        sessions = self.project.root / "sessions" / "worker"
+        sessions.mkdir(parents=True)
+        other = self.config.data / "other"
+        (other / "worker").mkdir(parents=True)
+        durable = self.config.data / "durable"
+        durable.mkdir(exist_ok=True)
+        try:
+            (durable / self.project.name).symlink_to(other, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        with self.assertRaises(Denied):
+            reset_role_sessions(self.config, self.project, "worker")
+        self.assertTrue(sessions.is_dir())
+        self.assertTrue((other / "worker").is_dir())
+
     def test_reset_refuses_unknown_role_and_active_run(self):
         from mizu.engine_config import reset_role_sessions
-        from mizu.errors import ConfigError, Denied
-        from mizu.fs import write_json
+        from mizu.admission import role_exclusion
+        from mizu.errors import Busy, Denied
+        from mizu.fs import lock, now, write_json
         with self.assertRaises(ConfigError):
             reset_role_sessions(self.config, self.project, "ghost")
-        active = self.project.root / "active" / "worker.json"
-        write_json(active, {"run": "live"})
-        try:
-            with self.assertRaises(Denied):
-                reset_role_sessions(self.config, self.project, "worker")
-        finally:
-            active.unlink()
-
-    def test_reset_cli_parses_and_executes(self):
-        from mizu.cli import execute, parser
-        sessions = self.project.root / "sessions" / "worker"
-        (sessions / "abc123").mkdir(parents=True)
-        args = parser().parse_args(["--config", str(self.file), "session", "reset",
-                                    "sample", "--role", "worker"])
-        self.assertEqual(args.session_command, "reset")
-        receipt = execute(args)
-        self.assertEqual(receipt["role"], "worker")
-        self.assertEqual(receipt["removed_sessions"], ["abc123"])
-        self.assertFalse(sessions.exists())
-
+        with lock(role_exclusion(self.project.root, "worker")), self.assertRaises(Busy):
+            reset_role_sessions(self.config, self.project, "worker")
+        write_json(self.project.root / "active/worker.json",
+                   {"run": "a" * 32, "role": "worker", "started_at": now()})
+        with self.assertRaises(Denied):
+            reset_role_sessions(self.config, self.project, "worker")
 
 
 class AuthPathTests(Fixture):

@@ -7,12 +7,12 @@ import time
 import uuid
 
 from . import pending_units, delegation_gates, dispatch_evidence, lock_diagnostics, safe_point
-from .admission import admission, role_exclusion
+from .admission import admission, role_exclusion, session_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import Busy, Cancelled, Denied, InfraExceeded, RunDeadlineExceeded
-from .fs import ID, held, mkdir, sync_dir, write_json
+from .fs import ID, held, mkdir, shared_lock, sync_dir, write_json
 from .project import Project
 from .run_activity import activate
 from .wake_evidence import read_cursor
@@ -134,7 +134,14 @@ class EngineAdmissionMixin:
                 delegation_gates.refuse_live_tree(context._reservation_view, "Writer retry")
                 context.close_exec()
                 before = workspace_digest(project)
-        stack.close()
+        # The context keeps its session and history handle. Transfer protection
+        # before releasing admission; even failed re-entry needs it until close.
+        with contextlib.ExitStack() as retained:
+            retained.enter_context(shared_lock(session_exclusion(project.root, role_name), blocking=False))
+            try:
+                stack.close()
+            finally:
+                stack.enter_context(retained.pop_all())
         idle = self.config.limits.idle_seconds
         while True:
             if self.stop.is_set() or context.host_cancelled():

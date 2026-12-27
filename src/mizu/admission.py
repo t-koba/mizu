@@ -1,9 +1,8 @@
 """Local cross-process FIFO admission, separate from active execution locks.
 
 The queue orders the admissions; a role's exclusion is a different thing, and
-its path is defined here because the admission is what takes it. A live
-invocation holds its role's exclusion for the whole run, so the kernel
-releases it exactly when the invocation ends.
+its path is defined here because the admission is what takes it. An invocation
+holds its role exclusion while admitted, not across a released selector wait.
 """
 from __future__ import annotations
 
@@ -49,7 +48,7 @@ def queue_state_path(root_or_config) -> Path:
 
 
 def role_exclusion(project: Path, role: str) -> Path:
-    """Return the lock a live invocation of ``role`` holds for its whole run.
+    """Return the lock held throughout an admission of ``role``.
 
     Every caller that must exclude a live role takes this path, so the
     exclusion the invocation holds and the exclusion another caller avoids
@@ -59,6 +58,13 @@ def role_exclusion(project: Path, role: str) -> Path:
     never raises.
     """
     return project / "locks" / f"run-{role}.lock"
+
+
+def session_exclusion(project: Path, role: str) -> Path:
+    """Reset takes this exclusively alongside role exclusion. Session users
+    outside dispatch admission share it without blocking other dispatches.
+    """
+    return project / "locks" / f"session-{role}.lock"
 
 
 def check_slot_exclusion(project: Path, slot: int) -> Path:

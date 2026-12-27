@@ -1686,7 +1686,9 @@ conversation (applied per submission, keeping prompt caches warm), and adapter u
 keep it unless they declare a store-incompatible change. Other engines keep rotation on
 any effective change outside their live keys. The explicit fresh start is
 `mizu session reset PROJECT --role ROLE`, which deletes that role's persistent sessions
-and durable stores (refused while the role has an active run). It also deletes the
+and durable stores. Reset refuses a busy role, a selector retry retaining its
+session, a consultation using its history, or a remaining active pointer.
+Both directory paths must be free of links. Reset also deletes the
 current dispatch-order counter; the next persistent dispatch starts a reset-distinct
 measurement sequence, so retained old and new run evidence cannot be paired together.
 Usage and age rotation bounds still apply to every engine.

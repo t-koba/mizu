@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import platform
-from .admission import admission
+from .admission import admission, session_exclusion
+from .fs import shared_lock
 from .engine_admission import fresh_directory
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -267,6 +268,7 @@ class EngineCollaborationMixin:
         live = mode.live
         workspace = parent.workspace if live else run_dir / "input"
         kind = mode.label
+        resources = contextlib.ExitStack()
         ctx = None
         try:
             # Async launch passes the identity it recorded before runner claim.
@@ -281,6 +283,12 @@ class EngineCollaborationMixin:
                     write_json(run_dir / "started.json", {**attempt, "profile": role.profile})
                     identity["profile"] = role.profile
             if not live:
+                resources.callback(shutil.rmtree, workspace, ignore_errors=True)
+                # Isolated consultants have no role exclusion but can share
+                # the role's history. Contention fails only this child.
+                if "input_history" in role.capabilities:
+                    resources.enter_context(shared_lock(
+                        session_exclusion(parent.project.root, role.name), blocking=False))
                 parent.project.snapshots.materialize(snap, workspace, durable=False)
             driver = self.resolve(role.profile)
             if live and getattr(driver, "requires_sandbox", True) and any(
@@ -346,5 +354,4 @@ class EngineCollaborationMixin:
                     ctx.closed = True
                     ctx.close_resources(parent if live and not mode.asynchronous else None)
             finally:
-                if not live:
-                    shutil.rmtree(workspace, ignore_errors=True)
+                resources.close()

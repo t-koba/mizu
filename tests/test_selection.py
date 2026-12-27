@@ -531,6 +531,10 @@ class SelectionTests(SelectionFixture):
             # A peer can keep working across an idle evaluation and
             # finish before the alternate actually becomes eligible.
             if not waits:
+                # The conversation is still in use even without an active pointer.
+                from mizu.engine_config import reset_role_sessions
+                with self.assertRaises(Busy):
+                    reset_role_sessions(self.config, self.project, role.name)
                 engine._admit(self.project, role.name, role, other, wait=False)
             elif len(waits) == 1:
                 other.close()

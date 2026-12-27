@@ -162,8 +162,9 @@ context parts known together share a transaction. SQLite versions before
 3.51.3 use the rollback journal because earlier upstream WAL versions have a
 documented rare reset/checkpoint corruption race (patched backports also stay
 on rollback journaling); newer versions use WAL. Explicit
-role-session reset closes the handle before deleting the private database and
-its sidecars.
+role-session reset refuses to delete the database and its sidecars while the
+role holds admission, a selector wait retains the context or an isolated
+consultation uses role history.
 
 Records survive compaction and session rotation and disappear only with the
 existing explicit role-session reset (`sessions/<role>` is deleted); they are

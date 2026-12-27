@@ -659,14 +659,23 @@ class EngineTests(Fixture):
         with self.assertRaises(Denied):
             Engine(self.config, driver=ScriptDriver()).request_child(self.context(), "delegate", {"request": "x", "roles": ["helper", "other"]})
 
-    def test_consult_role_is_operator_chosen_not_hardcoded(self):
-        import dataclasses
-        role = dataclasses.replace(self.config.roles["consult"], name="advisor")
-        config = dataclasses.replace(self.config, roles={**self.config.roles, "advisor": role})
-        engine = Engine(config, driver=ScriptDriver())
+    def test_consult_protects_its_own_role_history_from_reset(self):
+        from mizu.engine_config import reset_role_sessions
+        advisor = dataclasses.replace(self.config.roles["consult"], name="advisor",
+                                      capabilities=("input_history", "finish"))
+        config = dataclasses.replace(self.config, roles={**self.config.roles, "advisor": advisor})
+
+        def answer(ctx, *_):
+            with self.assertRaises(Busy):
+                reset_role_sessions(config, self.project, "advisor")
+            ctx.handle("finish", {"summary": "Independent answer"})
+
+        engine = Engine(config, driver=ScriptDriver(answer))
         result = self.admitted_call(engine, "consult", {"request": "q?", "roles": ["advisor"]})
         self.assertEqual(result["roles"], ["advisor"])
+        self.assertEqual(result["answers"][0]["answer"], "Independent answer")
         self.assertNotIn("aggregation", result)
+        reset_role_sessions(config, self.project, "advisor")
 
     def test_consult_uses_answering_role_own_profile(self):
         seen = []

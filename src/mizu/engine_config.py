@@ -409,39 +409,35 @@ def session_record(context, profile, settings):
 
 
 def reset_role_sessions(config, project, role_name: str) -> dict:
-    """Delete one role's persistent sessions and durable stores (explicit reset).
-
-    Schema: receipt ``{"project", "role", "removed_sessions", "removed_stores"}``
-    naming deleted session keys and store directories. Session identity
-    deliberately almost never rotates for pi-durable, so this is the
-    operator's explicit fresh start. Bounds: one role's directories only;
-    nothing outside ``sessions/<role>`` and ``durable/<project>/<role>`` is
-    touched. Trust: operator CLI invocation. Failure: ``ConfigError`` for an
-    unknown role, ``Denied`` while the role has an active run (reset after
-    it finishes); filesystem errors propagate loudly, never half-silently.
+    """Remove one idle role's session state. Validate both trees before
+    deleting either; an I/O failure during deletion propagates to the operator.
     """
-    from .fs import ID
-    from .errors import Denied
     import shutil
-    if not isinstance(role_name, str) or not ID.fullmatch(role_name):
-        raise ConfigError("Invalid role name for session reset")
-    if role_name not in config.roles:
-        raise ConfigError(f"Session reset role is not configured: {role_name}")
-    from .run_activity import active_pointer
-    if active_pointer(project.root, role_name) is not None:
-        raise Denied(f"Session reset refused: role {role_name} has an active run")
-    sessions_dir = project.root / "sessions" / role_name
-    removed_sessions = sorted(d.name for d in sessions_dir.iterdir()) if sessions_dir.is_dir() else []
-    if sessions_dir.is_dir():
-        shutil.rmtree(sessions_dir)
+    from .admission import role_exclusion, session_exclusion
+    from .fs import ID, lock, managed_directory
     from .pi_durable_store import _safe_name
-    stores_dir = (config.data / "durable" / _safe_name(project.name, "project")
-                  / _safe_name(role_name, "role"))
-    removed_stores = sorted(d.name for d in stores_dir.iterdir() if d.is_dir()) if stores_dir.is_dir() else []
-    if stores_dir.is_dir():
-        shutil.rmtree(stores_dir)
-    return {"project": project.name, "role": role_name,
-            "removed_sessions": removed_sessions, "removed_stores": removed_stores}
+    from .run_activity import active_pointer
+
+    if not isinstance(role_name, str) or not ID.fullmatch(role_name) or role_name not in config.roles:
+        raise ConfigError("Session reset requires a configured role")
+    sessions = f"sessions/{role_name}"
+    stores = f"durable/{_safe_name(project.name, 'project')}/{role_name}"
+    with (lock(role_exclusion(project.root, role_name), blocking=False),
+          lock(session_exclusion(project.root, role_name), blocking=False)):
+        if active_pointer(project.root, role_name) is not None:
+            raise Denied(f"Session reset refused: role {role_name} has an active run")
+        receipt = {"project": project.name, "role": role_name}
+        targets = []
+        for root, name, key in ((project.root, sessions, "removed_sessions"),
+                                (config.data, stores, "removed_stores")):
+            receipt[key] = []
+            if managed_directory(root, name):
+                path = root / name
+                receipt[key] = sorted(d.name for d in path.iterdir() if key == "removed_sessions" or d.is_dir())
+                targets.append(path)
+        for path in targets:
+            shutil.rmtree(path)
+        return receipt
 
 
 def session_generation(session_dir) -> int:
