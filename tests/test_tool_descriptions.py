@@ -1,11 +1,10 @@
 import re
 import unittest
 
-from mizu.protocol import definitions, granted_manuals, tool_definitions
+from mizu.protocol import GRANTED_MANUALS, tool_definitions
+from support import TOOL_DEFINITIONS
 from mizu_development import project_config
 
-DEFINITIONS = definitions(project_config)
-GRANTED_MANUALS = granted_manuals(project_config)
 
 
 PURPOSE_PREFIXES = {
@@ -90,19 +89,19 @@ HISTORY_WORDING = re.compile(
 
 class ToolDescriptionTests(unittest.TestCase):
     def test_purpose_effect_openers(self):
-        self.assertEqual(DEFINITIONS.keys(), PURPOSE_PREFIXES.keys())
-        for tool, (description, _) in DEFINITIONS.items():
+        self.assertEqual(TOOL_DEFINITIONS.keys(), PURPOSE_PREFIXES.keys())
+        for tool, (description, _) in TOOL_DEFINITIONS.items():
             with self.subTest(tool=tool):
                 prefix = PURPOSE_PREFIXES[tool]
                 self.assertTrue(description.startswith(prefix), f"Expected opening: {prefix!r}")
 
     def test_no_history_wording(self):
-        for tool, (description, _) in DEFINITIONS.items():
+        for tool, (description, _) in TOOL_DEFINITIONS.items():
             with self.subTest(tool=tool):
                 self.assertNotRegex(description, HISTORY_WORDING)
 
     def test_search_marks_results_external_untrusted(self):
-        description = DEFINITIONS["search"][0]
+        description = TOOL_DEFINITIONS["search"][0]
         self.assertIn("external-untrusted", description)
         self.assertIn("source trust, not authorization", description)
         self.assertIn("own grants and validation", description)
@@ -110,10 +109,10 @@ class ToolDescriptionTests(unittest.TestCase):
     def test_description_byte_budget(self):
         # The rewritten manual plus the declared queue tools must stay at or
         # below this measured size.
-        self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 28_500)
+        self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in TOOL_DEFINITIONS.values()), 28_500)
 
     def test_queue_write_documents_generic_write_gate(self):
-        description = DEFINITIONS["queue_write"][0]
+        description = TOOL_DEFINITIONS["queue_write"][0]
         self.assertIn("generic_write = true", description)
 
 
@@ -124,9 +123,9 @@ class GrantAwareDescriptionTests(unittest.TestCase):
         return tools[0] if len(tools) == 1 else None
 
     def test_gates_are_parts_of_the_default_manuals(self):
-        for name, (grant, text, _, hidden) in GRANTED_MANUALS.items():
+        for name, (grant, text, _, hidden) in (GRANTED_MANUALS | project_config.granted_manuals()).items():
             with self.subTest(name=name):
-                description, schema = DEFINITIONS[name]
+                description, schema = TOOL_DEFINITIONS[name]
                 self.assertTrue(grant)
                 self.assertEqual(description.count(text), 1)
                 self.assertTrue(description.endswith(text))
@@ -155,8 +154,8 @@ class GrantAwareDescriptionTests(unittest.TestCase):
             with self.subTest(operation=operation):
                 narrow = self.tool((operation,), operation)
                 full = self.tool((operation, "check_job"), operation)
-                self.assertEqual(full["description"], DEFINITIONS[operation][0])
-                self.assertEqual(full["inputSchema"], DEFINITIONS[operation][1])
+                self.assertEqual(full["description"], TOOL_DEFINITIONS[operation][0])
+                self.assertEqual(full["inputSchema"], TOOL_DEFINITIONS[operation][1])
                 self.assertNotIn("mode=async", narrow["description"])
                 self.assertNotIn("check_job", narrow["description"])
                 self.assertNotIn("mode", narrow["description"])
@@ -169,7 +168,7 @@ class GrantAwareDescriptionTests(unittest.TestCase):
     def test_verify_hides_queued_collection_without_check_job(self):
         narrow = self.tool(("verify",), "verify")
         full = self.tool(("verify", "check_job"), "verify")
-        self.assertEqual(full["description"], DEFINITIONS["verify"][0])
+        self.assertEqual(full["description"], TOOL_DEFINITIONS["verify"][0])
         self.assertNotIn("check_job", narrow["description"])
         self.assertIn("return their result directly", narrow["description"])
 
@@ -177,5 +176,5 @@ class GrantAwareDescriptionTests(unittest.TestCase):
         operation = "work_items_transition"
         narrow = self.tool((operation,), operation)
         full = self.tool((operation, "work_items_reopen"), operation)
-        self.assertEqual(full["description"], DEFINITIONS[operation][0])
+        self.assertEqual(full["description"], TOOL_DEFINITIONS[operation][0])
         self.assertNotIn("work_items_reopen", narrow["description"])

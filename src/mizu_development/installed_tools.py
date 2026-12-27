@@ -36,7 +36,7 @@ def definition(name, config, role):
 def _check_request(context, operation, args):
     from mizu.protocol import grant_aware_definition, operation_allowed, validate
     capabilities = context.role.capabilities
-    if not operation_allowed(operation, capabilities):
+    if not operation_allowed(operation, capabilities, context.config.deployment):
         raise Denied(f"Role has no capability: {operation}")
     if _OPERATIONS[operation][0] is work_protocol:
         work_tools.check_source(context)

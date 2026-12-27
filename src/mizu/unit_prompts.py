@@ -22,7 +22,7 @@ from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
-from .protocol import definitions, tool_definitions
+from .protocol import DEFINITIONS, definitions, tool_definitions
 from .report import previous as _previous_report
 from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
 
@@ -342,7 +342,7 @@ def _previous_state(context: Context, cursor) -> dict | None:
     snapshot = context.snapshot
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("summary"), str):
         return None
-    properties = definitions(context.config.deployment)["finish"][1]["properties"]
+    properties = DEFINITIONS["finish"][1]["properties"]
     prose = {}
     for field in ("summary", "state"):
         if field not in snapshot:

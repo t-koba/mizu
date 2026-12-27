@@ -483,16 +483,6 @@ _HOST_STATE_READ_CAPABILITIES = {
     "input_history_read": frozenset({"input_history"}),
 }
 
-_STATE_READ_CACHE = {}
-
-
-def state_read_capabilities(deployment):
-    cached = _STATE_READ_CACHE.get(id(deployment))
-    if cached is None:
-        cached = _STATE_READ_CACHE[id(deployment)] = {
-            **deployment.indirect_capabilities(), **_HOST_STATE_READ_CAPABILITIES}
-    return cached
-
 #: The queue tools share one capability: the grant names the part of the
 #: kernel, not each operation over it.
 KERNEL_CAPABILITIES = {
@@ -504,20 +494,11 @@ KERNEL_CAPABILITIES = {
     "queue_remove": frozenset({"queues"}),
 }
 
-# Additional explicitly granted work operations are distinct from read tools
-# and from kernel queue operations.
-_INDIRECT_CACHE = {}
-
-
-def indirect_capabilities(deployment):
-    cached = _INDIRECT_CACHE.get(id(deployment))
-    if cached is None:
-        cached = _INDIRECT_CACHE[id(deployment)] = {
-            "child": frozenset(CHILD_REQUESTS),
-            **state_read_capabilities(deployment),
-            **KERNEL_CAPABILITIES,
-        }
-    return cached
+HOST_INDIRECT = {
+    "child": frozenset(CHILD_REQUESTS),
+    **_HOST_STATE_READ_CAPABILITIES,
+    **KERNEL_CAPABILITIES,
+}
 
 
 #: Manuals naming an option or tool with its own grant: grant, gated text,
@@ -530,16 +511,6 @@ GRANTED_MANUALS = {
                " The configured checks run in this call and return their result directly.", ()),
 }
 
-_GRANTED_MANUALS_CACHE = {}
-
-
-def granted_manuals(deployment):
-    cached = _GRANTED_MANUALS_CACHE.get(id(deployment))
-    if cached is None:
-        cached = _GRANTED_MANUALS_CACHE[id(deployment)] = {
-            **GRANTED_MANUALS, **deployment.granted_manuals()}
-    return cached
-
 
 def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict] | None:
     """Return the effective wire contract, or None for an unavailable operation."""
@@ -547,13 +518,13 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
         return finish_definition(role.finish_outcomes, config=config, role=role)
     deployment = getattr(config, "deployment", None) or project_config
     definition = (deployment.tool_definition(name, config, role) if deployment.has_tool_definition(name)
-                  else definitions(deployment)[name])
+                  else DEFINITIONS[name])
     if definition is None:
         return None
     description, schema = definition
     if name == "child":
         return child_definition(capabilities, config, role)
-    gate = granted_manuals(deployment).get(name)
+    gate = GRANTED_MANUALS.get(name) or deployment.granted_manuals().get(name)
     if gate is None or gate[0] in capabilities:
         return description, schema
     _, text, replacement, hidden = gate
@@ -561,38 +532,32 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
     return description.replace(text, replacement, 1), {**schema, "properties": properties}
 
 
-_DEFINITIONS_CACHE = {}
-
-
 def definitions(deployment):
-    cached = _DEFINITIONS_CACHE.get(id(deployment))
-    if cached is None:
-        cached = _DEFINITIONS_CACHE[id(deployment)] = {
-            **deployment.tool_definitions(), **DEFINITIONS}
-    return cached
+    return deployment.tool_definitions() | DEFINITIONS
 
 
 def operation_allowed(operation: str, capabilities, deployment=None) -> bool:
     if operation == DRIVER_CALL_OPERATION:
         return "driver_tools" in set(capabilities or ())
-    if deployment is None:
-        deployment = project_config
-    if operation not in definitions(deployment):
-        return False
     if operation in UNGATED_READ_OPS:
         return True
-    gates = indirect_capabilities(deployment).get(operation)
+    if operation in DEFINITIONS:
+        gates = HOST_INDIRECT.get(operation)
+    elif deployment is not None and deployment.has_tool_definition(operation):
+        gates = deployment.indirect_capabilities().get(operation)
+    else:
+        return False
     return bool(gates & set(capabilities)) if gates is not None else operation in capabilities
 
 
 def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
                      config: Config | None = None) -> list[dict]:
     granted = set(capabilities)
-    available = definitions(getattr(config, "deployment", None) or project_config)
+    deployment = getattr(config, "deployment", None) or project_config
+    available = definitions(deployment)
     operations = [name for name in capabilities if name in available]
     operations += [name for name in UNGATED_READ_OPS if name not in operations and name in available]
-    deployment = getattr(config, "deployment", None) or project_config
-    indirect = tuple(indirect_capabilities(deployment))
+    indirect = ("child", *deployment.indirect_capabilities(), *_HOST_STATE_READ_CAPABILITIES, *KERNEL_CAPABILITIES)
     operations += [name for name in indirect
                    if name not in granted and operation_allowed(name, granted, deployment)]
     tools = []

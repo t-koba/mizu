@@ -61,7 +61,7 @@ from .project import Project
 from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only)
-from .protocol import (DRIVER_CALL_OPERATION, DRIVER_CALL_SCHEMA, definitions,
+from .protocol import (DRIVER_CALL_OPERATION, DRIVER_CALL_SCHEMA, DEFINITIONS,
                       operation_allowed, tool_definitions, validate)
 from .report import publish
 from .sandbox import Sandbox, cleanup
@@ -118,16 +118,6 @@ def _is_observational_operation(operation: str, arguments: dict, result=None, de
         return True
     replay_argument = REPLAYABLE_READ_ARGUMENTS.get(operation)
     return replay_argument is not None and replay_argument in arguments
-
-
-_TOOL_HANDLERS = {}
-
-
-def _tool_handlers(deployment):
-    cached = _TOOL_HANDLERS.get(id(deployment))
-    if cached is None:
-        cached = _TOOL_HANDLERS[id(deployment)] = deployment.tool_handlers()
-    return cached
 
 
 @dataclasses.dataclass
@@ -512,7 +502,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 validate(arguments, DRIVER_CALL_SCHEMA)
             elif operation != "finish" and not self.config.deployment.has_tool_handler(operation):
                 # Seal and installed handlers validate on direct dispatch too.
-                validate(arguments, definitions(self.config.deployment)[operation][1])
+                validate(arguments, DEFINITIONS[operation][1])
             self.operation_active.set()
             self._activity_change(lambda: setattr(self, "_activity_operation", operation),
                                   count="tool_call:" + operation)
@@ -563,7 +553,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                                           deployment=self.config.deployment)
             handler = self._DISPATCH.get(op)
             if handler is None:
-                handler = _tool_handlers(self.config.deployment).get(op)
+                handler = self.config.deployment.tool_handlers().get(op)
             if handler is None:
                 raise Denied("Unknown operation")
             result = handler(self, args)
