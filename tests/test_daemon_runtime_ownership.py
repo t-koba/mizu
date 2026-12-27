@@ -331,7 +331,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
         config = self._settled_daemon_project()
         worker = dataclasses.replace(config.roles["worker"], event_wakes=("unit_failure",))
         config = dataclasses.replace(config, roles={**config.roles, "worker": worker},
-                                     limits=dataclasses.replace(config.limits, failure_pause_retry_seconds=60))
+                                     limits=dataclasses.replace(config.limits, failure_event_retry_seconds=60))
         emit_failure_event(self.project, "reviewer", "r1", ValueError("failed"))
         page = failure_events.delivery("worker", failure_events.pending(self.project, "worker"))
         failure_events.record_attempt(self.project, "worker", page["events"], at="2026-01-01T00:00:00Z")

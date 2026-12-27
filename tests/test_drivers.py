@@ -932,8 +932,7 @@ class SyntheticEngineTests(Fixture):
                   'command': (sys.executable, str(ROOT/'tests/fake_engines.py'), 'codex', 'provider-error')}
         role = dataclasses.replace(self.config.roles['worker'], workspace='read', capabilities=('finish',))
         config = dataclasses.replace(self.config, profiles={**self.config.profiles, 'primary': profile},
-            engines={**self.config.engines, 'codex': engine}, roles={**self.config.roles, 'worker': role},
-            limits=dataclasses.replace(self.config.limits, max_failures=1))
+            engines={**self.config.engines, 'codex': engine}, roles={**self.config.roles, 'worker': role})
         with unittest.mock.patch.dict(os.environ, {'CODEX_AUTH_FILE': str(self.root/'absent')}):
             result = Engine(config).run(self.project, 'worker')
         run = self.project.root/'runs'/result['run']

@@ -175,10 +175,9 @@ def for_role(project, config, role, current_time, *, deadlines=None):
 
     Collect at most one future retry per configured source in the same read.
     """
-    from .config import failure_reaction
     return pending(project, role.name, roles=tuple(config.roles),
                    subscribed=SOURCE in role.event_wakes, current_time=current_time,
-                   retry_seconds=failure_reaction(config)["retry_seconds"], deadlines=deadlines)
+                   retry_seconds=config.limits.failure_event_retry_seconds, deadlines=deadlines)
 
 
 def pending(project, observer, *, roles=None, subscribed=True, current_time=None,

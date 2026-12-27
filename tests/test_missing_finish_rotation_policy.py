@@ -115,7 +115,7 @@ class MissingFinishRotationPolicyTests(support.Fixture):
         self.assertIsNone(below[3])
 
         rules = ", ".join((self.declaration("5", name="unrelated", fact=FAILURE_COUNT_FACT),
-                           self.declaration("1", name="foreign", action='{ kind = "pause" }'),
+                           self.declaration("1", name="foreign", action='{ kind = "pause", scope = "role", seconds = 60 }'),
                            self.declaration("4", name="not_due"), self.declaration("3"),
                            self.declaration("2", name="also_due")))
         config = self.configured(f"[{rules}]")

@@ -11,7 +11,7 @@ import dataclasses
 import shutil
 import sys
 from types import SimpleNamespace
-from support import Fixture, ScriptDriver, ROOT
+from support import Fixture, ScriptDriver, ROOT, pause_rules
 from mizu.cli import _cmd_resume, _cmd_wake
 from mizu.errors import Busy, InfraExceeded, LimitExceeded, ProtocolError
 from mizu.fs import read_json, write_json
@@ -26,8 +26,7 @@ class ResumeHealthTests(Fixture):
 
     def configure_reaction(self):
         config = dataclasses.replace(
-            self.config, limits=dataclasses.replace(
-                self.config.limits, max_failures=3, failure_pause_scope="project"))
+            self.config, reaction_rules=pause_rules(after=3, scope="project"))
         self.config = config
         self.project.config = config
 

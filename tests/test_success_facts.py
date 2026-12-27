@@ -6,7 +6,7 @@ events and routed into both run gates, so a fact-ended pause releases once a
 later success of the named role is sealed. No control, config or
 dispatch policy changes: the kernel only matches names and generations.
 """
-from support import Fixture
+from support import Fixture, pause_rules
 from mizu.errors import ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.run_health import (
@@ -15,10 +15,6 @@ from mizu.run_health import (
     observed_facts, read_success_event,
 )
 from mizu.run_health import _record_health_failure
-
-
-def reaction(after=3, scope="project"):
-    return {"scope": scope, "after": after, "seconds": 300, "end_role": ""}
 
 
 class SuccessFactTests(Fixture):
@@ -54,7 +50,7 @@ class SuccessFactTests(Fixture):
 
     def test_failure_does_not_emit_a_success_fact(self):
         _record_health_failure(self.project, "worker", "run-1",
-                               ProtocolError("terminal"), reaction())
+                               ProtocolError("terminal"), pause_rules())
         self.assertIsNone(read_success_event(self.project, "worker"))
 
     def test_success_and_failure_facts_are_isolated(self):

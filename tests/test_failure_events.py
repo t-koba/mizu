@@ -11,7 +11,7 @@ import json
 import time
 from unittest import mock
 
-from support import Fixture, ScriptDriver
+from support import Fixture, ScriptDriver, pause_rules
 from mizu import dispatch_evidence, failure_events as routing
 from mizu.config import load
 from mizu_development.project_config import EVENT_WAKE_KINDS
@@ -25,10 +25,6 @@ from mizu.run_health import (
     emit_missing_finish_event, emit_success_event, observed_facts,
     read_failure_event, read_missing_finish_event, read_success_event, _record_health_failure,
 )
-
-
-def reaction(after=3, scope="project"):
-    return {"scope": scope, "after": after, "seconds": 300, "end_role": ""}
 
 
 class FailureEventTests(Fixture):
@@ -49,7 +45,7 @@ class FailureEventTests(Fixture):
 
     def test_emission_from_failure_paths(self):
         _record_health_failure(self.project, "worker", "run-1",
-                               ProtocolError("terminal"), reaction())
+                               ProtocolError("terminal"), pause_rules())
         event = read_failure_event(self.project, "worker")
         self.assertEqual(event["kind"], FAILURE_EVENT_KIND)
         self.assertEqual(event["unit"], "run-1")
@@ -548,8 +544,7 @@ class FailureEventRoutingTests(Fixture):
         from mizu.role_admission import _role_events_due
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
-        limits = dataclasses.replace(self.config.limits, failure_pause_scope="role",
-                                     failure_pause_retry_seconds=60)
+        limits = dataclasses.replace(self.config.limits, failure_event_retry_seconds=60)
         config = dataclasses.replace(self.config, limits=limits)
         self.project.config = config
         engine = Engine(config, driver=ScriptDriver())
@@ -690,17 +685,17 @@ class MissingFinishFactTests(Fixture):
         self.assertEqual(result["status"], "completed")
         self.assertIsNone(read_missing_finish_event(self.project, "worker"))
         _record_health_failure(self.project, "worker", "r1", ProtocolError("terminal"),
-                               reaction(after=99))
+                               pause_rules(after=99))
         self.assertIsNone(read_missing_finish_event(self.project, "worker"))
         _record_health_failure(self.project, "worker", "r2",
-                               self.missing_finish(counts_as_failure=False), reaction(), counted=False)
+                               self.missing_finish(counts_as_failure=False), pause_rules(), counted=False)
         failure = read_failure_event(self.project, "worker")
         self.assertEqual(failure["unit"], "r2")
         self.assertEqual(failure["error_class"], "MissingFinish")
         self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 0)
         _record_health_failure(self.project, "worker", "r3",
                                self.missing_finish(counts_as_failure=True),
-                               reaction(after=99))
+                               pause_rules(after=99))
         event = read_missing_finish_event(self.project, "worker")
         self.assertEqual(event["generation"], 1)
         self.assertEqual(event["unit"], "r3")

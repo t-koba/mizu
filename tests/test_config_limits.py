@@ -47,7 +47,7 @@ class LimitsIntegerConfigTests(Fixture):
         ("wait_events_limit", 10, (1, 100)),
         ("queue_opening_ref_bytes", 65536, (0, 16777216)),
         ("probe_executable_bytes", DEFAULT_PROBE_EXECUTABLE_BYTES, (1, TOML_INTEGER_MAX)),
-        ("failure_pause_retry_seconds", 0, (0, 86400)),
+        ("failure_event_retry_seconds", 0, (0, 86400)),
         ("lock_timeout_seconds", 30, (0, 86400)),
         ("pipe_poll_interval_ms", 100, (1, 500)),
         ("project_goal_bytes", 65536, (1, MAX_PROJECT_GOAL_BYTES)),
@@ -153,8 +153,7 @@ class LimitsCoverageTests(unittest.TestCase):
         special = {"lock_diagnostics", "drain_yield", "missing_finish_counts_as_failure",
                    "progress_signals", "progress_outcomes", "outcome_effects",
                    "session_max_cost_usd",
-                   "session_delta_details",
-                   "failure_pause_scope", "failure_pause_end_role"}
+                   "session_delta_details"}
         fields = {field.name for field in dataclasses.fields(Limits)}
         self.assertFalse(set(LIMIT_RANGES) & special)
         self.assertEqual(fields, set(LIMIT_RANGES) | special)

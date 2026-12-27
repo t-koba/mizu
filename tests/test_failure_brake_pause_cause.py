@@ -6,16 +6,12 @@ opaque cause, never a project-wide control pause or a control ``pause_cause``.
 The control cause lifecycle itself remains covered for explicitly supplied
 causes.
 """
-from support import Fixture
+from support import Fixture, pause_rules
 from mizu.errors import ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.run_health import _record_health_failure
 from mizu.run_health import MAX_ERROR_TEXT
 from mizu.scoped_pause import _valid_end, is_paused, read_pauses
-
-
-def reaction(after=1, scope="project"):
-    return {"scope": scope, "after": after, "seconds": 300, "end_role": ""}
 
 
 class FailureReactionRecordTests(Fixture):
@@ -25,7 +21,7 @@ class FailureReactionRecordTests(Fixture):
         # text, alongside the unit and time already in the health record.
         long_text = "quota exceeded " * 200
         exc = ProtocolError(long_text)
-        _record_health_failure(self.project, "worker", "run-fact", exc, reaction(3))
+        _record_health_failure(self.project, "worker", "run-fact", exc, pause_rules(after=3))
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["error_class"], "ProtocolError")
         self.assertEqual(health["error"], str(exc)[:MAX_ERROR_TEXT])
@@ -39,7 +35,7 @@ class FailureReactionRecordTests(Fixture):
 
     def test_threshold_records_bounded_pause_and_leaves_control_untouched(self):
         exc = ProtocolError("failure detail that must stay out of control.json")
-        _record_health_failure(self.project, "worker", "run-1", exc, reaction(1))
+        _record_health_failure(self.project, "worker", "run-1", exc, pause_rules(after=1))
         pauses = read_pauses(self.project)
         self.assertEqual(len(pauses), 1)
         record = pauses[0]
@@ -48,7 +44,7 @@ class FailureReactionRecordTests(Fixture):
         self.assertTrue(_valid_end(record["ends"]))
         self.assertEqual(record["cause"],
                          {"kind": "failure_reaction", "error_class": "ProtocolError",
-                          "after": 1})
+                          "fact": "consecutive_failures", "count": 1, "after": 1})
         self.assertNotIn("failure detail", repr(record))
         self.assertTrue(is_paused(self.project, "worker"))
         control = self.project.control()
@@ -61,7 +57,7 @@ class FailureReactionRecordTests(Fixture):
             with self.subTest(counter=counter):
                 write_json(path, {"consecutive_failures": counter})
                 _record_health_failure(self.project, "worker", "run-1",
-                                       ProtocolError("failure"), reaction(1))
+                                       ProtocolError("failure"), pause_rules(after=1))
                 self.assertEqual(read_json(path)["consecutive_failures"], 1)
                 pauses = read_pauses(self.project)
                 self.assertEqual(len(pauses), 1)
@@ -73,7 +69,7 @@ class FailureReactionRecordTests(Fixture):
 
     def test_below_threshold_writes_no_pause(self):
         _record_health_failure(self.project, "worker", "run-1",
-                               ProtocolError("failure"), reaction(3))
+                               ProtocolError("failure"), pause_rules(after=3))
         self.assertEqual(read_pauses(self.project), [])
         self.assertFalse(is_paused(self.project, "worker"))
         self.assertFalse(self.project.control()["paused"])

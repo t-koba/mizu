@@ -22,7 +22,7 @@ from . import (check_jobs, pending_units, engine_admission, delegation_gates, de
                lock_diagnostics, queue_facts, safe_point)
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
-from .config import (failure_reaction, recorded_finish_effects,
+from .config import (recorded_finish_effects,
                      role_cooldown_seconds, role_policy_bytes)
 from .context_lifecycle import WRAP_UP_OPS
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
@@ -925,7 +925,7 @@ class EngineRunMixin:
             if counts_as_failure:
                 _pace_uncredited_opening_failure()
                 _record_health_failure(project, role_name, run_id, exc,
-                                       failure_reaction(self.config), cause=cause,
+                                       self.config.reaction_rules, cause=cause,
                                        resolved=resolved)
             else:
                 record_deferred_unit(project, role_name)
@@ -941,7 +941,7 @@ class EngineRunMixin:
             if counted:
                 _pace_uncredited_opening_failure()
             _record_health_failure(project, role_name, run_id, exc,
-                                   failure_reaction(self.config), cause=cause,
+                                   self.config.reaction_rules, cause=cause,
                                    resolved=resolved, counted=counted)
         raise exc
 

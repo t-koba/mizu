@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver
+from support import Fixture, ScriptDriver, pause_rules
 from mizu.budget import Budget
 from mizu.cli import execute, parser
 from mizu.config import load
@@ -714,9 +714,8 @@ class SelectionTests(SelectionFixture):
         spec = specification()
         spec['rules'][0]['candidates'] = spec['rules'][0]['candidates'][:1]
         role, _ = self.setup_selection(spec)
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1,
-            failure_pause_scope="project"))
+        self.config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         self.project.config = self.config
 
         def fail(*_):
@@ -736,9 +735,8 @@ class SelectionTests(SelectionFixture):
         spec['rules'][0]['candidates'] = spec['rules'][0]['candidates'][:1]
         spec['on_error'][0]['when'] = cond('error.code', 'eq', 'not-this-error')
         role, _ = self.setup_selection(spec)
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1,
-            failure_pause_scope="project"))
+        self.config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         self.project.config = self.config
 
         def fail(*_):
@@ -759,9 +757,8 @@ class SelectionTests(SelectionFixture):
         spec['rules'][0]['candidates'] = spec['rules'][0]['candidates'][:1]
         spec['on_error'][0]['counts_as_failure'] = True
         role, _ = self.setup_selection(spec)
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1,
-            failure_pause_scope="project"))
+        self.config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         self.project.config = self.config
 
         def fail(*_):
@@ -902,8 +899,8 @@ class SelectionTests(SelectionFixture):
 
     def test_runtime_falls_back_within_dispatch_and_no_failure_pause(self):
         role, _ = self.setup_selection()
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1, failure_pause_scope="project"))
+        self.config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         attempted = []
         def callback(ctx, prompt, profile):
             attempted.append(ctx.role.profile)

@@ -297,83 +297,41 @@ def _reaction_end(at, seconds):
         return None
 
 
-def _failure_reaction_rule(reaction):
-    """Translate one validated config reaction into one opaque declared rule.
-
-    The caller owns the meaning of the descriptor; the evaluator only matches
-    the named fact against ``at_least``. Malformed input yields no rule, so a
-    bad configuration cannot create a pause. Never raises.
-    """
-    try:
-        if not isinstance(reaction, dict):
-            return None
-        scope = reaction.get("scope")
-        if scope not in (scoped_pause.SCOPE_ROLE, scoped_pause.SCOPE_PROJECT):
-            return None
-        after = reaction.get("after")
-        if type(after) is not int or not 0 < after <= reaction_rules.MAX_AT_LEAST:
-            return None
-        seconds = reaction.get("seconds")
-        if type(seconds) is not int or not 1 <= seconds <= MAX_REACTION_PAUSE_SECONDS:
-            return None
-        retry = reaction.get("retry_seconds", 0)
-        if type(retry) is not int or not 0 <= retry <= MAX_REACTION_PAUSE_SECONDS:
-            return None
-        end_role = reaction.get("end_role")
-        if not isinstance(end_role, str) or (end_role and not ID.fullmatch(end_role)):
-            return None
-        return {"name": "failure_pause", "fact": FAILURE_COUNT_FACT,
-                "at_least": after,
-                "action": {"kind": "pause", "scope": scope, "seconds": seconds,
-                           "retry_seconds": retry, "end_role": end_role,
-                           "after": after}}
-    except Exception:
-        return None
+def valid_pause_rule(rule):
+    """Validate the pause-specific part of a structurally valid reaction rule."""
+    action = rule["action"]
+    seconds = action.get("seconds")
+    retry = action.get("retry_seconds", 0)
+    observer = action.get("end_role", "")
+    return (rule["fact"] in (FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT)
+            and 1 <= rule["at_least"] <= MAX_OBSERVED_COUNT
+            and action.get("kind") == "pause"
+            and not set(action) - {"kind", "scope", "seconds", "retry_seconds", "end_role"}
+            and action.get("scope") in (scoped_pause.SCOPE_ROLE, scoped_pause.SCOPE_PROJECT)
+            and type(seconds) is int and 1 <= seconds <= MAX_REACTION_PAUSE_SECONDS
+            and type(retry) is int and 0 <= retry <= MAX_REACTION_PAUSE_SECONDS
+            and isinstance(observer, str) and (not observer or bool(ID.fullmatch(observer))))
 
 
-def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
+def apply_failure_reaction(project, role_name, exc, rules, *, facts,
                            recorded_cause=None, at=None):
-    """Record the operator-declared reaction to a consecutive failure.
-
-    ``reaction`` is ``config.failure_reaction(config)``: ``scope`` selects a
-    role or the whole project, ``after`` is the failure threshold, ``seconds``
-    bounds the time end and ``retry_seconds`` spaces a configured self-observer's
-    admission. This caller declares one opaque rule and the
-    kernel-neutral evaluator (``reaction_rules.select``) decides whether the
-    observed failure count reaches its threshold; only this caller boundary
-    interprets the selected action descriptor. A configured observer role may
-    release a role-scoped pause early through its next success fact; a
-    self-observer does so only after its configured retry spacing has admitted
-    it for a new unit. The cause is opaque bounded policy data; no error text
-    enters the pause record. Never touches control state and never raises.
-    """
+    """Apply the first matching declared pause, without altering manual control."""
     if isinstance(exc, Cancelled):
         return None
     try:
-        rule = _failure_reaction_rule(reaction)
-        if rule is None:
+        if len(rules) > reaction_rules.MAX_RULES:
             return None
-        selected = reaction_rules.select({FAILURE_COUNT_FACT: failures}, [rule])
-        if not selected:
+        for rule in rules:
+            if reaction_rules.select(facts, (rule,)) and valid_pause_rule(rule):
+                break
+        else:
             return None
-        action = selected[0]
-        if not isinstance(action, dict) or action.get("kind") != "pause":
-            return None
-        scope = action.get("scope")
-        if scope not in (scoped_pause.SCOPE_ROLE, scoped_pause.SCOPE_PROJECT):
-            return None
-        seconds = action.get("seconds")
-        if type(seconds) is not int or not 1 <= seconds <= MAX_REACTION_PAUSE_SECONDS:
-            return None
-        retry = action.get("retry_seconds")
-        if type(retry) is not int or not 0 <= retry <= MAX_REACTION_PAUSE_SECONDS:
-            retry = 0
-        end_role = action.get("end_role")
-        if not isinstance(end_role, str) or (end_role and not ID.fullmatch(end_role)):
-            return None
-        after = action["after"]
-        if type(after) is not int or not 0 < after <= reaction_rules.MAX_AT_LEAST:
-            return None
+        action = rule["action"]
+        scope = action["scope"]
+        seconds = action["seconds"]
+        retry = action.get("retry_seconds", 0)
+        end_role = action.get("end_role", "")
+        after = rule["at_least"]
         time_end = {"kind": scoped_pause.END_TIME, "at": _reaction_end(at, seconds)}
         if not time_end["at"]:
             return None
@@ -382,17 +340,15 @@ def apply_failure_reaction(project, role_name, exc, reaction, *, failures,
         pause_scope = ({"kind": scoped_pause.SCOPE_ROLE, "role": role_name}
                        if scope == scoped_pause.SCOPE_ROLE
                        else {"kind": scoped_pause.SCOPE_PROJECT})
-        cause = {"kind": "failure_reaction",
+        cause = {"kind": "failure_reaction", "fact": rule["fact"], "count": facts[rule["fact"]],
                  "error_class": type(exc).__name__[:MAX_UNIT_CHARS], "after": after}
         if (isinstance(recorded_cause, str) and recorded_cause
-                and len(recorded_cause) <= MAX_ERROR_TEXT):
+                and len(recorded_cause) <= MAX_ERROR_TEXT
+                and scoped_pause._valid_cause({**cause, "capture_limit": recorded_cause})):
             cause["capture_limit"] = recorded_cause
         ends = time_end
         admit_after = None
-        observer = (scope == scoped_pause.SCOPE_ROLE
-                    and isinstance(end_role, str) and end_role
-                    and len(end_role) <= scoped_pause.MAX_ROLE_CHARS
-                    and ID.fullmatch(end_role))
+        observer = scope == scoped_pause.SCOPE_ROLE and bool(end_role)
         self_retry = observer and end_role == role_name and retry > 0
         use_fact = observer and (end_role != role_name or self_retry)
         if self_retry:
@@ -468,7 +424,7 @@ def _recorded_capture_cause(health, exc, cause, resolved):
     return previous if isinstance(previous, str) and previous else None
 
 
-def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None,
+def _record_health_failure(project, role_name, run_id, exc, rules, cause=None,
                            resolved=False, *, counted=True):
     """Record terminal observations even when exempt from failure pacing."""
     with contextlib.suppress(OSError, ValueError, TypeError):
@@ -485,8 +441,8 @@ def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None
                     **({"capture_limit": recorded} if recorded else {})})
         emit_failure_event(project, role_name, run_id, exc)
         if counted:
-            apply_failure_reaction(project, role_name, exc, reaction,
-                                   failures=counts[FAILURE_COUNT_FACT], recorded_cause=recorded)
+            apply_failure_reaction(project, role_name, exc, rules,
+                                   facts=counts, recorded_cause=recorded)
 
 
 def record_deferred_unit(project, role_name):

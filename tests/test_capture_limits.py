@@ -6,7 +6,7 @@ import dataclasses
 import json
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver
+from support import Fixture, ScriptDriver, pause_rules
 from mizu import snapshot as snapshot_module
 from mizu.errors import CaptureLimitExceeded, Denied, LimitExceeded
 from mizu.fs import read_json, write_json
@@ -14,10 +14,6 @@ from mizu.project import Project
 from mizu.scoped_pause import read_pauses
 from mizu.runtime import Engine, prompt_for
 from mizu.run_health import _record_health_failure
-
-
-def reaction(after=3, scope="project"):
-    return {"scope": scope, "after": after, "seconds": 300, "end_role": ""}
 
 
 class CaptureLimitTests(Fixture):
@@ -78,7 +74,7 @@ class CaptureLimitTests(Fixture):
                 # Exercise the runtime's terminal-failure helper directly: a
                 # valid non-object JSON record must not escape as AttributeError.
                 _record_health_failure(self.project, "worker", "run-malformed",
-                                       failure, reaction())
+                                       failure, pause_rules())
                 health = read_json(self.project.root / "health" / "worker.json")
                 self.assertEqual(health["consecutive_failures"], 1)
                 self.assertEqual(health["consecutive_missing_finish"], 0)
@@ -93,7 +89,7 @@ class CaptureLimitTests(Fixture):
             ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'cleaning\nNext: Inspect the test result', "outcome": "continue"})
         cause = ctx.capture_limit
         self.assertIn("big.profraw", cause)
-        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), reaction(1), cause=cause)
+        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), pause_rules(after=1), cause=cause)
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["capture_limit"], cause)
         # The configured reaction carries the bounded cause in its durable
@@ -132,13 +128,13 @@ class CaptureLimitTests(Fixture):
         with self.assertRaises(Denied):
             ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'cleaning\nNext: Inspect the test result', "outcome": "continue"})
         cause = ctx.capture_limit
-        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), reaction(), cause=cause)
+        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), pause_rules(), cause=cause)
         # The writer removes the file: the workspace is representable again.
         (ctx.workspace / "big.profraw").unlink()
         ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'clean\nNext: Inspect the test result', "outcome": "continue"})
         self.assertIsNone(ctx.capture_limit)
         self.assertTrue(ctx.capture_resolved)
-        _record_health_failure(self.project, "worker", "run-2", Denied("boom"), reaction(),
+        _record_health_failure(self.project, "worker", "run-2", Denied("boom"), pause_rules(),
                                resolved=ctx.capture_resolved)
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertNotIn("capture_limit", health)
@@ -184,8 +180,8 @@ class CaptureLimitTests(Fixture):
         with self.assertRaises(Denied):
             ctx._op_finish({"summary": "work", "next_step": 'Inspect the test result', "state": 'cleaning\nNext: Inspect the test result', "outcome": "continue"})
         cause = ctx.capture_limit
-        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), reaction(), cause=cause)
+        _record_health_failure(self.project, "worker", "run-1", Denied("boom"), pause_rules(), cause=cause)
         # A later unrelated failure keeps the cause that still applies.
-        _record_health_failure(self.project, "worker", "run-2", Denied("provider down"), reaction())
+        _record_health_failure(self.project, "worker", "run-2", Denied("provider down"), pause_rules())
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["capture_limit"], cause)

@@ -195,7 +195,7 @@ The configured wrap-up allowance is not extended; only `finish`,
 A finish in this mode stores outcome `bounded`. Wall exhaustion, normal return
 from deadline wrap-up without a finish, or exhaustion of its request/tool
 allowance records a bounded run result with `publication="not_published"`, never
-creates or publishes a snapshot and never increments `max_failures`.
+creates or publishes a snapshot and never increments `consecutive_failures`.
 The reserved wrap-up transition precedes a later request/idle deadline, but
 never renews an absolute request timer. After a finish seal, `_request_done` may
 retire only an already-admitted timer; it cannot admit inference or tools. A model request attempted after the seal short-circuits without inference and settles with the sealed outcome: the run still publishes the seal, with no failure-brake increment and no pause. Earlier

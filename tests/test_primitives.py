@@ -766,10 +766,6 @@ class ConfigTests(Fixture):
         with self.assertRaises(ConfigError):
             load(self.file)
 
-    def test_max_failures_zero_disables_auto_pause(self):
-        self.file.write_text(self.file.read_text().replace("max_failures = 3", "max_failures = 0"))
-        self.assertEqual(load(self.file).limits.max_failures, 0)
-
     def test_intranet_must_be_bool(self):
         self.file.write_text(self.file.read_text().replace("intranet = false", "intranet = \"yes\""))
         with self.assertRaises(ConfigError):

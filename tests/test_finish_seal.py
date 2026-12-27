@@ -5,7 +5,7 @@ import os
 import time
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver
+from support import Fixture, ScriptDriver, pause_rules
 from test_selection import SelectionFixture
 from mizu.budget import Budget
 from mizu.errors import Cancelled, Denied, InfraExceeded, LimitExceeded, MissingFinish, ModelFailure, ProtocolError
@@ -75,8 +75,7 @@ class FinishSealTests(Fixture):
         self.assertEqual(read_json(ctx.run_dir / "adapter-settlement.json"), settled["settlement"])
 
     def test_request_after_finish_keeps_sealed_outcome(self):
-        config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1))
+        config = self.config
         probe = {}
 
         class LateDriver:
@@ -388,7 +387,7 @@ class FinishSealTests(Fixture):
                 self.assertEqual(read_json(ctx.run_dir / "finish-intent.json"), ctx.finished)
 
     def test_finish_then_denied_budget_retains_exact_work_without_failure(self):
-        config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, max_failures=1))
+        config = self.config
         sealed = {}
         def work(ctx, *_):
             (ctx.workspace / "app.py").write_bytes(b"VALUE = 9\n")
@@ -515,8 +514,8 @@ class FinishSealTests(Fixture):
                 self.assertFalse(error["model"]["settled"])
 
     def test_unsealed_driver_error_still_fails_and_brakes(self):
-        config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, max_failures=1, failure_pause_scope="project"))
+        config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         def work(ctx, *_):
             raise ProtocolError("unsealed transport fault")
         driver = ScriptDriver(work)
@@ -615,7 +614,6 @@ class FinishSealTests(Fixture):
 class FinishSelectionTests(SelectionFixture):
     def test_sealed_model_failure_never_falls_back_or_records_selection_failure(self):
         role, _ = self.setup_selection()
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, max_failures=1))
         def work(ctx, *_):
             ctx.model_evidence = {"engine": "pi-durable", "requests": ctx.request_count, "usage_known": False, "settled": True}
             ctx.handle("finish", FINISH)

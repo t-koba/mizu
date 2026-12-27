@@ -3,7 +3,7 @@ import dataclasses
 import json
 
 from mizu_development import open_pages
-from support import external_wait, Fixture, ScriptDriver
+from support import external_wait, Fixture, ScriptDriver, pause_rules
 from mizu.engine_config import effective, session_generation, session_record, save_session
 from mizu.errors import MissingFinish, ProtocolError
 from mizu.fs import read_json
@@ -184,9 +184,8 @@ class MissingFinishRecoveryTests(Fixture):
         self.assertEqual(session_generation(path.parent), 0)
 
     def test_rotated_session_failure_still_hits_brake(self):
-        limits = dataclasses.replace(self.config.limits, failure_pause_scope="project",
-                                     max_failures=3)
-        config = dataclasses.replace(self.config, limits=limits)
+        rules = (*self.config.reaction_rules, *pause_rules(after=3, scope="project"))
+        config = dataclasses.replace(self.config, reaction_rules=rules)
         self.config = config
         self.project.config = config
         seed_open_work(self.project)

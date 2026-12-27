@@ -41,6 +41,13 @@ from mizu_development import project_config
 TOOL_DEFINITIONS = {**DEFINITIONS, **project_config.tool_definitions(), "finish": finish_definition(FINISH_OUTCOMES)}
 
 
+def pause_rules(after=3, scope="project", **options):
+    """One declared pause reaction rule for tests."""
+    action = {"kind": "pause", "scope": scope, "seconds": 300, **options}
+    return ({"name": "brake", "fact": "consecutive_failures",
+             "at_least": after, "action": action},)
+
+
 def external_wait(project):
     """An unresolved dependency held by another role, outside the worker ready set."""
     import uuid

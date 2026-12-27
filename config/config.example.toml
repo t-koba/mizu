@@ -20,6 +20,8 @@ exclude = [".git", ".pi", ".env", ".env.*", ".venv", "node_modules", "__pycache_
 # after two consecutive missing finishes or two consecutive finish-only units.
 # Set reaction_rules = [] to disable.
 reaction_rules = [
+    # Optional automatic pause on counted terminal failures:
+    # { name = "brake", fact = "consecutive_failures", at_least = 3, action = { kind = "pause", scope = "role", seconds = 300 } },
     { name = "missing_finish_rotation", fact = "consecutive_missing_finish", at_least = 2, action = { kind = "rotate" } },
     { name = "finish_only_rotation", fact = "consecutive_finish_only", at_least = 2, action = { kind = "rotate" } },
 ]
@@ -348,16 +350,8 @@ no_progress_recovery_after = 2 # Consecutive no-progress units before persistent
 no_progress_backoff_seconds = 0 # Read-only on-change timer default; writers use daemon spacing for handoffs.
 default_wait_seconds = 1800 # Check-wait timeout when wait_for_check omits wait_seconds; a writer wait naming neither check nor instant parks for a wake with no deadline.
 maximum_wait_seconds = 86400 # Cap for an explicit wait_seconds deadline.
-# Consecutive failures before the configured reaction; 0 disables it.
-max_failures = 3
-# Reaction scope: none (default, counters only), role (failing role) or project.
-failure_pause_scope = "none"
-failure_pause_seconds = 300 # Bounded wall-clock end of a reaction pause (1-86400).
-# Retry spacing for a self-observer: admits the failing role after this many
-# seconds; its own next success fact then ends the pause (0-86400; 0 disables).
-# failure_pause_retry_seconds = 0
-# Optional observer role whose next success fact ends a role-scoped pause early.
-# failure_pause_end_role = "reviewer"
+# Space retries of attempted but undelivered failure events (0 disables).
+failure_event_retry_seconds = 0
 parallel_runs = 4              # Active execution slots; an async delegate uses its own slot.
 admission_queue_capacity = 16 # Pending FIFO ticket cap (1-1073741824), independent of parallel_runs.
 parallel_consults = 2

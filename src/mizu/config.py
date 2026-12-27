@@ -485,17 +485,8 @@ class Limits:
     no_progress_backoff_seconds: int = 0
     default_wait_seconds: int = 1800
     maximum_wait_seconds: int = 86400
-    #: Consecutive failures before the configured failure reaction (0 disables).
-    max_failures: int = 3
-    #: Scope of the automatic failure-reaction pause: none, role or project.
-    failure_pause_scope: str = "none"
-    #: Bounded wall-clock seconds for a recorded failure-reaction pause (1-86400).
-    failure_pause_seconds: int = 300
-    #: Spacing before a self-observed failing role is admitted for a retry
-    #: while its pause record stays until its end condition (0 disables).
-    failure_pause_retry_seconds: int = 0
-    #: Optional observer role whose success fact can end a role-scoped pause early.
-    failure_pause_end_role: str = ""
+    #: Re-admission spacing for attempted but undelivered failure events.
+    failure_event_retry_seconds: int = 0
     parallel_checks: int = 2
     check_pending: int = 32
     #: Retained records including subscriptions; only safe acknowledged jobs evict.
@@ -602,8 +593,7 @@ class Limits:
 # Meta-bounds on policy values so a config cannot request unbounded
 # memory/files/prompts. Every numeric Limits field has an explicit range
 # here except session_max_cost_usd, which uses the finite-cost validator.
-# daily_requests 0 disables (fail-closed); max_failures 0 disables the
-# configured failure reaction only (budgets/deadlines still bound spend).
+# daily_requests 0 disables (fail-closed).
 LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "lock_timeout_seconds": (0, MAX_WAIT_SECONDS),
                  "lock_retry_interval_ms": (1, MAX_WAIT_SECONDS * 1000),
@@ -629,9 +619,8 @@ LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "session_max_tokens": (0, 1073741824), "session_max_age_seconds": (0, 31536000),
                  "default_wait_seconds": (1, MAX_WAIT_SECONDS),
                  "maximum_wait_seconds": (1, MAX_WAIT_SECONDS),
-                 "daily_requests": (0, 100000), "shared_daily_requests": (0, 100000), "max_failures": (0, 1073741824),
-                 "failure_pause_seconds": (1, 86400),
-                 "failure_pause_retry_seconds": (0, 86400),
+                 "daily_requests": (0, 100000), "shared_daily_requests": (0, 100000),
+                 "failure_event_retry_seconds": (0, 86400),
                  "budget_day_file_bytes": (1, MAX_USAGE_POLICY_COUNT),
                  "busy_retry_seconds": (0, 86400),
                  "admission_wait_seconds": (0, 86400),
@@ -658,44 +647,6 @@ LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "file_bytes": (1, 1073741824),
                  "snapshot_bytes": (1, 1073741824),
                  "snapshot_files": (1, 1073741824)}
-
-
-def failure_reaction(config) -> dict:
-    """Resolve the operator-declared automatic failure reaction.
-
-    ``[limits] max_failures`` supplies ``after``; the pause scope, wall-clock
-    bound, optional observer role and self-admission spacing come from the
-    sibling failure-pause settings. Trust: configuration validated at load.
-    Failure: never raises; missing or malformed values fail closed to no
-    reaction.
-    """
-    inert = {"scope": "none", "after": 0, "seconds": 0, "end_role": "",
-             "retry_seconds": 0}
-    try:
-        limits = getattr(config, "limits")
-        scope = getattr(limits, "failure_pause_scope")
-        if scope not in ("none", "role", "project"):
-            return dict(inert)
-        after = getattr(limits, "max_failures")
-        low, high = LIMIT_RANGES["max_failures"]
-        if type(after) is not int or not low <= after <= high:
-            return dict(inert)
-        seconds = getattr(limits, "failure_pause_seconds")
-        low, high = LIMIT_RANGES["failure_pause_seconds"]
-        if type(seconds) is not int or not low <= seconds <= high:
-            return dict(inert)
-        retry = getattr(limits, "failure_pause_retry_seconds")
-        low, high = LIMIT_RANGES["failure_pause_retry_seconds"]
-        if type(retry) is not int or not low <= retry <= high:
-            return dict(inert)
-        end_role = getattr(limits, "failure_pause_end_role")
-        if (not isinstance(end_role, str)
-                or (end_role and not ID.fullmatch(end_role))):
-            return dict(inert)
-        return {"scope": scope, "after": after, "seconds": seconds,
-                "end_role": end_role, "retry_seconds": retry}
-    except Exception:
-        return dict(inert)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1394,6 +1345,10 @@ def _reaction_rule_config(value: Any) -> tuple[dict, ...]:
         if not reaction_rules.valid_rule(rule):
             raise ConfigError(f"Invalid or oversized reaction_rules[{index}]; "
                               "expected name, fact, at_least and action")
+        if rule["action"].get("kind") == "pause":
+            from .run_health import valid_pause_rule
+            if not valid_pause_rule(rule):
+                raise ConfigError(f"Invalid pause in reaction_rules[{index}]")
         if rule["name"] in names:
             raise ConfigError(f"Duplicate name in reaction_rules[{index}]: {rule['name']!r}")
         names.add(rule["name"])
@@ -1442,16 +1397,6 @@ def _limits(data: dict, deployment) -> Limits:
             if type(v) not in (int, float) or isinstance(v, bool) or not math.isfinite(float(v)) \
                     or not 0 <= float(v) <= 1000000:
                 raise ConfigError("limits.session_max_cost_usd must be a number in [0, 1000000]")
-            continue
-        if k == "failure_pause_scope":
-            if not isinstance(v, str) or v not in ("none", "role", "project"):
-                raise ConfigError("limits.failure_pause_scope must be none, role or project")
-            continue
-        if k == "failure_pause_end_role":
-            name = string(v, "limits.failure_pause_end_role")
-            if name and not ID.fullmatch(name):
-                raise ConfigError(
-                    "limits.failure_pause_end_role must be empty or a role identifier")
             continue
         low, high = deployment.LIMIT_RANGES[k]
         number(v, f"limits.{k}", low, high)

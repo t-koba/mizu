@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver, ROOT, host_child_cost
+from support import Fixture, ScriptDriver, ROOT, host_child_cost, pause_rules
 from mizu.bridge import Bridge
 from mizu.claude import ClaudeDriver
 from mizu.codex import CodexDriver
@@ -380,9 +380,8 @@ class DeadlineTests(Fixture):
 
     def test_unsealed_deadline_wrap_up_return_and_allowance_exhaustion_are_bounded(self):
         self.configure_wall(100)
-        self.config = dataclasses.replace(self.config,
-            limits=dataclasses.replace(self.config.limits, max_failures=1,
-                failure_pause_scope="project"))
+        self.config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         worker = self.config.roles["worker"]
         self.config = dataclasses.replace(self.config, roles={**self.config.roles,
             "worker": dataclasses.replace(worker, capabilities=(*worker.capabilities, "research"))})
@@ -457,9 +456,8 @@ class DeadlineTests(Fixture):
 
     def test_unrelated_pre_seal_faults_after_wall_remain_failures(self):
         self.configure_wall(100)
-        self.config = dataclasses.replace(self.config,
-            limits=dataclasses.replace(self.config.limits, max_failures=1,
-                failure_pause_scope="project"))
+        self.config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=1, scope="project"))
         for wrap_up in (False, True):
             for fault in (ProtocolError("synthetic transport defect"),
                           OSError(errno.EIO, "synthetic storage defect"),
@@ -612,8 +610,7 @@ class DeadlineTests(Fixture):
             **self.config.profiles, "primary": {**self.config.profiles["primary"],
                 "engine": "pi-durable", "session": "ephemeral",
                 "options": {"durable_resume": "compatible"}}},
-            limits=dataclasses.replace(self.config.limits, max_failures=1,
-                failure_pause_scope="project"))
+            reaction_rules=pause_rules(after=1, scope="project"))
         self.project.set_control(armed=True, paused=False)
         before = self.project.snapshots.get()
         health = {"consecutive_failures": 2, "last_run": "prior"}

@@ -513,7 +513,7 @@ required). Operator tooling that concatenates configs
 
 The top-level `reaction_rules` array is operator policy. Omitting it uses the
 following default; an explicit array replaces it, so `reaction_rules = []`
-disables session rotation.
+disables both rule-driven rotation and automatic failure pauses.
 
 ```toml
 reaction_rules = [
@@ -525,7 +525,7 @@ reaction_rules = [
 Declare up to 256 rules. Each rule has exactly `name`, `fact`, `at_least`, and
 `action`. Names are unique; each name and fact is a string of 1–64 characters.
 `at_least` is an integer from 0 through 9,223,372,036,854,775,807 (not a
-boolean); a missing or invalid fact counts as zero. `action` is an opaque
+boolean); a missing or invalid fact counts as zero. `action` is a
 table encodable as finite JSON, at most 16 KiB in compact UTF-8 JSON.
 Malformed, duplicate, or oversized declarations fail configuration loading
 with `ConfigError`. Selection is synchronous and does not retry or enqueue work.
@@ -548,17 +548,44 @@ operator resume clears all streaks.
 `consecutive_missing_finish` counts consecutive units that exhaust
 `missing_finish_followups` without a sealed finish. A seal,
 another kind of failure, a bounded drain/deadline/authority outcome, or an
-infrastructure defer resets the streak. The default threshold of 2 is below the
-default `max_failures` of 3. The configured failure-pause policy is independent
-and still applies after rotation. To migrate an existing config, remove
-`[limits] missing_finish_recovery_after` and put its value in `at_least` in the
-top-level rule.
+infrastructure defer resets the streak. Rotation does not reset the failure count.
 
 `consecutive_finish_only` counts consecutive sealed units whose activity has no
 tool call other than `finish` - the same bounded fact as the status finish-only
 rate. A terminal failure or a sealed unit with another tool call resets it. The default threshold of 2 rotates a persistent session that
 would otherwise keep parking without inspecting anything, so a transcript that
 imitates its own prior waits is not continued.
+
+### Automatic pauses
+
+No pause is declared by default. For example, add this entry **inside**
+`reaction_rules` to pause only the failing role after three counted failures:
+
+```toml
+{ name = "brake", fact = "consecutive_failures", at_least = 3, action = { kind = "pause", scope = "role", seconds = 300, end_role = "reviewer" } },
+```
+
+On a counted terminal failure other than cancellation, the first matching
+pause wins. Choose `consecutive_failures` or `consecutive_missing_finish` and
+a threshold from 1 through 1,073,741,824. `Busy` and `InfraExceeded` defer;
+ordinary `LimitExceeded` faults count. Matched selector errors count only
+when `counts_as_failure` is true. Exempt missing finishes still advance their
+own streak but do not trigger a pause.
+
+The action requires `scope` (`role` or `project`) and `seconds` (1–86,400).
+Project scope gates every role until the deadline. Role scope may also end
+on the next success of an optional `end_role`. If the observer is the failing
+role itself, set `retry_seconds` (0–86,400, default 0) to a positive spacing
+to admit it for a retry before expiry; otherwise only the time end applies.
+The pause records the matched fact, count and threshold without changing
+manual control. The deadline wakes the daemon. Ended pauses retire at the
+next admission check. An unreadable store blocks admission and appears as
+`scoped_pause_unreadable` in status; use `mizu resume` to reset persistent damage.
+
+When upgrading, remove `[limits] max_failures` and `failure_pause_*`. For an
+enabled brake, move the threshold and action settings into a rule as above.
+To preserve both uses of the previous retry spacing, set the action's
+`retry_seconds` and `[limits] failure_event_retry_seconds` separately.
 
 ## Limits
 
@@ -585,7 +612,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `daily_requests` | Per-project provider admissions per day in the configured `timezone` (UTC default; 0 disables, max 100,000). Day-files older than `retention_days` are reaped. Pi counts logical model requests, Codex counts turns, Claude counts queries |
 | `shared_daily_requests` | Optional shared total across all projects sharing `data_dir` per day in the configured `timezone` (UTC default; 0 disables the shared cap, max 100,000). Per-project admissions also count toward this total; the tighter bound refuses first |
 | `budget_day_file_bytes` | Operator-selected day-file storage/read budget for admission writes and read-only budget peek (default 4 MiB / 4,194,304 bytes; integer 1–`min(TOML signed-64-bit max, sys.maxsize)`). Oversize writes refuse admission; peek reports `unavailable` without counters. Larger values permit proportionally larger storage, read and parse resource use; this byte budget can bind before the daily count caps. `usage`/`audit` read the bounded sidecars (`counts` up to 512 KiB, `meta` up to 512 bytes) without this bound |
-| `requests_per_run`, `tools_per_run` | Per-work-unit request and tool bounds (project default; a role may override with `roles.<name>.requests_per_run` / `tools_per_run`, same range, unset keeps the project value); child consultations consume shared daily budget. Hitting a per-run bound grants the configured total wrap-up allowance (`wrap_up_requests` requests, `wrap_up_tools` wrap-up tool calls limited to `finish`, `research`, `attach_evidence`) so the unit can seal a clean `bounded` end that runs again like `continue` without counting toward `max_failures`; When an ordinary provider request hits the cap, Pi and non-Pi paths yield to Engine's reduced-grant follow-up before spending that request reserve; an already-armed one-shot checkpoint seal may spend its reserved request directly. If that request wrap-up returns unsealed or exhausts its requests, the unit records `status="bounded", bound="requests", publication="not_published"`, preserves workspace changes, and does not increase failure counters. It does not publish an unfinished snapshot. Host admission exceptions retain their type across adapter error events: exhausted deadline/drain/request/tool wrap-up records the corresponding bounded outcome, while daily quota refusals remain infrastructure deferrals and invalid admissions remain faults. An exhausted tool reserve also records the corresponding non-failing bounded outcome on a normal unsealed Pi settlement, without publication or missing-finish follow-ups. The first ordinary tool-cap refusal still permits the existing reduced-grant follow-up. The host cause is run-local, cleared by a successful admission or a new physical dispatch; pending tool-refusal evidence also clears after a successful tool operation. Provider message text cannot forge it. Provider errors, cancellation and evidence-storage failures retain their failure paths |
+| `requests_per_run`, `tools_per_run` | Per-work-unit request and tool bounds (project default; a role may override with `roles.<name>.requests_per_run` / `tools_per_run`, same range, unset keeps the project value); child consultations consume shared daily budget. Hitting a per-run bound grants the configured total wrap-up allowance (`wrap_up_requests` requests, `wrap_up_tools` wrap-up tool calls limited to `finish`, `research`, `attach_evidence`) so the unit can seal a clean `bounded` end that runs again like `continue` without counting toward `consecutive_failures`; When an ordinary provider request hits the cap, Pi and non-Pi paths yield to Engine's reduced-grant follow-up before spending that request reserve; an already-armed one-shot checkpoint seal may spend its reserved request directly. If that request wrap-up returns unsealed or exhausts its requests, the unit records `status="bounded", bound="requests", publication="not_published"`, preserves workspace changes, and does not increase failure counters. It does not publish an unfinished snapshot. Host admission exceptions retain their type across adapter error events: exhausted deadline/drain/request/tool wrap-up records the corresponding bounded outcome, while daily quota refusals remain infrastructure deferrals and invalid admissions remain faults. An exhausted tool reserve also records the corresponding non-failing bounded outcome on a normal unsealed Pi settlement, without publication or missing-finish follow-ups. The first ordinary tool-cap refusal still permits the existing reduced-grant follow-up. The host cause is run-local, cleared by a successful admission or a new physical dispatch; pending tool-refusal evidence also clears after a successful tool operation. Provider message text cannot forge it. Provider errors, cancellation and evidence-storage failures retain their failure paths |
 | `wrap_up_requests`, `wrap_up_tools` | Total wrap-up allowance granted when a per-run spend bound is hit (defaults 3 requests and 5 wrap-up tool calls; range 1–1,073,741,824). A role may override with `roles.<name>.wrap_up_requests` / `wrap_up_tools`, same range, unset keeps the project value. The reserve wall window (`wrap_up_at`) divides the wall by this request allowance plus one |
 | `delegate_wrap_up_requests`, `delegate_wrap_up_tools` | Aggregate share of that same wrap-up allowance available to delegated children across one caller unit (defaults 2 requests and 4 tools; ranges 0–2 and 0–4). Any unused child share remains available to the caller; at least one request and one wrap-up tool always remain for the top-level seal. Child normal request/tool counts and daily admission remain shared with the caller; consultation units are unaffected |
 | `run_seconds` | Whole-unit monotonic wall deadline, default `1200`, integer 1–1,073,741,824 seconds. `roles.<name>.run_seconds` inherits when unset; integer 0 disables only that role's whole-unit wall, and positive integers up to the same maximum override it. Resolved once per Context, never renewed by selector fallback |
@@ -609,11 +636,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `no_progress_continuations` | Number of consecutive no-progress `continue`/`bounded` completions allowed to self-admit immediately (0–100; default 0 parks a read-only `on_change` role after its first no-progress finish). Only read-only `on_change` roles use this admission allowance; writable handoffs use configured continuation outcomes and a valid `next_step`, spaced by daemon policy. Every outcome without selected progress advances the streak for the same role, signal selection, ready-work flag and ready-page signature. Unselected signals are recorded but cannot renew the allowance. |
 | `no_progress_recovery_after` | Consecutive unchanged-input no-progress units before a persistent session rotates on its next admitted dispatch (1–100; default 2). Uses the role’s own observer cursor or publication, matching progress signals and the last finish’s pinned `no_progress` effect (default `wait`, `blocked`, `continue`, `bounded`). It never schedules a run; for the publication, `mizu status` separates a due no-progress threshold (`pending_work: true`) from actionable rotation (`due` only for persistent profiles, `not_applicable` for ephemeral ones, and `conditional` for mixed selector choices). |
 | `no_progress_backoff_seconds` | Read-only `on_change` no-progress timer default (0–86,400; default 0 disables that timer). `roles.<name>.no_progress_backoff_seconds` overrides it for a read-only role. Writers do not use a no-progress timer for handoffs; automatic continuations use the declared daemon-spacing bound. |
-| `max_failures` | Consecutive role failures before the configured failure reaction (0 disables the reaction; `Busy`/`InfraExceeded` infra waits (daily budget, disk reserve) defer without counting, plain `LimitExceeded` bound faults still count, `mizu resume` resets to 0 — ADR-016, ADR-017; matched selector error rules do not count unless their `counts_as_failure` is explicitly true). Failures remain durable named facts; what happens at the threshold is declared by `failure_pause_scope`. No project-wide `control.json` pause or `pause_cause` is written by the reaction; manual pause/resume keep their own semantics |
-| `failure_pause_scope` | `none` (default), `role` or `project`: a threshold failure records a durable scoped pause gating only the failing role, every role, or nothing beyond the counter and named fact. The reaction never writes the project-wide `control.json` pause or `pause_cause`. A pause whose time/fact end is met is retired at the next admission check, so it no longer appears active or consumes the 128-record capacity. The earliest time end gating a role is a daemon wake deadline; fact ends are observed through the health watches, including nested success facts. An unreadable or corrupt store fails closed for every role and is reported as `scoped_pause_unreadable: true` with no active records; transient read errors clear on the next successful read, while persistent corruption is cleared only by an explicit `mizu resume`, never by automatic retirement or a failed write. |
-| `failure_pause_seconds` | Integer 1–86,400, default `300`: bounded wall-clock end of a recorded failure-reaction pause. A gate releases when that time passes, or earlier for role scope when the configured observer role emits a success fact |
-| `failure_pause_retry_seconds` | Integer 0–86,400, default `0` (disabled): spacing between a failure and an automatic retry, with two independent uses. With `failure_pause_scope = "role"` and `failure_pause_end_role` naming the failing role, a positive value admits that role for a spaced retry while its pause record stays until its end condition, and that role's own next success fact ends the pause; other observers, project scope and `none` do not get this pause-admission spacing. Independently, the value also spaces re-admission of an opening failure fact that was recorded as attempted but never delivered before prompt handoff, and this applies to every subscribing observer regardless of `failure_pause_scope` or `failure_pause_end_role`; the kernel stores only the resulting timestamp and delivers or acknowledges no fact for that spacing |
-| `failure_pause_end_role` | Optional role name (empty by default; a role identifier, the same rule the reaction enforces): a success fact from this observer ends a role-scoped failure pause early. An observer other than the failing role is admitted as usual and releases the pause on its own next success fact. With a positive `failure_pause_retry_seconds`, a self-observer is admitted after that spacing and the pause ends on that role's own next success fact; with the default zero spacing a self-observer is ignored because a gated role cannot emit its own success. Project scope and `none` ignore the setting |
+| `failure_event_retry_seconds` | Integer 0–86,400, default `0` (disabled). Space retries for subscribing observers when a failure event was attempted but not delivered before prompt handoff. Recording an attempt neither delivers nor acknowledges the event. Independent of pause rules. |
 | `parallel_runs`, `parallel_consults` | Global execution slots and per-consultation role fan-out respectively. `parallel_runs = 1` permits synchronous child calls; asynchronous delegation needs a second slot. |
 | `parallel_checks` | Shared compute slots for asynchronous sandbox checks, independent of the model admission slots (1-64; default 2). The check runner takes one slot per running job, and a job that cannot take one waits without holding a slot. See [check jobs](check-jobs.md) |
 | `check_pending` | Unfinished check jobs retained per project (1-1024; default 32). A submission beyond the bound is refused rather than queued without limit. See [check jobs](check-jobs.md) |
@@ -739,13 +762,13 @@ apply, and `finish` records `bounded`. This is an opportunity to seal, not a
 guarantee that all maximum-duration requests/tools fit: neither the wall nor the
 allowances are extended. Without a finish by wall exhaustion, `result.json`
 records `status="bounded"`, `bound="deadline"`, and
-`publication="not_published"`; no snapshot changes or `max_failures` increment.
+`publication="not_published"`; no snapshot changes or `consecutive_failures` increment.
 Logical-request timeouts and pre-seal provider errors retain their existing
 failure behavior. A valid finish seal remains separate from adapter settlement
 and all final integrity/verification/publication checks still apply.
 
 
-All limits are positive integers except the string settings `failure_pause_scope` and `failure_pause_end_role` and the numeric settings `lock_timeout_seconds`, `queue_observations`, `delegate_wrap_up_requests`, `delegate_wrap_up_tools`, `daily_requests`, `shared_daily_requests`, `max_failures`, `failure_pause_retry_seconds`, `busy_retry_seconds`, `admission_wait_seconds`, `no_progress_continuations`, `no_progress_backoff_seconds`, `missing_finish_followups`, `safe_point_yield_quantum`, `free_disk_mb`, `retention_days`, `run_retention_days`, `snapshot_retention_days`, `automatic_prune_interval_seconds`, `event_log_compress_days`, `event_log_retention_days`, `session_max_tokens`, `session_max_age_seconds`, and adapter `diagnostic_bytes`, which may be zero. `missing_finish_counts_as_failure`, `drain_yield`, and `lock_diagnostics` are booleans; `session_max_cost_usd` is a number (integer or float) which may be zero.
+All limits are positive integers except the numeric settings `lock_timeout_seconds`, `queue_observations`, `delegate_wrap_up_requests`, `delegate_wrap_up_tools`, `daily_requests`, `shared_daily_requests`, `failure_event_retry_seconds`, `busy_retry_seconds`, `admission_wait_seconds`, `no_progress_continuations`, `no_progress_backoff_seconds`, `missing_finish_followups`, `safe_point_yield_quantum`, `free_disk_mb`, `retention_days`, `run_retention_days`, `snapshot_retention_days`, `automatic_prune_interval_seconds`, `event_log_compress_days`, `event_log_retention_days`, `session_max_tokens`, `session_max_age_seconds`, and adapter `diagnostic_bytes`, which may be zero. `missing_finish_counts_as_failure`, `drain_yield`, and `lock_diagnostics` are booleans; `session_max_cost_usd` is a number (integer or float) which may be zero.
 
 ### Operator-invoked run retention
 

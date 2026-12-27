@@ -2,7 +2,7 @@ import dataclasses
 import json
 import time
 from unittest.mock import patch
-from support import TOOL_DEFINITIONS, Fixture, ScriptDriver
+from support import TOOL_DEFINITIONS, Fixture, ScriptDriver, pause_rules
 from mizu.budget import Budget
 from mizu.config import load
 from mizu.errors import Busy, Cancelled, ConfigError, Denied, LimitExceeded, ProtocolError
@@ -527,9 +527,8 @@ class EngineTests(Fixture):
         self.assertEqual(len(driver.calls), 1)
 
     def test_repeated_failure_pauses_project(self):
-        limits = dataclasses.replace(self.config.limits, max_failures=3,
-                                     failure_pause_scope="project")
-        config = dataclasses.replace(self.config, limits=limits)
+        config = dataclasses.replace(
+            self.config, reaction_rules=pause_rules(after=3, scope="project"))
         self.config = config
         self.project.config = config
         def fails(*_):
@@ -546,11 +545,8 @@ class EngineTests(Fixture):
         self.assertFalse(self.project.control()["paused"])
         self.assertNotIn("pause_cause", self.project.control())
 
-    def test_zero_max_failures_never_auto_pauses(self):
-        self.file.write_text(self.file.read_text().replace("max_failures = 3", "max_failures = 0"))
-        config = load(self.file)
-        config = dataclasses.replace(config, limits=dataclasses.replace(
-            config.limits, failure_pause_scope="project"))
+    def test_no_pause_rule_never_auto_pauses(self):
+        config = dataclasses.replace(self.config, reaction_rules=())
         project = Project(config, "sample")
         def fails(*_):
             raise ProtocolError("failure")
@@ -1197,10 +1193,7 @@ class WrapUpTests(Fixture):
         from support import ScriptDriver
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(roles["worker"], requests_per_run=1)
-        config = dataclasses.replace(
-            self.config, roles=roles,
-            limits=dataclasses.replace(self.config.limits, max_failures=1,
-                                       failure_pause_scope="none"))
+        config = dataclasses.replace(self.config, roles=roles)
         def callback(ctx, prompt, profile):
             # The first admitted sequence is spent by the driver; the next
             # request hits the bound mid-turn with the model still alive.
