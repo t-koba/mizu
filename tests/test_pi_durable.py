@@ -1,5 +1,6 @@
 """Selectable pi-durable execution: distinct engine, durable recovery, replay safety."""
 import dataclasses
+import json
 import unittest
 
 from support import Fixture
@@ -9,8 +10,22 @@ from mizu.engine_config import effective
 from mizu.errors import AuthorityGrantMismatch, ConfigError, LimitExceeded, ModelFailure, ProtocolError
 from mizu.engine_config import rotate_session, rotation_due, session_generation
 from mizu.pi_durable_store import (begin_run, check_grant, complete_run, complete_turn,
-                                   grant_digest, load_run, open_store, project_context,
+                                   grant_digest, open_store, project_context,
                                    prune, prune_generations, record_turn, store_path_for)
+
+
+def load_run(conn, run_key: str) -> dict | None:
+    row = conn.execute("SELECT run_key, session_key, project, role, grant_digest, status, result_json FROM durable_runs WHERE run_key=?",
+                       (run_key,)).fetchone()
+    if row is None:
+        return None
+    turns = [{"seq": r[0], "kind": r[1], "state": r[2],
+              "payload": json.loads(r[3]), "result": json.loads(r[4]) if r[4] else None}
+             for r in conn.execute("SELECT seq, kind, state, payload_json, result_json FROM durable_turns WHERE run_key=? ORDER BY seq",
+                                   (run_key,))]
+    return {"run_key": row[0], "session_key": row[1], "project": row[2], "role": row[3],
+            "grant_digest": row[4], "status": row[5],
+            "result": json.loads(row[6]) if row[6] else None, "turns": turns}
 
 
 def successful_dispatch(context, settings, model, *args):
@@ -222,7 +237,6 @@ class PolicyTests(Fixture):
 
     def _normal_launcher(self, context, dispatches, *, seal_on=2, tool_on_first=False):
         """Fake only the child process; exercise the real driver, bridge and SQLite."""
-        import json
         from pathlib import Path
         from mizu.bridge import connect
         from mizu.errors import Denied
@@ -744,7 +758,6 @@ class PolicyTests(Fixture):
         self._check_followup_usage_delta(host_report=False)
 
     def _check_followup_usage_delta(self, *, host_report):
-        import json
         profile = self._durable_profile()
         self.config.profiles[profile]["session"] = "persistent"
         role = self.config.roles["worker"]
@@ -869,6 +882,23 @@ class PolicyTests(Fixture):
             driver.execute(context, "work", profile=profile)
         self.assertEqual(len(calls), 1)
 
+    def test_continuation_refuses_a_gap_in_persisted_submissions(self):
+        from pathlib import Path
+        driver = pi_durable.PiDurableDriver(self.config)
+        profile = self._durable_profile()
+        context = self.context()
+        driver._run_once = successful_dispatch
+        first = driver.execute(context, "work", profile=profile)
+        conn = open_store(Path(first["durable"]["store"]))
+        try:
+            conn.execute("UPDATE durable_turns SET seq=2")
+            conn.commit()
+        finally:
+            conn.close()
+        context.turn_continuation = True
+        with self.assertRaisesRegex(ConfigError, "sequence is incomplete"):
+            driver.execute(context, "follow-up", profile=profile)
+
     def test_persistent_session_saves_cumulative_tokens(self):
         profile = self._durable_profile()
         role = self.config.roles["worker"]
@@ -881,7 +911,6 @@ class PolicyTests(Fixture):
         parallel = context.run_dir.parents[1] / "sessions" / role.name
         saved = [p for p in parallel.rglob("session.json")]
         self.assertEqual(len(saved), 1)
-        import json
         record = json.loads(saved[0].read_text())
         self.assertEqual(record["usage"], {"tokens": 15})
         # A second run carries the saved total forward.
@@ -1006,7 +1035,6 @@ class AuthPathTests(Fixture):
         self.assertTrue(Path(expected).parent.is_dir())
 
     def test_run_once_writes_engine_paths_into_effective_config(self):
-        import json
         import sys
         from mizu.engine_collaboration import driver_teardown
         from pathlib import Path
@@ -1044,7 +1072,6 @@ class AuthPathTests(Fixture):
         self.assertEqual(written["compaction"], {"backgroundTokens": 0})
 
     def test_run_once_forwards_extension_resources_and_refuses_other_kinds(self):
-        import json
         import types
         from pathlib import Path
         from unittest import mock
@@ -1313,7 +1340,6 @@ class SessionIsolationTests(Fixture):
             conn.close()
 
     def test_token_rotation_starts_a_fresh_conversation(self):
-        import json
         import types
         profile = self._durable_profile()
         self.config.profiles[profile]["session"] = "persistent"
@@ -1637,7 +1663,6 @@ class PruneGenerationsTests(unittest.TestCase):
 
 class RotationTransitionTests(unittest.TestCase):
     def _session_dir(self, root):
-        import json
         import time
         from pathlib import Path
         directory = Path(root) / "sess"

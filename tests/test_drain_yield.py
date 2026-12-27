@@ -18,7 +18,7 @@ from mizu.errors import (Busy, Cancelled, ConfigError, DeadlineWrapUp, Denied,
 from mizu.fs import lock, read_json, write_json
 from mizu.pi import PiDriver
 from mizu.pi_durable import PiDurableDriver, interpret_result
-from mizu.pi_durable_store import load_run, open_store
+from mizu.pi_durable_store import open_store
 from mizu.protocol import tool_definitions
 from mizu.runtime import Engine
 
@@ -362,7 +362,8 @@ class DrainYieldTests(Fixture):
         self.assertEqual(read_json(dispatches[-1][0].run_dir / "prompt_projection.json")["prompt_mode"], "full")
         conn = open_store(dispatches[0][2])
         try:
-            self.assertTrue(load_run(conn, first["run"])["result"]["sealed"])
+            result, = conn.execute("SELECT result_json FROM durable_runs WHERE run_key=?", (first["run"],)).fetchone()
+            self.assertTrue(json.loads(result)["sealed"])
         finally:
             conn.close()
 

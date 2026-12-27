@@ -26,7 +26,6 @@ from .fs import DIGEST, canonical, digest, loads_finite, managed_directory, mkdi
 BACKENDS = ("sqlite",)
 RESUME_MODES = ("compatible", "fresh")
 MAX_PAYLOAD_BYTES = 262144
-_MAX_CONTEXT_BYTES = 65536
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
@@ -293,37 +292,49 @@ def complete_run(conn: sqlite3.Connection, run_key: str, result: dict, status: s
     conn.commit()
 
 
-def load_run(conn: sqlite3.Connection, run_key: str) -> dict | None:
-    row = conn.execute("SELECT run_key, session_key, project, role, grant_digest, status, result_json FROM durable_runs WHERE run_key=?",
-                       (run_key,)).fetchone()
-    if row is None:
+def run_status(conn: sqlite3.Connection, run_key: str) -> str | None:
+    row = conn.execute("SELECT status FROM durable_runs WHERE run_key=?", (run_key,)).fetchone()
+    return row[0] if row else None
+
+
+def last_prompt(conn: sqlite3.Connection, run_key: str) -> dict | None:
+    """Require a contiguous sequence before reusing or advancing a submission id."""
+    count, first, last, integers = conn.execute("""
+        SELECT count(*), min(seq), max(seq), sum(typeof(seq)='integer')
+        FROM durable_turns WHERE run_key=?""", (run_key,)).fetchone()
+    if not count:
         return None
-    turns = [{"seq": r[0], "kind": r[1], "state": r[2],
-              "payload": json.loads(r[3]), "result": json.loads(r[4]) if r[4] else None}
-             for r in conn.execute("SELECT seq, kind, state, payload_json, result_json FROM durable_turns WHERE run_key=? ORDER BY seq",
-                                   (run_key,)).fetchall()]
-    return {"run_key": row[0], "session_key": row[1], "project": row[2], "role": row[3],
-            "grant_digest": row[4], "status": row[5],
-            "result": json.loads(row[6]) if row[6] else None, "turns": turns}
+    # UNIQUE(run_key, seq) plus integer range 1..count rules out gaps.
+    if first != 1 or last != count or integers != count:
+        raise ConfigError("Durable submission sequence is incomplete")
+    row = conn.execute("""
+        SELECT state, payload_json FROM durable_turns
+        WHERE run_key=? AND seq=? AND kind='prompt' AND typeof(payload_json)='text'
+        AND length(CAST(payload_json AS BLOB))<=?""", (run_key, last, MAX_PAYLOAD_BYTES)).fetchone()
+    if row is not None:
+        try:
+            payload = loads_finite(row[1], object_pairs_hook=unique_object)
+        except ValueError as exc:
+            raise ConfigError("Invalid durable prompt") from exc
+        if isinstance(payload, dict):
+            return {"seq": last, "state": row[0], "payload": payload}
+    raise ConfigError("Invalid durable prompt")
 
 
 def project_context(conn: sqlite3.Connection, run_key: str) -> dict:
-    """Bounded projection for dispatch: counts and terminal states only.
-
-    Model-visible context stays a separate bounded projection; the full
-    persisted payload is never inlined.
-    """
-    record = load_run(conn, run_key)
-    if record is None:
+    """Counts and terminal states only; never read turn payloads or results."""
+    status = run_status(conn, run_key)
+    if status is None:
         return {"run_key": run_key, "turns": 0}
-    summary = {"run_key": run_key, "status": record["status"],
-               "turns": len(record["turns"]),
-               "states": {s: sum(1 for t in record["turns"] if t["state"] == s)
-                          for s in ("started", "completed", "unknown", "cancelled")}}
-    raw = json.dumps(summary).encode()
-    if len(raw) > _MAX_CONTEXT_BYTES:
-        summary["truncated"] = True
-    return summary
+    counts = conn.execute("""
+        SELECT count(*), count(*) FILTER (WHERE state='started'),
+               count(*) FILTER (WHERE state='completed'), count(*) FILTER (WHERE state='unknown'),
+               count(*) FILTER (WHERE state='cancelled') FROM durable_turns WHERE run_key=?
+    """, (run_key,)).fetchone()
+    if counts[0] != sum(counts[1:]):
+        raise ConfigError("Unknown durable turn state")
+    states = dict(zip(("started", "completed", "unknown", "cancelled"), counts[1:]))
+    return {"run_key": run_key, "status": status, "turns": counts[0], "states": states}
 
 
 def prune(conn: sqlite3.Connection, *, retention_days: int, current_run: str,

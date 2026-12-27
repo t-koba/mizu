@@ -29,9 +29,9 @@ from .errors import RequestYieldExceeded
 from .errors import Cancelled, ConfigError, LimitExceeded, ProtocolError, ModelFailure, RunDeadlineExceeded, DeadlineWrapUp, DrainYieldExceeded
 from .fs import atomic_write, canonical, digest, mkdir, write_json
 from .pi_durable_store import (BACKENDS, RESUME_MODES, complete_run, complete_turn,
-                               begin_run, check_grant, grant_digest, latest_opening, load_run,
+                               begin_run, check_grant, grant_digest, last_prompt, latest_opening,
                                open_store, project_context, prune, prune_generations,
-                               record_turn, store_path_for)
+                               record_turn, run_status, store_path_for)
 from .process import environment, run, stop_note
 from .protocol import tool_definitions
 
@@ -276,7 +276,7 @@ class PiDurableDriver:
                       and getattr(context, "_durable_dispatch", None) == identity)
         context.turn_continuation = False  # Consume the host's one-dispatch permission.
         try:
-            if policy["resume"] == "fresh" and load_run(conn, run_key) is not None and not continuing:
+            if policy["resume"] == "fresh" and not continuing and run_status(conn, run_key) is not None:
                 raise ConfigError("Durable resume mode is fresh; retry with a new run")
             started_record = begin_run(conn, run_key=run_key, session_key=session_key,
                                        project=project_name, role=context.role.name, grant=grant)
@@ -292,27 +292,27 @@ class PiDurableDriver:
                     if result.get("sealed") is False:
                         raise ConfigError("Durable completed unsealed run requires in-process continuation")
                     raise ConfigError("Durable completed run lacks a replayable host finish")
-                context.finished = dict(result["finish"])
                 result = dict(result)
-                result.pop("finish", None)
                 result["durable"] = {"resumed": True, "duplicate": True,
                                      "projection": project_context(conn, run_key)}
+                context.finished = dict(result.pop("finish"))
                 return result
             if started_record.get("resumed"):
                 check_grant(conn, run_key, grant)
-            record = load_run(conn, run_key)
-            turns = record["turns"]
+            last = last_prompt(conn, run_key)
             payload = {"bytes": len(prompt_bytes), "prompt_digest": digest(prompt_bytes),
                        "turn_grant": grant_for(settings, context.role, model, context.goal)}
             if continuing:
-                if (record.get("result") or {}).get("sealed"):
+                if (not started_record["resumed"] or last is None
+                        or last["payload"].get("request_id") != context._durable_request_id):
+                    raise ConfigError("Durable continuation lacks its previous submission")
+                if (started_record.get("result") or {}).get("sealed"):
                     raise ConfigError("Durable continuation refused after seal")
-                seq = len(turns) + 1
-            elif turns:
+                seq = last["seq"] + 1
+            elif last is not None:
                 # Recover the *same* interrupted submission, never manufacture
                 # a new id for uncertain effects. The Harness's replay-unsafe
                 # tools retain unknown completion rather than executing again.
-                last = turns[-1]
                 if (last["state"] not in ("started", "unknown")
                         or not last["payload"].get("request_id")
                         or any(last["payload"].get(k) != v for k, v in payload.items())):
@@ -365,8 +365,7 @@ class PiDurableDriver:
             return outcome
         except (Cancelled, ProtocolError, ModelFailure, ConfigError, LimitExceeded):
             try:
-                record = load_run(conn, run_key)
-                if seq is not None and record is not None and record["status"] == "active":
+                if seq is not None and run_status(conn, run_key) == "active":
                     # Uncertain side-effect completion: mark unknown, never assume.
                     try:
                         complete_turn(conn, run_key, seq,

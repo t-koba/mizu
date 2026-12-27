@@ -1718,7 +1718,10 @@ provider prompt-cache key is shared by those units; each unit keeps its own
 session directory and transcript. A resumed session keeps the id of its file.
 `cacheRetention` above is the retention knob; unset keeps today's behaviour.
 
-For a durable work unit, the persisted grant must exactly equal the current
+For a durable work unit, dispatch checks the submission sequence and reads
+only the last prompt payload for recovery, not earlier turns. An in-process
+continuation requires a contiguous sequence ending at the host's previous
+request ID. The persisted grant must exactly equal the current
 configured authority (minus effort-only live keys, which ride the live conversation)
 even when the host narrows a continuation's turn role. A mid-run authority
 change does not fail the unit: the next turn's resume refusal ends it as a
