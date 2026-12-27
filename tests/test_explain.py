@@ -20,6 +20,15 @@ class ExplainTests(Fixture):
         return {path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
                 for path in root.rglob("*") if path.is_file() and not path.is_symlink()}
 
+    def test_observer_disposition_reevaluates_on_malformed_cursor_progress(self):
+        observed = self.project.root / "observed" / "searcher.json"
+        observed.parent.mkdir(exist_ok=True)
+        observed.write_text(json.dumps(
+            {"schema": 1, "snapshot": "a" * 64, "code_digest": "b" * 64,
+             "progress": {"role": "searcher"}}))
+        result = execute(self._args("--role", "searcher"))
+        self.assertEqual(result["role_facts"]["progress_disposition"], "reevaluate")
+
     def test_cli_projects_one_role_and_avoids_mutating_or_unbounded_apis(self):
         health = self.project.root / "health" / "worker.json"
         health.parent.mkdir(exist_ok=True)

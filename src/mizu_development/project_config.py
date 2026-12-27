@@ -55,6 +55,19 @@ def validate_restored_history(root, snapshots, config, max_members):
     validate(root, snapshots, config, max_members)
 
 
+def progress_disposition(record, config, role_name=None):
+    """Disposition alone: a malformed stored record reports reevaluate.
+
+    The projection in progress_status validates strictly and raises on a
+    retired/malformed progress record; disposition consumers (explain)
+    must not inherit that raise, since progress_disposition already
+    fails closed to "reevaluate" on any invalid evidence.
+    """
+    from .progress import progress_disposition as disposition
+
+    return disposition(record, config, role_name)
+
+
 def progress_status(snapshot, config, role_name=None):
     """Deployment progress projection for operator status output."""
     from .progress import (no_progress_recovery_due, progress_disposition,

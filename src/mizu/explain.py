@@ -259,7 +259,7 @@ def explain(config, project, role_name: str) -> dict:
     role = config.roles[role_name]
     base = WakeBase(project, role)
     snapshot = _snapshot(base, config, role_name)
-    disposition = (project_config.progress_status(base.record, config, role_name)["disposition"]
+    disposition = (project_config.progress_disposition(base.record, config, role_name)
                    if base.observer or snapshot["status"] == "current" else "unavailable")
     health = _role_record(project, role_name, "health",
                           ("consecutive_failures", "last_run", "updated_at"))
