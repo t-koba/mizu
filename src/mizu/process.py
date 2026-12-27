@@ -224,10 +224,17 @@ def send_bounded(process, data: bytes, *, deadline: float, cancel: Callable[[], 
             pending.add_note(str(fault))
 
 
+@dataclasses.dataclass
+class _RunChannel:
+    """One-shot process evidence for the same handback probe as duplex drivers."""
+    process: subprocess.Popen
+    quiescent: bool = False
+
+
 def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], maximum: int,
         cwd: Path | None = None, env: dict[str, str] | None = None,
         cancel: Callable[[], bool] = lambda: False, input_data: bytes = b"",
-        inherit_group: bool = False) -> Result:
+        inherit_group: bool = False, channels: list | None = None) -> Result:
     """Bound input/output/exit by one deadline, then stop and reap locally.
 
     timeout is seconds, or a host callable returning an absolute monotonic
@@ -240,6 +247,8 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
     A nested trusted launcher can stay in its POSIX worker group so the
     outer owner can still stop it; local stop then signals only the launcher.
     Windows uses the kill-on-close Job and cancellable synchronous writes.
+    Supplying channels retains the process for native group verification and
+    records whether leader and I/O teardown completed, even on failure.
 
     The decided outcome is returned, never raised away. A run reports
     "exited" only when the child has exited and every pipe thread has
@@ -260,17 +269,13 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
     share_group = inherit_group and _platform.IS_POSIX
     if share_group:
         popen["start_new_session"] = False
-    process = _platform.spawn(list(argv), cwd=cwd, env=environment() if env is None else env,
-                             stdin=subprocess.PIPE if input_data else subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
-                             **popen)
     stop, truncated = threading.Event(), threading.Event()
     changed = threading.Event()
     output_lock = threading.Lock()
     errors = []
     def pump(stream, key, poll_interval):
-        _platform.prepare_pipe(stream)
         try:
+            _platform.prepare_pipe(stream)
             while not stop.is_set():
                 if not _platform.wait_pipe(stream, stop, poll_interval):
                     continue
@@ -293,15 +298,29 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
         finally:
             changed.set()
     poll_interval = _platform.current_pipe_poll_interval()
-    readers = [threading.Thread(target=pump, args=(process.stdout, "stdout", poll_interval), daemon=True, name="mizu-output"),
-               threading.Thread(target=pump, args=(process.stderr, "stderr", poll_interval), daemon=True, name="mizu-output")]
-    for reader in readers:
-        reader.start()
+    threads = []
     input_errors = []
-    writer = _input_thread(process.stdin, input_data, stop, input_errors, close=True) if input_data else None
-    threads = (*readers, *((writer,) if writer else ()))
     reason = "exited"
+    channel = None
+    if channels is not None:
+        if share_group:
+            raise ValueError("Teardown proof requires a private process group")
+        popen["track_group"] = True
+    process = _platform.spawn(list(argv), cwd=cwd, env=environment() if env is None else env,
+                             stdin=subprocess.PIPE if input_data else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                             **popen)
     try:
+        if channels is not None:
+            channel = _RunChannel(process)
+            channels.append(channel)
+        for key in output:
+            reader = threading.Thread(target=pump, args=(getattr(process, key), key, poll_interval),
+                                      daemon=True, name="mizu-output")
+            reader.start()
+            threads.append(reader)
+        if input_data:
+            threads.append(_input_thread(process.stdin, input_data, stop, input_errors, close=True))
         while True:
             if cancel():
                 reason = "cancelled"
@@ -336,6 +355,9 @@ def run(argv: Sequence[str], *, timeout: float | Callable[[], float | None], max
             terminate(process, grace=0)
         try:
             survivors = _stop_io(stop, threads)
+            # Partial startup cannot prove the complete pipe inventory.
+            if channel is not None and len(threads) == len(output) + bool(input_data):
+                channel.quiescent = not survivors and process.poll() is not None
         finally:
             for stream in (process.stdin, process.stdout, process.stderr):
                 if stream and not stream.closed:

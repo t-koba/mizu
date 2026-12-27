@@ -443,7 +443,8 @@ class PiDurableDriver:
             try:
                 result = run(self.argv(context.role, context.run_dir, profile, context.goal_digest),
                              timeout=context.transport_deadline,
-                             maximum=RESULT_BYTES, cwd=cwd, env=env, cancel=context.host_cancelled)
+                             maximum=RESULT_BYTES, cwd=cwd, env=env, cancel=context.host_cancelled,
+                             channels=context._driver_channels if context.delegated_child else None)
             finally:
                 # Provider errors must reach their own result path before drain
                 # polling can choose a bounded transition.

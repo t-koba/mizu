@@ -2254,8 +2254,10 @@ The ledger records failed child execution even when the error itself was
 successfully delivered. Conversely, failure to deliver an already sealed answer
 interrupts the result, not the execution. Neither outcome proves quiescence.
 Even if pipe setup or reader startup fails, the host tracks the spawned driver
-and attempts teardown. An unconfirmed exit or live reader keeps the workspace
-reserved.
+and attempts teardown. Both duplex drivers and the one-shot Pi durable
+launcher require confirmed exit, stopped pipe threads and an empty process
+group or Windows Job. Missing proof keeps the live workspace reserved and
+prevents an isolated draft from returning edits.
 
 A lost owner never relaunches the child: its edits are non-idempotent file
 patches without per-edit durable deduplication, so a successor cannot know

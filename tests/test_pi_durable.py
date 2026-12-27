@@ -976,28 +976,32 @@ class AuthPathTests(Fixture):
 
     def test_run_once_writes_engine_paths_into_effective_config(self):
         import json
-        import types
+        import sys
+        from mizu.engine_collaboration import driver_teardown
         from pathlib import Path
         from unittest import mock
         from mizu.engine_config import effective
         profile = self._durable_profile()
         driver = pi_durable.PiDurableDriver(self.config)
-        context = self.context()
+        context = self.context(spend_from=self.context())
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
         context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         reported = {"durable_result": True, "status": "done", "finish_called": True,
                     "requests": 1, "usage": {"input": 1, "output": 1}}
-        fake = types.SimpleNamespace(reason="exited", exit_code=0,
-                                     stdout=json.dumps(reported), stderr="")
+        # Real launcher process and pipe cleanup, synthetic provider result.
+        argv = [sys.executable, "-c", f"print({json.dumps(reported)!r})"]
         settings = effective(self.config, context.role, profile)
         model = self.config.model(profile)
         with mock.patch.object(pi_durable, "Bridge") as bridge_cls, \
-                mock.patch.object(pi_durable, "run", return_value=fake):
+                mock.patch.object(driver, "argv", return_value=argv):
             bridge_cls.return_value.__enter__.return_value.config_file = str(
                 context.run_dir / "bridge.json")
             driver._run_once(context, settings, model, "hello", profile,
                              "run-key", Path("/tmp/store.sqlite"))
+        self.assertTrue(all(driver_teardown(context).values()))
+        with mock.patch("mizu.platform.process_group_absent", return_value=False):
+            self.assertFalse(driver_teardown(context)["process_groups_absent"])
         written = json.loads((context.run_dir / "pi-durable-effective.json").read_text())
         self.assertEqual(written["authPath"],
                          str(self.config.agent_dir("pi-durable") / "auth.json"))
