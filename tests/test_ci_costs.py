@@ -25,6 +25,7 @@ from mizu.errors import Denied
 from mizu.fs import lock, read_json
 from mizu_development.publication import Publication
 from mizu.runtime import Context
+from mizu.protocol import tool_definitions
 from mizu_development import vcs_responses
 
 SHA = "a" * 40
@@ -335,6 +336,29 @@ class CostReadTests(Fixture):
         retained = read_json(self.ctx.run_dir / evidence)
         self.assertEqual(retained["result"]["publication"]["publication_id"], self.receipt["publication_id"])
         self.assertEqual(read_json(self.ctx.run_dir / out["evidence"])["result"], out["result"])
+
+    def test_costs_require_a_route_before_any_status_read(self):
+        self.dispatch()
+        config = dataclasses.replace(self.config, drivers={}, vcs={**self.config.vcs, "command": ["adapter"]})
+        self.ctx.config = config
+        with patch("mizu_development.vcs.invoke", side_effect=AssertionError("no provider")):
+            for call in (self.ctx.handle, self.ctx.dispatch):
+                with self.assertRaisesRegex(Denied, "ci_costs"):
+                    call("vcs_read", {"op": "ci_costs"})
+        role = self.ctx.role
+        for settings, workspace, remote, costs in (
+                (config, "read", True, False), (self.config, "read", False, True),
+                (config, "none", False, False)):
+            tools = tool_definitions(role.capabilities, role=dataclasses.replace(role, workspace=workspace),
+                                     config=settings)
+            read = next(t for t in tools if t["operation"] == "vcs_read")
+            fields = read["inputSchema"]["properties"]
+            ops = fields["op"]["enum"]
+            self.assertTrue({"publications", "ci_requests"} <= set(ops))
+            self.assertEqual("status" in ops, remote)
+            self.assertEqual("artifact" in fields, remote)
+            self.assertEqual("ci_costs" in ops, costs)
+            self.assertEqual("ci_costs" in read["description"], costs)
 
     def test_no_provider_calls_from_count_listing_or_invalid_receipt(self):
         self.dispatch(publication=PUB, resolved=False)

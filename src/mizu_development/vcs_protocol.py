@@ -1,4 +1,6 @@
 """Shipped version control tool manuals, wire schemas and paging contract."""
+from mizu import host_drivers
+from mizu.errors import Denied
 from .vcs_settings import MAX_ARTIFACT_PAGE_BYTES
 from mizu.tool_schema import array, obj, text
 from .ci_dispatch import MAX_CI_REQUEST_ATTEMPT, MAX_CI_WORKFLOWS
@@ -14,49 +16,77 @@ COVERED = array(obj({"id": ITEM_ID,
 # Deployment policy may select a subset while the child holds the workspace.
 RESERVATION_READS = {"vcs_read": frozenset({"status", "publications", "ci_requests", "ci_costs"})}
 
+
+def definition(name, config=None, role=None):
+    if name == "vcs_read":
+        return _read_definition(config, role)
+    return TOOLS[name]
+
+
+def _read_definition(config=None, role=None):
+    """Compose local, adapter and observation reads independently."""
+    visible = role is None or role.workspace != "none"
+    remote = visible and (config is None or bool(config.vcs.get("command")))
+    costs = visible
+    if costs and config is not None:
+        try:
+            host_drivers.resolve(config, "ci_costs")
+        except Denied:
+            costs = False
+    ops = ["publications", "ci_requests"]
+    fields = {
+        "branch": text(256), "cursor": text(MAX_ARTIFACT_CURSOR),
+        "code_digest": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+        "published_sha": {"type": "string", "maxLength": 64, "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    }
+    manual = ("Use publications to list local receipts, newest first, optionally filtered by "
+              "exact code_digest, branch or published_sha. Follow next_cursor with the cursor "
+              "argument to reach the remaining pages. Check match count, truncation and whether "
+              "the scan bound stopped the search; total counts all matches, truncated says "
+              "whether more follow this page and scan_stopped makes total a lower bound. "
+              "ci_requests groups recorded requests by UTC day, with covered work and resolved, "
+              "not_dispatched or unresolved attempts.")
+    if remote:
+        ops[:0] = ["status", "log", "comments", "proposals", "acquire", "artifacts", "artifact"]
+        fields.update(sha=text(64), id=text(128), check={**text(256), "minLength": 1},
+                      publication_id={"type": "string", "maxLength": 64, "pattern": "[0-9a-f]{64}"},
+                      scope={"type": "string", "enum": ["head", "full"]},
+                      base_sha=text(64), artifact=text(MAX_ARTIFACT_NAME))
+        manual = ("Inspect CI status, logs, artifacts, PR comments, proposals and publication "
+                  "evidence without publishing or dispatching CI. Remote reads go through the "
+                  "trusted VCS adapter; publications and ci_requests use only durable project records.\n\n"
+                  "For log, give branch and optionally sha for the full log, or add an exact check "
+                  "name without terminal controls and an exact sha for one job. The response is "
+                  "checked against both pins. For receipt-pinned status, pass publication_id in place of "
+                  "branch/sha. Use acquire for exact-revision proposal content.\n\n"
+                  "Use artifacts with an exact branch and optional exact sha. Pass limit (default "
+                  "256) and an opaque cursor to page, not offset. Pages with mismatched branch or "
+                  "sha are refused. Follow next_cursor to null; row count does not establish "
+                  "completeness. A stale cursor or changed inventory fails without retry.\n\n"
+                  "Use artifact without offset and limit for a whole file capped by "
+                  "vcs.artifact_full_read_chars (default 524288 characters), or provide both for "
+                  "paging in UTF-8 bytes. Page limit is configured by vcs.artifact_page_bytes; each "
+                  "call is also bounded by vcs.max_bytes. Use offsets at code point boundaries. "
+                  "Follow next_offset to null. Each page has a verified SHA-256 page_digest, but the "
+                  "whole-file digest in a partial read is an adapter assertion. Check size and "
+                  "digest across pages and verify the assembled bytes.\n\n" + manual)
+    if costs:
+        ops.append("ci_costs")
+        manual += (" ci_costs uses up to eight requests and available receipt-pinned status reads for "
+                   "a partial UTC dispatch-day runner-wall-seconds subtotal with evidence references. "
+                   "Null means no coverage; the subtotal is neither billing nor a complete total.")
+    if remote or costs:
+        fields.update(limit={"type": "integer", "minimum": 1, "maximum": MAX_ARTIFACT_PAGE_BYTES if remote else 8},
+                      offset={"type": "integer", "minimum": 0, "maximum": MAX_ARTIFACT_BYTES})
+    return manual, obj({"op": {"type": "string", "enum": ops}, **fields}, ("op",))
+
+
 TOOLS = {
     "sync": ("Refresh the upstream refs you can read at refs/remotes/upstream/ without editing your "
              "worktree. Requires a writable workspace and the trusted VCS adapter. Apply any merge "
              "as workspace edits and verify them.",
              obj()),
-    "vcs_read": ("Inspect CI status, logs, artifacts, PR comments, proposals and publication "
-                 "evidence without publishing or dispatching CI. Remote reads go through the "
-                 "trusted VCS adapter; publications and ci_requests use only durable project "
-                 "records.\n\n"
-                 "For log, give branch and optionally sha for the full log, or add an exact check "
-                 "name without terminal controls and an exact sha for one job. The response is "
-                 "checked against both pins. For receipt-pinned status, pass publication_id in place of "
-                 "branch/sha. Use acquire for exact-revision proposal content.\n\n"
-                 "Use publications to list local receipts, newest first, optionally filtered by "
-                 "exact code_digest, branch or published_sha. Follow next_cursor with the cursor "
-                 "argument to reach the remaining pages. Check match count, truncation and whether "
-                 "the scan bound stopped the search; total counts all matches, truncated says "
-                 "whether more follow this page and scan_stopped makes total a lower bound. "
-                 "ci_requests groups recorded requests by UTC "
-                 "day, with covered work and resolved, not_dispatched or unresolved "
-                 "attempts. ci_costs uses up to eight requests and receipt-pinned status reads for "
-                 "a partial UTC dispatch-day runner-wall-seconds subtotal with evidence references. "
-                 "Null means no coverage; the subtotal is neither billing nor a complete total.\n\n"
-                 "Use artifacts with an exact branch and optional exact sha. Pass limit (default "
-                 "256) and an opaque cursor to page, not offset. Pages with mismatched branch or "
-                 "sha are refused. Follow next_cursor to null; row count does not establish "
-                 "completeness. A stale cursor or changed inventory fails without retry.\n\n"
-                 "Use artifact without offset and limit for a whole file capped by "
-                 "vcs.artifact_full_read_chars (default 524288 characters), or provide both for "
-                 "paging in UTF-8 bytes. Page limit is configured by vcs.artifact_page_bytes; each "
-                 "call is also bounded by vcs.max_bytes. Use offsets at code point boundaries. "
-                 "Follow next_offset to null. Each page has a verified SHA-256 page_digest, but the "
-                 "whole-file digest in a partial read is an adapter assertion. Check size and "
-                 "digest across pages and verify the assembled bytes.",
-               obj({"op": {"type": "string", "enum": ["status", "log", "comments", "proposals", "acquire", "artifacts", "artifact", "publications", "ci_requests", "ci_costs"]},
-                    "branch": text(256), "sha": text(64), "publication_id": {"type": "string", "maxLength": 64, "pattern": "[0-9a-f]{64}"}, "id": text(128),
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_ARTIFACT_PAGE_BYTES},
-                    "offset": {"type": "integer", "minimum": 0, "maximum": MAX_ARTIFACT_BYTES},
-                    "cursor": text(MAX_ARTIFACT_CURSOR), "check": {**text(256), "minLength": 1},
-                    "scope": {"type": "string", "enum": ["head", "full"]},
-                    "base_sha": text(64), "artifact": text(MAX_ARTIFACT_NAME),
-                    "code_digest": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
-                    "published_sha": {"type": "string", "maxLength": 64, "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}, ("op",))),
+    "vcs_read": _read_definition(),
     "vcs_request": ("Request CI at a published commit and record the dispatch outcome. "
                     "Name the target by branch (its current published head, re-resolved once "
                     "if the head moves before dispatch), by publication_id, or by snapshot_id "

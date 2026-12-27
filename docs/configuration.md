@@ -3438,6 +3438,13 @@ ID visible, including timeout, cancellation, invalid response, or receipt-write
 failure. This conservative boundary may leave an intent unresolved even if a
 crash occurred before the adapter started. There is no automatic retry or
 reconciliation operation in this slice; do not delete a marker to retry.
+The `vcs_read` listing always offers `publications` and `ci_requests` to
+roles with that grant, even without workspace access. Remote reads appear
+only with a visible workspace and a configured VCS command. `ci_costs`
+requires a visible workspace and its own observation driver with a queue;
+the host checks that route before reading any statuses. The cost report
+remains available without a VCS command, with missing provider coverage.
+
 A `vcs_read` `status` call may bind directly to a retained publication with a 64-lowercase-hex `publication_id` instead of `branch`/`sha`. Mizu validates the durable intent, dispatch marker, and receipt, then asks the adapter for that receipt's branch and exact `published_sha` plus, when that project has `[vcs.lineage_target]` configured, its `lineage_target` descriptor; branch/sha overrides are refused. The adapter may return one fresh `lineage` object alongside ordinary CI checks; the product binds and projects it exactly as in the operations lineage contract (unconfigured stays `unknown`/`unconfigured`; stored lineage with a different integer schema is refused; changed descriptors stay `unknown`/`descriptor_mismatch` without rewriting). When `sha` is requested, rows for other commits are filtered out, so an empty result stays missing evidence rather than borrowing a later head. The returned publication identity and adapter response are retained in the invoking run as external-untrusted evidence. This read does not infer a complete check predicate or terminal outcome; receipt-pinned terminal predicates are available only through a blocked work-item CI wait with a caller-declared exact check set.
 
 `vcs_read` also accepts `{op: "ci_costs", limit?: 1..8, offset?: int}`

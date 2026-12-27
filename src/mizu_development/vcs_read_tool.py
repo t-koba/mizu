@@ -155,6 +155,8 @@ def _ci_requests(context, args: dict) -> dict:
 def _ci_costs(context, args: dict) -> dict:
     if set(args) - {"op", "limit", "offset"}:
         raise Denied("CI costs take only limit and offset")
+    # Refuse before spending any provider calls for an unavailable report.
+    host_drivers.resolve(context.config, "ci_costs")
     page = CiRequests(context.project.root, context.config.ci_requests).page(
         limit=args.get("limit", 8), offset=args.get("offset", 0))
     # The trusted caller resolves each status receipt; the driver receives

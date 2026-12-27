@@ -601,7 +601,12 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
     """Return the effective wire contract, or None for an unavailable operation."""
     if name == "finish" and role is not None:
         return finish_definition(role.finish_outcomes, config=config, role=role)
-    definition = work_protocol.definition(name, config, role) if name in work_protocol.TOOLS else DEFINITIONS[name]
+    for family in (work_protocol, vcs_protocol):
+        if name in family.TOOLS:
+            definition = family.definition(name, config, role)
+            break
+    else:
+        definition = DEFINITIONS[name]
     if definition is None:
         return None
     description, schema = definition
