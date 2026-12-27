@@ -9,7 +9,8 @@ import time
 from pathlib import Path
 
 from .bridge import Bridge
-from .drivers import ERROR_TAIL_CHARS, admit_invocation
+from .drivers import (ERROR_TAIL_CHARS, admit_invocation, begin_invocation_evidence,
+                      finish_invocation_evidence, record_invocation_evidence)
 from .engine_channel import Channel
 from .config import system_context_text
 from .engine_config import effective, connected_servers, mizu_server, resource_digest, session_record, save_session
@@ -199,6 +200,7 @@ class ClaudeDriver:
         context.model_evidence = {'profile': profile, **self.config.model(profile), 'engine': 'claude',
                                   'requests': 0, 'request_unit': 'query', 'usage': [],
                                   'usage_known': False, 'usage_observations': []}
+        dispatch_evidence = begin_invocation_evidence(context, 'claude')
         cwd = (path.parent if settings['session'] == 'persistent' and not context.ephemeral else context.run_dir)/'controller'
         _skill_stage_directory(cwd)
         tools = tool_definitions(context.driver_capabilities, role=context.role, config=self.config)
@@ -274,8 +276,10 @@ class ClaudeDriver:
                         current = event.get('model_usage')
                         if current is not None:
                             delta = model_delta(current, saved.get('usage', {}) if saved else {})
-                            context.model_evidence.update(usage=delta, usage_known=True, observed_models=list(current),
-                                usage_observations=[{'provider': None, 'model': item['model'], 'usage': item} for item in delta],
+                            record_invocation_evidence(
+                                context, 'claude', dispatch_evidence, usage=delta, usage_known=True,
+                                observations=[{'provider': None, 'model': item['model'], 'usage': item} for item in delta],
+                                observed_models=list(current),
                                 cost_estimate_usd=sum(item['cost_estimate_usd'] for item in delta) if all('cost_estimate_usd' in item for item in delta) else None,
                                 cost_scope='Provider-reported model usage only; unreported auxiliary requests are unknown')
                         terminal_result(event)
@@ -286,7 +290,7 @@ class ClaudeDriver:
             finally:
                 with contextlib.suppress(Exception):
                     channel.send({'type': 'interrupt'})
-                context.model_evidence['requests'] = len(context.request_sequences)
+                finish_invocation_evidence(context, 'claude', dispatch_evidence)
         if channel.quiescent:
             context.complete_driver_checkpoint('claude', 'query')
         if getattr(context, 'recovery_probe', False):

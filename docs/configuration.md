@@ -1720,7 +1720,10 @@ storage, cancellation and finalization failures are not missing-finish returns.
 
 Both Pi engines keep partial per-request token counts but mark usage unknown
 when the report count differs from the admitted request count. A complete
-follow-up does not make an earlier incomplete dispatch known.
+follow-up does not make an earlier incomplete dispatch known. Codex and Claude
+follow-ups within one run likewise append each dispatch's delta from the saved
+cumulative baseline; an admitted dispatch without usage makes the combined
+usage (and any combined cost) unknown while retaining earlier counts.
 Pi-durable model accounting prefers the host's current per-request
 `_model_usage` reports. If those are absent, the launcher's `reported.usage`
 is a **per-dispatch delta**, never the Harness's cumulative session total,

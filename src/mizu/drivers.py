@@ -37,6 +37,104 @@ class DriverCheckpoint:
     requests: int
 
 
+def _invocation_record_store(context, kind):
+    stores = getattr(context, "_invocation_evidence", None)
+    if not isinstance(stores, dict):
+        stores = {}
+        context._invocation_evidence = stores
+    counters = getattr(context, "_invocation_evidence_next", None)
+    if not isinstance(counters, dict):
+        counters = {}
+        context._invocation_evidence_next = counters
+    records = stores.get(kind)
+    if not isinstance(records, dict):
+        records = {}
+        stores[kind] = records
+    return records, counters
+
+
+def _invocation_admitted(context) -> bool:
+    attempt = getattr(context, "execution_attempt", None)
+    return any(isinstance(sequence, tuple) and len(sequence) == 2
+               and sequence[0] == attempt and sequence[1] == 0
+               for sequence in getattr(context, "request_sequences", ()))
+
+
+def refresh_invocation_evidence(context, kind) -> None:
+    """Refresh one context's combined Codex/Claude invocation evidence.
+
+    Each physical dispatch contributes one disjoint delta from the saved
+    cumulative session baseline. Records are append-only by dispatch token;
+    a pending or admitted dispatch without provider usage makes the combined
+    usage unknown without discarding earlier reported counts. Trust and
+    bounds are those of the driver-supplied local evidence.
+    """
+    stores = getattr(context, "_invocation_evidence", None)
+    records_by_token = stores.get(kind, {}) if isinstance(stores, dict) else {}
+    records = [records_by_token[token] for token in sorted(records_by_token)]
+    evidence = getattr(context, "model_evidence", None)
+    if not isinstance(evidence, dict):
+        return
+    evidence.update(
+        requests=len(getattr(context, "request_sequences", ())),
+        usage=[item for record in records for item in record.get("usage", [])],
+        usage_known=bool(records) and all(record.get("usage_known", False) for record in records),
+        usage_observations=[item for record in records for item in record.get("observations", [])])
+    if any(record.get("observed_models") is not None for record in records):
+        evidence["observed_models"] = [
+            item for record in records if record.get("observed_models") is not None
+            for item in record["observed_models"]]
+    scopes = [record["cost_scope"] for record in records if record.get("cost_scope")]
+    if scopes:
+        relevant = [record for record in records if record.get("admitted") or record.get("usage")]
+        evidence["cost_scope"] = scopes[0]
+        evidence["cost_estimate_usd"] = (
+            sum(record["cost_estimate_usd"] for record in relevant)
+            if relevant and all(record.get("cost_estimate_usd") is not None for record in relevant)
+            else None)
+
+
+def begin_invocation_evidence(context, kind) -> int:
+    """Start one dispatch record and preserve only prior dispatches as known."""
+    records, counters = _invocation_record_store(context, kind)
+    token = counters.get(kind, 0)
+    counters[kind] = token + 1
+    records[token] = {"usage": [], "usage_known": False, "observations": [],
+                      "observed_models": None, "cost_estimate_usd": None,
+                      "cost_scope": None, "admitted": False, "pending": True}
+    refresh_invocation_evidence(context, kind)
+    return token
+
+
+def record_invocation_evidence(context, kind, token, *, usage, usage_known, observations,
+                               observed_models=None, cost_estimate_usd=None, cost_scope=None) -> None:
+    """Replace the pending dispatch record with its reported delta, if any."""
+    records, _counters = _invocation_record_store(context, kind)
+    admitted = _invocation_admitted(context)
+    if not admitted and not usage:
+        refresh_invocation_evidence(context, kind)
+        return
+    records[token] = {"usage": list(usage), "usage_known": bool(usage_known),
+                      "observations": list(observations),
+                      "observed_models": None if observed_models is None else list(observed_models),
+                      "cost_estimate_usd": cost_estimate_usd, "cost_scope": cost_scope,
+                      "admitted": admitted, "pending": False}
+    refresh_invocation_evidence(context, kind)
+
+
+def finish_invocation_evidence(context, kind, token) -> None:
+    """Settle a pending dispatch: admitted-but-unreported stays unknown."""
+    records, _counters = _invocation_record_store(context, kind)
+    record = records.get(token)
+    if record is not None and record.get("pending"):
+        if _invocation_admitted(context):
+            record["admitted"] = True
+            record["pending"] = False
+        else:
+            del records[token]
+    refresh_invocation_evidence(context, kind)
+
+
 def engine_of(config, profile: str) -> str:
     """Return the validated engine for a configured profile (explicit engine)."""
     return config.engine(profile)

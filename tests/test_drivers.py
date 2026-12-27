@@ -854,6 +854,13 @@ class SyntheticEngineTests(Fixture):
                     self.assertEqual(ctx.request_count,2)
                     self.assertEqual(ctx.request_deadlines,{})
                     self.assertEqual(model['missing_finish']['used_followups'],1)
+                    # Both dispatches in this run contribute their disjoint
+                    # session deltas; the resumed fake adds no new tokens.
+                    self.assertEqual(model['requests'],2)
+                    self.assertTrue(model['usage_known'])
+                    self.assertEqual(len(model['usage']),2)
+                    self.assertEqual(sum(item.get('inputTokens', item.get('input_tokens', 0)) for item in model['usage']),10)
+                    self.assertEqual(sum(item.get('outputTokens', item.get('output_tokens', 0)) for item in model['usage']),5)
 
     def test_pi_resumes_a_normal_unsealed_turn_with_work_capable_followup(self):
         from mizu.runtime import Engine
