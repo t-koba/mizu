@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages, work_rows
+from mizu_development import open_pages, project_config, work_rows
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
@@ -28,7 +28,6 @@ from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, tool_definitions
 from .report import previous as _previous_report
 from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
-from mizu_development.progress import no_progress_recovery_due, validate_next_step
 
 #: Operator-facing names for declared rotation facts in the audit reason.
 ROTATION_FACT_LABELS = {MISSING_FINISH_COUNT_FACT: "missing-finish",
@@ -322,7 +321,7 @@ def _continuation_step(context: Context) -> str | None:
     if value is None:
         return None
     try:
-        return validate_next_step(value)
+        return project_config.validate_next_step(value)
     except (Denied, OSError, ValueError, TypeError):
         return None
 
@@ -495,7 +494,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     key = session_dir.name
     baseline = context.role_cursor if context.role_cursor is not None else context.snapshot
     progress = baseline.get("progress")
-    recovery_due = no_progress_recovery_due(baseline, context.config, context.role.name)
+    recovery_due = project_config.no_progress_recovery_due(baseline, context.config, context.role.name)
     recovery_reason = (
         f"no-progress units {progress['no_progress_count']} "
         f">={context.config.limits.no_progress_recovery_after}") if recovery_due else None

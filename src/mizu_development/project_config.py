@@ -55,6 +55,20 @@ def validate_restored_history(root, snapshots, config, max_members):
     validate(root, snapshots, config, max_members)
 
 
+def no_progress_recovery_due(record, config, role_name=None):
+    """Recovery due alone, without the strict projection's raise."""
+    from .progress import no_progress_recovery_due as due
+
+    return due(record, config, role_name)
+
+
+def validate_next_step(value):
+    """Deployment finish shape validation for host prompt projection."""
+    from .progress import validate_next_step as validate
+
+    return validate(value)
+
+
 def progress_disposition(record, config, role_name=None):
     """Disposition alone: a malformed stored record reports reevaluate.
 
