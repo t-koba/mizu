@@ -1854,8 +1854,11 @@ follow the effective requirements shown in your transition tool.
 With `work_items_transition`, a `done` call from `doing` or `blocked` with
 `snapshot_id` naming the exact retained published snapshot binds and closes
 in one call: the claim (from `blocked`), binding and done revisions are
-planned and validated together against the locked head — original holder
-preserved, validation refusals append nothing — then appended in order. The
+planned and validated together against the locked head — the caller
+becomes holder at the synthetic claim/binding revisions, exactly as
+with the explicit calls, and a contract requiring the holder refuses a
+caller who is not the original holder before anything is planned;
+validation refusals append nothing — then appended in order. The
 binding revision stores `snapshot_id` as null and persists exactly
 `{snapshot_id, code_digest, binding_rev}`; only the `done` proof also takes
 `snapshot_id`. An explicit earlier same-status `doing` bind remains accepted.

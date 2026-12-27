@@ -352,8 +352,11 @@ IDs and malformed values fail at load. For an ordinary closure or a
   immutable manifest. A `done` call from `doing` or `blocked` with
   `snapshot_id` writes that binding (plus the claim revision from `blocked`)
   and the done revision in one call, after every record validates against
-  the locked head; validation refusals append nothing, and the synthetic
-  intermediates preserve the original holder. An explicit earlier bind
+  the locked head; validation refusals append nothing. The synthetic
+  claim/binding revisions make the caller the holder, exactly as the
+  explicit calls would; a contract requiring the holder still refuses
+  a caller who is not the original holder before anything is planned.
+  An explicit earlier bind
   remains accepted. This alone needs no verification or `snapshot_id` on done.
 - `require_snapshot`: supply `snapshot_id` with passing digest-bound embedded
   verification or retained acceptance. With delivery required, use that exact

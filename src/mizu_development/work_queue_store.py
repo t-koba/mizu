@@ -438,9 +438,11 @@ class QueueWorkStore(WorkItems):
         A done call from doing or blocked with no binding yet plans the
         intermediate claim/binding revision(s) and the done revision
         together in this one call: every record is built and validated
-        against the locked head (holder checks against the original
-        holder, preserved by the synthetic intermediates) before any
-        append, so a validation refusal appends nothing. An existing
+        against the locked head before any append, so a validation
+        refusal appends nothing. The synthetic claim/binding revisions
+        make the caller the holder, exactly as the explicit calls would;
+        a contract requiring the holder still refuses a caller who is
+        not the original holder, before anything is planned. An existing
         binding is never replaced implicitly, so a done snapshot
         differing from it is still refused. Only an I/O failure between
         the appends themselves can leave the intermediate revisions
@@ -477,10 +479,14 @@ class QueueWorkStore(WorkItems):
 
         Applies only from doing or blocked with no delivery yet, at the
         caller's expected revision, under a contract requiring both
-        delivery and snapshot. Synthetic intermediates preserve the
-        original holder and carry no reason, wait, scope or reference
-        change, so every completion check in the done step evaluates the
-        record the caller actually holds. Returns the done record when
+        delivery and snapshot. Synthetic intermediates are ordinary manual
+        doing records by the caller (the caller becomes holder) carrying
+        no reason, wait, scope or reference change. When the done contract
+        requires the holder, the caller must already be the original
+        holder; that is checked here before any record is planned, so a
+        refusal still appends nothing. Every completion check in the done
+        step then evaluates the record the caller actually holds. Returns
+        the done record when
         sequencing applies, else None so the ordinary path raises the
         precise refusal. All records are built and validated against the
         locked head inside _transition_cas before any append.
@@ -500,9 +506,11 @@ class QueueWorkStore(WorkItems):
                 or current.get("rev") != expected_rev
                 or current.get("delivery") is not None):
             return None
+        if contract.for_status("done").require_holder and current.get("holder") != actor:
+            return None
 
-        def preserve_holder(previous):
-            return lifecycle.successor(previous, "doing", actor, previous["holder"], None)
+        def take_holder(previous):
+            return lifecycle.successor(previous, "doing", actor, actor, None)
 
         builds = []
         publication = False
@@ -510,13 +518,13 @@ class QueueWorkStore(WorkItems):
             claim, needs_lock, _ = lifecycle.manual(
                 self, item_id, status="doing", actor=actor, reason=None, wait=None,
                 snapshot_id=None, scope=None, source_refs=None, evidence=None,
-                base=preserve_holder)
+                base=take_holder)
             builds.append(claim)
             publication = publication or needs_lock
         bind, bind_lock, _ = lifecycle.manual(
             self, item_id, status="doing", actor=actor, reason=None, wait=None,
             snapshot_id=snapshot_id, scope=None, source_refs=None, evidence=None,
-            base=preserve_holder)
+            base=take_holder)
         done, needs_lock, _ = lifecycle.manual(
             self, item_id, status="done", actor=actor, reason=reason, wait=None,
             snapshot_id=snapshot_id, scope=scope, source_refs=source_refs,

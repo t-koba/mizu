@@ -95,6 +95,28 @@ class RetainedDeliveryTests(Fixture):
         self.assertIsNone(current["delivery"])
         self.assertEqual(current["holder"], "worker")
 
+    def test_one_call_done_by_non_holder_when_policy_permits(self):
+        snapshot = self.snapshot()
+        completed = self.store.transition(
+            self.item["id"], expected_rev=self.item["rev"], status="done",
+            actor="reviewer", snapshot_id=snapshot["id"])
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["rev"], self.item["rev"] + 2)
+        self.assertEqual(completed["delivery"]["binding_rev"], completed["rev"] - 1)
+        self.assertEqual(completed["delivery"]["snapshot_id"], snapshot["id"])
+        self.assertIsNone(completed["holder"])
+
+    def test_one_call_done_from_blocked_by_non_holder_when_policy_permits(self):
+        self.step("blocked")
+        snapshot = self.snapshot()
+        completed = self.store.transition(
+            self.item["id"], expected_rev=self.item["rev"], status="done",
+            actor="reviewer", snapshot_id=snapshot["id"])
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["rev"], 6)
+        self.assertEqual(completed["delivery"]["binding_rev"], 5)
+        self.assertIsNone(completed["holder"])
+
     def test_done_from_blocked_binds_and_completes_in_one_call(self):
         self.step("blocked")
         snapshot = self.snapshot()
