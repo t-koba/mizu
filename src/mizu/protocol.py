@@ -150,7 +150,7 @@ def finish_definition(outcomes: tuple[str, ...], *,
         "next_profile": text(63), "next_reason": text(256),
     }
     required = ("outcome", "summary")
-    if role is not None and role.workspace == "write":
+    if deployment.finish_requires_state(role):
         required += ("state",)
     if not checks:
         del properties["release_checks"]

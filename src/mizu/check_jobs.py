@@ -1380,8 +1380,11 @@ def summary(job, project, *, viewer=None):
         effects = outcome_effects(project.config, owner)
         for outcome in owner.finish_outcomes:
             if outcome in effects.waiting:
-                supply = ['summary', 'state']
-                if owner.workspace == 'write' and outcome in effects.continuation:
+                deployment = project.config.deployment
+                supply = ['summary']
+                if deployment.finish_requires_state(owner):
+                    supply.append('state')
+                if deployment.finish_carries_handoff(owner, (outcome,), effects):
                     supply.append('next_step')
                 continuation['wait'] = {
                     'operation': 'finish', 'arguments': {'outcome': outcome, 'wait_for_check': job['id']},

@@ -124,7 +124,7 @@ class JobTests(CheckJobFixture):
         result = check_jobs.result(ctx, job["id"])
         self.assertEqual(result["status"], "queued")
         recipe = result["wait"]
-        self.assertIn("next_step", recipe["supply"])
+        self.assertEqual(recipe["supply"], ["summary", "state", "next_step"])
         ctx.handle("finish", {**recipe["arguments"], "summary": "job", "state": "pending", "next_step": "collect"})
         self.assertEqual(ctx.finished["outcome"], "status")
 
@@ -170,6 +170,8 @@ class JobTests(CheckJobFixture):
         self.assertNotIn('wait', check_jobs.summary(raw, self.project))
         self.assertIn('wait', check_jobs.summary(
             check_jobs.read(self.project, queued['id']), self.project))
+        self._set_live_outcomes(name, ("wait",))
+        self.assertEqual(check_jobs.summary(raw, self.project)['wait']['supply'], ['summary'])
 
     def test_completed_verification_import_requires_job_bound_proof(self):
         ctx, job = self.submit()

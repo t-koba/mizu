@@ -121,4 +121,6 @@ def validate_declaration(context, args, effects):
         validate_next_step(args["next_step"])
     elif carries_handoff(context.role, (args["outcome"],), effects):
         raise Denied(handoff_refusal(context, "no next_step was given"))
+    if context.config.deployment.finish_requires_state(context.role) and not args["state"].strip():
+        raise Denied("Writable roles must provide the updated short state")
     return reviews.finish(context, args)

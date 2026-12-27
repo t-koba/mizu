@@ -194,8 +194,10 @@ refused, failed or source-mismatched result cannot authorize completion.
 queued, running or terminal, and never holds the model slot. Repeated reads
 return the same kind of output; a queued or failed job cannot pass acceptance.
 There is no in-unit wait option on `result`, and no sandbox `sleep`: to pause
-without polling, follow the returned wait recipe and finish with
-`outcome=wait, wait_for_check=<id>`. That ends the unit, releases its model slot
+without polling, use the recipe’s `arguments` (the role’s first waiting outcome
+and `wait_for_check=<id>`) and add the fields listed in `supply`. Development
+roles supply a summary, publishers also supply state, and a waiting outcome
+that carries a handoff requires `next_step`. Finishing releases the model slot
 and lets completion wake the role. The subscription must belong to this role,
 but it can come from an earlier unit.
 

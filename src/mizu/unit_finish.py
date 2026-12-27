@@ -105,8 +105,6 @@ class ContextFinishMixin:
         if reason is not None:
             args["next_reason"] = reason
         if self.role.workspace == "write":
-            if not args["state"].strip():
-                raise Denied("Writable roles must provide the updated short state")
             if (args["outcome"] in effects.terminal or seal in effects.terminal) and not (
                     self.verification and self.verification["passed"]):
                 raise Denied("Completion requires passing the configured acceptance commands")
@@ -129,7 +127,7 @@ class ContextFinishMixin:
         # under the sealing role's current configuration. Never model-supplied.
         args = {**args, "finish_effects": effects.pin(seal)}
         wait = self.config.deployment.resolve_parking(self, args)
-        # State is optional for readers; persist its protocol default so run
+        # For optional state, persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.
         return self._seal({"state": "", **args, "wait_seconds": wait, **receipt})
 

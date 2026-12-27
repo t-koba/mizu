@@ -216,6 +216,11 @@ def finish_deadline_fact(config, role, field=True):
     return deadline_fact(config, role, field=field)
 
 
+def finish_requires_state(role):
+    """Development publishers pass a nonblank state note to the next unit."""
+    return role is not None and role.workspace == "write"
+
+
 def finish_carries_handoff(role, outcomes, effects):
     from .finish_protocol import carries_handoff
 
