@@ -482,12 +482,11 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                         cached_successes[branch] = cached_success
                     else:
                         cached_successes.pop(branch, None)
-                cached_answers = cached + cached_success
                 # A complete exact-head pass supersedes an older failure only
                 # when publication order places both commits, or the local
-                # Git graph proves the failed SHA is an ancestor. One bounded
-                # walk handles every relevant check on this branch; unavailable
-                # or incomplete history leaves the failure untouched.
+                # Git graph proves the failed SHA is an ancestor. Bounded
+                # pairwise queries cover relevant SHAs; unavailable or
+                # incomplete history leaves each failure untouched.
                 head_superseded = set()
                 head = head_passes.get(branch)
                 if head is not None:
@@ -538,14 +537,22 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                         # replaces the cached row; it is not a second one.
                         continue
                     kept.append(row)
+                # A row already superseded above must not remain an answer that
+                # can suppress a distinct fresh failure from this same tick.
+                cached_answers = [*kept, *cached_success]
                 kept_rows = []
                 for row in rows:
                     if (row["sha"], row["check"]) in head_superseded:
                         continue
                     rank = _tick_rank(branch, row)
-                    if rank is None:
-                        # Unknown age supersedes nothing: it may only add a
-                        # failure when the cache holds no answer for that check.
+                    is_exact_head = head is not None and row["sha"] == head[0]
+                    if is_exact_head:
+                        # A failure reported on the exact complete head is a
+                        # current red fact, not an older rollup to suppress.
+                        blocked = False
+                    elif rank is None:
+                        # An unplaced rollup may add red only when no other
+                        # same-check answer exists; its age cannot resolve one.
                         blocked = any(answer["check"] == row["check"]
                                       and answer["sha"] != row["sha"]
                                       for answer in cached_answers)

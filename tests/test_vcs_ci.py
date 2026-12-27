@@ -248,6 +248,11 @@ class CiStatusTests(Fixture):
         failed_sha = git("rev-parse", "HEAD")
         git("commit", "--quiet", "--allow-empty", "-m", "descendant")
         descendant_sha = git("rev-parse", "HEAD")
+        # The full rev-list output is larger than this cap even though the
+        # exact parent/head ancestry question has no output of its own.
+        self.assertEqual(repository_ancestors(
+            workspace, descendant_sha, {failed_sha}, timeout=3, maximum=64),
+            {failed_sha})
         tree = git("write-tree")
         unrelated_sha = git("commit-tree", tree, "-m", "unrelated root")
 
@@ -307,6 +312,26 @@ class CiStatusTests(Fixture):
             {"sha": failed_sha, "check": "unit"}]})
         grafts.unlink()
 
+        # Missing commits, alternate object stores, and linked-worktree
+        # redirection do not provide ancestry evidence for this workspace.
+        self.assertEqual(repository_ancestors(
+            workspace, descendant_sha, {"f" * 40}, timeout=3), set())
+        for override, target in (
+                (workspace / ".git" / "objects" / "info" / "alternates",
+                 str(workspace / ".git" / "objects")),
+                (workspace / ".git" / "commondir", str(workspace / ".git"))):
+            override.parent.mkdir(parents=True, exist_ok=True)
+            override.write_text(target, encoding="ascii")
+            with self.assertRaises(Denied):
+                repository_ancestors(
+                    workspace, descendant_sha, {failed_sha}, timeout=3)
+            override.unlink()
+
+        # A replacement ref must not invent a parent edge for this question.
+        git("replace", "--graft", unrelated_sha, failed_sha)
+        self.assertEqual(repository_ancestors(
+            workspace, unrelated_sha, {failed_sha}, timeout=3), set())
+
         state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}
         head["sha"] = descendant_sha
         def partial_reader(_settings, _op, params):
@@ -321,6 +346,58 @@ class CiStatusTests(Fixture):
         ancestry.assert_not_called()
         self.assertEqual(state["failures"], {"main": [
             {"sha": failed_sha, "check": "unit"}]})
+
+    def test_unranked_cached_success_does_not_hide_new_head_failure(self):
+        from mizu.project import git_env
+        from mizu.fs import write_json
+        from mizu_development.ci_observation import wake_ci_observation
+
+        workspace = self.project.workspace
+        env = git_env()
+
+        def git(*args):
+            result = subprocess.run(
+                ["git", "-C", str(workspace), *args], env=env,
+                text=True, capture_output=True, check=True, timeout=10)
+            return result.stdout.strip()
+
+        git("init", "--quiet")
+        git("config", "user.name", "Mizu test")
+        git("config", "user.email", "mizu-test@example.invalid")
+        (workspace / "history.txt").write_text("base\n", encoding="utf-8")
+        git("add", "--", "history.txt")
+        git("commit", "--quiet", "-m", "passing head")
+        passing_sha = git("rev-parse", "HEAD")
+        git("commit", "--quiet", "--allow-empty", "-m", "failing head")
+        failing_sha = git("rev-parse", "HEAD")
+
+        config = dataclasses.replace(self.config, vcs={
+            **adapter_settings(status_code({"checks": []})), "ci_branch": "main",
+            "poll_status_timeout_seconds": 3})
+        head = {"sha": passing_sha, "state": "success"}
+
+        def reader(_settings, _op, params):
+            sha, state = head["sha"], head["state"]
+            return {"branch": params["branch"], "sha": sha, "complete": True,
+                    "checks": [{"check": "unit", "state": state, "sha": sha}]}
+
+        state = {}
+        event = poll_ci(config, self.project, state, now=100, interval=10,
+                        branches=["main"], reader=reader)
+        self.assertTrue(event["ok"])
+        self.assertTrue(any(row["sha"] == passing_sha
+                            for row in state["successes"]["main"]))
+
+        head.update({"sha": failing_sha, "state": "failure"})
+        event = poll_ci(config, self.project, state, now=200, interval=10,
+                        branches=["main"], reader=reader)
+        self.assertTrue(event["ok"])
+        self.assertEqual(state["failures"], {"main": [
+            {"sha": failing_sha, "check": "unit"}]})
+        write_json(self.project.root / "vcs-poll.json", state)
+        rows, _facts = wake_ci_observation(self.project, config)
+        self.assertEqual([(row["sha"], row["check"]) for row in rows],
+                         [(failing_sha, "unit")])
 
     def test_poll_disabled_adapter_never_polls(self):
         state = {}
@@ -618,6 +695,35 @@ class CiStatusTests(Fixture):
                       reader=self._follow_reader(newer["published_sha"], "success"))
         self.assertTrue(out["ok"])
         self.assertNotIn("main", state.get("failures", {}))
+
+    def test_head_pass_does_not_use_superseded_cache_to_hide_followed_failure(self):
+        from unittest.mock import patch
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(older)
+        head_sha = "d" * 40
+
+        def reader(settings, op, params):
+            if params.get("sha") == older["published_sha"]:
+                return {"checks": [{"check": "unit", "state": "failure",
+                                    "sha": older["published_sha"]}],
+                        "trust": "external-untrusted"}
+            return {"branch": params["branch"], "sha": head_sha, "complete": True,
+                    "checks": [{"check": "unit", "state": "success", "sha": head_sha}],
+                    "trust": "external-untrusted"}
+
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {"failures": {"main": [{"sha": newer["published_sha"], "check": "unit"}]}}
+        with patch("mizu_development.ci_polling.repository_ancestors",
+                   return_value={newer["published_sha"]}) as ancestry:
+            out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                          reader=reader)
+        self.assertTrue(out["ok"])
+        ancestry.assert_called_once()
+        # The head pass proves only the cached newer failure superseded. It
+        # cannot use that already-cleared row to hide the followed older SHA.
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": older["published_sha"], "check": "unit"}])
 
     def test_poll_incomplete_publication_page_cannot_clear_a_cached_failure(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})

@@ -861,10 +861,15 @@ class ExternalPublicationTests(Fixture):
                 return git("rev-parse", "HEAD")
 
             first, second = commit("a"), commit("b")
-            contains = publication.repository_contains(Path(directory))
-            self.assertTrue(contains(first, second))
-            self.assertFalse(contains(second, first))
-            self.assertTrue(contains(second, second))
+            original_run = publication.process.run
+            with patch("mizu_development.publication.process.run",
+                       wraps=original_run) as run:
+                contains = publication.repository_contains(Path(directory), maximum=64)
+                self.assertTrue(contains(first, second))
+                self.assertFalse(contains(second, first))
+                self.assertTrue(contains(second, second))
+            self.assertTrue(all("core.commitGraph=false" in call.args[0]
+                                for call in run.call_args_list))
 
 
 class ExternalLineageTests(Fixture):

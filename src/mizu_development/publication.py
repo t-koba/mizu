@@ -46,6 +46,7 @@ import math
 import os
 import re
 import stat
+from time import monotonic
 import sys
 import threading
 from collections import OrderedDict
@@ -761,12 +762,12 @@ def repository_ancestors(repository: Path, descendant: str, candidates: set[str]
                          maximum: int = 524288) -> set[str]:
     """Return candidate commits proven reachable from one exact descendant.
 
-    One bounded ``rev-list`` walk answers all candidate questions without
-    launching one process per cached check. Only a real ``.git`` directory is
-    used; grafts and alternate object stores make the graph unknown. Lazy fetch
-    and replacement objects are disabled. Missing objects, an output/time
-    bound, malformed output, or any other Git failure raise ``Denied`` rather
-    than proving either ancestry or unrelated history.
+    Pairwise ``merge-base --is-ancestor`` queries avoid materializing the full
+    commit history. Only a real ``.git`` directory is used; grafts, alternate
+    stores and common-directory redirection make the graph unknown. Lazy fetch
+    and replacement objects are disabled. Missing objects, a shared time bound,
+    or any other Git error
+    leave the affected ancestry unproven rather than guessing.
     """
     repository = Path(repository)
     try:
@@ -776,8 +777,8 @@ def repository_ancestors(repository: Path, descendant: str, candidates: set[str]
     if (not isinstance(descendant, str) or not SHA.fullmatch(descendant)
             or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in wanted)
             or type(maximum) is not int or maximum <= 0
-            or not isinstance(timeout, (int, float)) or not math.isfinite(timeout)
-            or timeout <= 0):
+            or not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
+            or not math.isfinite(timeout) or timeout <= 0):
         raise Denied("Cannot establish commit ancestry in the given repository")
     if not wanted:
         return set()
@@ -802,9 +803,10 @@ def repository_ancestors(repository: Path, descendant: str, candidates: set[str]
                 safe_directory(git_info, required=False),
                 safe_directory(object_info, required=False))):
         raise Denied("Cannot establish commit ancestry in the given repository")
-    # Grafts can invent parent links; alternates can source objects from an
-    # unrelated store. Neither is a trustworthy basis for clearing a failure.
-    for override in (git_info / "grafts", object_info / "alternates"):
+    # Grafts and a common-dir redirect can invent parent links; alternates can
+    # source objects from another store. None proves ancestry for this workspace.
+    for override in (git_info / "grafts", object_info / "alternates",
+                     git_dir / "commondir"):
         try:
             override.lstat()
         except FileNotFoundError:
@@ -813,45 +815,54 @@ def repository_ancestors(repository: Path, descendant: str, candidates: set[str]
             raise Denied("Cannot establish commit ancestry in the given repository") from exc
         raise Denied("Cannot establish commit ancestry in the given repository")
 
+    deadline = monotonic() + timeout
+    proven = set()
+    for candidate in sorted(wanted):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        try:
+            contains = repository_contains(
+                repository, timeout=remaining, maximum=maximum)
+            if contains(candidate, descendant):
+                proven.add(candidate)
+        except (Denied, OSError, TypeError, ValueError):
+            # A missing object or timed-out pair proves nothing. Other
+            # candidates may still be decidable within the shared deadline.
+            continue
+    return proven
+
+
+def repository_contains(repository: Path, *, timeout: float = ANCESTRY_TIMEOUT,
+                        maximum: int = 4096):
+    """Return a bounded predicate for exact local Git ancestry questions.
+
+    ``git merge-base --is-ancestor`` exits 0 when the first commit is
+    reachable from the second and 1 when it is not (git-merge-base(1)); any
+    other outcome is undecidable. The caller may narrow the process timeout
+    and output bound to fit a shared budget. Ambient Git configuration, lazy
+    fetch, replacements and commit-graph acceleration are disabled.
+    """
+    repository = Path(repository)
+    if (type(maximum) is not int or maximum <= 0
+            or not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
+            or not math.isfinite(timeout) or timeout <= 0):
+        raise Denied("Cannot establish commit ancestry in the given repository")
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("GIT_")}
     env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
                 "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ALLOW_PROTOCOL": ""})
-    try:
-        result = process.run(
-            ["git", "--no-replace-objects", "--git-dir=.git", "rev-list", descendant],
-            cwd=repository, env=env, timeout=timeout, maximum=maximum)
-    except OSError as exc:
-        raise Denied("Cannot establish commit ancestry in the given repository") from exc
-    lines = result.stdout.splitlines()
-    if (result.reason != "exited" or result.exit_code != 0 or not lines
-            or lines[0] != descendant or any(not SHA.fullmatch(line) for line in lines)):
-        raise Denied("Cannot establish commit ancestry in the given repository")
-    return wanted.intersection(lines)
-
-
-def repository_contains(repository: Path):
-    """Decide commit ancestry in one Git repository, exactly and bounded.
-
-    ``git merge-base --is-ancestor`` exits 0 when the first commit is
-    reachable from the second, 1 when it is not and anything else on error
-    (git-merge-base(1)). Replacement objects are disabled so the answer
-    describes the stored graph, and lazy fetching is off so a question never
-    pulls from a remote. Returns a ``(ancestor, descendant) -> bool`` callable;
-    an answer Git cannot give raises ``Denied`` instead of guessing.
-    """
-    repository = Path(repository)
 
     def contains(ancestor: str, descendant: str) -> bool:
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith("GIT_")}
-        env["GIT_NO_LAZY_FETCH"] = "1"
-        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        if (not isinstance(ancestor, str) or not SHA.fullmatch(ancestor)
+                or not isinstance(descendant, str) or not SHA.fullmatch(descendant)):
+            raise Denied("Cannot establish commit ancestry in the given repository")
         try:
             result = process.run(
-                ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-                cwd=repository, env=env, timeout=ANCESTRY_TIMEOUT, maximum=4096)
+                ["git", "-c", "core.commitGraph=false", "--no-replace-objects",
+                 "merge-base", "--is-ancestor", ancestor, descendant],
+                cwd=repository, env=env, timeout=timeout, maximum=maximum)
         except OSError as exc:
             raise Denied("Cannot establish commit ancestry in the given repository") from exc
         if result.reason != "exited" or result.exit_code not in (0, 1):
