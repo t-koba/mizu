@@ -1161,7 +1161,7 @@ class CiWaitTests(CiWaitFixture):
                 self.assertLessEqual(len(live), 3)
                 yield item
         with patch.object(ci_waits, '_items', new=items), \
-                patch.object(ci_waits, '_evidence', new=lambda *_args: None):
+                patch.object(ci_waits, '_evidence', new=lambda *_args, **_kwargs: None):
             result, reader = self.poll(rows=[])
         reader.assert_called_once()
         self.assertEqual((result['polled'], result['observed']), (1, 0))
