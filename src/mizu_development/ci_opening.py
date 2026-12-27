@@ -173,7 +173,7 @@ def opening(context, *, requester=False):
     raw = _read_poll(project) if head or summary or review else None
     heads = ci_head_state_facts(project, config, raw=raw) if head else []
     aggregates = ci_summary_facts(project, config, raw=raw) if summary else []
-    # Dispatch already captured pending messages. Only a readable observation
+    # Unit start already captured pending messages. Only a readable observation
     # can change that view as a result of these driver calls.
     outputs = {config.drivers[name].observation_queue for name, enabled in
                (("ci_head_state", head), ("ci_summary", summary)) if enabled}

@@ -44,7 +44,6 @@ class EngineDispatchMixin:
         code_unchanged = role.on_change and base.code_observed
         if prepare:
             project.prepare_queues(role_name, self.config, role=role)
-        queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
         failure_page = failure_events.delivery(
             role_name, failure_events.for_role(project, self.config, role, time.time()))
@@ -109,7 +108,7 @@ class EngineDispatchMixin:
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
         return {'wake_base': base, 'next_task': next_task, 'wait_manifests': wait_manifests,
-                'queues': queues, 'snapshot': snapshot,
+                'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,
                 '_dispatch': _dispatch}

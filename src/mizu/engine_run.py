@@ -993,7 +993,9 @@ class EngineRunMixin:
         recovery = state.recovery
         decision = None
         selection_role = None
-        queues = dispatch_state['queues']
+        # Dispatch only needs wake facts. Read pending bodies and references
+        # here, after preflight and the locked scheduling recheck.
+        queues = queue_facts.opening(project, role_name)
         wait_events = dispatch_state['wait_events']
         _dispatch = dispatch_state['_dispatch']
         started_at = now()
