@@ -16,6 +16,7 @@ from mizu.cli import _cmd_resume, _cmd_wake
 from mizu.errors import Busy, Denied, InfraExceeded, LimitExceeded, ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.project import Project
+from mizu.run_health import _record_health_failure, read_failure_event, reset_health
 from mizu.runtime import Engine, is_deferred, is_infra_wait
 from mizu.scoped_pause import is_paused, read_pauses
 
@@ -186,12 +187,26 @@ class ResumeHealthTests(Fixture):
         self.assertNotEqual(result["wake_generation"], "before-explicit-wake")
         self.assertEqual(self.project.control()["wake_generation"], result["wake_generation"])
 
+    def test_unavailable_counters_do_not_hide_failure_or_get_rebased(self):
+        path = self.project.root / "health" / "worker.json"
+        path.parent.mkdir(exist_ok=True)
+        for raw in ('{"consecutive_failures":1,"consecutive_failures":8}',
+                    '{"consecutive_failures":8}' + ' ' * 65536):
+            with self.subTest(size=len(raw)):
+                path.write_text(raw)
+                run = str(len(raw))
+                _record_health_failure(self.project, "worker", run, ProtocolError("failure"), ())
+                self.assertEqual(read_failure_event(self.project, "worker")["unit"], run)
+                self.assertIsNone(self.project.status()["health"]["worker"])
+                self.assertEqual(reset_health(self.project), {})
+                self.assertEqual(path.read_text(), raw)
+
     def test_resume_keeps_last_run_evidence(self):
         write_json(self.project.root / "health" / "worker.json",
                    {"consecutive_failures": 2, "consecutive_finish_only": 3,
                     "last_run": "abc", "updated_at": "t"})
         project = Project(self.config, "sample")
-        reset = project.reset_health()
+        reset = reset_health(project)
         self.assertEqual(reset, {"worker": 0})
         record = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(record["consecutive_failures"], 0)

@@ -6,7 +6,6 @@ bounded state files only. It never asks what the engine would select or run.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 import stat
 import time
@@ -14,7 +13,7 @@ from pathlib import Path
 
 from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
-from .fs import now, safe_read
+from .fs import loads_finite, now, safe_read_managed, unique_object
 from .wake_evidence import WakeSample
 
 # These records are small control-plane facts, never histories or logs.
@@ -33,8 +32,8 @@ def _read_record(root: Path, relative: str) -> tuple[str, dict | None]:
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > RECORD_BYTES:
         return "unavailable", None
     try:
-        value = json.loads(safe_read(root, relative, RECORD_BYTES),
-                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        value = loads_finite(safe_read_managed(root, relative, RECORD_BYTES),
+                             object_pairs_hook=unique_object)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
         return "unavailable", None
     if not isinstance(value, dict):

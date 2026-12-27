@@ -14,7 +14,7 @@ from pathlib import Path
 from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
-from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, managed_directory, mkdir, now, read_json, safe_read, sync_dir, write_json
+from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
 from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
@@ -203,42 +203,6 @@ class Project(ProjectSettings):
             write_json(self.root / "control.json", value)
             return value
 
-    def reset_health(self) -> dict:
-        """Reset per-role consecutive failure counters (resume rebase).
-
-        The failure brake and the consecutive rotation streaks
-        (missing-finish and finish-only) reset to zero.
-
-        Schema: returns ``{role: 0}`` for each reset record. Bounds: health
-        dir only, ``*.json`` regular files. Trust: local operator state.
-        Retry: best-effort per file, never raises. Evidence: rewritten health
-        records keep ``last_run`` and note the reset. Failure: never raises;
-        unreadable files are skipped.
-        """
-        from .run_health import outcome_counts
-        cleared = outcome_counts({})
-        reset: dict = {}
-        try:
-            if not managed_directory(self.root, "health"):
-                return reset
-            paths = list((self.root / "health").glob("*.json"))
-        except (Denied, OSError):
-            return reset
-        for path in paths:
-            try:
-                if path.is_symlink():
-                    continue
-                record = read_json(path, {})
-                if not isinstance(record, dict):
-                    continue
-                record = {**record, **cleared,
-                          "updated_at": now(), "resumed": True}
-                write_json(path, record)
-                reset[path.stem] = 0
-            except (OSError, ValueError, TypeError):
-                continue
-        return reset
-
     def effective_verification_projection(self, snapshot):
         from .acceptance import effective_projection
         return effective_projection(self, snapshot)
@@ -270,7 +234,7 @@ class Project(ProjectSettings):
         from .check_jobs import deferrals, outstanding
         from .selection import project_status
         from .storage import automatic_prune_status
-        from .run_health import finish_only_rates, observed_facts
+        from .run_health import finish_only_rates, health_records, observed_facts
         from . import scoped_pause as _scoped_pause
         snapshot = self.snapshots.get()
         from .acceptance import retained_projection
@@ -336,7 +300,7 @@ class Project(ProjectSettings):
                 # Latest automatic run/snapshot-retention result with its reason,
                 # so an unmet configured retention is visible where health is read.
                 "automatic_prune": automatic_prune_status(self),
-                "health": {p.stem: read_json(p) for p in (self.root / "health").glob("*.json") if not p.is_symlink()},
+                "health": dict(health_records(self)),
                 "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
                 "queues": self.queue_status(),
                 **status_fields,

@@ -23,7 +23,7 @@ from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import FINISH_PROSE_LIMITS, operation_names, tool_definitions
 from .report import previous as _previous_report
-from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
+from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts, read_health
 
 #: Operator-facing names for declared rotation facts in the audit reason.
 ROTATION_FACT_LABELS = {MISSING_FINISH_COUNT_FACT: "missing-finish",
@@ -297,11 +297,8 @@ def _prompt_capture_limit(context: Context) -> str | None:
     instead of repeating the same capture failure. Bounded to the stored
     health record value.
     """
-    try:
-        health = read_json(context.project.root / "health" / f"{context.role.name}.json", {})
-    except (OSError, ValueError, TypeError):
-        return None
-    if not isinstance(health, dict):
+    health = read_health(context.project, context.role.name)
+    if health is None:
         return None
     cause = health.get("capture_limit")
     return cause if isinstance(cause, str) and cause else None
@@ -498,7 +495,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     try:
         rules = context.config.reaction_rules
         if rules:
-            health = read_json(context.project.root / "health" / f"{context.role.name}.json", {})
+            health = read_health(context.project, context.role.name)
             if isinstance(health, dict):
                 facts = outcome_facts(health)
                 # Keep each selection tied to its declaration for the audit

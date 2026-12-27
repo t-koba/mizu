@@ -7,9 +7,9 @@ from typing import NamedTuple
 
 from . import reaction_rules
 from . import scoped_pause
-from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
-from .fs import (ID, canonical, identifier, loads_finite, managed_directory, now, path_present, read_json,
-                 safe_read_managed, safe_write, touch_directory, unique_object, write_json)
+from .errors import Cancelled, CaptureLimitExceeded, Denied, LimitExceeded, MissingFinish
+from .fs import (ID, canonical, identifier, loads_finite, managed_directory, now, path_present,
+                 safe_read_managed, safe_write, touch_directory, unique_object)
 
 #: Bounded human-readable failure text retained in a role health record.
 MAX_ERROR_TEXT = 512
@@ -371,9 +371,62 @@ def _failure_fact(exc) -> dict:
     return {"error_class": type(exc).__name__, "error": str(exc)[:MAX_ERROR_TEXT]}
 
 
-def _health_record(project, role_name):
-    health = read_json(project.root / "health" / f"{role_name}.json", {})
-    return health if isinstance(health, dict) else {}
+# Same small control-record envelope used by explain. Normal records hold
+# counters, one run identity and at most two bounded diagnostic strings.
+HEALTH_BYTES = 64 * 1024
+_HEALTH_ERRORS = (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError)
+
+
+def read_health(project, role_name):
+    """Return streak evidence, {} for no counters, None on an unsafe read.
+
+    A decoded non-object carries no counters and can be replaced on the next
+    outcome. Never rebase from ambiguous JSON, a link or an unstable read.
+    """
+    try:
+        name = f"health/{identifier(role_name)}.json"
+        if not managed_directory(project.root, "health") or not path_present(project.root / name):
+            return {}
+        raw = safe_read_managed(project.root, name, HEALTH_BYTES)
+        value = loads_finite(raw, object_pairs_hook=unique_object)
+        return value if isinstance(value, dict) else {}
+    except _HEALTH_ERRORS:
+        return None
+
+
+def _write_health(project, role_name, record):
+    try:
+        name = f"health/{identifier(role_name)}.json"
+        data = canonical(record)
+        if len(data) > HEALTH_BYTES:
+            return False
+        managed_directory(project.root, "health", create=True)
+        safe_write(project.root, name, data)
+        return True
+    except _HEALTH_ERRORS:
+        return False
+
+
+def health_records(project):
+    """Include retired roles; never enumerate through a directory link."""
+    try:
+        if managed_directory(project.root, "health"):
+            for path in (project.root / "health").glob("*.json"):
+                if ID.fullmatch(path.stem):
+                    yield path.stem, read_health(project, path.stem)
+    except (Denied, OSError):
+        return
+
+
+def reset_health(project):
+    """Rebase readable streaks on resume, retaining the last run evidence."""
+    cleared = outcome_counts({})
+    reset = {}
+    for role, health in health_records(project):
+        if health is not None and _write_health(project, role, {
+                **health, **cleared, "updated_at": now(), "resumed": True}):
+            reset[role] = 0
+    return reset
 
 
 def outcome_counts(health, *, matched=(), unchanged=()):
@@ -401,31 +454,31 @@ def _recorded_capture_cause(health, exc, cause, resolved):
 def _record_health_failure(project, role_name, run_id, exc, rules, cause=None,
                            resolved=False, *, counted=True):
     """Record terminal observations even when exempt from failure pacing."""
-    with contextlib.suppress(OSError, ValueError, TypeError):
-        health = _health_record(project, role_name)
-        matched = {FAILURE_COUNT_FACT} if counted else set()
-        if isinstance(exc, MissingFinish):
-            matched.add(MISSING_FINISH_COUNT_FACT)
-            emit_missing_finish_event(project, role_name, run_id)
-        counts = outcome_counts(health, matched=matched,
-                                unchanged=() if counted else (FAILURE_COUNT_FACT,))
-        recorded = _recorded_capture_cause(health, exc, cause, resolved)
-        write_json(project.root / "health" / f"{role_name}.json",
-                   {**counts, "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
-                    **({"capture_limit": recorded} if recorded else {})})
-        emit_failure_event(project, role_name, run_id, exc)
-        if counted:
-            apply_failure_reaction(project, role_name, exc, rules,
-                                   facts=counts, recorded_cause=recorded)
+    matched = {FAILURE_COUNT_FACT} if counted else set()
+    if isinstance(exc, MissingFinish):
+        matched.add(MISSING_FINISH_COUNT_FACT)
+        emit_missing_finish_event(project, role_name, run_id)
+    health = read_health(project, role_name)
+    if health is not None:
+        with contextlib.suppress(*_HEALTH_ERRORS):
+            counts = outcome_counts(health, matched=matched,
+                                    unchanged=() if counted else (FAILURE_COUNT_FACT,))
+            recorded = _recorded_capture_cause(health, exc, cause, resolved)
+            saved = _write_health(project, role_name, {
+                **counts, "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
+                **({"capture_limit": recorded} if recorded else {})})
+            if saved and counted:
+                apply_failure_reaction(project, role_name, exc, rules,
+                                       facts=counts, recorded_cause=recorded)
+    emit_failure_event(project, role_name, run_id, exc)
 
 
 def record_deferred_unit(project, role_name):
     """Deferrals break only the missing-finish sequence; avoid no-op writes."""
-    with contextlib.suppress(OSError, ValueError, TypeError):
-        health = _health_record(project, role_name)
-        if health.get(MISSING_FINISH_COUNT_FACT, 0) != 0:
-            write_json(project.root / "health" / f"{role_name}.json",
-                       {**health, MISSING_FINISH_COUNT_FACT: 0, "updated_at": now()})
+    health = read_health(project, role_name)
+    if health is not None and health.get(MISSING_FINISH_COUNT_FACT, 0) != 0:
+        _write_health(project, role_name,
+                      {**health, MISSING_FINISH_COUNT_FACT: 0, "updated_at": now()})
 
 
 def _finish_only(activity) -> bool | None:
@@ -453,11 +506,12 @@ def finish_only_activity(activity) -> bool:
 
 def record_sealed_unit(project, role_name, run_id, activity, *, at=None):
     """Record activity and break failure streaks on a successful seal."""
-    with contextlib.suppress(OSError, ValueError, TypeError):
-        matched = (FINISH_ONLY_COUNT_FACT,) if finish_only_activity(activity) else ()
-        counts = outcome_counts(_health_record(project, role_name), matched=matched)
-        write_json(project.root / "health" / f"{role_name}.json",
-                   {**counts, "last_run": run_id, "updated_at": at or now()})
+    health = read_health(project, role_name)
+    if health is None:
+        return
+    matched = (FINISH_ONLY_COUNT_FACT,) if finish_only_activity(activity) else ()
+    counts = outcome_counts(health, matched=matched)
+    _write_health(project, role_name, {**counts, "last_run": run_id, "updated_at": at or now()})
 
 
 # The run-entry policy window lives in [usage]. These fixed safety ceilings
@@ -474,8 +528,7 @@ def finish_only_rates(project, *, as_of=None) -> dict:
     """
     from .run_records import newest_runs, real_run_directory
 
-    from .errors import Denied, LimitExceeded
-    from .fs import loads_finite, safe_read, unique_object
+    from .fs import safe_read
 
     end = as_of if as_of is not None else dt.datetime.now(dt.timezone.utc)
     if end.tzinfo is None or end.utcoffset() is None:

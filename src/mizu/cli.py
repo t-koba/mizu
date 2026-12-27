@@ -259,7 +259,8 @@ def _cmd_drain(config, project, args):
 def _cmd_resume(config, project, args):
     if not project.control().get("armed"):
         raise Denied("Project is unarmed; use arm after reviewing its configuration")
-    project.reset_health()
+    from .run_health import reset_health
+    reset_health(project)
     # Resume is the generic operator control: clear every scoped pause without
     # reading its opaque cause, including an unreadable store that automatic
     # retirement and failed writers must leave alone.

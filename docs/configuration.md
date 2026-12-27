@@ -556,6 +556,12 @@ rate. A terminal failure or a sealed unit with another tool call resets it. The 
 would otherwise keep parking without inspecting anything, so a transcript that
 imitates its own prior waits is not continued.
 
+Each role’s `health/<role>.json` holds one counter record (64 KiB maximum).
+A linked, oversized, unreadable or duplicate-key file appears as `null` for
+that role in `mizu status`. It supplies no streak or capture evidence, so
+counter-based reactions cannot fire. Outcomes and `resume` leave that file
+untouched; repair it offline. Failure events are recorded independently.
+
 ### Automatic pauses
 
 No pause is declared by default. For example, add this entry **inside**
