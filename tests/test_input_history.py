@@ -490,59 +490,29 @@ class InputHistoryTests(Fixture):
         self.assertEqual(input_history.list_page(self.project, "worker")["total"], 0)
 
     def test_non_ascii_page_reconstruction_is_byte_exact_and_advances(self):
-        ctx = self.ctx()
-        # Mix of ASCII, 2-byte, 3-byte and 4-byte characters plus controls.
-        body = "héllo wörld 🌍\nline2 \"quoted\" \u0001\u007f café \U0001F600 end"
-        rid = input_history.append(self.project, "worker", "tool", body,
-                                   {"operation": "files"}, operation="files")
-        self.assertIsNotNone(rid)
-        digest_expected = digest(body.encode("utf-8"))
-        total_expected = len(body.encode("utf-8"))
-        # Reconstruct with tiny byte limits that split multibyte characters.
-        # Tiny limits are at least 4 bytes so every UTF-8 character fits;
-        # smaller limits are exercised separately as clear rejections.
-        for tiny in (4, 5, 7):
-            parts = []
-            offset = 0
-            seen_offsets = set()
-            while True:
+        # Tiny raw limits can split a character; large limits can overflow
+        # the encoded response even when the raw bytes fit.
+        for limit, body in ((5, "héllo 🌍雪\n"), (8192, "雪" + '\\' * 5000 + '\x01' * 1000)):
+            rid = input_history.append(self.project, "worker", "tool", body,
+                                       {"operation": "files"}, operation="files")
+            offset, parts = 0, []
+            while offset is not None:
                 page = input_history.read_page(self.project, "worker", rid,
-                                               offset=offset, limit=tiny)
-                self.assertNotIn(offset, seen_offsets)
-                seen_offsets.add(offset)
-                # A tiny limit that cannot hold one character must refuse,
-                # never return an empty page that repeats the offset.
-                self.assertTrue(page["page"])
+                                               offset=offset, limit=limit, bound=4096)
+                self.assertLessEqual(len(canonical(page)), 4096)
+                size = len(page["page"].encode())
+                self.assertTrue(0 < size <= limit)
                 parts.append(page["page"])
-                self.assertEqual(page["digest"], digest_expected)
-                self.assertEqual(page["total_bytes"], total_expected)
-                nxt = page["next_offset"]
-                if nxt is None:
-                    break
-                self.assertGreater(nxt, offset)
-                offset = nxt
-                if len(seen_offsets) > 1000:
-                    self.fail("paging did not terminate")
+                offset += size
+                self.assertEqual(page["next_offset"], offset if offset < page["total_bytes"] else None)
+                offset = page["next_offset"]
             self.assertEqual("".join(parts), body)
-        # Mid-character offsets are refused.
-        raw = body.encode("utf-8")
-        mid = None
-        for i in range(1, len(raw)):
-            if 0x80 <= raw[i] < 0xC0:
-                mid = i
-                break
-        self.assertIsNotNone(mid)
-        with self.assertRaises(Denied):
-            input_history.read_page(self.project, "worker", rid, offset=mid, limit=8192)
-        # A limit too small for the first character is refused clearly.
-        first_char_len = len(body[0].encode("utf-8"))
-        if first_char_len > 1:
+            self.assertEqual(page["digest"], digest(body.encode()))
+            self.assertEqual(page["total_bytes"], len(body.encode()))
+        # The final record starts with a three-byte character.
+        for offset, limit in ((1, 8192), (0, 2)):
             with self.assertRaises(Denied):
-                input_history.read_page(self.project, "worker", rid, offset=0, limit=1)
-            # Single-byte prefix still works when the first char is ASCII.
-        else:
-            page = input_history.read_page(self.project, "worker", rid, offset=0, limit=1)
-            self.assertEqual(page["page"], body[0])
+                input_history.read_page(self.project, "worker", rid, offset=offset, limit=limit)
 
     def test_long_history_pages_newest_first_without_cutoff(self):
         ctx = self.ctx()
@@ -561,8 +531,7 @@ class InputHistoryTests(Fixture):
             page = ctx.handle("input_history_list", args)
             self.assertLessEqual(len(page["records"]), 32)
             # History responses stay under the configured bound.
-            from mizu.fs import canonical as _canonical
-            self.assertLessEqual(len(_canonical(page)), ctx.config.limits.tool_response_bytes)
+            self.assertLessEqual(len(canonical(page)), ctx.config.limits.tool_response_bytes)
             collected.extend(page["records"])
             nxt = page.get("next_cursor")
             if nxt is None:
@@ -575,8 +544,7 @@ class InputHistoryTests(Fixture):
         # Exact body paging stays under the bound for a deep record too.
         deep = collected[-1]
         full = ctx.handle("input_history_read", {"id": deep["id"], "offset": 0, "limit": 2})
-        from mizu.fs import canonical as _canonical2
-        self.assertLessEqual(len(_canonical2(full)), ctx.config.limits.tool_response_bytes)
+        self.assertLessEqual(len(canonical(full)), ctx.config.limits.tool_response_bytes)
         self.assertIn("continue", full)
         rest = ctx.handle("input_history_read",
                           {"id": deep["id"], "offset": full["continue"]["arguments"]["offset"]})
@@ -725,22 +693,3 @@ class InputHistoryTests(Fixture):
             db.commit()
         with self.assertRaises(Denied):
             input_history.read_page(self.project, "worker", record_id, offset=0, limit=16)
-
-    def test_exact_bytes_survive_json_expansion_without_silent_skip(self):
-        # Bodies that expand under JSON escaping must round-trip exactly and
-        # must not be silently skipped.
-        tricky = '"\\\n\u0000\u001f' + "é🌍" * 200 + '"' * 500 + "\\" * 500
-        rid = input_history.append(self.project, "worker", "tool", tricky,
-                                   {"operation": "files"}, operation="files")
-        self.assertIsNotNone(rid)
-        recalled = input_history.read_page(self.project, "worker", rid, limit=8192)
-        # First page plus continuation reconstructs the exact UTF-8 bytes.
-        parts = [recalled["page"]]
-        offset = recalled["next_offset"]
-        while offset is not None:
-            nxt = input_history.read_page(self.project, "worker", rid, offset=offset, limit=8192)
-            parts.append(nxt["page"])
-            offset = nxt["next_offset"]
-        self.assertEqual("".join(parts), tricky)
-        self.assertEqual(recalled["digest"], digest(tricky.encode("utf-8")))
-        self.assertEqual(recalled["total_bytes"], len(tricky.encode("utf-8")))

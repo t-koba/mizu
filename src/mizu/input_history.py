@@ -118,6 +118,7 @@ stored hashes; malformed metadata or corrupt touched blocks fail closed
 """
 from __future__ import annotations
 
+import codecs
 import contextlib
 import hashlib
 import json
@@ -587,32 +588,12 @@ def _check_cursor(value) -> tuple[int, int] | None:
     return watermark, before_seq
 
 
-def _preview_text(first_block: bytes, total: int, block_digest: str) -> tuple[str, bool]:
-    """Verify and project a byte-bounded UTF-8 preview from the first block."""
-    if not isinstance(first_block, (bytes, bytearray)) or type(total) is not int:
-        raise Denied("Unknown input-history record")
-    if total < 1 or not first_block or len(first_block) != min(total, BLOCK_BYTES):
-        raise Denied("Unknown input-history record")
-    if not isinstance(block_digest, str) or _DIGEST_RE.fullmatch(block_digest) is None:
-        raise Denied("Unknown input-history record")
-    first_block = bytes(first_block)
-    if digest(first_block) != block_digest:
-        raise Denied("Unknown input-history record")
-    window = first_block[:min(PREVIEW_BYTES, total)]
+def _prefix(window: bytes, remaining: int) -> tuple[str, int]:
+    """Drop only a split trailing character, never malformed interior bytes."""
     try:
-        preview = window.decode("utf-8")
+        return codecs.utf_8_decode(window, "strict", len(window) == remaining)
     except UnicodeDecodeError as exc:
-        # A byte bound can split a valid multibyte character at its end. Do
-        # not turn interior invalid bytes into a shorter, misleading preview.
-        if (exc.reason != "unexpected end of data" or exc.end != len(window)
-                or len(window) == total):
-            raise Denied("Unknown input-history record")
-        window = window[:exc.start]
-        try:
-            preview = window.decode("utf-8")
-        except UnicodeDecodeError:
-            raise Denied("Unknown input-history record")
-    return preview, total > len(window)
+        raise Denied("Invalid UTF-8 in input-history page or offset") from exc
 
 
 def _read_blob(db, body_digest: str, total: int, offset: int, size: int) -> bytes:
@@ -636,7 +617,10 @@ def _read_preview(db, body_digest: str, total: int, block_digest: str) -> tuple[
     if type(total) is not int or total < 1:
         raise Denied("Unknown input-history record")
     first_block = _read_blob(db, body_digest, total, 0, min(total, BLOCK_BYTES))
-    return _preview_text(first_block, total, block_digest)
+    if digest(first_block) != block_digest:
+        raise Denied("Unknown input-history record")
+    preview, size = _prefix(first_block[:PREVIEW_BYTES], total)
+    return preview, size < total
 
 
 def list_page(project, role_name: str, *, cursor: dict | None = None,
@@ -811,37 +795,29 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     return result
 
 
-def _slice_page(window: bytes, local_offset: int, offset: int, total: int,
-                budget: int) -> tuple[str, int | None]:
-    """Slice a UTF-8 page from a block window without reading the whole body."""
-    if type(local_offset) is not int or type(offset) is not int or type(budget) is not int:
-        raise Denied("Invalid offset for this record")
-    if not 0 <= offset <= total or budget < 1:
-        if budget < 1:
-            raise Denied("Limit is too small for one character in this record")
-        raise Denied("Invalid offset for this record")
+def _verified_window(db, body_digest: str, total: int, offset: int, budget: int) -> bytes:
+    """Verify each touched block once, even if JSON escaping forces a shorter page."""
     if offset == total:
-        return "", None
-    if not 0 <= local_offset < len(window):
+        return b""
+    first = offset // BLOCK_BYTES
+    last = (min(total, offset + budget) - 1) // BLOCK_BYTES
+    blocks = db.execute(
+        "SELECT block, block_digest FROM body_blocks"
+        " WHERE digest = ? AND block BETWEEN ? AND ? ORDER BY block",
+        (body_digest, first, last),
+    ).fetchall()
+    if [item["block"] for item in blocks] != list(range(first, last + 1)):
         raise Denied("Unknown input-history record")
-    if 0x80 <= window[local_offset] < 0xC0:
-        raise Denied("Invalid offset for this record")
-    # Four extra bytes ensure the bounded window can distinguish a page limit
-    # from a UTF-8 character split at its edge (UTF-8 uses at most four bytes).
-    raw = window[local_offset:local_offset + budget + 4]
-    size = min(budget, len(raw))
-    while size:
-        try:
-            page = raw[:size].decode("utf-8")
-            break
-        except UnicodeDecodeError:
-            size -= 1
-    else:
-        raise Denied("Limit is too small for one character in this record")
-    if not page:
-        raise Denied("Limit is too small for one character in this record")
-    next_offset = offset + size
-    return page, (next_offset if next_offset < total else None)
+    start = first * BLOCK_BYTES
+    size = min(total, (last + 1) * BLOCK_BYTES) - start
+    window = _read_blob(db, body_digest, total, start, size)
+    if len(window) != size:
+        raise Denied("Unknown input-history record")
+    for pos, item in zip(range(0, size, BLOCK_BYTES), blocks):
+        if digest(window[pos:pos + BLOCK_BYTES]) != item["block_digest"]:
+            raise Denied("Unknown input-history record")
+    local = offset - start
+    return window[local:local + budget]
 
 
 def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
@@ -855,7 +831,7 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
         raise Denied("Invalid input-history page")
     if bound is not None and (type(bound) is not int or bound <= 0):
         raise Denied("Invalid input-history page")
-    path = _index_path(project, role_name)
+    active_bound = bound if bound is not None else MCP_RESULT_BYTES
     try:
         with _open_read_db(project, role_name, _db) as db:
             db.row_factory = sqlite3.Row
@@ -872,77 +848,31 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
             total = row["bytes"]
             if type(total) is not int or total < 1 or offset > total:
                 raise Denied("Invalid offset for this record")
-            if offset == total:
-                window, window_start = b"", offset
-            else:
-                active_bound = bound if bound is not None else MCP_RESULT_BYTES
-                budget = max(1, min(limit, active_bound))
-                while True:
-                    window_end = min(total, offset + budget + 4)
-                    first_block = offset // BLOCK_BYTES
-                    last_block = (window_end - 1) // BLOCK_BYTES
-                    block_rows = db.execute(
-                        "SELECT block, block_digest FROM body_blocks"
-                        " WHERE digest = ? AND block BETWEEN ? AND ? ORDER BY block",
-                        (row["digest"], first_block, last_block),
-                    ).fetchall()
-                    expected = list(range(first_block, last_block + 1))
-                    if [item["block"] for item in block_rows] != expected:
-                        raise Denied("Unknown input-history record")
-                    window_start = first_block * BLOCK_BYTES
-                    integrity_end = min(total, (last_block + 1) * BLOCK_BYTES)
-                    window = _read_blob(db, row["digest"], total, window_start,
-                                        integrity_end - window_start)
-                    if len(window) != integrity_end - window_start:
-                        raise Denied("Unknown input-history record")
-                    for item in block_rows:
-                        block_start = item["block"] * BLOCK_BYTES
-                        block_size = min(BLOCK_BYTES, total - block_start)
-                        local_start = block_start - window_start
-                        chunk = window[local_start:local_start + block_size]
-                        if (len(chunk) != block_size
-                                or not isinstance(item["block_digest"], str)
-                                or _DIGEST_RE.fullmatch(item["block_digest"]) is None
-                                or digest(chunk) != item["block_digest"]):
-                            raise Denied("Unknown input-history record")
-                    try:
-                        page, end = _slice_page(window, offset - window_start,
-                                                offset, total, budget)
-                    except Denied:
-                        raise
-                    response = {"id": record_id, "kind": row["kind"],
-                                "operation": row["operation"],
-                                "digest": row["digest"], "total_bytes": total,
-                                "offset": offset, "next_offset": end, "page": page,
-                                "historical": True, "trust": _UNTRUSTED_NOTE,
-                                "created_at": row["created_at"],
-                                "provenance": provenance}
-                    if end is not None:
-                        response["continue"] = {"tool": "mizu_" + READ_OP,
-                                                "arguments": {"id": record_id, "offset": end}}
-                    try:
-                        size = _response_size(response)
-                    except Denied:
-                        raise Denied("Unknown input-history record")
-                    if size <= active_bound:
-                        if offset == 0 and end is None and digest(page.encode("utf-8")) != row["digest"]:
-                            raise Denied("Unknown input-history record")
-                        return response
-                    if budget <= 1:
-                        raise Denied("Input history metadata exceeds the configured response bound")
-                    budget = max(1, budget - (size - active_bound) - 1)
-            # Empty end page: no body bytes are read; callers already hold the
-            # digest and the page offset is exactly the stored byte count.
-            response = {"id": record_id, "kind": row["kind"],
-                        "operation": row["operation"],
-                        "digest": row["digest"], "total_bytes": total,
-                        "offset": offset, "next_offset": None, "page": "",
-                        "historical": True, "trust": _UNTRUSTED_NOTE,
-                        "created_at": row["created_at"],
-                        "provenance": provenance}
-            if _response_size(response) > (bound if bound is not None else MCP_RESULT_BYTES):
+            window = _verified_window(db, row["digest"], total, offset, min(limit, active_bound))
+        page, size = _prefix(window, total - offset)
+        if not size and offset < total:
+            raise Denied("Limit is too small for one character in this record")
+        if offset == 0 and size == total and digest(window) != row["digest"]:
+            raise Denied("Unknown input-history record")
+        response = {"id": record_id, "kind": row["kind"], "operation": row["operation"],
+                    "digest": row["digest"], "total_bytes": total, "offset": offset,
+                    "historical": True, "trust": _UNTRUSTED_NOTE,
+                    "created_at": row["created_at"], "provenance": provenance}
+        while True:
+            end = offset + size
+            response.update(page=page, next_offset=end if end < total else None)
+            if end < total:
+                response["continue"] = {"tool": "mizu_" + READ_OP,
+                                        "arguments": {"id": record_id, "offset": end}}
+            excess = _response_size(response) - active_bound
+            if excess <= 0:
+                return response
+            if len(page) <= 1:
                 raise Denied("Input history metadata exceeds the configured response bound")
-            return response
+            # Shrink by characters so even a fully escaped page preserves
+            # its first code point. No database reads during resizing.
+            page = page[:max(len(page) // 2, len(page) - excess)]
+            size = len(page.encode())
     except Denied:
         raise
     except sqlite3.DatabaseError:

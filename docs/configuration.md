@@ -2095,9 +2095,10 @@ mismatched value type or a malformed run is refused.
 `mizu_input_history_read` pages one body by opaque id with UTF-8 byte
 `offset`/`limit` (`limit` 1-8192 bytes, offsets up to the JSON safe-integer
 maximum), returning digest, `total_bytes`, `next_offset`, provenance and
-`continue` naming the next byte offset. Each
-page verifies the fixed 4 KiB body blocks it reads against stored hashes;
-the record SHA-256 lets callers verify the assembled body. A mid-character
+`continue` naming the next byte offset. Each page verifies the fixed 4 KiB
+body blocks it reads against stored hashes, then shortens the decoded text
+at character boundaries if JSON escaping would overflow the response. The
+record SHA-256 lets callers verify the assembled body. A mid-character
 byte offset is refused and a limit too small for one character is refused, so
 paging always advances. Both list and read responses fit under the effective
 `[limits] tool_response_bytes` bound, so the
