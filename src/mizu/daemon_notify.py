@@ -95,7 +95,7 @@ def config_ancestors(config_file: Path | None, config_files=()) -> dict[str, fro
 
 
 def watch_dirs(root: Path | None, config_file: Path | None,
-               config_files=()) -> tuple[Path, ...]:
+               config_files=(), extra_dirs=()) -> tuple[Path, ...]:
     """Directories whose entry changes can perturb the fingerprint."""
     from .daemon_wake import WATCHED_DIRS
     seen: set[str] = set()
@@ -113,7 +113,7 @@ def watch_dirs(root: Path | None, config_file: Path | None,
             seen.add(key)
             out.append(Path(key))
     if root is not None:
-        for path in (root, *(root / name for name in WATCHED_DIRS)):
+        for path in (root, *(root / name for name in (*WATCHED_DIRS, *extra_dirs))):
             key = os.fspath(path)
             if key not in seen:
                 seen.add(key)
@@ -122,7 +122,7 @@ def watch_dirs(root: Path | None, config_file: Path | None,
 
 
 def watch_files(root: Path | None, config_file: Path | None,
-                config_files=()) -> tuple[Path, ...]:
+                config_files=(), extra_files=()) -> tuple[Path, ...]:
     """Existing individual paths whose in-place writes must wake the daemon.
 
     inotify and Windows directory watches already report child writes; kqueue's
@@ -135,14 +135,14 @@ def watch_files(root: Path | None, config_file: Path | None,
         if path is not None and path.is_file():
             out.append(path)
     if root is not None:
-        for name in WATCHED_FILES:
+        for name in (*WATCHED_FILES, *extra_files):
             path = root / name
             if path.is_file():
                 out.append(path)
     return tuple(out)
 
 
-def _interesting_names(root, config_file, config_files) -> dict[str, frozenset]:
+def _interesting_names(root, config_file, config_files, extra_files=(), extra_dirs=()) -> dict[str, frozenset]:
     """Directory -> child names that can change the fingerprint.
 
     Only the project root and config parents are filtered; every watched
@@ -151,7 +151,8 @@ def _interesting_names(root, config_file, config_files) -> dict[str, frozenset]:
     from .daemon_wake import WATCHED_DIRS, WATCHED_FILES
     names: dict[str, frozenset] = {}
     if root is not None:
-        names[os.fspath(root)] = frozenset((*WATCHED_FILES, *WATCHED_DIRS))
+        names[os.fspath(root)] = frozenset((*WATCHED_FILES, *WATCHED_DIRS,
+                                            *extra_files, *extra_dirs))
     for path in (config_file, *config_files):
         if path is None:
             continue
@@ -494,10 +495,11 @@ class _WinChange:
 class Watcher:
     """Platform-neutral watch over the fixed fingerprint path set."""
 
-    def __init__(self, root, config_file, config_files, stop):
-        directories = watch_dirs(root, config_file, config_files)
-        files = watch_files(root, config_file, config_files)
-        interesting = _interesting_names(root, config_file, config_files)
+    def __init__(self, root, config_file, config_files, stop, extra_files=(), extra_dirs=()):
+        directories = watch_dirs(root, config_file, config_files, extra_dirs)
+        files = watch_files(root, config_file, config_files, extra_files)
+        interesting = _interesting_names(root, config_file, config_files,
+                                         extra_files, extra_dirs)
         ancestors = config_ancestors(config_file, config_files)
         narrow = (frozenset({os.fspath(root)}) if root is not None else frozenset())
         narrow = narrow | frozenset(ancestors)

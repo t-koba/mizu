@@ -3,8 +3,9 @@
 The kernel is mechanism: a deployment brings its own queues, roles and rules.
 An intake desk (tickets in, replies out) shares nothing with the development
 workflow, and keeps working even when ``mizu_development`` cannot be imported
-at all. This pins the boundary: the kernel imports no development policy and names
-no development role, and the same store, grants and pages serve any workflow.
+at all. This pins the boundary: neither the kernel nor the host imports development
+policy statically or names a development role or queue, and the same store, grants
+and pages serve any workflow.
 """
 import ast
 import json
@@ -93,3 +94,54 @@ class KernelBoundaryTest(unittest.TestCase):
                 for reference in references:
                     self.assertNotIn(reference, node.value,
                                      f"{path.name}:{node.lineno} names {reference}")
+
+
+def development_queues():
+    """Every queue the example deployment declares, from its own fragments."""
+    names = set()
+    for fragment in ("queues.toml", "observation_queues.toml", "author_queue.toml"):
+        path = ROOT / "examples/development" / fragment
+        if path.exists():
+            names |= set(tomllib.loads(path.read_text(encoding="utf-8")).get("queues", {}))
+    return tuple(sorted(names))
+
+
+def host_modules():
+    return sorted((ROOT / "src/mizu").rglob("*.py"))
+
+
+class HostBoundaryTest(unittest.TestCase):
+    """The host selects its deployment by configuration; it implements none of it."""
+
+    def test_host_imports_no_development_policy_statically(self):
+        for path in host_modules():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [node.module or ""]
+                else:
+                    continue
+                for name in names:
+                    self.assertFalse(name == "mizu_development" or name.startswith("mizu_development."),
+                                     f"{path.name} imports development policy {name}")
+
+    def test_host_names_no_development_role_or_queue(self):
+        roles = {f"role:{role}" for role in development_roles()}
+        queues = set(development_queues())
+        for path in host_modules():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                for reference in roles:
+                    self.assertNotIn(reference, node.value,
+                                     f"{path.name}:{node.lineno} names {reference}")
+                # A queue is named by an exact literal or a path segment in a
+                # short name-like constant, never by an English word in prose.
+                if len(node.value) > 120:
+                    continue
+                segments = set(node.value.replace("\\", "/").split("/"))
+                for reference in queues & segments:
+                    self.fail(f"{path.name}:{node.lineno} names queue {reference}")

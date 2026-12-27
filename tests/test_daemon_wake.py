@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from mizu import daemon_wake, fs, run_health
+from mizu_development import project_config as deployment
 
 
 class DaemonWakeTests(unittest.TestCase):
@@ -23,17 +24,18 @@ class DaemonWakeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def _eventually_changed(self, baseline, timeout=3.0):
+    def _eventually_changed(self, baseline, timeout=3.0, **fingerprint_kwargs):
         # Some filesystems expose directory and same-size file mtime only after
         # a short delay. A wake hint is a reason to look, so the test waits for
         # the metadata observation to catch up instead of assuming one tick.
         deadline = time.monotonic() + timeout
-        while daemon_wake.fingerprint(self.root) == baseline and time.monotonic() < deadline:
+        while daemon_wake.fingerprint(self.root, **fingerprint_kwargs) == baseline and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertNotEqual(daemon_wake.fingerprint(self.root), baseline)
+        self.assertNotEqual(daemon_wake.fingerprint(self.root, **fingerprint_kwargs), baseline)
 
     def test_nested_pause_and_success_event_changes_are_watched(self):
-        self.assertIn("queues/work_history", daemon_wake.WATCHED_DIRS)
+        self.assertNotIn("queues/work_history", daemon_wake.WATCHED_DIRS)
+        self.assertIn("queues/work_history", deployment.DAEMON_WATCHED_DIRS)
         self.assertNotIn("work-items", daemon_wake.WATCHED_DIRS)
         self.assertIn("health/pauses", daemon_wake.WATCHED_DIRS)
         self.assertIn("health/events", daemon_wake.WATCHED_DIRS)
@@ -118,13 +120,15 @@ class DaemonWakeTests(unittest.TestCase):
                                           poll=0.01, config_file=cfg), "change")
 
     def test_publication_receipt_changes_the_watched_fingerprint(self):
-        self.assertIn("evidence/publications", daemon_wake.WATCHED_DIRS)
+        self.assertNotIn("evidence/publications", daemon_wake.WATCHED_DIRS)
+        self.assertIn("evidence/publications", deployment.DAEMON_WATCHED_DIRS)
         directory = self.root / "evidence" / "publications"
         directory.mkdir(parents=True)
-        baseline = daemon_wake.fingerprint(self.root)
+        extras = {"extra_dirs": deployment.DAEMON_WATCHED_DIRS}
+        baseline = daemon_wake.fingerprint(self.root, **extras)
         (directory / "publication.receipt.json").write_text("{}")
         fs.touch_directory(directory)
-        self._eventually_changed(baseline)
+        self._eventually_changed(baseline, **extras)
 
     def test_fingerprint_stat_count_is_independent_of_retained_inventory(self):
         original_stat = Path.stat
@@ -200,14 +204,15 @@ class DaemonWakeTests(unittest.TestCase):
     def test_fingerprint_detects_writer_hints_but_not_project_root(self):
         watched = self.root / "queues" / "work_history"
         watched.mkdir(parents=True)
-        stable = daemon_wake.fingerprint(self.root)
+        extras = {"extra_dirs": ("queues/work_history",)}
+        stable = daemon_wake.fingerprint(self.root, **extras)
         # The project root churns with ledger journal files. Watching it makes
         # the daemon wake itself on every pass, so its mtime must be ignored.
         self._bump_directory(self.root)
-        self.assertEqual(daemon_wake.fingerprint(self.root), stable)
+        self.assertEqual(daemon_wake.fingerprint(self.root, **extras), stable)
         # A writer's top-level hint is observed.
         self._bump_directory(watched)
-        self.assertNotEqual(daemon_wake.fingerprint(self.root), stable)
+        self.assertNotEqual(daemon_wake.fingerprint(self.root, **extras), stable)
 
     def test_wait_returns_change_already_present(self):
         (self.root / "control.json").write_text("{}")

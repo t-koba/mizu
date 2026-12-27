@@ -647,8 +647,14 @@ calendar/timer grammar.
   cutovers do not change this userland contract.
 - Adding a queue or a role, or removing review or audit, needs configuration
   and policy text only.
-- `src/mizu` contains no role type, record state or lifecycle, decision or
-  answer vocabulary, forge or CI concept, or behavioural prompt text.
+- Neither the kernel nor the host (`src/mizu`) imports deployment policy
+  statically, names a deployment role or queue, or implements deployment
+  behaviour: the host selects the deployment by configuration
+  (`MIZU_DEPLOYMENT`) and reaches it only through the loaded deployment
+  interface. Interface-point names and host-mechanism names (snapshot
+  publication, unit-finish outcomes) remain as the seam, not as
+  implementations. The kernel and host boundaries are pinned by
+  `tests/test_independent_workflow.py`.
 - A deployment using `examples/development/` behaves as today.
 
 The kernel does not import development policy. Host configuration defines
@@ -656,7 +662,12 @@ only host grants and settings; loading a project composes the development
 schema, including its child grant classifications. Unclassified grants do
 not pass to children.
 
-The migration is incomplete outside the kernel. Deployment selection is
-operator configuration (`MIZU_DEPLOYMENT`, defaulting to the shipped
-development deployment), but host modules still contain workflow concepts.
-Removal of that vocabulary remains necessary to meet the criteria above.
+Deployment selection is operator configuration (`MIZU_DEPLOYMENT`,
+defaulting to the shipped development deployment). The host contains no
+deployment implementation and names no deployment role or queue; paths the
+deployment writes that must wake a settled daemon are declared by the
+deployment (`DAEMON_WATCHED_DIRS` and `DAEMON_WATCHED_FILES` in the shipped
+development deployment) and fingerprinted by the host as extras alongside
+its own fixed set. What remains in `src/mizu` beyond the kernel is host
+mechanism plus the interface-point names through which the loaded
+deployment is called.

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from support import Fixture
 from mizu import daemon_runtime
-from mizu_development import vcs_poll
+from mizu_development import project_config as deployment, vcs_poll
 from mizu.errors import Busy
 from mizu.config import load as load_config, outcome_effects
 from mizu.project import Project
@@ -275,12 +275,17 @@ class DaemonRuntimeOwnershipTests(Fixture):
             daemon_runtime.daemon(config, "sample", "worker")
         self.assertEqual(fingerprint.call_count, 1)
         self.assertEqual(fingerprint.call_args.args[1], config.file)
-        self.assertEqual(fingerprint.call_args.kwargs, {"config_files": expected})
+        self.assertEqual(fingerprint.call_args.kwargs,
+                         {"config_files": expected,
+                          "extra_files": deployment.DAEMON_WATCHED_FILES,
+                          "extra_dirs": deployment.DAEMON_WATCHED_DIRS})
         self.assertEqual(wake_wait.call_count, 1)
         self.assertEqual(wake_wait.call_args.args[2], ("baseline",))
         self.assertEqual(wake_wait.call_args.kwargs,
                          {"config_file": config.file, "config_files": expected,
-                          "fallback_poll": 75})
+                          "fallback_poll": 75,
+                          "extra_files": deployment.DAEMON_WATCHED_FILES,
+                          "extra_dirs": deployment.DAEMON_WATCHED_DIRS})
 
     def test_daemon_survives_first_pass_config_failure(self):
         # A load failure before Project() is built leaves `project` as None at
@@ -404,7 +409,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
         # would release it in production.
         stop_seen = []
         def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                        config_file=None, config_files=(), fallback_poll=None):
+                        config_file=None, config_files=(), fallback_poll=None, **_watched):
             if not stop_seen:
                 stop_seen.append(stop)
                 threading.Timer(2.2, stop.set).start()
@@ -439,7 +444,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
         # would release it in production.
         stop_seen = []
         def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                        config_file=None, config_files=(), fallback_poll=None):
+                        config_file=None, config_files=(), fallback_poll=None, **_watched):
             if not stop_seen:
                 stop_seen.append(stop)
                 threading.Timer(2.2, stop.set).start()

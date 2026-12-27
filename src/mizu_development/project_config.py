@@ -11,6 +11,14 @@ ROOT_KEYS = host.ROOT_KEYS | driver_config.ROOT_KEYS
 CAPABILITIES = host.CAPABILITIES | driver_config.CAPABILITIES
 KEYS = wait_resolutions.PROJECT_KEYS | {"vcs", "ci_acceptance"}
 
+# Project-root paths this deployment writes whose changes must wake a settled
+# daemon. The host fingerprints its own fixed set plus these declared extras.
+DAEMON_WATCHED_FILES = ("ci-wait-absence-generation.json",)
+DAEMON_WATCHED_DIRS = (
+    "queues/work_history", "queues/work_order", "ci-wait-observations",
+    "ci-wait-absence", "evidence/publications",
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class Role(host.Role, driver_config.RoleSettings):

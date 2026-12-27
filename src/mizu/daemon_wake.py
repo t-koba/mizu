@@ -31,21 +31,22 @@ from pathlib import Path
 # fixed paths only: no traversal of retained state.
 WATCHED_FILES = (
     "control.json", "current.json", "PROJECT.md", "goal.md", "project.toml",
-    "bridge.json", "ci-wait-absence-generation.json",
+    "bridge.json",
 )
 
 WATCHED_DIRS = (
-    "wake", "queues", "histories", "snapshots", "check-jobs", "waits",
-    "queues/work_history", "queues/work_order", "spool",
-    "ci-wait-observations", "ci-wait-absence", "active", "health",
-    "health/pauses", "health/events", "health/events/success",
+    "wake", "queues", "histories", "snapshots", "check-jobs", "waits", "spool",
+    "active", "health", "health/pauses", "health/events", "health/events/success",
     "role-state", "routing", "selection", "observed", "shared-records",
-    "evidence/publications",
 )
+
+# Deployment-declared project-root paths (``extra_files``/``extra_dirs``) are
+# fingerprinted and watched alongside the fixed host set above; the host names
+# no deployment queue or record directory itself.
 
 
 def fingerprint(root: Path | None, config_file: Path | None = None,
-                *, config_files=()) -> tuple:
+                *, config_files=(), extra_files=(), extra_dirs=()) -> tuple:
     """Return a metadata-only fingerprint of the authoritative paths.
 
     Missing paths contribute a stable sentinel.  The fingerprint changes when a
@@ -72,13 +73,13 @@ def fingerprint(root: Path | None, config_file: Path | None = None,
             rows.append(("config", str(path), None))
     if root is None:
         return tuple(rows)
-    for name in WATCHED_FILES:
+    for name in dict.fromkeys((*WATCHED_FILES, *extra_files)):
         try:
             st = (root / name).stat()
             rows.append((name, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)))
         except (OSError, TypeError, ValueError):
             rows.append((name, None))
-    for name in WATCHED_DIRS:
+    for name in dict.fromkeys((*WATCHED_DIRS, *extra_dirs)):
         try:
             st = (root / name).stat()
             rows.append((name, (st.st_dev, st.st_ino, st.st_mtime_ns)))
@@ -89,7 +90,8 @@ def fingerprint(root: Path | None, config_file: Path | None = None,
 
 def wait(stop, root: Path | None, baseline: tuple, deadline: float | None,
          poll: float | None = None, config_file: Path | None = None,
-         *, config_files=(), fallback_poll: float | None = None) -> str:
+         *, config_files=(), fallback_poll: float | None = None,
+         extra_files=(), extra_dirs=()) -> str:
     """Block until state changes, ``deadline`` passes, or ``stop`` is set.
 
     ``deadline`` is a monotonic instant. ``fallback_poll`` is used only when a
@@ -107,10 +109,12 @@ def wait(stop, root: Path | None, baseline: tuple, deadline: float | None,
             print(json.dumps({"event": "native_wake_unavailable",
                               "reason": "unsupported_platform"}), flush=True)
             return _wait_unwatchable(stop, root, baseline, deadline,
-                                     config_file, config_files, fallback_poll)
+                                     config_file, config_files, fallback_poll,
+                                     extra_files, extra_dirs)
         try:
             return _wait_native(stop, root, baseline, deadline,
-                                config_file, config_files, fallback_poll)
+                                config_file, config_files, fallback_poll,
+                                extra_files, extra_dirs)
         except OSError as exc:
             # An unusable backend is a reported fact. Use the configured
             # recovery interval only in this degraded path; healthy native waits
@@ -118,22 +122,24 @@ def wait(stop, root: Path | None, baseline: tuple, deadline: float | None,
             print(json.dumps({"event": "native_wake_unavailable",
                               "error": str(exc)}), flush=True)
             return _wait_unwatchable(stop, root, baseline, deadline,
-                                     config_file, config_files, fallback_poll)
+                                     config_file, config_files, fallback_poll,
+                                     extra_files, extra_dirs)
     return _wait_portable(stop, root, baseline, deadline, poll,
-                          config_file, config_files)
+                          config_file, config_files, extra_files, extra_dirs)
 
 
 def _wait_unwatchable(stop, root, baseline, deadline, config_file, config_files,
-                      fallback_poll) -> str:
+                      fallback_poll, extra_files=(), extra_dirs=()) -> str:
     """Recover from missing native coverage without an indefinite blind wait."""
-    if fingerprint(root, config_file, config_files=config_files) != baseline:
+    if fingerprint(root, config_file, config_files=config_files,
+                   extra_files=extra_files, extra_dirs=extra_dirs) != baseline:
         return "change"
     if fallback_poll is not None:
         if (type(fallback_poll) not in (int, float)
                 or not math.isfinite(fallback_poll) or fallback_poll <= 0):
             raise ValueError("fallback_poll must be a finite positive interval")
         return _wait_portable(stop, root, baseline, deadline, fallback_poll,
-                              config_file, config_files)
+                              config_file, config_files, extra_files, extra_dirs)
     if deadline is None:
         raise ValueError("native wake unavailable without a fallback poll or deadline; "
                          "configure roles.<name>.event_poll_seconds")
@@ -153,9 +159,11 @@ def _wait_signal_only(stop, deadline) -> str:
     return "stop"
 
 
-def _wait_portable(stop, root, baseline, deadline, poll, config_file, config_files) -> str:
+def _wait_portable(stop, root, baseline, deadline, poll, config_file, config_files,
+                   extra_files=(), extra_dirs=()) -> str:
     while not stop.is_set():
-        if fingerprint(root, config_file, config_files=config_files) != baseline:
+        if fingerprint(root, config_file, config_files=config_files,
+                       extra_files=extra_files, extra_dirs=extra_dirs) != baseline:
             return "change"
         now = time.monotonic()
         if deadline is not None and now >= deadline:
@@ -170,14 +178,15 @@ def _wait_portable(stop, root, baseline, deadline, poll, config_file, config_fil
 
 
 def _wait_native(stop, root, baseline, deadline, config_file, config_files,
-                 fallback_poll) -> str:
+                 fallback_poll, extra_files=(), extra_dirs=()) -> str:
     from . import daemon_notify
     while not stop.is_set():
         # A wake is a hint, not authority. Re-arm before blocking again: a
         # directory that first appeared on this wake must be watched before
         # the daemon can see a file restored inside it.
         unwatchable = None
-        with daemon_notify.Watcher(root, config_file, config_files, stop) as watcher:
+        with daemon_notify.Watcher(root, config_file, config_files, stop,
+                                   extra_files, extra_dirs) as watcher:
             # Report the coverage boundary as a fact on every arming: local
             # writes on watched paths wake the daemon, but an accepted watch
             # cannot establish remote-origin delivery, so that is reported as
@@ -190,7 +199,8 @@ def _wait_native(stop, root, baseline, deadline, config_file, config_files,
                       flush=True)
             else:
                 while not stop.is_set():
-                    if fingerprint(root, config_file, config_files=config_files) != baseline:
+                    if fingerprint(root, config_file, config_files=config_files,
+                                   extra_files=extra_files, extra_dirs=extra_dirs) != baseline:
                         return "change"
                     now = time.monotonic()
                     if deadline is not None and now >= deadline:
@@ -201,5 +211,6 @@ def _wait_native(stop, root, baseline, deadline, config_file, config_files,
         # recovery wait; polling does not depend on the partially armed backend.
         if unwatchable is not None:
             return _wait_unwatchable(stop, root, baseline, deadline,
-                                     config_file, config_files, fallback_poll)
+                                     config_file, config_files, fallback_poll,
+                                     extra_files, extra_dirs)
     return "stop"

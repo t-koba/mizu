@@ -70,7 +70,7 @@ class WaitingHoldTests(Fixture):
         def fingerprint(*args, **kwargs):
             return ("state", state["generation"])
 
-        def wait(stop, root, baseline, deadline, poll=None, config_file=None, config_files=(), fallback_poll=None):
+        def wait(stop, root, baseline, deadline, poll=None, config_file=None, config_files=(), fallback_poll=None, **_watched):
             if fingerprint() != baseline:
                 return "change"
             target = deadline if deadline is not None else clock.now + 0.1
@@ -166,7 +166,7 @@ class AdmissionQueueWakeTests(Fixture):
                 raise outcome
             return outcome
 
-        def wait(stop, root, baseline, deadline, poll=None, config_file=None, config_files=(), fallback_poll=None):
+        def wait(stop, root, baseline, deadline, poll=None, config_file=None, config_files=(), fallback_poll=None, **_watched):
             watched.append(tuple(config_files))
             stop.wait(1.0)
             return "stop" if stop.is_set() else "change"
