@@ -28,17 +28,13 @@ class EngineDispatchTests(unittest.TestCase):
 
 
 class WorkerWaitRouteTests(Fixture):
-    def test_worker_dispatch_does_not_open_legacy_ci_or_proposal_manifests(self):
+    def test_queue_holder_dispatch_skips_direct_wait_scan(self):
         engine = Engine(self.config)
         role = self.config.roles["worker"]
-        with (patch("mizu_development.ci_waits.delivery",
-                    side_effect=AssertionError("legacy CI manifest read")) as ci,
-              patch("mizu_development.proposal_waits.delivery",
-                    side_effect=AssertionError("legacy proposal manifest read")) as proposals):
+        with patch("mizu_development.work_wait_results.direct_pages",
+                   side_effect=AssertionError("duplicate wait scan")):
             state = engine._dispatch_state(self.project, "worker", role,
                                            event_trigger=False, prepare=False)
-        ci.assert_not_called()
-        proposals.assert_not_called()
         self.assertEqual(state["wait_manifests"], {})
         self.assertEqual(state["wait_events"], [])
 

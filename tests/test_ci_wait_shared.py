@@ -78,7 +78,10 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertEqual(len(self.receipts()), 1)
 
     def test_payload_time_order_holder_and_readonly_wake(self):
-        items = [self.block(str(i)) for i in range(3)]
+        # Local clock order is not event order: the +09:00 waiter is oldest.
+        stamps = ["2026-03-01T10:00:00+09:00", "2026-03-01T02:00:00+00:00", "2026-03-01T03:00:00+00:00"]
+        with patch("mizu_development.lifecycle.now", side_effect=stamps):
+            items = [self.block(str(i)) for i in range(3)]
         other = self.block("other", actor="reviewer")
         self.poll()
         self.poll()
@@ -89,11 +92,10 @@ class SharedCiWaitTests(CiWaitFixture):
             self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertFalse((self.project.root / "shared-records").exists())
         events, manifest = self.page()
-        expected = sorted(items, key=lambda i: (i["updated_at"], i["id"]))
-        self.assertEqual([e["work_item"] for e in events], [i["id"] for i in expected])
+        self.assertEqual([e["work_item"] for e in events], [i["id"] for i in items])
         self.assertEqual(events, pending)
         self.assertNotIn(other["id"], [e["work_item"] for e in events])
-        for item, event, entry in zip(expected, events, manifest):
+        for item, event, entry in zip(items, events, manifest):
             envelope, computed = ci_waits.shared_store(self.store).get(entry.record_id)
             self.assertEqual(envelope["created_at"], item["updated_at"])
             self.assertEqual(envelope["payload"], ci_waits._evidence(self.store, item))
@@ -609,10 +611,7 @@ class PublicationNoticeTests(CiWaitFixture):
         return self.receipt_for(**kwargs)
 
     def readiness(self):
-        state = ci_waits.readiness_init(self.store, "worker", limit=10)
-        for item in self.store.current_items(statuses=("blocked", "doing")):
-            ci_waits.readiness_feed(state, self.store, item)
-        return ci_waits.readiness_events(state)
+        return ci_waits.pending(self.store, "worker")
 
     def notices(self, events):
         return [event for event in events if event["kind"] == "publication_recorded"]

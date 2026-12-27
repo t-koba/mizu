@@ -10,17 +10,15 @@ Observations and acknowledgements never transition a work item.
 """
 from __future__ import annotations
 
-import heapq
 import re
 
 from mizu_development.ci_observation import POLL_STATE_FILE
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Denied
 from mizu.fs import DIGEST, canonical, digest, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore
 from mizu_development.publication import Publication
 from mizu.shared_records import RECEIPT_BYTES, KindPolicy, SharedRecords
 from mizu_development.work_history import MAX_REVISIONS
-from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle, wait_delivery
 from mizu_development import vcs
 from mizu_development import vcs_responses
@@ -258,75 +256,15 @@ def retire_source(store, item):
         wait_delivery.retire(shared_store(store), *observed)
 
 
-def _candidates(store, role, *, limit):
-    shared = shared_store(store)
-    selected = []
-    indexed = store.receipt_wait_items(wait_kinds=(KIND,), holder=role)
-    items = _items(store, role) if indexed is None else indexed
-    for item in items:
-        if item["holder"] != role:
-            continue
-        observed = evidence(store, item)
-        if observed is None:
-            continue
-        envelope, computed = observed
-        if shared.received(role, envelope["id"], computed):
-            continue
-        selected.append(((timestamp_order(item["updated_at"]), item["id"]), envelope))
-        selected = heapq.nsmallest(limit, selected, key=lambda pair: pair[0])
-    return shared, selected
-
-
-def _events(shared, role, selected, *, persist):
-    return shared.delivery_page(role, [row[1] for row in selected], writer=WRITER if persist else None)
-
-
 def delivery(store, role, *, limit=10):
-    """Freeze configured direct deliveries; no model-supplied manifest."""
-    identifier(role)
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise Denied("Invalid proposal wait delivery limit")
-    from .work_wait_results import queue_role
+    from .work_wait_results import direct_pages, queue_role
     if role == queue_role(store.queues):
         return [], ()
-    with lock(store.root / "locks" / "records.lock"):
-        shared, selected = _candidates(store, role, limit=limit)
-        return _events(shared, role, selected, persist=True)
+    return direct_pages(store, role, ("proposal",), limit=limit, freeze=True)["proposal"]
 
 
 def pending(store, role, *, limit=10):
-    return delivery(store, role, limit=limit)[0]
-
-
-def readiness_init(store, role, *, limit=10):
-    """Start a read-only accumulator; the caller holds ``records.lock``."""
-    identifier(role)
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise Denied("Invalid proposal wait delivery limit")
-    return {"role": role, "limit": limit, "shared": shared_store(store), "selected": []}
-
-
-def readiness_feed(state, store, item):
-    """Feed one fully reconstructed work item to the proposal accumulator."""
-    if (item["status"] not in lifecycle.HOLDING
-            or (item.get("wait") or {}).get("kind") != KIND
-            or item["holder"] != state["role"]):
-        return
-    try:
-        observed = evidence(store, item)
-        if observed is None:
-            return
-        envelope, computed = observed
-        if state["shared"].received(state["role"], envelope["id"], computed):
-            return
-        key = ((timestamp_order(item["updated_at"]), item["id"]), envelope)
-    except (Denied, LimitExceeded, OSError, ValueError):
-        return  # one broken waiter cannot hide another item's evidence
-    state["selected"].append(key)
-    state["selected"] = heapq.nsmallest(state["limit"], state["selected"],
-                                        key=lambda pair: pair[0])
-
-
-def readiness_events(state):
-    """Finalize without writes: no read-only probe may create evidence."""
-    return _events(state["shared"], state["role"], state["selected"], persist=False)[0]
+    from .work_wait_results import direct_pages, queue_role
+    if role == queue_role(store.queues):
+        return []
+    return direct_pages(store, role, ("proposal",), limit=limit, freeze=False)["proposal"][0]

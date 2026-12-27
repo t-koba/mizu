@@ -398,13 +398,10 @@ class CiWaitTests(CiWaitFixture):
         self.block("second")
         self.poll(self.rows(state="failure"))
 
-        state = ci_waits.readiness_init(self.store, "worker", limit=1)
-        self.assertEqual(state["limit"], 1)
         events, _manifest = ci_waits.delivery(self.store, "worker", limit=1)
         self.assertEqual(len(events), 1)
         self.assertEqual(len(ci_waits.pending(self.store, "worker", limit=1)), 1)
-        for read in (lambda: ci_waits.readiness_init(self.store, "worker", limit=0),
-                     lambda: ci_waits.delivery(self.store, "worker", limit=0),
+        for read in (lambda: ci_waits.delivery(self.store, "worker", limit=0),
                      lambda: ci_waits.pending(self.store, "worker", limit=0)):
             with self.subTest(read=read), self.assertRaises(Denied):
                 read()

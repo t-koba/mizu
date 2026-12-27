@@ -1,6 +1,7 @@
 """Project receipt-backed observations to the native work-wait result queue."""
 from __future__ import annotations
 
+from bisect import insort
 import contextlib
 import datetime as dt
 import stat
@@ -13,9 +14,10 @@ from mizu_development import vcs
 from mizu_development import vcs_responses
 from mizu_development import ci_waits, proposal_waits
 from mizu.shared_records import complete_selected, validate_selected
-from mizu.errors import Denied, MizuError
+from mizu.errors import Denied, LimitExceeded, MizuError
+from .work_rows import timestamp_order
 
-from mizu.fs import ID, canonical, digest, loads_finite, mkdir, now, shared_lock, touch_directory
+from mizu.fs import ID, canonical, digest, identifier, loads_finite, lock, mkdir, now, shared_lock, touch_directory
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
@@ -115,40 +117,73 @@ def hint(root):
         touch_directory(directory)
 
 
-def shared_events(project, role, *, limit):
-    """Probe only events dispatch can freeze, without writing or observing delivery.
+SHARED = {"ci": ci_waits, "proposal": proposal_waits}
+_WAIT_FAMILY = {**dict.fromkeys(ci_waits.KINDS, "ci"), proposal_waits.KIND: "proposal"}
 
-    The queue holder wakes on messages, never on a second copy of source
-    evidence. Other holders share one current-item scan under records.lock.
+
+def direct_pages(store, role, families, *, limit, freeze, probe=False):
+    """Select one bounded oldest-first page per source from one holder scan.
+
+    Only dispatch may advance the wait index or persist envelopes. Probe
+    failures are local to the affected waiter, not to the history scan.
     """
+    identifier(role)
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise Denied("Invalid wait delivery limit")
+    kinds = tuple(k for k, family in _WAIT_FAMILY.items() if family in families)
+    stores = {family: SHARED[family].shared_store(store) for family in families}
+    selected = {family: [] for family in families}
+    with (lock if freeze else shared_lock)(store.root / "locks" / "records.lock"):
+        keys = ci_waits._receipt_keys(store) if "ci" in families else None
+        items = store.receipt_wait_items(wait_kinds=kinds, holder=role) if freeze else None
+        if items is None:
+            items = store.current_items(statuses=lifecycle.HOLDING, holder=role, wait_kinds=kinds)
+        for item in items:
+            family = _WAIT_FAMILY.get((item.get("wait") or {}).get("kind"))
+            if family not in stores or item["holder"] != role or item["status"] not in lifecycle.HOLDING:
+                continue
+            try:
+                if family == "ci":
+                    candidates = ci_waits.delivery_candidates(store, item, sync=freeze, receipt_keys=keys)
+                else:
+                    candidates = (proposal_waits.evidence(store, item),)
+                for position, observed in enumerate(candidates):
+                    if observed is None:
+                        continue
+                    envelope, computed = observed
+                    if computed is not None and stores[family].received(role, envelope["id"], computed):
+                        continue
+                    # Source order keeps a publication notice ahead of its result.
+                    order = timestamp_order(item["updated_at"]), item["id"], position
+                    page = selected[family]
+                    insort(page, (order, envelope), key=lambda row: row[0])
+                    if len(page) > limit:
+                        page.pop()
+            except (Denied, LimitExceeded, OSError, ValueError):
+                if family == "proposal" and not probe:
+                    raise  # The envelope itself is the only merge evidence.
+        pages = {}
+        for family, shared in stores.items():
+            writer = SHARED[family].WRITER if freeze else None
+            pages[family] = shared.delivery_page(role, [row[1] for row in selected[family]], writer=writer)
+        return pages
+
+
+def shared_events(project, role, *, limit):
     store = project.work_items
     if role == queue_role(store.queues):
         return []
-
-    with shared_lock(store.root / "locks" / "records.lock"):
-        ci = ci_waits.readiness_init(store, role, limit=limit)
-        proposals = proposal_waits.readiness_init(store, role, limit=limit)
-        for item in store.current_items(statuses=lifecycle.HOLDING, holder=role,
-                                        wait_kinds=(*ci_waits.KINDS, proposal_waits.KIND)):
-            ci_waits.readiness_feed(ci, store, item)
-            proposal_waits.readiness_feed(proposals, store, item)
-        return ci_waits.readiness_events(ci) + proposal_waits.readiness_events(proposals)
-
-
-SHARED = {"ci": ci_waits, "proposal": proposal_waits}
+    pages = direct_pages(store, role, SHARED, limit=limit, freeze=False, probe=True)
+    return [event for page, _ in pages.values() for event in page]
 
 
 def freeze_shared(project, role, *, limit):
-    """Direct sources have separate limits; the queue holder uses message receipts."""
     store = project.work_items
-    events, manifests = [], {}
-    if role != queue_role(store.queues):
-        for family, source in SHARED.items():
-            page, entries = source.delivery(store, role, limit=limit)
-            events.extend(page)
-            if entries:
-                manifests[family] = entries
-    return events, manifests
+    if role == queue_role(store.queues):
+        return [], {}
+    pages = direct_pages(store, role, SHARED, limit=limit, freeze=True)
+    return ([event for page, _ in pages.values() for event in page],
+            {family: entries for family, (_, entries) in pages.items() if entries})
 
 
 def validate_selection(context, family, tokens):
@@ -815,12 +850,12 @@ def _proposal_observation(store, item: dict) -> dict | None:
 
 
 def _direct_wait_items(store, role):
-    kinds = (*ci_waits.KINDS, proposal_waits.KIND)
+    kinds = tuple(_WAIT_FAMILY)
     indexed = store.receipt_wait_items(wait_kinds=kinds, holder=role)
     if indexed is not None:
         return indexed
     return sorted(store.current_items(statuses=lifecycle.HOLDING, wait_kinds=kinds, holder=role),
-                  key=lambda item: (item["updated_at"], item["id"]))
+                  key=lambda item: (timestamp_order(item["updated_at"]), item["id"]))
 
 
 def _mirror_direct_waits(project, *, limit, receipt_lookup, clock, on_error, items=None):

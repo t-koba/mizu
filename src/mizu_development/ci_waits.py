@@ -847,71 +847,13 @@ def _receipt_notice(store, item, receipt_keys=None):
 
 
 def pending(store, role, *, limit=10):
-    """Read current holder deliveries from exact SharedRecords receipts."""
-    with lock(store.root / "locks" / "records.lock"):
-        return _shared_page(store, role, limit=limit, persist=False)[0]
+    from .work_wait_results import direct_pages
+    return direct_pages(store, role, ("ci",), limit=limit, freeze=False)["ci"][0]
 
 
-def readiness_init(store, role, *, limit=10):
-    """Start a read-only readiness accumulator for the shared wait scan.
-
-    Validates the role and limit exactly like the read-only page, retains
-    only O(limit) candidates and performs no reads, writes, syncs or
-    recovery. The caller holds ``records.lock`` for the traversal and
-    finalization.
-    """
-    identifier(role)
-    if type(limit) is not int or not 1 <= limit <= 100:
-        raise Denied("Invalid CI wait delivery limit")
-    return {"role": role, "limit": limit, "shared": shared_store(store),
-            "receipt_keys": _receipt_keys(store), "selected": []}
-
-
-def readiness_feed(state, store, item):
-    """Feed one fully reconstructed work item to the CI readiness accumulator.
-
-    Items that are not held CI waiters (blocked or doing) for this role are ignored.
-    Per-item route failures use the exact read-only page contract
-    ``(Denied, LimitExceeded, OSError, ValueError)`` and skip only that
-    waiter so another holder's evidence is still found. Iterator, seed and
-    full-chain reconstruction failures are never caught here; they abort
-    the shared traversal. No recovery, writes or syncs are performed.
-    """
-    if item["status"] not in lifecycle.HOLDING:
-        return
-    if (item.get("wait") or {}).get("kind") not in KINDS:
-        return
-    if item["holder"] != state["role"]:
-        return
-    _select(state, store, item, sync=False, persist_notices=True)
-
-
-def _select(state, store, item, *, sync, persist_notices):
-    selected = state["selected"]
-    try:
-        for envelope, computed in _delivery_candidates(
-                store, item, sync=sync, receipt_keys=state["receipt_keys"],
-                persist_notices=persist_notices):
-            if computed is None or not state["shared"].received(state["role"], envelope["id"], computed):
-                selected.append((item["updated_at"], item["id"], envelope))
-    except (Denied, LimitExceeded, OSError, ValueError):
-        pass  # Keep any earlier valid route but always bound the accumulator.
-    selected.sort(key=_delivery_order)
-    del selected[state["limit"]:]
-
-
-def _page(state, *, persist):
-    return state["shared"].delivery_page(
-        state["role"], [row[2] for row in state["selected"]], writer=WRITER if persist else None)
-
-
-def readiness_events(state):
-    return _page(state, persist=False)[0]
-
-
-# CI and declared host publication outcomes remain source authorities.
-# SharedRecords owns only immutable envelopes,
-# manifests and explicit per-role receipts.
+def delivery(store, role, *, limit=10):
+    from .work_wait_results import direct_pages
+    return direct_pages(store, role, ("ci",), limit=limit, freeze=True)["ci"]
 
 
 _NOTICE_FIELDS = frozenset({"kind", "trust", "work_item", "rev", "holder",
@@ -941,14 +883,7 @@ def _validate_record(subject, payload):
         raise Denied("Invalid shared publication notice")
 
 
-def _delivery_order(row):
-    """Oldest waiter first; a notice precedes terminal evidence of that waiter."""
-    updated, item_id, envelope = row
-    variant = 0 if envelope["payload"].get("kind") == "publication_recorded" else 1
-    return (updated, item_id, variant, envelope["id"])
-
-
-def _notice_observation(store, item, *, receipt_keys=None, persist=True):
+def _notice_observation(store, item, *, receipt_keys=None):
     if item["wait"]["kind"] == "ci":
         notice = _cancel_observation(shared_store(store), item)
         if notice is not None and _read(store, item) is None:
@@ -957,8 +892,7 @@ def _notice_observation(store, item, *, receipt_keys=None, persist=True):
     event = publication_notice(store, item, receipt_keys=receipt_keys)
     if event is None:
         return None
-    observed = _observed(store, item, event)
-    return observed if persist or observed[1] is not None else None
+    return _observed(store, item, event)
 
 
 def cancellation_notice(item, row):
@@ -990,10 +924,9 @@ def _cancel_observation(shared, item):
     return envelope, computed
 
 
-def _delivery_candidates(store, item, *, sync=False, receipt_keys=None, persist_notices=True):
+def delivery_candidates(store, item, *, sync, receipt_keys):
     """Yield current notices and terminal envelopes, independently validated."""
-    builders = (lambda: _notice_observation(
-        store, item, receipt_keys=receipt_keys, persist=persist_notices),
+    builders = (lambda: _notice_observation(store, item, receipt_keys=receipt_keys),
                 lambda: terminal_evidence(store, item, sync=sync, receipt_keys=receipt_keys))
     for build in builders:
         try:
@@ -1159,22 +1092,6 @@ def _shared_ack_corrupt(store, item):
     except Denied:
         return True
     return False
-
-
-def _shared_page(store, role, *, limit=10, persist, persist_notices=True):
-    state = readiness_init(store, role, limit=limit)
-    # Pure reads must not create or advance the derived receipt-wait index.
-    for item in (_poll_items(store, role) if persist else _items(store, visible_to=role)):
-        if item["holder"] == role:
-            _select(state, store, item, sync=persist, persist_notices=persist_notices)
-    return _page(state, persist=persist)
-
-
-def delivery(store, role, *, limit=10, persist_notices=True):
-    """Freeze deliveries and optionally drain old notices without creating new ones."""
-    with lock(store.root / "locks" / "records.lock"):
-        return _shared_page(store, role, limit=limit, persist=True,
-                            persist_notices=persist_notices)
 
 
 def _candidates(store, item, descendants, *, newest_first=False, wait_distance=None,

@@ -8,8 +8,8 @@ receipts. It keeps validated CI and proposal observations and declared host
 publisher outcomes as source evidence. For native work-item waits, it is not the
 worker's delivery queue: the host projects a validated source into the declared
 `work_wait_results` queue, whose exact acknowledgements are stored in
-`work_wait_result_acks`. Other configured SharedRecords routes, including the
-writer's CI-status observation, retain their own policy and settlement rules.
+`work_wait_result_acks`. Other holders use direct SharedRecords delivery. Optional author notices are
+private queue messages, not wait results or evidence of handling.
 
 ## Declared host publisher outcomes
 
@@ -168,50 +168,41 @@ receipt formats or the declared host publisher outcome route is required.
 
 ## Scope and invariants
 
-Use SharedRecords as one small, append-only mechanism for its configured source records, direct delivery routes, wake hints, and per-recipient acknowledgements. The separate worker wait-result queue does not replace any source's lifecycle or authority:
+Deployment queues carry proposals, questions, notices and observations under
+separate schemas, grants and wake rules. These messages do not share a task
+lifecycle. The host-only `work_history` queue is authoritative for work items:
+`QueueWorkStore` validates and appends seeds, CAS transitions and completion
+proofs. Delivery cannot assign work, close an item, approve a publication or
+substitute for passing verification on the exact snapshot and whole-capture
+`code_digest`.
 
-- `QueueWorkStore` (in `mizu_development`) owns task seeds, CAS transitions, holder, waits and completion, appending to the history that `mizu_development.work_history` replays. A task marked `done` still requires passing verification bound to the exact published snapshot; `code_digest` remains the whole-capture digest.
-- CI adapters, check jobs, review inputs, and publication receipts keep their existing evidence rules. Generic delivery cannot approve a publication, prove external-actor provenance, assign work, transition a task, or turn a diagnostic into a task/dependency.
-- A delivered record is immutable and has a stable identity namespaced by project and source event identity, not its prose or a timestamp. A source retry with the same identity and same content is idempotent; a conflicting reuse fails closed. Record payloads are bounded and kind-validated.
-- A record is routed only by current trusted kind policy over authenticated writer and structured subject/source fields, evaluated separately at delivery and wake time. The writer cannot choose arbitrary recipients; free text is never parsed to infer work or an assignment.
-- For a direct SharedRecords recipient route, each recipient acknowledges exact record IDs and digests explicitly. The host freezes an exact `{role, record_id, record_digest}` delivery manifest for the current unit and accepts only explicit selections from it. A successful unit with no explicit selection acknowledges nothing; a partial selection acknowledges only those records. Receipts are role/record/payload-bound, create-only and replay-safe. No timestamp watermark or completion-as-ack. Native worker wait-result acknowledgements instead bind queue message body and refs in `work_wait_result_acks`.
-- Delivery order is oldest-first by the source event's immutable timestamp normalized to UTC, then stable record ID. This is deterministic event-time order, not arrival FIFO: late backfill or clock rollback can insert an older event ahead of retained pending events. Acknowledged rows are filtered before page selection, so a hole or partial acknowledgement cannot hide older pending records. Count and aggregate serialized-byte limits (including envelope, preview/reference, pagination and overflow metadata) apply across all configured kinds, with explicit truncation/overflow; independent per-kind page sizes must not add up to an unbounded prompt.
-- Wake is a separate, declarative policy field. Record existence, reading, diagnostic content, and task readiness do not imply admission. Only explicitly configured, typed event kinds may signal a wake; that signal does not itself create work or mutate source state. No records means no new route or wake authority.
+A SharedRecords envelope has exactly `schema` (1), `id`, `kind`, `created_at`,
+`writer`, `subject` and `payload`. Its digest is SHA-256 of the canonical
+record. The host authenticates the writer; kind policy restricts writers,
+validates structured fields and bounds the size. Project-local identities bind
+source events, never prose or arrival time. An identical retry is idempotent;
+conflicting content under the same ID is refused.
 
-A minimal proposed record is:
+Direct delivery and wake probes use the same selection:
 
-```json
-{
-  "schema": 1,
-  "id": "project/source/event namespace",
-  "kind": "namespaced.kind",
-  "created_at": "aware source-event time",
-  "writer": "authenticated product principal",
-  "subject": {"type": "kind-specific exact source binding", "id": "source id", "rev": 1},
-  "payload": {"...": "kind-specific bounded immutable data"}
-}
-```
-
-The record digest is `sha256(canonical(record))`; it is recomputed, not self-asserted. A separate receipt is `{role, record_id, record_digest, acknowledged_at}`. The authenticated `writer` is the host principal authorized to project the source event, not a payload-claimed author. The subject above is illustrative, not a universal three-field schema: each kind binds its exact work-item wait/revision/holder and wait digest, snapshot/whole-capture digest, or publication receipt/branch/SHA/check set as applicable. Project/source namespaces prevent cross-project or cross-source identity collisions.
-
-Kind policy declares a closed payload validator/size bound, authorized writer, structured route, role subscription/filter, whether a wake is permitted, the source-current eligibility predicate, and retention. These are declarations, not executable expressions. Resolved recipient sets are not immutable record fields (typed addressee/source fields may be): current trusted policy resolves delivery and wake independently. New subscribers see retained events that are still source-eligible; removed recipients receive no new deliveries or wakes. Remove/re-add does not erase a role's exact prior receipts. Policy changes cannot rewrite an already-frozen delivery manifest or let one role acknowledge another's delivery.
-
-Source-current eligibility is distinct from retention and acknowledgement. A
-retained obsolete CI result whose wait revision/holder moved must not be newly
-delivered or woken. Revalidate eligibility and current routing at each new
-delivery/wake; neither retention nor absence of a receipt proves eligibility.
-Once a record has been delivered through a frozen manifest, the current
-repository `finish` path acknowledges that exact event using the unit's
-role/token/record-digest binding and retained envelope; it does not recheck the
-mutable waiter or source. A waiter change after delivery therefore does not
-invalidate acknowledgement, which never mutates or revives the source or
-authorizes another delivery. Retention keeps evidence, not delivery authority.
-This is repository behavior, not an installed-host guarantee. Until deployed-host
-behavior is independently established, preserve the safe order: acknowledge the
-handled token in a successful finish before changing the waiter, then perform
-any transition in a resumed unit (see [exact-SHA waits](scheduling.md#exact-sha-work-item-ci-waits)).
-
-Keep each kind's existing event-time meaning, including the blocked revision's `updated_at` for a CI waiter, rather than replacing it with projection/arrival time. Filter source-ineligible and exactly acknowledged rows before bounded oldest-first selection. If the oldest eligible payload exceeds a page, deliver a bounded digest-pinned preview/reference with paged retrieval of the exact immutable content; the delivery manifest still binds the full record digest. Retrieval must validate that identity across pages. Do not silently skip the row or stall forever behind it. The byte budget must accommodate the bounded reference and metadata; otherwise report an explicit configuration/budget failure, not an empty successful page.
+- Scan current held waits for the recipient once, under the records lock.
+  Only dispatch may advance the receipt-wait index or write envelopes. The
+  queue holder bypasses this scan and wakes on messages instead.
+- Recheck each source and exact receipt before page selection. Within each
+  family, order by the wait revision's `updated_at` in UTC, then item ID.
+  A publication notice precedes the same waiter's terminal result. Each
+  family has its own `wait_events_limit`; an acknowledged hole never hides
+  an older pending event. A page stops before the first event that would
+  exceed its byte budget; an oversized first event raises an error.
+- The host freezes the selected role, record IDs, digests and tokens. Only
+  explicit selections from this unit's manifest can produce receipts at
+  successful completion. Reading, waking and finishing alone acknowledge
+  nothing. Exact receipt replay is safe; there is no time watermark.
+- A changed holder, route or wait revision affects new deliveries, not the
+  validity of a frozen acknowledgement. The latter checks the retained
+  envelope, not the mutable source, and never revives an obsolete wait.
+  See [exact-SHA waits](scheduling.md#exact-sha-work-item-ci-waits) for
+  operating guidance.
 
 ## Current source inventory
 
