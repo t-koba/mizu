@@ -19,6 +19,7 @@ from mizu.wake_evidence import (OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cu
                                 _wake_generation_digest, observed)
 
 from . import finish_protocol, open_pages
+from .driver_config import WORK_CAPABILITIES
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
@@ -273,6 +274,11 @@ def _publisher_facts(context, finished):
 
 def _record_ready_inventory(context):
     """Only a complete bounded page can replace the unknown observation."""
+    owner = parking_role(getattr(context, "config", None), context.role)
+    if owner is None or WORK_CAPABILITIES.isdisjoint(getattr(owner, "capabilities", ())):
+        # A writer configured without work grants cannot act on ready work;
+        # record the inventory as unobserved rather than scanning for it.
+        return
     try:
         page = open_pages.page_ready(
             QueueWorkStore(context.project), role_name=context.role.name, limit=MAX_PAGE_ROWS)
