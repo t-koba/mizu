@@ -123,7 +123,7 @@ quiescence_release_rule = "Keep the reservation through cancellation, supervisor
 # Narrow enabled substrate: one in-process child thread in the admitted parent
 # process, with no external scope, worktree or container. Its ledger claim is
 # the launch fence; handback requires a trusted live probe of child completion,
-# registered driver channels, their process groups and the pinned run directory.
+# registered driver channels, empty process groups or Windows jobs, and the pinned run directory.
 # A lost process leaves the job running forever; recovery never relaunches it.
 # Child edits are non-idempotent filesystem patches without per-edit durable
 # dedup identity, so a fresh owner cannot tell whether the last edit landed;
@@ -133,7 +133,7 @@ inprocess_async = "Opt-in mizu_child mode=delegate async_mode=true plus mizu_del
 # Inventory gaps that must be closed before runner integration or a pilot.
 not_yet_proven = [
   "Engine.run binds a scoped parent gate and the admitted handoff binds resolved child configuration in the immutable queued request; actual runner integration with supervisor-only directory/resources remains absent.",
-  "Driver quiescence only observes the direct process and reader threads. The bound handback settles only after the durable cancellation fence; an unmediated external launch outside the ledger is not fenced, and private recovery still refuses host callbacks or cleanup booleans rather than trusting them. Production runner integration remains absent.",
+  "In-process handback checks the driver, reader threads and process group or Windows job, not escaped descendants. The bound handback settles only after the durable cancellation fence; an unmediated external launch outside the ledger is not fenced, and private recovery still refuses host callbacks or cleanup booleans rather than trusting them. Production runner integration remains absent.",
   "External MCP names are recorded in run configuration, but crash-time server/container reconciliation is absent.",
   "Admitted-parent lease handoff has a model-visible start/join and one in-process child path; external runner integration, supervisor-only directory/resources and descendant/container recovery remain absent.",
 ]

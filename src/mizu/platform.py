@@ -268,10 +268,11 @@ def _reap_half_started(process: "subprocess.Popen") -> None:
         process.wait(timeout=_SPAWN_REAP_TIMEOUT)
 
 
-def spawn(argv, **kwargs):
+def spawn(argv, *, track_group=False, **kwargs):
     """Spawn a bounded process tree. Windows starts suspended until assigned
     to a kill-on-close Job Object; failure terminates before model code runs.
-    POSIX uses the process session selected by popen_kwargs().
+    POSIX uses the process session selected by popen_kwargs(). Set track_group
+    for drivers requiring process_group_absent proof after termination.
     """
     if not IS_WINDOWS:
         return subprocess.Popen(argv, **kwargs)
@@ -345,6 +346,8 @@ def spawn(argv, **kwargs):
                 raise OSError("No suspended process thread found")
         finally:
             kernel.CloseHandle(snapshot)
+        if track_group:
+            process._mizu_job_empty = False
         process._mizu_job = job
         return process
     except BaseException:
@@ -353,11 +356,67 @@ def spawn(argv, **kwargs):
         kernel.CloseHandle(job)
         raise
 
+
+def process_group_absent(process) -> bool:
+    """Require native group evidence; leader exit alone is not handback."""
+    if IS_WINDOWS:
+        return getattr(process, "_mizu_job_empty", False) is True
+    pid = process.pid
+    if not hasattr(os, "killpg") or type(pid) is not int or pid <= 1:
+        return False
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _stop_driver_job(kernel, job, deadline):
+    """Stop and observe the private Windows job before its last handle closes."""
+    import ctypes
+    from ctypes import wintypes
+
+    # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION (winnt.h).
+    class Accounting(ctypes.Structure):
+        _fields_ = [("times", ctypes.c_int64 * 4), ("faults", wintypes.DWORD),
+                    ("total", wintypes.DWORD), ("active", wintypes.DWORD),
+                    ("terminated", wintypes.DWORD)]
+
+    kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                 wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    stopping = False
+    info = Accounting()
+    size = ctypes.sizeof(info)
+    returned = wintypes.DWORD()
+    while True:
+        # JobObjectBasicAccountingInformation = 1. The job is unnamed, with
+        # no inheritable handle or further assignments after suspended spawn.
+        if not kernel.QueryInformationJobObject(job, 1, ctypes.byref(info), size, ctypes.byref(returned)):
+            return False
+        if returned.value != size or not info.total:
+            return False
+        if not info.active:
+            return True
+        if not stopping:
+            if not kernel.TerminateJobObject(job, 1):
+                return False
+            stopping = True
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(.01, remaining))
+
+
 def terminate_process(process: "subprocess.Popen", grace: float = 1.0, *, group: bool = True) -> None:
     """Signal a spawned group (or only its process) on POSIX, terminate/kill on Windows.
 
     Schema/bounds: SIGTERM, wait `grace`, SIGKILL, wait up to 5s.
-    Trust: local process only. Retry: none. Evidence: none.
+    Trust: local process only. Tracked Windows jobs retain a positive
+    empty-group observation only on a complete query and handle close.
     Failure: suppresses lookup/permission errors; never raises for dead PIDs.
     """
     import signal as _signal
@@ -383,11 +442,19 @@ def terminate_process(process: "subprocess.Popen", grace: float = 1.0, *, group:
         from ctypes import wintypes
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        if not kernel.CloseHandle(job):
-            raise ctypes.WinError(ctypes.get_last_error())
-        process._mizu_job = None
+        deadline = time.monotonic() + (.2 if grace == 0 else 5)
+        tracked = hasattr(process, "_mizu_job_empty")
+        try:
+            empty = tracked and _stop_driver_job(kernel, job, deadline)
+        finally:
+            # Kill-on-close remains the fallback even on a failed query.
+            if not kernel.CloseHandle(job):
+                raise ctypes.WinError(ctypes.get_last_error())
+            process._mizu_job = None
+        if tracked:
+            process._mizu_job_empty = empty
         with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=.2 if grace == 0 else 5)
+            process.wait(timeout=max(0, deadline - time.monotonic()))
         return
     with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
         process.terminate()

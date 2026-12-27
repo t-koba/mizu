@@ -10,18 +10,18 @@ Capabilities that could create them are refused before launch.
 The durable claim precedes the thread. Recovery never relaunches a claimed job;
 a lost process leaves the reservation held and join stays pending. Handback
 commits only after child execution has ended, every Mizu-owned driver channel is
-quiescent and its process group is absent. All proofs are recomputed by trusted
-code under the ledger lock, not supplied by the model.
+quiescent and its process group or Windows job is empty. Trusted host code
+checks these facts under the ledger lock, not from model assertions.
 """
 from __future__ import annotations
 
 import contextlib
-import os
 import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import platform
 from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_admission import fresh_directory
@@ -44,27 +44,14 @@ class _Child:
     guard: contextlib.ExitStack | None = None
 
     def proof(self):
-        """Recompute teardown facts; never accept caller assertions."""
+        """Check native teardown evidence; never accept caller assertions."""
         channels = tuple(getattr(self.context, "_driver_channels", ()) or ())
         return {
             'thread_done': self.done.is_set(),
             'drivers_quiescent': all(channel.quiescent is True for channel in channels),
-            'process_groups_absent': all(_group_absent(channel.process.pid) for channel in channels),
+            'process_groups_absent': all(platform.process_group_absent(channel.process) for channel in channels),
             'directory': _directory_identity(str(self.run_dir)),
         }
-
-
-def _group_absent(pid) -> bool:
-    """A driver runs in its own session; its session leader's group must be gone."""
-    if not hasattr(os, 'killpg') or type(pid) is not int or pid <= 1:
-        return False
-    try:
-        os.killpg(pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        return False
-    return False
 
 
 def _clear_gate(parent, job_id: str) -> None:

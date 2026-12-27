@@ -97,7 +97,13 @@ explicit nullable `podman_pin`) remain recovery evidence, not permission to
 replay; uncertain cleanup retains the hold. In-process claim, execution report
 (including launch failure) and handback each require the exact run and no
 external intent or binding under the ledger lock. Local teardown cannot clear
-an external reservation. Earlier ledger versions remain
+an external reservation. Handback checks driver exit and pipe reader shutdown
+separately from group membership. On POSIX it requires the spawned process
+group to be absent. On Windows the host terminates any remaining members of
+the private Job Object and checks its active process count before closing the
+handle. A missing or incomplete observation, including a teardown timeout,
+keeps the reservation held. Neither check proves that an escaped process or
+an external container is gone. Earlier ledger versions remain
 refused without modification, as before. Neither
 a matching digest nor a synthetic fixture's bind/claim closes the gaps below.
 

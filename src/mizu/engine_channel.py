@@ -49,7 +49,7 @@ class Channel:
         self.truncated = False
         self.readers = []
         poll_interval = platform.current_pipe_poll_interval()
-        self.process = platform.spawn(argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
+        self.process = platform.spawn(argv, track_group=True, env=env, cwd=cwd, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, **platform.popen_kwargs())
         # A partially initialized channel still owns a process. Include it
         # in handback proofs even if reader startup or cleanup fails.

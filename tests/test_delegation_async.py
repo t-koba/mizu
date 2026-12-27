@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, bind_delegation_fixture
-from mizu import delegation_async
+from mizu import delegation_async, platform
+from mizu.engine_channel import Channel
 from mizu.admission import role_exclusion
 from mizu.delegation_jobs import DelegationJobs, digest
 from mizu.errors import Busy, Denied
@@ -184,6 +185,21 @@ class AsyncDelegationTests(Fixture):
 
         def work(ctx, *_):
             if ctx.role.name == 'helper':
+                # Exercise handback with a registered native channel, not just
+                # an empty proof inventory. On Windows the leader exits first
+                # and leaves another process in the private Job Object.
+                script_body = "pass"
+                if platform.IS_WINDOWS:
+                    script_body = ("import subprocess, sys; subprocess.Popen("
+                                   "[sys.executable, '-c', 'import time; time.sleep(15)'])")
+                channel = Channel(ctx, [sys.executable, '-c', script_body], dict(os.environ),
+                                  str(ctx.run_dir), 'child')
+                try:
+                    self.assertEqual(channel.process.wait(timeout=5), 0)
+                    if platform.IS_WINDOWS:
+                        self.assertFalse(platform.process_group_absent(channel.process))
+                finally:
+                    channel.close()
                 started.set()
                 seen['child_run'] = ctx.run_dir.name
                 names = {tool['name'] for tool in tool_definitions(ctx.role.capabilities)}
