@@ -85,15 +85,6 @@ class SuccessFactTests(Fixture):
         self.assertFalse(success_dir.exists() or
                          (self.project.root / "health" / "escape.json").exists())
 
-    def test_observed_facts_collect_both_kinds(self):
-        emit_failure_event(self.project, "worker", "r1", ProtocolError("one"))
-        emit_failure_event(self.project, "worker", "r2", ProtocolError("two"))
-        emit_success_event(self.project, "worker", "r3")
-        facts = observed_facts(self.project)
-        self.assertEqual(facts[(FAILURE_EVENT_KIND, "worker")], 1)
-        self.assertEqual(facts[(SUCCESS_EVENT_KIND, "worker")], 0)
-        self.assertNotIn((SUCCESS_EVENT_KIND, "reviewer"), facts)
-
     def test_observed_facts_ignore_malformed_and_unlisted_roles(self):
         emit_success_event(self.project, "worker", "r1")
         path = self.project.root / "health" / "events" / "success" / "reviewer.json"
@@ -101,7 +92,9 @@ class SuccessFactTests(Fixture):
         write_json(path, {"kind": "bogus", "role": "reviewer",
                           "unit": "r", "at": "t", "generation": 9})
         facts = observed_facts(self.project)
-        self.assertEqual(facts, {(SUCCESS_EVENT_KIND, "worker"): 0})
+        self.assertIsNone(facts((SUCCESS_EVENT_KIND, "reviewer")))
+        emit_success_event(self.project, "disabled", "r2")
+        self.assertIsNone(facts((SUCCESS_EVENT_KIND, "disabled")))
 
     def test_unreadable_existing_record_never_resets_generation(self):
         for _ in range(3):
@@ -112,13 +105,13 @@ class SuccessFactTests(Fixture):
         # A present but unreadable record must not be mistaken for a fresh start.
         self.assertIsNone(emit_success_event(self.project, "worker", "r"))
         self.assertIsNone(read_success_event(self.project, "worker"))
-        self.assertNotIn((SUCCESS_EVENT_KIND, "worker"), observed_facts(self.project))
+        self.assertIsNone(observed_facts(self.project)((SUCCESS_EVENT_KIND, "worker")))
         # A dangling symlink is present too; exists() would follow it and see
         # absence, so the counter must be checked without following links.
         path.unlink()
         path.symlink_to(path.parent / "missing-target.json")
         self.assertIsNone(emit_success_event(self.project, "worker", "r"))
-        self.assertNotIn((SUCCESS_EVENT_KIND, "worker"), observed_facts(self.project))
+        self.assertIsNone(observed_facts(self.project)((SUCCESS_EVENT_KIND, "worker")))
         # Once readable again, the counter continues from its last durable value.
         path.unlink()
         write_json(path, {"kind": SUCCESS_EVENT_KIND, "role": "worker", "unit": "r",

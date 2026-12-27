@@ -222,36 +222,20 @@ def emit_missing_finish_event(project, role_name, run_id, *, at=None):
     return _emit_event(project, role_name, run_id, MISSING_FINISH_EVENT, at=at)
 
 
-def observed_facts(project):
-    """Return observed named facts as ``{(kind, role): generation}``.
+_EVENTS = {spec.kind: spec for spec in (FAILURE_EVENT, SUCCESS_EVENT, MISSING_FINISH_EVENT)}
 
-    Only durable, bounded named events are facts; failure, success and
-    missing-finish events contribute, keyed by their kind and role at the
-    highest valid generation observed for the project's enabled roles.
-    Malformed or unreadable events fail closed as absent. Never raises.
-    """
-    facts = {}
-    try:
-        names = list(project.roles)
-    except Exception:
-        return facts
-    for role in names:
-        for kind, reader in ((FAILURE_EVENT_KIND, read_failure_event),
-                             (SUCCESS_EVENT_KIND, read_success_event),
-                             (MISSING_FINISH_EVENT_KIND,
-                              read_missing_finish_event)):
-            try:
-                event = reader(project, role)
-            except Exception:
-                continue
-            if not isinstance(event, dict) or event.get("role") != role:
-                continue
-            generation = event.get("generation")
-            if type(generation) is int and generation >= 0:
-                key = (kind, role)
-                if generation > facts.get(key, -1):
-                    facts[key] = generation
-    return facts
+
+def observed_facts(project):
+    """Look up a named generation only when a pause needs that enabled role."""
+    def generation(key):
+        kind, role = key
+        spec = _EVENTS.get(kind)
+        if spec is not None and role in project.roles:
+            event = _read_event(project, role, spec)
+            if event is not None:
+                return event["generation"]
+        return None
+    return generation
 
 
 def outcome_facts(health) -> dict[str, int]:

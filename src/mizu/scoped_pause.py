@@ -24,6 +24,7 @@ empty store, and only an explicit operator clear may remove it.
 from __future__ import annotations
 
 import datetime as dt
+from functools import cache
 
 from .errors import Busy
 from .fs import canonical, identifier, lock, now, read_json, touch_directory, write_json
@@ -302,7 +303,8 @@ def pause_ended(pause, *, current_time, facts):
         return _time_ended(ends.get("at"), current_time)
     if ends.get("kind") == END_FACT:
         try:
-            observed = facts.get((ends.get("name"), ends.get("role")), -1)
+            key = (ends.get("name"), ends.get("role"))
+            observed = facts(key) if callable(facts) else facts.get(key)
         except Exception:
             return False
         return type(observed) is int and observed >= ends.get("generation", MAX_GENERATION + 1)
@@ -316,19 +318,23 @@ def pause_ended(pause, *, current_time, facts):
     return False
 
 
-def _resolve_facts(facts):
-    """Return a facts dict from a dict or lazy callable; fail closed as empty."""
-    if callable(facts):
+def fact_snapshot(facts):
+    """Read each requested key once, including misses, for this store snapshot."""
+    if not callable(facts):
+        return facts
+
+    @cache
+    def generation(key):
         try:
-            supplied = facts()
+            return facts(key)
         except Exception:
-            supplied = None
-        return supplied if isinstance(supplied, dict) else {}
-    return facts if isinstance(facts, dict) else {}
+            return None
+    return generation
 
 
 def _retire_due(records, *, current_time, facts):
     """Split records into survivors and names whose end has been met."""
+    facts = fact_snapshot(facts)
     keep, ended = [], []
     for record in records:
         if pause_ended(record, current_time=current_time, facts=facts):
@@ -338,23 +344,10 @@ def _retire_due(records, *, current_time, facts):
     return keep, ended
 
 
-def _records_gate(records, role_name, *, current_time, facts):
-    """Pure record-to-gate evaluation; resolves facts only for applicable records.
-
-    A pause past its ``admit_after`` is skipped without resolving facts: it no
-    longer gates even though its record lives until its end condition.
-    """
-    observed = None
-    for pause in records:
-        if not applies_to(pause, role_name=role_name):
-            continue
-        if admit_after_elapsed(pause, current_time=current_time):
-            continue
-        if observed is None:
-            observed = _resolve_facts(facts)
-        if not pause_ended(pause, current_time=current_time, facts=observed):
-            return True
-    return False
+def _gates(pause, role_name, when):
+    """Whether an unended pause gates this role at this instant."""
+    return (applies_to(pause, role_name=role_name)
+            and not admit_after_elapsed(pause, current_time=when))
 
 
 def next_time_end(project, role_name, *, current_time=None):
@@ -410,11 +403,9 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
     The global ``control["paused"]`` flag is checked first, so a project with
     no scoped pauses behaves exactly as before. Otherwise a pause applies when
     its scope covers ``role_name`` and its fact/time end-of-life has not been
-    met; a pause past its ``admit_after`` no longer gates. Behavior is otherwise
-    unchanged, as this delegates to ``_records_gate``. ``facts`` is
-    ``{(name, role): generation}`` or a zero-argument callable
-    returning it; a callable is resolved lazily only when an applicable pause
-    exists, and a failed resolution leaves fact ends unmet (fail closed). Time
+    met; a pause past its ``admit_after`` no longer gates. ``facts`` is
+    a generation dictionary or a lookup taking one ``(name, role)`` key.
+    Only applicable fact ends trigger lookups; errors leave them unmet. Time
     ends also accept epoch seconds (the daemon's clock). Pure with respect to
     pause state — production gates use ``gate_paused`` to retire due records.
     Never raises and fails closed to paused when control state cannot be read.
@@ -428,8 +419,10 @@ def is_paused(project, role_name, *, current_time=None, facts=None, control=None
         return True
     when = now() if current_time is None else current_time
     try:
-        return _records_gate(read_pauses(project), role_name,
-                             current_time=when, facts=facts)
+        observed = fact_snapshot(facts)
+        return any(_gates(pause, role_name, when)
+                   and not pause_ended(pause, current_time=when, facts=observed)
+                   for pause in read_pauses(project))
     except UnreadablePauseState:
         return True
     except Exception:
@@ -440,10 +433,9 @@ def _evaluate_snapshot(records, role_name, *, when, facts):
     """Evaluate one in-memory snapshot into (survivors, ended names, gate)."""
     if not records:
         return [], [], False
-    observed = _resolve_facts(facts)
-    keep, ended = _retire_due(records, current_time=when, facts=observed)
-    return keep, ended, _records_gate(keep, role_name, current_time=when,
-                                      facts=observed)
+    keep, ended = _retire_due(records, current_time=when, facts=facts)
+    gated = any(_gates(pause, role_name, when) for pause in keep)
+    return keep, ended, gated
 
 
 def _gate_snapshot(project, role_name, *, when, facts):
@@ -469,7 +461,7 @@ def gate_paused(project, role_name, *, current_time=None, facts=None, control=No
     persisting survivors once. An unreadable store gates every role in both
     probe and writer paths without any write. Ends are matched solely through
     ``pause_ended``;
-    causes are never read. Facts resolve lazily only when records exist. If a
+    causes are never read. Each snapshot looks up only referenced facts. If a
     retirement pass fails, the pure ``is_paused`` gate decides from the same
     records, so a failed write cannot change admission; retirement is retried
     at the next gate. Never raises; control errors fail closed.

@@ -565,15 +565,22 @@ class ScopedPauseGatingTests(Fixture):
                                      current_time="2031-01-01T00:00:00+00:00"))
         self.assertEqual(read_pauses(self.project), [])
 
-    def test_gate_keeps_fact_ended_pause_until_the_fact_arrives(self):
-        record_pause(self.project, name="p", scope=role_scope("worker"),
-                     cause=cause(), ends=fact_end("unit_success", "worker", 3))
-        self.assertTrue(gate_paused(self.project, "worker"))
-        self.assertTrue(gate_paused(self.project, "worker",
-                                    facts={("unit_success", "worker"): 2}))
-        self.assertEqual(len(read_pauses(self.project)), 1)
+    def test_gate_rechecks_shared_observation_before_retirement(self):
+        for name in ("one", "two"):
+            record_pause(self.project, name=name, scope=role_scope("worker"),
+                         cause=cause(), ends=fact_end("unit_success", "reviewer", 3))
+        # The generation looked sufficient in the probe, then became unreadable
+        # before retirement. Neither pause may end on the stale observation.
+        reads = []
+        def lookup(key):
+            reads.append(key)
+            return 3 if len(reads) == 1 else None
+
+        self.assertTrue(gate_paused(self.project, "worker", facts=lookup))
+        self.assertEqual(reads, [("unit_success", "reviewer")] * 2)
+        self.assertEqual(len(read_pauses(self.project)), 2)
         self.assertFalse(gate_paused(self.project, "worker",
-                                     facts={("unit_success", "worker"): 3}))
+                                     facts={("unit_success", "reviewer"): 3}))
         self.assertEqual(read_pauses(self.project), [])
 
     def test_gate_reuses_capacity_after_many_expired_pauses(self):
@@ -672,14 +679,14 @@ class ScopedPauseGatingTests(Fixture):
         # Real locks and real overlapping threads: the worker reader's slow
         # fact I/O must not hold the store lock against a reviewer admission.
         record_pause(self.project, name="worker", scope=role_scope("worker"),
-                     cause=cause(), ends=time_end("2040-01-01T00:00:00+00:00"))
+                     cause=cause(), ends=fact_end("unit_success", "reviewer", 1))
         entered = threading.Event()
         release = threading.Event()
 
-        def slow_facts():
+        def slow_facts(key):
             entered.set()
             release.wait(10)
-            return {}
+            return None
 
         worker_result = {}
         reviewer_result = {}
@@ -719,12 +726,12 @@ class ScopedPauseGatingTests(Fixture):
         self.assertEqual([r["name"] for r in read_pauses(self.project)], ["p"])
 
     def test_gate_resolves_facts_lazily_and_falls_back_on_write_failure(self):
-        def boom():
-            raise AssertionError("facts resolved without a pause")
-
-        self.assertFalse(gate_paused(self.project, "worker", facts=boom))
+        reads = []
         record_pause(self.project, name="p", scope=role_scope("worker"),
                      cause=cause(), ends=time_end("2030-01-01T00:00:00+00:00"))
+        self.assertTrue(gate_paused(self.project, "worker", facts=reads.append,
+                                    current_time="2029-01-01T00:00:00+00:00"))
+        self.assertEqual(reads, [])
         with patch("mizu.scoped_pause.write_json", side_effect=OSError("read-only")):
             self.assertFalse(gate_paused(self.project, "worker",
                                          current_time="2031-01-01T00:00:00+00:00"))
@@ -815,20 +822,20 @@ class ScopedPauseGatingTests(Fixture):
         with patch.object(engine_run.DelegationJobs, "guard", side_effect=_ReachedGuard):
             with self.assertRaisesRegex(Denied, "unarmed or paused"):
                 mixin._run(self.project, "worker")
-        self.assertEqual(observed_facts(self.project), {})
+        self.assertIsNone(observed_facts(self.project)(("unit_success", "worker")))
 
-    def test_fact_callable_error_or_non_dict_fails_closed(self):
+    def test_fact_lookup_error_or_invalid_generation_fails_closed(self):
         from mizu.scoped_pause import is_paused
 
         record_pause(self.project, name="brake", scope=role_scope("worker"),
                      cause=cause(), ends=fact_end("unit_success", "worker", 0))
 
-        def boom():
+        def boom(key):
             raise RuntimeError("facts unavailable")
 
         self.assertTrue(is_paused(self.project, "worker", facts=boom))
-        self.assertTrue(is_paused(self.project, "worker", facts=lambda: None))
-        self.assertTrue(is_paused(self.project, "worker", facts=lambda: "not a dict"))
+        self.assertTrue(is_paused(self.project, "worker", facts=lambda key: None))
+        self.assertTrue(is_paused(self.project, "worker", facts=lambda key: "not a generation"))
         # A different role is never blocked by a fact end it does not satisfy,
         # even when the provider fails.
         self.assertFalse(is_paused(self.project, "reviewer", facts=boom))
@@ -925,10 +932,11 @@ class ScopedPauseGatingTests(Fixture):
                      admit_after="2030-01-01T00:00:00+00:00")
         when = "2031-01-01T00:00:00+00:00"
 
-        def boom():
-            raise AssertionError("facts resolved for a released pause")
-
-        self.assertFalse(_is_paused(self.project, "worker", current_time=when, facts=boom))
-        self.assertFalse(gate_paused(self.project, "worker", current_time=when, facts=boom))
+        reads = []
+        self.assertFalse(_is_paused(self.project, "worker", current_time=when, facts=reads.append))
+        self.assertEqual(reads, [])
+        # Retirement still checks a spaced record's end even when not gating.
+        self.assertFalse(gate_paused(self.project, "worker", current_time=when, facts=reads.append))
+        self.assertEqual(reads, [("unit_success", "worker")])
         self.assertEqual([r["name"] for r in read_pauses(self.project)], ["spaced"])
 

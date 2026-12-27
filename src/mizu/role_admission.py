@@ -170,7 +170,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
     if check_jobs.waiting(project, role_name):
         return False
     paused = _scoped_pause.gate_paused(project, role_name, current_time=current_time,
-                                       control=control, facts=lambda: observed_facts(project))
+                                       control=control, facts=observed_facts(project))
     if not control.get("armed") or paused or control.get("draining"):
         return False
     if project.config.deployment.committed_handoff(project, role) is not None:

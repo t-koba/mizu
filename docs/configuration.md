@@ -582,7 +582,9 @@ event is unreadable, linked or has duplicate fields), the pause uses only its
 deadline. Restoring an older success must not release a new pause.
 The pause records the matched fact, count and threshold without changing
 manual control. The deadline wakes the daemon. Ended pauses retire at the
-next admission check. An unreadable store blocks admission and appears as
+next admission check. Status and admission read only the event generations
+needed by the pause conditions, once per store snapshot. Retirement rechecks
+these facts under the writer lock. An unreadable store blocks admission and appears as
 `scoped_pause_unreadable` in status; use `mizu resume` to reset persistent damage.
 
 When upgrading, remove `[limits] max_failures` and `failure_pause_*`. For an

@@ -50,7 +50,7 @@ class FailureReactionTests(Fixture):
         record = read_pauses(self.project)[0]
         self.assertEqual(record["ends"],
                          {"kind": END_TIME, "at": "2026-01-01T00:01:00+00:00"})
-        facts = lambda: observed_facts(self.project)
+        facts = observed_facts(self.project)
         self.assertTrue(is_paused(self.project, "worker", facts=facts,
                                   current_time="2026-01-01T00:00:59+00:00"))
         self.assertFalse(is_paused(self.project, "worker", facts=facts,
@@ -67,7 +67,7 @@ class FailureReactionTests(Fixture):
         self.assertEqual(record["ends"]["of"][1],
                          {"kind": END_FACT, "name": SUCCESS_EVENT_KIND,
                           "role": "reviewer", "generation": 0})
-        facts = lambda: observed_facts(self.project)
+        facts = observed_facts(self.project)
         when = "2026-01-01T00:00:01+00:00"
         self.assertTrue(is_paused(self.project, "worker", facts=facts, current_time=when))
         emit_success_event(self.project, "reviewer", "observed")
@@ -83,7 +83,7 @@ class FailureReactionTests(Fixture):
         record = read_pauses(self.project)[0]
         fact_end = record["ends"]["of"][1]
         self.assertEqual(fact_end["generation"], 1)
-        facts = lambda: observed_facts(self.project)
+        facts = observed_facts(self.project)
         self.assertTrue(is_paused(self.project, "worker", facts=facts))
         emit_success_event(self.project, "reviewer", "after")
         self.assertFalse(is_paused(self.project, "worker", facts=facts))
@@ -115,7 +115,7 @@ class FailureReactionTests(Fixture):
                           "role": "worker", "generation": 0})
         self.assertEqual(record["ends"]["of"][0],
                          {"kind": END_TIME, "at": "2026-01-01T00:10:00+00:00"})
-        facts = lambda: observed_facts(self.project)
+        facts = observed_facts(self.project)
         before = "2026-01-01T00:00:30+00:00"
         after = "2026-01-01T00:01:00+00:00"
         self.assertTrue(gate_paused(self.project, "worker",
@@ -141,7 +141,7 @@ class FailureReactionTests(Fixture):
         self.assertEqual(record["ends"]["of"][1],
                          {"kind": END_FACT, "name": SUCCESS_EVENT_KIND,
                           "role": "worker", "generation": 1})
-        facts = lambda: observed_facts(self.project)
+        facts = observed_facts(self.project)
         before = "2026-01-01T00:00:30+00:00"
         self.assertTrue(gate_paused(self.project, "worker",
                                     current_time=before, facts=facts))
@@ -174,7 +174,7 @@ class FailureReactionTests(Fixture):
                          {"kind": END_FACT, "name": SUCCESS_EVENT_KIND,
                           "role": "reviewer", "generation": 0})
         self.assertNotIn("admit_after", record)
-        facts = lambda: observed_facts(self.project)
+        facts = observed_facts(self.project)
         before = "2026-01-01T00:01:00+00:00"
         self.assertTrue(gate_paused(self.project, "worker", current_time=before,
                                     facts=facts))

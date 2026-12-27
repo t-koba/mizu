@@ -116,12 +116,12 @@ class FailureEventTests(Fixture):
         path.write_text("not json")
         self.assertIsNone(emit_failure_event(
             self.project, "worker", "r", ProtocolError("boom")))
-        self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
+        self.assertIsNone(observed_facts(self.project)((FAILURE_EVENT_KIND, "worker")))
         path.unlink()
         path.symlink_to(path.parent / "missing-target.json")
         self.assertIsNone(emit_failure_event(
             self.project, "worker", "r", ProtocolError("boom")))
-        self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
+        self.assertIsNone(observed_facts(self.project)((FAILURE_EVENT_KIND, "worker")))
 
 
 EXISTING_KINDS = ("queue", "wait", "operator", "ready_work", "code")
@@ -712,12 +712,14 @@ class MissingFinishFactTests(Fixture):
         emit_missing_finish_event(self.project, "worker", "r4")
         emit_missing_finish_event(self.project, "worker", "r5")
         emit_missing_finish_event(self.project, "reviewer", "r6")
-        self.assertEqual(observed_facts(self.project), {
+        expected = {
             (FAILURE_EVENT_KIND, "worker"): 1,
             (SUCCESS_EVENT_KIND, "worker"): 0,
             (MISSING_FINISH_EVENT_KIND, "worker"): 1,
             (MISSING_FINISH_EVENT_KIND, "reviewer"): 0,
-        })
+        }
+        lookup = observed_facts(self.project)
+        self.assertEqual({key: lookup(key) for key in expected}, expected)
 
     def test_reader_fails_closed_on_malformed_and_oversized_records(self):
         self.path().parent.mkdir(parents=True, exist_ok=True)
@@ -735,8 +737,7 @@ class MissingFinishFactTests(Fixture):
             with self.subTest(change=change):
                 write_json(self.path(), {**valid, **change})
                 self.assertIsNone(read_missing_finish_event(self.project, "worker"))
-                self.assertNotIn((MISSING_FINISH_EVENT_KIND, "worker"),
-                                 observed_facts(self.project))
+                self.assertIsNone(observed_facts(self.project)((MISSING_FINISH_EVENT_KIND, "worker")))
 
     def test_unsafe_role_name_never_writes(self):
         self.assertIsNone(emit_missing_finish_event(self.project, "../escape", "r"))
@@ -751,10 +752,8 @@ class MissingFinishFactTests(Fixture):
         self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 2)
         self.path().write_text("not json")
         self.assertIsNone(emit_missing_finish_event(self.project, "worker", "r"))
-        self.assertNotIn((MISSING_FINISH_EVENT_KIND, "worker"),
-                         observed_facts(self.project))
+        self.assertIsNone(observed_facts(self.project)((MISSING_FINISH_EVENT_KIND, "worker")))
         self.path().unlink()
         self.path().symlink_to(self.path().parent / "missing-target.json")
         self.assertIsNone(emit_missing_finish_event(self.project, "worker", "r"))
-        self.assertNotIn((MISSING_FINISH_EVENT_KIND, "worker"),
-                         observed_facts(self.project))
+        self.assertIsNone(observed_facts(self.project)((MISSING_FINISH_EVENT_KIND, "worker")))

@@ -289,9 +289,11 @@ class Project(ProjectSettings):
                            "conditional" if session_scope == "conditional" else "unknown")
         status_fields = self.config.deployment.status_fields(self, snapshot)
         try:
+            when = now()
+            facts = _scoped_pause.fact_snapshot(observed_facts(self))
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(
-                    record, current_time=now(), facts=observed_facts(self))}
+                    record, current_time=when, facts=facts)}
                 for record in _scoped_pause.read_pauses(self)]
             scoped_pause_unreadable = False
         except _scoped_pause.UnreadablePauseState:
