@@ -1,6 +1,6 @@
 """Reusable persistence only: no source, prompt, routing or wake integration."""
 import copy
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -53,7 +53,7 @@ class SharedRecordsTests(unittest.TestCase):
     def delivery(self):
         record, computed = self.put()
         _, manifest = self.store.delivery_page("worker", [record], writer="host.test")
-        return record, computed, manifest, asdict(manifest[0])
+        return record, computed, manifest, manifest[0].ack_token
 
     def test_public_api_has_no_deletion_or_release_surface(self):
         # Retention is permanent until a source owner proves an exact release
@@ -171,19 +171,18 @@ class SharedRecordsTests(unittest.TestCase):
             store.put(record, writer="host.test")
         self.assertEqual(record, envelope())
 
-    def test_partial_empty_omitted_selection_and_exact_receipt_retry(self):
+    def test_partial_empty_selection_and_exact_receipt_retry(self):
         records = [self.put(name)[0] for name in ("one", "two", "three")]
         _, manifest = self.store.delivery_page("worker", records, writer="host.test")
-        self.store.acknowledge("worker", manifest=manifest)
         self.store.acknowledge("worker", [], manifest=manifest)
         self.assertFalse((self.root / "shared-record-receipts").exists())
-        self.store.acknowledge("worker", [asdict(manifest[1])], manifest=manifest)
+        self.store.acknowledge("worker", [manifest[1].ack_token], manifest=manifest)
         for index, entry in enumerate(manifest):
             self.assertEqual(self.store.received(entry.role, entry.record_id, entry.record_digest), index == 1)
         path = self.receipt_path("worker", manifest[1].record_id)
         original = path.read_bytes()
         with patch("mizu.shared_records.now", return_value="2027-01-01T00:00:00Z"):
-            self.store.acknowledge("worker", [asdict(manifest[1])], manifest=manifest)
+            self.store.acknowledge("worker", [manifest[1].ack_token], manifest=manifest)
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual(set(json.loads(original)), {"role", "record_id", "record_digest", "acknowledged_at"})
         self.assertFalse(self.store.received("reviewer", manifest[1].record_id, manifest[1].record_digest))
@@ -191,19 +190,17 @@ class SharedRecordsTests(unittest.TestCase):
     def test_selection_spoofing_and_whole_batch_validation(self):
         record, computed, manifest, selection = self.delivery()
         self.put("two")
-        for field, values in {"role": ["reviewer", "../bad"], "record_id": ["project/test/two", "../bad"],
-                              "record_digest": ["0" * 64, "bad"], "ack_token": ["0" * 64, [], None]}.items():
-            for value in values:
-                forged = dict(selection, **{field: value})
-                with self.subTest(field=field, value=value), self.assertRaises(Denied):
-                    self.store.acknowledge("worker", [forged], manifest=manifest)
         _, (other,) = self.store.delivery_page("worker", [envelope("two")], writer="host.test")
+        # Even a valid token from a different page cannot select an entry.
+        both = (*manifest, other)
+        for tokens, page in (([selection, other.ack_token], manifest),
+                             ([selection, selection], both), ([selection, {}], both),
+                             ([selection, "0" * 64], both)):
+            with self.subTest(tokens=tokens), self.assertRaises(Denied):
+                self.store.acknowledge("worker", tokens, manifest=page)
+        self.record_path(other.record_id).write_bytes(b'changed')
         with self.assertRaises(Denied):
-            self.store.acknowledge("worker", [selection, asdict(other)], manifest=manifest)
-        with self.assertRaises(Denied):
-            self.store.acknowledge("worker", [selection, selection], manifest=manifest)
-        with self.assertRaises(Denied):
-            self.store.acknowledge("worker", [dict(selection, extra=True)], manifest=manifest)
+            self.store.acknowledge("worker", [selection, other.ack_token], manifest=both)
         with self.assertRaises(Denied):
             self.store.acknowledge("reviewer", [selection], manifest=manifest)
         self.assertFalse(self.store.received("worker", record["id"], computed))
@@ -410,7 +407,7 @@ class SharedRecordsBackupTests(Fixture):
         record = envelope()
         record_digest = store.put(record, writer="host.test")
         _, manifest = store.delivery_page("worker", [record], writer="host.test")
-        store.acknowledge("worker", [asdict(manifest[0])], manifest=manifest)
+        store.acknowledge("worker", [manifest[0].ack_token], manifest=manifest)
 
         self.project.set_control(paused=True)
         archive = self.root / "shared-records-backup.tar.gz"

@@ -14,7 +14,7 @@ are identity checks, not secrets or authorization independent of the manifest.
 
 No kind is enabled by default. Trusted callers supply closed kind validators and
 writer principals, freeze a manifest for the current unit, and pass only explicit
-acknowledgement selections. This module grants no routing or source authority.
+tokens from it for acknowledgement. This module grants no routing or source authority.
 
 Canonical JSON (fs.canonical, including its final newline) is the evidence: reads
 recompute its SHA-256; callers pin that digest in deliveries/retrieval. Files are
@@ -39,7 +39,7 @@ import json
 import os
 import re
 import stat
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -54,7 +54,6 @@ MANIFEST_ROWS = 512
 RECORD_NAME_MAX_CHARS = 256
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*(?:[./:][a-z0-9][a-z0-9_-]*)+\Z")
 _ENVELOPE = {"schema", "id", "kind", "created_at", "writer", "subject", "payload"}
-_BINDING = {"role", "record_id", "record_digest", "ack_token"}
 
 
 def _decode(raw: bytes) -> dict:
@@ -445,18 +444,28 @@ class SharedRecords:
             allowed[entry.ack_token] = entry
         return allowed
 
-    def _selected(self, context, manifest, tokens, family):
-        """Validate frozen envelopes, not current waiter/source eligibility."""
-        allowed = self._manifest(context.role.name, manifest)
-        if len(set(tokens)) != len(tokens) or any(token not in allowed for token in tokens):
-            raise Denied(f"{family} token is not in this unit's manifest")
-        entries = [allowed[token] for token in tokens]
-        for entry in entries:
+    def _pending(self, role, manifest, tokens, describe):
+        """Resolve explicit tokens only through this unit's frozen manifest.
+
+        Check the whole batch before any write, including on exact retries.
+        """
+        identifier(role)
+        allowed = self._manifest(role, manifest)
+        if (not isinstance(tokens, list) or len(tokens) > len(allowed)
+                or any(not isinstance(token, str) or token not in allowed for token in tokens)
+                or len(set(tokens)) != len(tokens)):
+            raise Denied("Invalid shared record token selection")
+        pending = []
+        for token in tokens:
+            entry = allowed[token]
             try:
-                self.received(context.role.name, entry.record_id, entry.record_digest)
+                if not self.received(role, entry.record_id, entry.record_digest):
+                    pending.append(entry)
             except Denied as exc:
-                raise Denied(f"{family} ack_handle {ack_handle(context, entry.ack_token)}: {exc}") from exc
-        return entries
+                if describe is None:
+                    raise
+                raise Denied(f"{describe(token)}: {exc}") from exc
+        return pending
 
     def received(self, role: str, record_id: str, record_digest: str) -> bool:
         """Check exact receipt; unsafe/corrupt data raises, never counts as ack."""
@@ -487,33 +496,10 @@ class SharedRecords:
         if _bytes(receipt, RECEIPT_BYTES) != raw:
             raise Denied("Noncanonical shared record receipt")
 
-    def acknowledge(self, role: str, selections: list[dict] | None = None, *, manifest: tuple[Delivery, ...]) -> None:
-        """Accept only explicit exact selections from the frozen host manifest.
-
-        Empty/omitted selections do nothing. Manifest entries remain valid after
-        source/policy routing movement; no source is mutated or reactivated.
-        """
-        identifier(role)
-        if selections is None:
-            selections = []
-        if (not isinstance(manifest, tuple) or len(manifest) > MANIFEST_ROWS
-                or not isinstance(selections, list) or len(selections) > MANIFEST_ROWS):
-            raise Denied("Invalid shared record acknowledgement batch")
-        allowed = self._manifest(role, manifest)
-        pending = []
-        seen = set()
-        for selected in selections:
-            if type(selected) is not dict or set(selected) != _BINDING:
-                raise Denied("Invalid shared record acknowledgement selection")
-            entry = Delivery(**selected)
-            _token(entry.role, entry.record_id, entry.record_digest)
-            if (not isinstance(entry.ack_token, str) or allowed.get(entry.ack_token) != entry
-                    or entry.ack_token in seen):
-                raise Denied("Selection is not in the frozen shared record manifest")
-            seen.add(entry.ack_token)
-            if not self.received(role, entry.record_id, entry.record_digest):
-                pending.append(entry)
-        for entry in pending:
+    def acknowledge(self, role: str, tokens: list[str], *, manifest: tuple[Delivery, ...],
+                    describe: Callable[[str], str] | None = None) -> None:
+        """Write receipts only for selected, validated frozen deliveries."""
+        for entry in self._pending(role, manifest, tokens, describe):
             name = self._receipt_name(role, entry.record_id)
             self._parents(name, create=True)
             raw = _bytes({"role": role, "record_id": entry.record_id,
@@ -529,10 +515,14 @@ class SharedRecords:
                     raise Denied("Shared record receipt is unavailable")
 
 
+def _describe(context, family):
+    return lambda token: f"{family} ack_handle {ack_handle(context, token)}"
+
+
 def validate_selected(context, shared, manifest, tokens, family):
     """Refuse any token the frozen manifest does not select; acknowledge nothing."""
     with lock(context.project.root / "locks" / "records.lock"):
-        shared._selected(context, manifest, tokens, family)
+        shared._pending(context.role.name, manifest, tokens, _describe(context, family))
 
 
 def receipt_skip(context, finished):
@@ -557,6 +547,5 @@ def complete_selected(context, finished, shared, manifest, family) -> bool:
     if not chosen:
         return False
     with lock(context.project.root / "locks" / "records.lock"):
-        entries = shared._selected(context, manifest, chosen, family)
-        shared.acknowledge(context.role.name, [asdict(entry) for entry in entries], manifest=manifest)
+        shared.acknowledge(context.role.name, chosen, manifest=manifest, describe=_describe(context, family))
     return True
