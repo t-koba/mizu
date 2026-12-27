@@ -62,6 +62,48 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def open_page():
+    """Deployment open-work page key for host prompt projection."""
+    from .work_rows import OPEN_PAGE
+
+    return OPEN_PAGE
+
+
+def opening_rows():
+    """Deployment opening row views for host prompt projection."""
+    from .work_rows import OPENING_ROWS
+
+    return OPENING_ROWS
+
+
+def work_detail_page(work, project):
+    """Deployment work detail page for host prompt projection."""
+    from .work_rows import detail_page
+
+    return detail_page(work, project)
+
+
+def ci_opening(context, *, requester=False):
+    """Deployment opening capture for host prompt projection."""
+    from .ci_opening import opening
+
+    return opening(context, requester=requester)
+
+
+def ci_deliveries(project, role_name, fitted):
+    """Deployment check deliveries for host prompt fitting."""
+    from .ci_opening import deliveries
+
+    return deliveries(project, role_name, fitted)
+
+
+def has_ready_work(project, role=None):
+    """Deployment ready-work presence probe for host session policy."""
+    from .open_pages import _has_ready_work
+
+    return _has_ready_work(project, role)
+
+
 def add_cli_commands(sub):
     """Deployment CLI subcommands for host parser construction."""
     from . import publication_cli, work_cli

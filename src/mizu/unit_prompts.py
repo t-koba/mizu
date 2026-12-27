@@ -9,8 +9,8 @@ for both prompt variants.
 Development policy supplies its opening fields and delivery selection.
 Session selection and its rotation/recovery/fallback
 policy (:func:`session_prompt`) now also live here, re-exported by ``runtime``.
-Session selection uses the ready-work presence probe in
-``mizu_development.open_pages``.
+Session selection uses the ready-work presence probe composed
+through deployment project configuration.
 """
 from __future__ import annotations
 
@@ -18,11 +18,10 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages, project_config, work_rows
+from mizu_development import project_config
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
-from mizu_development import ci_opening
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, tool_definitions
@@ -212,7 +211,7 @@ def session_row_details(context: Context, last, grant) -> dict | None:
         return None
     try:
         rows = last["row_details"]
-        bounds = {work_rows.OPEN_PAGE: context.config.limits.work_items_prompt,
+        bounds = {project_config.open_page(): context.config.limits.work_items_prompt,
                   "check_jobs": check_jobs.MAX_CHECK_JOB_PROJECTION_ROWS}
         if not isinstance(rows, dict) or rows.keys() != bounds.keys():
             return None
@@ -246,7 +245,7 @@ def _row_detail_projection(context: Context, work: dict, checks: dict, prior=Non
         if (context.config.limits.session_delta_details != "elide"
                 or capability not in context.role.capabilities):
             return rows
-        view = work_rows.OPENING_ROWS.get(group)
+        view = project_config.opening_rows().get(group)
         projected = []
         for row in rows:
             if previews.intersection(row):
@@ -263,7 +262,7 @@ def _row_detail_projection(context: Context, work: dict, checks: dict, prior=Non
     # Joining a shared candidate requires revalidation, not just a read grant.
     owned = project("check_jobs", checks["check_jobs"], {"command_preview", "error"},
                     "check_job", action="result")
-    return work_rows.detail_page(work, project), {**checks, "check_jobs": owned}
+    return project_config.work_detail_page(work, project), {**checks, "check_jobs": owned}
 
 
 def _prompt_run_identity(context: Context) -> dict:
@@ -382,7 +381,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
 
 def _capture(context, *, requester=False, cursor=None):
     """Read common facts once. A failed capture is not a rendering failure."""
-    sections, fields, opening = ci_opening.opening(context, requester=requester)
+    sections, fields, opening = project_config.ci_opening(context, requester=requester)
     caps = context.role.capabilities
     payload = {
         "unit": context.role.unit_opening,
@@ -400,8 +399,8 @@ def _capture(context, *, requester=False, cursor=None):
     if "queues" in sections:
         payload.update(queues=list(getattr(context, "queues", [])),
                        operator_messages=_operator_messages_projection(context))
-    if work_rows.OPEN_PAGE in sections:
-        payload[work_rows.OPEN_PAGE] = opening[work_rows.OPEN_PAGE]
+    if project_config.open_page() in sections:
+        payload[project_config.open_page()] = opening[project_config.open_page()]
     payload.update(_event_sections(context, opening))
     payload.update(_wait_delivery(context))
     if "ready_work" in sections:
@@ -424,10 +423,10 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
     facts, tail = captured
     payload = {**facts, **(grant_transition or {})}
     work, checks = _row_detail_projection(
-        context, facts.get(work_rows.OPEN_PAGE, {"items": []}),
+        context, facts.get(project_config.open_page(), {"items": []}),
         {"check_jobs": facts.get("check_jobs", [])}, prior_rows)
-    if work_rows.OPEN_PAGE in facts:
-        payload[work_rows.OPEN_PAGE] = work
+    if project_config.open_page() in facts:
+        payload[project_config.open_page()] = work
     if "check_jobs" in facts:
         payload.update(checks)
     if delta:
@@ -443,14 +442,14 @@ def _render(context, captured, *, delta=False, grant_transition=None, prior_rows
 def fitted_opening(context, driver, directory, decoded, prompt):
     """Reduce fitted JSON in place, keeping each delivery and its credit together."""
     from . import opening_delta
-    deliveries = ci_opening.deliveries(context.project, context.role.name, decoded)
+    deliveries = project_config.ci_deliveries(context.project, context.role.name, decoded)
     results = [job['id'] for job in decoded.get('check_jobs', [])
                if job.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
     pinned = set(deliveries)
     if results:
         pinned.add('check_jobs')
     display, index, sizes = opening_delta.project(
-        context, driver, directory, decoded, prompt, pinned=pinned, row_views=work_rows.OPENING_ROWS)
+        context, driver, directory, decoded, prompt, pinned=pinned, row_views=project_config.opening_rows())
     return display, index, sizes, results, tuple(deliveries.values())
 
 
@@ -511,7 +510,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
                 for rule in rules:
                     if reaction_rules.select(facts, (rule,)) != [{"kind": "rotate"}]:
                         continue
-                    if open_pages._has_ready_work(context.project, context.role):
+                    if project_config.has_ready_work(context.project, context.role):
                         label = ROTATION_FACT_LABELS.get(rule["fact"], rule["fact"])
                         rotation_reason = (f"{label} units {facts.get(rule['fact'], 0)} "
                                            f">={rule['at_least']}")
