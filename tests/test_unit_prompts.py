@@ -232,6 +232,16 @@ class ExternalCheckWakePromptTests(Fixture):
                     rendered.append(payload["external_check_wake"])
             self.assertEqual(*rendered)
 
+    def test_local_readers_keep_wake_facts_without_a_remote_route(self):
+        from dataclasses import replace
+        from mizu.unit_prompts import prompt_for
+        for workspace, command in (("none", ["true"]), ("read", [])):
+            ctx = self.frozen_context(("vcs_read",))
+            ctx.role = replace(ctx.role, workspace=workspace)
+            with patch.dict(ctx.config.vcs, command=command):
+                wake = json.loads(prompt_for(ctx))["external_check_wake"]
+            self.assertEqual(wake, {"facts": self.facts, "details": None})
+
     def test_requested_run_conclusions_are_validated_and_bounded(self):
         from mizu.unit_prompts import session_prompt
         ctx = self.frozen_context(("vcs_read",))
@@ -285,9 +295,15 @@ class ExternalCheckWakePromptTests(Fixture):
             with self.subTest(builder=builder.__name__):
                 write_json(self.project.root / "vcs-poll.json", self.state)
                 ctx = self.frozen_context(("vcs_read",), include_ci=True)
-                before = json.loads(builder(ctx, *args))
+                from mizu.host_drivers import observe
+
+                def advance_poll(*args):
+                    write_json(self.project.root / "vcs-poll.json", replacement)
+                    return observe(*args)
+
+                with patch("mizu.host_drivers.observe", side_effect=advance_poll):
+                    before = json.loads(builder(ctx, *args))
                 self.assertEqual(before["external_check_wake"]["facts"], self.facts)
-                write_json(self.project.root / "vcs-poll.json", replacement)
                 after = json.loads(builder(ctx, *args))
                 self.assertEqual(after["external_check_wake"]["facts"], [])
                 self.assertNotEqual(after["ci_summary"], before["ci_summary"])

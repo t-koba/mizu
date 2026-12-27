@@ -2719,9 +2719,11 @@ deduplicated nonempty `ci_branch` plus these extras. Thus absent/empty extras pr
 branch-name validation rules; malformed entries and arrays over 64 fail configuration load. Every
 full and delta opening carries a fixed `external_check_wake` key (never gated by a section): bounded
 facts, one per waking subject/revision, with the non-passing-check count and an incompleteness flag;
-these facts appear only when a delivered cached-CI event digest matches the current selected failure
-rows. The section also includes a detail read route derived from the role's `vcs_read` capability,
-and one-shot `conclusions`: at most eight entries, oldest dropped first, each naming a CI run this
+these facts appear only when a delivered cached-CI event digest matches the selected failure
+rows in the same poll snapshot used for the opening's head state, summary, publication gap
+and work-order review. A concurrent poll takes effect at the next opening. `details` points
+to status and log reads only with `vcs_read`, a visible workspace and a configured adapter;
+otherwise it is null. The section also includes one-shot `conclusions`: at most eight entries, oldest dropped first, each naming a CI run this
 role requested that has concluded, as `{request_id, publication_id, sha, workflow, conclusion,
 branch, moved}` where `branch`/`moved` are omitted when unknown and `moved` counts the branch's
 publications after that exact receipt, including repeats of the same SHA (0 is the head; null when the line was rewritten or the

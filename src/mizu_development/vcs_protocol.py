@@ -23,11 +23,16 @@ def definition(name, config=None, role=None):
     return TOOLS[name]
 
 
+def remote_reads(config, role):
+    """The adapter path needs a visible workspace as well as a command."""
+    return ((role is None or role.workspace != "none")
+            and (config is None or bool(config.vcs.get("command"))))
+
+
 def _read_definition(config=None, role=None):
     """Compose local, adapter and observation reads independently."""
-    visible = role is None or role.workspace != "none"
-    remote = visible and (config is None or bool(config.vcs.get("command")))
-    costs = visible
+    remote = remote_reads(config, role)
+    costs = role is None or role.workspace != "none"
     if costs and config is not None:
         try:
             host_drivers.resolve(config, "ci_costs")

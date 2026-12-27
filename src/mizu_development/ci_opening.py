@@ -37,7 +37,7 @@ import time
 from mizu import host_drivers, prompt_sections, queue_facts
 from mizu.errors import MizuError
 from .ci_dispatch import MAX_CI_WORKFLOWS
-from . import ci_conclusions, reviews, work_order, work_review
+from . import ci_conclusions, reviews, vcs_protocol, work_order, work_review
 from .ci_wake import event_facts
 from mizu_development import ci_observation
 from mizu_development.ci_observation import (
@@ -122,17 +122,22 @@ def _read_poll(project):
         return {}
 
 
-def _external_check_wake(context, can_read, requester):
-    """Only the wake queue supplies failure events; conclusions are role-bound."""
+def _wake_messages(context):
     queued = getattr(context, "queues", [])
     name = context.config.vcs.get("ci_wake_queue")
-    facts = []
     if isinstance(name, str) and name and isinstance(queued, list):
         for row in queued:
             if isinstance(row, dict) and row.get("queue") == name:
-                facts = event_facts(context.project, context.config, row.get("messages"))
-                break
-    details = {"tool": "mizu_vcs_read", "operations": ["status", "log"]} if can_read else None
+                return row.get("messages")
+    return None
+
+
+def _external_check_wake(context, messages, raw, requester):
+    """Only the wake queue supplies failure events; conclusions are role-bound."""
+    facts = event_facts(context.project, context.config, messages, raw=raw)
+    details = None
+    if "vcs_read" in context.role.capabilities and vcs_protocol.remote_reads(context.config, context.role):
+        details = {"tool": "mizu_vcs_read", "operations": ["status", "log"]}
     wake = {"facts": facts, "details": details}
     stored = ci_conclusions.deliverable(context.project, context.config, context.role.name) if requester else []
     if isinstance(stored, list):
@@ -160,10 +165,11 @@ def opening(context, *, requester=False):
     """Gather only granted projections and refresh pending messages once."""
     config, project = context.config, context.project
     caps = context.role.capabilities
-    head = "vcs_request" in caps and "ci_head_state" in config.drivers
+    subjects = bool(ci_observation.effective_ci_wake_branches(config))
+    head = subjects and "vcs_request" in caps and "ci_head_state" in config.drivers
     sections = prompt_sections.included(context.role)
     summary = "ci" in sections and "ci_summary" in config.drivers
-    review = "work_order" in caps and ci_observation.effective_ci_wake_branches(config)
+    review = subjects and "work_order" in caps
     raw = _read_poll(project) if head or summary or review else None
     heads = ci_head_state_facts(project, config, raw=raw) if head else []
     aggregates = ci_summary_facts(project, config, raw=raw) if summary else []
@@ -173,10 +179,12 @@ def opening(context, *, requester=False):
                (("ci_head_state", head), ("ci_summary", summary)) if enabled}
     if outputs and outputs.intersection(queue_facts.readable(config, context.role.name)):
         context.queues = queue_facts.opening(project, context.role.name)
-    can_read = "vcs_read" in caps
+    messages = _wake_messages(context) if subjects else None
+    if messages and raw is None:
+        raw = _read_poll(project)
     fields = {**reviews.prompt(context),
-              "external_check_wake": _external_check_wake(context, can_read, requester),
-              "ci_branch": (config.vcs.get("ci_branch") or None) if can_read else None,
+              "external_check_wake": _external_check_wake(context, messages, raw, requester),
+              "ci_branch": (config.vcs.get("ci_branch") or None) if "vcs_read" in caps else None,
               "ci_head_state": heads,
               **({"ci_summary": aggregates} if "ci" in sections else {}),
               "publish_gap": publish_gap_fact(context, raw=raw)}

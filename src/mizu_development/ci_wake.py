@@ -112,14 +112,13 @@ def _ci_wake_fact_digest(present, branches) -> str | None:
         return None
 
 
-def event_facts(project, project_config, messages) -> list:
+def event_facts(project, project_config, messages, *, raw=None) -> list:
     """Return current summary facts only when a declared event binds the cache.
 
     Queue messages are the admission and delivery fact. This projection is
-    prompt enrichment only: it reads the validated CI cache once and exposes
-    facts only when their selected failure rows still match the event digest.
-    A race with a newer cache observation therefore fails closed until its
-    replacement queue event is delivered.
+    prompt enrichment only: it matches the event digest to the selected
+    failure rows in the opening’s poll snapshot. A newer poll can change
+    the next opening, never part of the current one.
     """
     if not isinstance(messages, list):
         return []
@@ -137,7 +136,7 @@ def event_facts(project, project_config, messages) -> list:
         branches = effective_ci_wake_branches(project_config)
         if not branches:
             return []
-        present, facts = wake_ci_observation(project, project_config)
+        present, facts = wake_ci_observation(project, project_config, raw=raw)
         if not present or _ci_wake_fact_digest(present, branches) not in digests:
             return []
         return [dict(fact) for fact in facts if _valid_ci_summary_fact(fact)]
