@@ -21,8 +21,6 @@ from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
 from .snapshot import open_store
-from mizu_development.progress import (no_progress_recovery_due,
-                                         progress_disposition, progress_projection)
 from .ledger import Ledger
 
 
@@ -291,13 +289,13 @@ class Project(ProjectSettings):
         progress = snapshot.get("progress")
         progress_count = progress.get("no_progress_count", 0) if isinstance(progress, dict) else 0
         progress_role = progress.get("role") if isinstance(progress, dict) else None
-        recovery_threshold_due = no_progress_recovery_due(snapshot, self.config, progress_role)
+        progress_view = project_config.progress_status(snapshot, self.config)
+        recovery_threshold_due = progress_view["recovery_due"]
         session_scope = session_persistence_scope(self.config, progress_role)
         recovery_status = ("not_due" if not recovery_threshold_due else
                            "due" if session_scope == "persistent" else
                            "not_applicable" if session_scope == "ephemeral" else
                            "conditional" if session_scope == "conditional" else "unknown")
-        progress_disposition_value = progress_disposition(snapshot, self.config, progress_role)
         work_status = project_config.work_status(self, snapshot)
         try:
             scoped_pauses = [
@@ -318,8 +316,8 @@ class Project(ProjectSettings):
                                                      "reason": "read_only_status"},
                 "state": snapshot["state"],
                 "progress": {"status": "current" if progress is not None else "missing",
-                             "record": progress_projection(progress),
-                             "disposition": progress_disposition_value,
+                             "record": progress_view["record"],
+                             "disposition": progress_view["disposition"],
                              "recovery": {"status": recovery_status,
                                           "threshold_due": recovery_threshold_due,
                                           "pending_work": recovery_threshold_due,

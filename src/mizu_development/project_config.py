@@ -38,6 +38,18 @@ def open_work_store(project, *, read_only):
     return store
 
 
+def progress_status(snapshot, config):
+    """Deployment progress projection for operator status output."""
+    from .progress import (no_progress_recovery_due, progress_disposition,
+                           progress_projection)
+
+    progress = snapshot.get("progress")
+    role = progress.get("role") if isinstance(progress, dict) else None
+    return {"record": progress_projection(progress),
+            "disposition": progress_disposition(snapshot, config, role),
+            "recovery_due": no_progress_recovery_due(snapshot, config, role)}
+
+
 def work_status(project, snapshot):
     """Keep the recorded idle diagnostic independent of live work and plan reads."""
     from mizu.config import wait_writer_roles
