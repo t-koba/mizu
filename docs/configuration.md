@@ -1696,7 +1696,11 @@ session, a consultation using its history, or a remaining active pointer.
 Both directory paths must be free of links. Reset also deletes the
 current dispatch-order counter; the next persistent dispatch starts a reset-distinct
 measurement sequence, so retained old and new run evidence cannot be paired together.
-Usage and age rotation bounds still apply to every engine.
+Usage and age rotation bounds still apply to every engine. On first opening a
+rotated persistent pi-durable store, Mizu checks older generations of that
+session in place. Only stores with known terminal run and turn states are
+removed. Inspection reads committed SQLite state, including the write-ahead
+log, without waiting on a busy store. Unverifiable generations are retained.
 
 Request prefix and cache partition (Pi, no configuration key). The request
 prefix is the tool definitions, then the system prompt (fixed preamble, a

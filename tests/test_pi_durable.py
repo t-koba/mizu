@@ -1527,7 +1527,11 @@ class PruneGenerationsTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as td:
-            role_dir = self._role_dir(td)
+            # A literal percent escape in data_dir must not redirect the
+            # terminal check to another generation with the decoded path.
+            self._terminal_store(self._role_dir(Path(td) / "data dir") / "aaa")
+            root = Path(td) / "data%20dir"
+            role_dir = self._role_dir(root)
             # Active run: recovery evidence still needed.
             active = role_dir / "aaa"
             active.mkdir()
@@ -1552,9 +1556,10 @@ class PruneGenerationsTests(unittest.TestCase):
             (corrupt / "store.sqlite").write_bytes(b"not a database")
             missing = role_dir / "aaa-g3"
             missing.mkdir()
-            removed = prune_generations(td, project="proj", role="worker",
+            self._terminal_store(role_dir / "aaa-g4")
+            removed = prune_generations(root, project="proj", role="worker",
                                         base_key="aaa", generation=9)
-            self.assertEqual(removed, [])
+            self.assertEqual(removed, ["aaa-g4"])
             remaining = sorted(p.name for p in role_dir.iterdir())
             self.assertEqual(remaining, ["aaa", "aaa-g1", "aaa-g2", "aaa-g3"])
 

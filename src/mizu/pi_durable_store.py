@@ -15,11 +15,13 @@ import json
 import re
 import shutil
 import sqlite3
+import stat
 import time
+from contextlib import closing
 from pathlib import Path
 
 from .errors import AuthorityGrantMismatch, ConfigError
-from .fs import canonical, digest, mkdir
+from .fs import DIGEST, canonical, digest, managed_directory, mkdir
 
 BACKENDS = ("sqlite",)
 RESUME_MODES = ("compatible", "fresh")
@@ -54,37 +56,28 @@ _TERMINAL_RUN = ("completed", "interrupted", "cancelled")
 _TERMINAL_TURN = ("completed", "cancelled")
 
 
-def generation_terminal(directory: Path) -> bool:
-    """True only when a generation directory holds verified terminal state.
+def _reader(path: Path):
+    """Read the named database including committed WAL entries, without waiting.
 
-    Schema: ``directory`` is one ``durable/<project>/<role>/<key>`` store
-    directory. Bounds: read-only inspection, no writes, no WAL creation.
-    Trust: local operator state only. Failure: never raises; anything that
-    cannot be verified (missing/unreadable store, corrupt database,
-    unexpected shape, or any run/turn state outside the known terminal
-    sets) reads as not terminal so the caller retains the directory for
-    the operator. An empty store holds no evidence and reads as terminal.
+    SQLite may create shared-memory and WAL sidecars even in mode=ro.
+    Never use immutable mode to suppress them: it can miss recovery evidence.
     """
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Unsafe durable store")
+    return closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0))
+
+
+def generation_terminal(directory: Path) -> bool:
+    """Only known settled run and turn states in one read snapshot allow removal."""
     try:
-        if directory.is_symlink() or not directory.is_dir():
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return False
-        store = directory / "store.sqlite"
-        if store.is_symlink() or not store.is_file():
-            return False
-        conn = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
-        try:
-            for (status,) in conn.execute("SELECT status FROM durable_runs").fetchall():
-                if status not in _TERMINAL_RUN:
-                    return False
-            for (state,) in conn.execute("SELECT state FROM durable_turns").fetchall():
-                if state not in _TERMINAL_TURN:
-                    return False
-            return True
-        finally:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+        with _reader(directory / "store.sqlite") as conn:
+            conn.execute("BEGIN")
+            return (all(status in _TERMINAL_RUN for status, in conn.execute("SELECT status FROM durable_runs"))
+                    and all(state in _TERMINAL_TURN for state, in conn.execute("SELECT state FROM durable_turns")))
     except (OSError, ValueError, sqlite3.Error):
         return False
 
@@ -112,11 +105,13 @@ def prune_generations(data_dir: Path, *, project: str, role: str,
     if type(generation) is not int or generation < 1:
         raise ConfigError("Durable prune generation must be a positive integer")
     base = _safe_name(base_key, "session")
-    role_dir = (Path(data_dir) / "durable" / _safe_name(project, "project")
-                / _safe_name(role, "role"))
+    data_dir = Path(data_dir)
+    relative = f"durable/{_safe_name(project, 'project')}/{_safe_name(role, 'role')}"
     removed = []
     try:
-        children = list(role_dir.iterdir())
+        if not managed_directory(data_dir, relative):
+            return []
+        children = list((data_dir / relative).iterdir())
     except FileNotFoundError:
         return []
     for child in children:
@@ -131,8 +126,6 @@ def prune_generations(data_dir: Path, *, project: str, role: str,
                 continue
             old = int(match.group(1))
         if old >= generation:
-            continue
-        if child.is_symlink() or not child.is_dir():
             continue
         if not generation_terminal(child):
             continue
@@ -189,12 +182,8 @@ def latest_opening(path: Path, session_key: str) -> str | None:
     continued submission therefore cannot expose an older opening as current.
     Missing or uncertain evidence is never grounds to suppress prompt content.
     """
-    from contextlib import closing
-    from .fs import DIGEST
     try:
-        if path.is_symlink() or not path.is_file():
-            return None
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
+        with _reader(path) as conn:
             row = conn.execute("""
                 SELECT t.result_json FROM durable_turns t JOIN durable_runs r USING(run_key)
                 WHERE t.id=(SELECT seq FROM sqlite_sequence WHERE name='durable_turns')
