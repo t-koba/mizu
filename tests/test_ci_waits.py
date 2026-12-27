@@ -2744,6 +2744,36 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertIn(second['id'], read_ids)
             self.assertNotIn(anchor['id'], read_ids)
 
+    def test_unbound_rolling_snapshots_keep_their_bindings_across_publications(self):
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 3):
+            anchor = self.descendant('wait')
+            self.block(wait={**self.wait, 'snapshot_id': anchor['id']})
+            first = self.descendant('first')
+            self.external_snapshot_receipt(first, sha='2' * 40)
+
+            def selected(cursor=()):
+                errors = []
+                ids = [candidate for _, candidate, _ in ci_waits._poll_candidates(
+                    self.store, True, errors, 1, cursor=cursor)]
+                self.assertEqual(errors, [])
+                return ids
+
+            self.assertEqual(selected(), [first['id']])
+            # Unbound local snapshots enter the rolling window; their proven
+            # bindings must survive the next publication's refresh.
+            local_a = self.descendant('locala')
+            local_b = self.descendant('localb')
+            selected(('published', '2' * 40))
+            second = self.descendant('second')
+            self.external_snapshot_receipt(second, sha='3' * 40)
+            with patch.object(snapshots, 'get', wraps=snapshots.get) as reads:
+                self.assertEqual(selected(('published', '2' * 40)), [second['id']])
+                read_ids = [call.args[0] for call in reads.call_args_list]
+            self.assertIn(second['id'], read_ids)
+            self.assertNotIn(local_a['id'], read_ids)
+            self.assertNotIn(local_b['id'], read_ids)
+
     def test_candidate_discovery_reads_linear_manifests_in_any_history_order(self):
         item = self.block()
         snapshots = self.project.snapshots

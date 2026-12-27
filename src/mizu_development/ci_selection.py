@@ -101,7 +101,8 @@ class _Branch:
                 self.error = exc.with_traceback(None)
         self.receipts = receipts
         # Unbound receipts are discoverable only through rolling history.
-        for sid in self.snapshots._history_at(pointer)[-self.snapshots.history_index:]:
+        rolling = self.snapshots._history_at(pointer)[-self.snapshots.history_index:]
+        for sid in rolling:
             try:
                 receipt = receipts.get(facts.binding(sid)['code_digest'])
                 if receipt and receipt[2] is None:
@@ -113,15 +114,16 @@ class _Branch:
         self.head = head if self.error is None else None
         self.sources = sources
         # Refresh-loaded bindings join facts proven while advancing anchors;
-        # retention is then pruned to the live sources and anchors and their
-        # ancestry lifts, so a proven anchor outside rolling history is not
-        # re-read for the next publication.
+        # retention is then pruned to the live sources, anchors and their
+        # ancestry lifts plus the current rolling window, so a proven anchor
+        # and the window's unbound snapshots are not re-read for the next
+        # publication.
         self.facts = {**self.facts, **facts.used}
-        self._prune_facts()
+        self._prune_facts(rolling)
         return removed, added
 
-    def _prune_facts(self):
-        keep, stack = {}, [sid for sid in [*self.sources, *self.anchors]
+    def _prune_facts(self, rolling=()):
+        keep, stack = {}, [sid for sid in [*self.sources, *self.anchors, *rolling]
                            if sid in self.facts]
         while stack:
             sid = stack.pop()
