@@ -2861,16 +2861,21 @@ class PublicationCiWaitTests(CiWaitFixture):
 
     def test_poll_builds_a_fresh_inventory_after_a_same_name_change(self):
         item = self.block()
+        self.block("second")
         child = self.descendant("fresh observation child")
         receipt = self.publish_descendant(child)
         result, _ = self.poll()
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["observed"], 1)
+        self.assertEqual(result["observed"], 2)
+        # Terminal waiters share one inventory within each scan, never across scans.
+        with patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as reads:
+            self.assertEqual(len(ci_waits.pending(self.store, "worker")), 2)
+            self.assertEqual(reads.call_count, 1)
+            self.poll_without_observation()
+            self.assertEqual(reads.call_count, 2)
         path = self.project.root / "evidence" / "publications" / (receipt["publication_id"] + ".external.json")
         path.write_bytes(b"{}")
-        with patch.object(Publication, "key_observation", wraps=Publication.key_observation) as observations:
-            result, adapter = self.poll()
-        self.assertGreaterEqual(observations.call_count, 1)  # the poll's own batch
+        result, adapter = self.poll()
         self.assertFalse(result["ok"])
         self.assertEqual(result["observed"], 0)
         adapter.assert_not_called()

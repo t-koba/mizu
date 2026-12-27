@@ -3016,8 +3016,11 @@ receipt-resolved `(branch, SHA)` pairs, not items or candidate snapshots. A
 bounded rotating window (or, with `change_stream_enabled`, the change-driven
 selection below) queries each selected pair at most once per tick and
 fans the parsed response out to matching current waiters, keeping separate
-immutable per-item evidence and exact declared-check semantics. Failed reads
-advance the pair cursor too. The persisted `ci_wait_cursor` is exactly a
+immutable per-item evidence and exact declared-check semantics. Each poll's
+candidate scan and each delivery scan use separate publication inventories,
+shared across waiters within that scan even for already terminal results.
+After adapter calls the poller rechecks the binding afresh before recording
+evidence. Failed reads advance the pair cursor too. The persisted `ci_wait_cursor` is exactly a
 two-string `[branch, SHA]` pair or `null`; invalid values refuse the tick rather
 than being silently reset. Operations must reset older cursor data to `null` before
 upgrade (see [CI wait scheduling](scheduling.md)). Partial or ambiguous evidence

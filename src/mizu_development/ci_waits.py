@@ -172,7 +172,7 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
     if resumed is not None and publication_id != exact_receipt:
         return None
     if publication_id is not None:
-        receipt = (receipt_keys.receipt(publication_id) if selection is not None and receipt_keys is not None
+        receipt = (receipt_keys.receipt(publication_id) if receipt_keys is not None
                    else Publication.read_receipt(store.root, publication_id))
         if (receipt["code_digest"] != target["code_digest"] or receipt["branch"] != wait["branch"]
                 or receipt.get("snapshot_id", target["snapshot_id"]) != target["snapshot_id"]
@@ -816,10 +816,12 @@ def publication_notice(store, item, *, receipt_keys=None):
         from .publisher import publication_result
         if publication_result(store, item, sync=False) is not None:
             return None
+        if receipt_keys is None:
+            receipt_keys = _receipt_keys(store)
         wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)
         if wait is None or wait["kind"] != "publication_ci":
             return None
-        receipt = Publication.read_receipt(store.root, wait["publication_id"])
+        receipt = receipt_keys.receipt(wait["publication_id"])
         stamp = receipt.get("recorded_at")
         observed_at = stamp if _timestamp(stamp) else item["updated_at"]
         event = {"kind": "publication_recorded", "trust": "publication-record",
@@ -986,7 +988,7 @@ def _delivery_candidates(store, item, *, sync=False, receipt_keys=None, persist_
     """Yield current notices and terminal envelopes, independently validated."""
     builders = (lambda: _notice_observation(
         store, item, receipt_keys=receipt_keys, persist=persist_notices),
-                lambda: terminal_evidence(store, item, sync=sync))
+                lambda: terminal_evidence(store, item, sync=sync, receipt_keys=receipt_keys))
     for build in builders:
         try:
             observed = build()
@@ -1082,8 +1084,8 @@ def _observed(store, item, event):
     return envelope, _existing(shared, envelope)
 
 
-def terminal_evidence(store, item, *, sync=False):
-    event = _evidence(store, item, sync=sync)
+def terminal_evidence(store, item, *, sync=False, receipt_keys=None):
+    event = _evidence(store, item, sync=sync, receipt_keys=receipt_keys)
     if event is None:
         return None
     return _observed(store, item, event)
@@ -1380,7 +1382,7 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, s
         receipt_keys = _receipt_keys(store)
     for item in _poll_items(store):
         try:
-            if _evidence(store, item) is not None:
+            if _evidence(store, item, receipt_keys=receipt_keys) is not None:
                 continue
         except (Denied, LimitExceeded, OSError, ValueError) as exc:
             # Never overwrite invalid immutable evidence or query it.
@@ -1462,7 +1464,7 @@ class _Enrollment:
                 continue
             if (item is None or item["status"] not in lifecycle.HOLDING
                     or (item.get("wait") or {}).get("kind") not in KINDS
-                    or _evidence(store, item) is not None):
+                    or _evidence(store, item, receipt_keys=receipt_keys) is not None):
                 path.unlink()
                 continue
             keys = set()
