@@ -14,7 +14,6 @@ from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
 from mizu_development import project_config
 from .errors import Denied
-from mizu_development.finish import WakeBase
 from .role_admission import _wake_rule_due
 
 if TYPE_CHECKING:
@@ -42,7 +41,7 @@ class EngineDispatchMixin:
         if event_rule_only and (not event_trigger or not role.wake_rules):
             raise Denied("Wake-rule-only dispatch requires an event trigger and configured wake rules")
         snapshot = project.snapshots.get()
-        base = WakeBase(project, role, snapshot)
+        base = project_config.wake_base(project, role, snapshot)
         code_unchanged = role.on_change and base.code_observed
         if prepare:
             project.prepare_queues(role_name, self.config, role=role)

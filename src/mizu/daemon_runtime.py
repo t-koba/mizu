@@ -14,7 +14,7 @@ from .errors import Busy, ConfigError, MizuError
 from .fs import lock, now
 from .project import Project
 from .role_admission import should_run, wake_rule_deadline
-from mizu_development.finish import WakeBase
+from mizu_development import project_config
 from . import scoped_pause
 
 
@@ -158,7 +158,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
         # earlier role wake that could lift the hold.
         try:
             if held:
-                at = WakeBase(project, config.roles[role_name]).wait_deadline()
+                at = project_config.wake_base(project, config.roles[role_name]).wait_deadline()
                 if at is not None and at > now_wall:
                     wake(now_mono + (at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):

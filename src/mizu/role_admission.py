@@ -17,7 +17,7 @@ from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
-from mizu_development.finish import WakeBase, committed_handoff
+from .wake_evidence import WakeSample
 
 if TYPE_CHECKING:
     from .project import Project
@@ -67,7 +67,7 @@ def _role_events_due(project: Project, role_name: str, *, config=None, waits_che
                                       current_time=current_time, deadlines=deadlines))
 
 
-def _wake_rule_due(base: WakeBase, current_time: float, *,
+def _wake_rule_due(base: WakeSample, current_time: float, *,
                    event_kinds=(), deadlines=None) -> bool:
     """Whether one of the role's configured wake rules fires (never raises).
 
@@ -139,7 +139,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
         project.prepare_queues(name, project.config)
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
-    base = WakeBase(project, role)
+    base = project_config.wake_base(project, role)
     if "operator" in event_kinds and base.operator_woke(project.control()):
         events.add("operator")
     deadlines = []
@@ -167,14 +167,14 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
     if role is None or role_name not in project.roles:
         return False
     control = project.control()
-    base = WakeBase(project, role, snapshot)
+    base = project_config.wake_base(project, role, snapshot)
     if check_jobs.waiting(project, role_name):
         return False
     paused = _scoped_pause.gate_paused(project, role_name, current_time=current_time,
                                        control=control, facts=lambda: observed_facts(project))
     if not control.get("armed") or paused or control.get("draining"):
         return False
-    if committed_handoff(project, role) is not None:
+    if project_config.committed_handoff(project, role) is not None:
         return True
     effects = None
     waits_checked = False

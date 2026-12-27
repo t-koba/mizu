@@ -339,3 +339,44 @@ def work_status(project, snapshot):
             "blocked_work": open_pages.blocked_liveness(
                 project.work_items, writer_roles=wait_writer_roles(project.config, project.roles)),
             "work_order": work_order.status_for_project(project)}
+
+def wake_base(project, role, snapshot=None):
+    """Deployment wake sample for host admission and dispatch facts."""
+    from .finish import WakeBase
+
+    return WakeBase(project, role, snapshot)
+
+
+def committed_handoff(project, role):
+    """Deployment committed-successor fact for host admission and run entry."""
+    from .finish import committed_handoff as committed
+
+    return committed(project, role)
+
+
+def bind_handoff(project, role, expected):
+    """Deployment handoff binding for host run entry."""
+    from .finish import bind_handoff as bind
+
+    return bind(project, role, expected)
+
+
+def writer_progress(context, finished, captured):
+    """Deployment writer finish progress for host run recording."""
+    from .finish import writer_progress as progress
+
+    return progress(context, finished, captured)
+
+
+def resolve_parking(context, finished):
+    """Deployment parking resolution for host finish sealing."""
+    from .finish import resolve_parking as resolve
+
+    return resolve(context, finished)
+
+
+def validate_finish_declaration(context, args, effects):
+    """Deployment finish declaration checks for host finish sealing."""
+    from .finish_protocol import validate_declaration
+
+    return validate_declaration(context, args, effects)
