@@ -13,7 +13,7 @@ import sys
 from types import SimpleNamespace
 from support import Fixture, ScriptDriver, ROOT, pause_rules
 from mizu.cli import _cmd_resume, _cmd_wake
-from mizu.errors import Busy, InfraExceeded, LimitExceeded, ProtocolError
+from mizu.errors import Busy, Denied, InfraExceeded, LimitExceeded, ProtocolError
 from mizu.fs import read_json, write_json
 from mizu.project import Project
 from mizu.runtime import Engine, is_deferred, is_infra_wait
@@ -171,6 +171,14 @@ class ResumeHealthTests(Fixture):
         _cmd_resume(self.config, self.project, SimpleNamespace())
         self.assertEqual(read_pauses(self.project), [])
         self.assertFalse(self.project.control()["paused"])
+
+    def test_failed_pause_reset_does_not_resume_manual_control(self):
+        path = self.project.root / "health" / "pauses" / "records.json"
+        path.mkdir(parents=True)
+        self.project.set_control(paused=True, reason="manual")
+        with self.assertRaises(Denied):
+            _cmd_resume(self.config, self.project, SimpleNamespace())
+        self.assertTrue(self.project.control()["paused"])
 
     def test_explicit_wake_advances_operator_generation(self):
         self.project.set_control(wake_generation="before-explicit-wake")

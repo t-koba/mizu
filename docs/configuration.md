@@ -584,8 +584,11 @@ The pause records the matched fact, count and threshold without changing
 manual control. The deadline wakes the daemon. Ended pauses retire at the
 next admission check. Status and admission read only the event generations
 needed by the pause conditions, once per store snapshot. Retirement rechecks
-these facts under the writer lock. An unreadable store blocks admission and appears as
-`scoped_pause_unreadable` in status; use `mizu resume` to reset persistent damage.
+these facts under the writer lock. An unreadable store (including duplicate
+JSON fields or links) blocks admission and appears as `scoped_pause_unreadable`
+in status. Use `mizu resume` to reset damaged contents. Repair unsafe paths
+or permissions first: if the store cannot be cleared, `resume` reports an
+error and leaves manual control unchanged. Counters may already be reset.
 
 When upgrading, remove `[limits] max_failures` and `failure_pause_*`. For an
 enabled brake, move the threshold and action settings into a rule as above.

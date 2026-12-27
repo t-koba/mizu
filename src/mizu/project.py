@@ -14,7 +14,7 @@ from pathlib import Path
 from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
-from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
+from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, managed_directory, mkdir, now, read_json, safe_read, sync_dir, write_json
 from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
@@ -219,8 +219,10 @@ class Project(ProjectSettings):
         cleared = outcome_counts({})
         reset: dict = {}
         try:
+            if not managed_directory(self.root, "health"):
+                return reset
             paths = list((self.root / "health").glob("*.json"))
-        except OSError:
+        except (Denied, OSError):
             return reset
         for path in paths:
             try:

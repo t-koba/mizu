@@ -264,7 +264,8 @@ def _cmd_resume(config, project, args):
     # reading its opaque cause, including an unreadable store that automatic
     # retirement and failed writers must leave alone.
     from .scoped_pause import clear_pauses
-    clear_pauses(project)
+    if not clear_pauses(project):
+        raise Denied("Cannot clear scoped pauses; check the pause store and retry resume")
     return project.set_control(paused=False, draining=False, reason="Operator resumed")
 
 

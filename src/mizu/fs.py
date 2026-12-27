@@ -985,6 +985,28 @@ def _safe_read_portable(root: Path, name: str, parts: tuple[str, ...], maximum: 
         raise Denied(f"Unsafe or unavailable path: {name}") from exc
 
 
+def managed_directory(root: Path, name: str, *, create=False) -> bool:
+    """Check local state directories before inferring absence or creating children.
+
+    False means missing, never linked or unreadable. This is a component
+    check, not a pin; use managed reads and safe writes for the file itself.
+    """
+    path = root
+    for part in ("", *relative_parts(name)):
+        path /= part
+        if create and part:
+            path.mkdir(mode=0o700, exist_ok=True)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if not create and part:
+                return False
+            raise
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise Denied(f"Unsafe state directory: {name}")
+    return True
+
+
 def safe_read_managed(root: Path, name: str, maximum: int) -> bytes:
     """Read managed state without forbidding an overlapping atomic replace.
 

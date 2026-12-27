@@ -247,18 +247,30 @@ class ScopedPauseTests(Fixture):
     def test_read_fails_closed_on_malformed_state(self):
         path = self.project.root / "health" / "pauses" / "records.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("not json")
-        with self.assertRaises(UnreadablePauseState):
-            read_pauses(self.project)
-        write_json(path, {"version": 2, "pauses": []})
-        with self.assertRaises(UnreadablePauseState):
-            read_pauses(self.project)
-        write_json(path, {"version": 1, "pauses": "wrong"})
-        with self.assertRaises(UnreadablePauseState):
-            read_pauses(self.project)
-        write_json(path, [])
-        with self.assertRaises(UnreadablePauseState):
-            read_pauses(self.project)
+        for raw in ('not json', '[]', '{"version":2,"pauses":[]}',
+                    '{"version":true,"pauses":[]}', '{"version":1,"pauses":"wrong"}',
+                    '{"version":1,"pauses":[{}],"pauses":[]}'):
+            with self.subTest(raw=raw):
+                path.write_text(raw)
+                with self.assertRaises(UnreadablePauseState):
+                    read_pauses(self.project)
+
+    def test_links_are_not_empty_stores_or_reset_targets(self):
+        path = corrupt_store(self.project)
+        path.unlink()
+        try:
+            path.symlink_to("missing")
+        except OSError as exc:
+            self.skipTest(str(exc))
+        self.assertTrue(gate_paused(self.project, "worker"))
+        path.unlink()
+        path.parent.rmdir()
+        target = self.project.root / "other"
+        target.mkdir()
+        path.parent.symlink_to(target, target_is_directory=True)
+        self.assertTrue(gate_paused(self.project, "worker"))
+        self.assertFalse(clear_pauses(self.project))
+        self.assertFalse((target / path.name).exists())
 
     def test_reader_rejects_malformed_and_duplicate_records(self):
         path = self.project.root / "health" / "pauses" / "records.json"
@@ -392,7 +404,7 @@ class UnreadablePauseTests(Fixture):
     def test_gate_never_writes_over_unreadable_state(self):
         path = corrupt_store(self.project)
         before = path.read_bytes()
-        with patch("mizu.scoped_pause.write_json",
+        with patch("mizu.scoped_pause.safe_write",
                    side_effect=AssertionError("wrote over unreadable state")):
             self.assertTrue(gate_paused(self.project, "worker"))
             self.assertTrue(gate_paused(self.project, "worker",
@@ -410,7 +422,7 @@ class UnreadablePauseTests(Fixture):
             yield
 
         with patch("mizu.scoped_pause.lock", side_effect=busy_probe):
-            with patch("mizu.scoped_pause.write_json",
+            with patch("mizu.scoped_pause.safe_write",
                        side_effect=AssertionError("wrote over unreadable state")):
                 self.assertTrue(gate_paused(self.project, "worker"))
         self.assertEqual(path.read_bytes(), before)
@@ -418,7 +430,7 @@ class UnreadablePauseTests(Fixture):
     def test_writers_refuse_unreadable_state_without_writing(self):
         path = corrupt_store(self.project)
         before = path.read_bytes()
-        with patch("mizu.scoped_pause.write_json",
+        with patch("mizu.scoped_pause.safe_write",
                    side_effect=AssertionError("wrote over unreadable state")):
             self.assertIsNone(record_pause(
                 self.project, name="p", scope=role_scope(), cause=cause(),
@@ -446,13 +458,6 @@ class UnreadablePauseTests(Fixture):
                 self.assertFalse(gate_paused(self.project, role))
         self.assertTrue(clear_pauses(self.project))
         self.assertEqual(read_pauses(self.project), [])
-
-    def test_clear_pauses_returns_false_when_the_write_fails(self):
-        corrupt_store(self.project)
-        with patch("mizu.scoped_pause.write_json", side_effect=OSError("read-only")):
-            self.assertFalse(clear_pauses(self.project))
-        with self.assertRaises(UnreadablePauseState):
-            read_pauses(self.project)
 
 
 class _ReachedGuard(Exception):
@@ -644,18 +649,18 @@ class ScopedPauseGatingTests(Fixture):
     def test_gate_waits_for_a_brake_being_recorded(self):
         entered = threading.Event()
         release = threading.Event()
-        real_write = scoped_pause.write_json
+        real_write = scoped_pause.safe_write
 
-        def held_write(path, value, **kwargs):
+        def held_write(*args, **kwargs):
             entered.set()
             self.assertTrue(release.wait(10))
-            return real_write(path, value, **kwargs)
+            return real_write(*args, **kwargs)
 
         def record():
             record_pause(self.project, name="brake", scope=role_scope("worker"),
                          cause=cause(), ends=time_end())
 
-        with patch("mizu.scoped_pause.write_json", side_effect=held_write):
+        with patch("mizu.scoped_pause.safe_write", side_effect=held_write):
             writer = threading.Thread(target=record)
             writer.start()
             self.assertTrue(entered.wait(10))
@@ -732,7 +737,7 @@ class ScopedPauseGatingTests(Fixture):
         self.assertTrue(gate_paused(self.project, "worker", facts=reads.append,
                                     current_time="2029-01-01T00:00:00+00:00"))
         self.assertEqual(reads, [])
-        with patch("mizu.scoped_pause.write_json", side_effect=OSError("read-only")):
+        with patch("mizu.scoped_pause.safe_write", side_effect=OSError("read-only")):
             self.assertFalse(gate_paused(self.project, "worker",
                                          current_time="2031-01-01T00:00:00+00:00"))
         # The failed retirement cannot change the decision, and the record is

@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import stat
 from typing import NamedTuple
 
 from . import reaction_rules
 from . import scoped_pause
 from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
-from .fs import (ID, canonical, identifier, loads_finite, now, path_present, read_json,
+from .fs import (ID, canonical, identifier, loads_finite, managed_directory, now, path_present, read_json,
                  safe_read_managed, safe_write, touch_directory, unique_object, write_json)
 
 #: Bounded human-readable failure text retained in a role health record.
@@ -99,18 +98,9 @@ def _next_generation(project, name, spec, *, create=False):
         event = _read_event(project, name, spec)
         if event is not None:
             return event["generation"] + 1
-        path = project.root
-        for part in ("health", "events", *spec.parts):
-            path /= part
-            if create:
-                path.mkdir(mode=0o700, exist_ok=True)
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                return 0
-            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-                return None
-        if not path_present(project.root / _event_name(name, spec)):
+        path = _event_name(name, spec)
+        if (not managed_directory(project.root, path.rpartition("/")[0], create=create)
+                or not path_present(project.root / path)):
             return 0
     except Exception:
         pass

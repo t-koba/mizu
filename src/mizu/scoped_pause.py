@@ -27,7 +27,8 @@ import datetime as dt
 from functools import cache
 
 from .errors import Busy
-from .fs import canonical, identifier, lock, now, read_json, touch_directory, write_json
+from .fs import (canonical, identifier, loads_finite, lock, managed_directory, now,
+                 path_present, safe_read_managed, safe_write, touch_directory, unique_object)
 
 #: Maximum number of active scoped-pause records retained per project.
 MAX_PAUSES = 128
@@ -55,8 +56,8 @@ class UnreadablePauseState(Exception):
     """The scoped-pause store cannot be read as a valid record set."""
 
 
-def _path(project):
-    return project.root / "health" / "pauses" / "records.json"
+_DIRECTORY = "health/pauses"
+_STORE = f"{_DIRECTORY}/records.json"
 
 
 def _lock_path(project):
@@ -70,8 +71,12 @@ def _write_records(project, records):
     consult the committed store. Callers hold the writer lock so one commit
     publishes exactly one hint.
     """
-    write_json(_path(project), {"version": 1, "pauses": records})
-    touch_directory(_path(project).parent)
+    data = canonical({"version": 1, "pauses": records})
+    if len(data) > MAX_RECORD_BYTES:
+        raise ValueError("Scoped-pause store exceeds the byte limit")
+    managed_directory(project.root, _DIRECTORY, create=True)
+    safe_write(project.root, _STORE, data)
+    touch_directory(project.root / _DIRECTORY)
 
 
 def _valid_name(value) -> bool:
@@ -153,11 +158,15 @@ def read_pauses(project) -> list:
     # A missing store is a valid empty store; a store that exists but cannot
     # be parsed as a valid record set is not.
     try:
-        value = read_json(_path(project), {"version": 1, "pauses": []},
-                          max_bytes=MAX_RECORD_BYTES)
+        if (not managed_directory(project.root, _DIRECTORY)
+                or not path_present(project.root / _STORE)):
+            return []
+        raw = safe_read_managed(project.root, _STORE, MAX_RECORD_BYTES)
+        value = loads_finite(raw, object_pairs_hook=unique_object)
     except Exception as exc:
         raise UnreadablePauseState("scoped-pause store cannot be read") from exc
-    if not isinstance(value, dict) or value.get("version") != 1:
+    if (not isinstance(value, dict) or type(value.get("version")) is not int
+            or value["version"] != 1):
         raise UnreadablePauseState("invalid scoped-pause store container")
     records = value.get("pauses")
     if not isinstance(records, list):
@@ -205,11 +214,6 @@ def record_pause(project, *, name, scope, cause, ends, admit_after=None):
             else:
                 records[index] = record
             records.sort(key=lambda item: item["name"])
-            # Never write a store the reader would reject: a store over the
-            # read ceiling fails closed as empty and the next write would
-            # clobber every accepted record. Bound the write side instead.
-            if len(canonical({"version": 1, "pauses": records})) > MAX_RECORD_BYTES:
-                return None
             _write_records(project, records)
             return record
     except Exception:
