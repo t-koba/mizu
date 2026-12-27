@@ -773,7 +773,15 @@ class CiWaitTests(CiWaitFixture):
         def dispatch():
             return engine._dispatch_state(self.project, "reviewer", role, event_trigger=True)
 
+        # The speculative check may admit the role but must not publish
+        # delivery evidence before it has acquired admission.
+        self.assertEqual(engine._preflight_skip(self.project, role, "reviewer", True, None),
+                         (True, None))
+        shared = ci_waits.shared_store(self.store)
+        identity = ci_waits._delivery_id(item["id"], item["rev"])
+        self.assertIsNone(shared.lookup(identity))
         expected = dispatch()
+        self.assertEqual(shared.lookup(identity)[1], expected["wait_manifests"]["ci"][0].record_digest)
         replay = dispatch()
         for attempt in (expected, replay):
             self.assertEqual(attempt["_dispatch"].admission, "wait")

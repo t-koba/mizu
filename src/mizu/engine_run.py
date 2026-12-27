@@ -519,7 +519,7 @@ class EngineRunMixin:
             return preflight, None
         dispatch_state = self._dispatch_state(project, role_name, role, event_trigger=event_trigger,
                                               continuation=intent is not None,
-                                              event_rule_only=event_rule_only)
+                                              event_rule_only=event_rule_only, preflight=True)
         return preflight, dispatch_state.get("skip")
 
     def _settle_delivery(self, context, project: Project, role_name: str, run_id: str,

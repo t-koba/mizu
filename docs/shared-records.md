@@ -187,8 +187,10 @@ idempotent; conflicting content under the same ID is refused.
 Direct delivery and wake probes use the same selection:
 
 - Scan current held waits for the recipient once, under the records lock.
-  Only dispatch may advance the receipt-wait index or write envelopes. The
-  queue holder bypasses this scan and wakes on messages instead.
+  Dispatch preflight asks only whether a wait is due. After admission the
+  host rechecks current evidence before freezing deliveries; only this pass
+  may advance the receipt-wait index or write delivery envelopes. The queue
+  holder bypasses this scan and wakes on messages instead.
 - Recheck each source and exact receipt before page selection. Within each
   family, order by the wait revision's `updated_at` in UTC, then item ID.
   A publication notice precedes the same waiter's terminal result. Each

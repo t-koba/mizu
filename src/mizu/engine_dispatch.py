@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, failure_events,
                lock_diagnostics, queue_facts)
 from .errors import Denied
-from .role_admission import _wake_rule_due
+from .role_admission import _wait_due, _wake_rule_due
 
 if TYPE_CHECKING:
     from .runtime import Project
@@ -30,7 +30,7 @@ class EngineDispatchMixin:
         return prepare(self, project, role, project.snapshots.get(), attributes, preview=True)
 
     def _dispatch_state(self, project, role_name, role, *, event_trigger, continuation=False,
-                        event_rule_only=False, prepare=True):
+                        event_rule_only=False, prepare=True, preflight=False):
         """Recompute scheduling inputs; a skipped attempt never claims execution.
 
         Used before queueing and again under dispatch locks. No events or
@@ -44,14 +44,25 @@ class EngineDispatchMixin:
         code_unchanged = role.on_change and base.code_observed
         if prepare:
             project.prepare_queues(role_name, self.config, role=role)
-        message_due = queue_facts.due(project, role_name)
-        failure_page = failure_events.delivery(
-            role_name, failure_events.for_role(project, self.config, role, time.time()))
-        failure_events_rows = failure_page["events"]
-        source = project.config.wait_source
-        wait_events, wait_manifests = ([], {}) if source is None else source.freeze_shared(
-            project, role_name, limit=project.config.limits.wait_events_limit)
-        has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
+
+        # ``roles.<name>.event_wakes``: a standalone event dispatch sees only the
+        # listed wake kinds. Masking the facts here leaves nothing consumed:
+        # a skipped attempt acknowledges no event, record or cursor.
+        def wakes(kind):
+            return not event_trigger or kind in role.event_wakes
+
+        message_wake = wakes("queue") and queue_facts.due(project, role_name)
+        failure_page = failure_events.for_role(project, self.config, role, time.time())
+        if preflight:
+            # Before admission only the skip decision survives. Never freeze a
+            # delivery or advance the receipt index for a speculative run.
+            has_wait = wakes("wait") and (
+                check_jobs.wake_ready(project, role_name) or _wait_due(project, role))
+        else:
+            source = project.config.wait_source
+            wait_events, wait_manifests = ([], {}) if source is None else source.freeze_shared(
+                project, role_name, limit=project.config.limits.wait_events_limit)
+            has_wait = wakes("wait") and bool(wait_events or check_jobs.wake_ready(project, role_name))
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
@@ -61,19 +72,12 @@ class EngineDispatchMixin:
         # route. Only unscheduled on_change roles have that independent wake.
         has_code_event = role.on_change and not scheduled and not code_unchanged
         operator_woke = base.operator_woke(project.control())
-        # ``roles.<name>.event_wakes``: a standalone event dispatch sees only the
-        # listed wake kinds. Masking the facts here leaves nothing consumed:
-        # a skipped attempt acknowledges no event, record or cursor.
-        def wakes(kind):
-            return not event_trigger or kind in role.event_wakes
         has_code_event = has_code_event and wakes("code")
         operator_woke = operator_woke and wakes("operator")
-        has_wait = has_wait and wakes("wait")
         consumer_wake = ""
         if not event_trigger or autonomous:
             consumer_wake = project.consumer_wake(role_name, role, base.record, self.config, allowed=wakes)
-        message_wake = message_due and wakes("queue")
-        unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
+        unit_failure_wake = bool(failure_page["events"]) and wakes("unit_failure")
         rule_events = set()
         if message_wake:
             rule_events.add("queue")
@@ -107,9 +111,12 @@ class EngineDispatchMixin:
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
+        if preflight:
+            return {}
+        failure_page = failure_events.delivery(role_name, failure_page)
         return {'wake_base': base, 'next_task': next_task, 'wait_manifests': wait_manifests,
                 'snapshot': snapshot,
-                'failure_events': failure_events_rows, 'failure_page': failure_page,
+                'failure_events': failure_page['events'], 'failure_page': failure_page,
                 'wait_events': wait_events, 'prior_wait_expired': prior_wait_expired,
                 '_dispatch': _dispatch}
 

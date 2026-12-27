@@ -1,5 +1,4 @@
 """roles.<name>.event_wakes gates which wake kinds admit a standalone --event dispatch."""
-import contextlib
 import dataclasses
 import datetime as dt
 from pathlib import Path
@@ -149,16 +148,16 @@ class EventWakesGateTests(Fixture):
 
     def _kinds(self):
         """kind -> (role, context patches that make that wake pending)."""
-        def p(target, value):
-            return patch(target, **({"return_value": value} if not callable(value) else {"side_effect": value}))
+        def fact(project, source):
+            if source == "reviewer":
+                return {"role": source, "generation": 0, "unit": "r1", "error_class": "ProtocolError",
+                        "error": "failure", "at": "2026-01-01T00:00:00Z"}
         return {
-            "wait": ("worker", [p("mizu.runtime.check_jobs.wake_ready", True)]),
-            "operator": ("reviewer", [p("mizu_development.finish.WakeBase.operator_woke", True)]),
-            "queue": ("worker", [p("mizu.engine_dispatch.queue_facts.due", True)]),
-            "unit_failure": ("worker", [patch("mizu.engine_dispatch.failure_events.delivery",
-                                                 return_value={"events": [{"x": 1}]})]),
-            "ready_work": ("reviewer", [patch("mizu_development.consumers.ReadySet.changed",
-                                               return_value=True)]),
+            "wait": ("worker", patch("mizu.runtime.check_jobs.wake_ready", return_value=True)),
+            "operator": ("reviewer", patch("mizu_development.finish.WakeBase.operator_woke", return_value=True)),
+            "queue": ("worker", patch("mizu.engine_dispatch.queue_facts.due", return_value=True)),
+            "unit_failure": ("worker", patch("mizu.failure_events.read_failure_event", side_effect=fact)),
+            "ready_work": ("reviewer", patch("mizu_development.consumers.ReadySet.changed", return_value=True)),
         }
 
     def _state(self, role_name, **kw):
@@ -203,22 +202,21 @@ class EventWakesGateTests(Fixture):
     def test_each_kind_is_gated_individually(self):
         self._worker_event_only()
         self.project.set_control(wake_generation="")
-        for kind, (role, patches) in self._kinds().items():
+        for kind, (role, pending) in self._kinds().items():
             for allowed, expect_skip in (((), True), ((kind,), False),
                                          (tuple(k for k in EVENT_WAKE_KINDS if k != kind), True),
                                          (EVENT_WAKE_KINDS, False)):
                 with self.subTest(kind=kind, allowed=allowed):
                     self._role(role, event_wakes=allowed)
-                    with contextlib.ExitStack() as stack:
-                        for item in patches:
-                            stack.enter_context(item)
+                    with pending:
+                        preflight = self._state(role, preflight=True)
                         state = self._state(role)
+                    self.assertEqual(preflight.get("skip"), state.get("skip"))
                     self.assertEqual("skip" in state, expect_skip)
                     if expect_skip:
                         self.assertEqual(state["skip"]["skipped"], "no-event")
                     else:
-                        self.assertEqual(state["_dispatch"].admission,
-                                         {"operator_record": "operator_record"}.get(kind, kind))
+                        self.assertEqual(state["_dispatch"].admission, kind)
 
     def test_continuation_is_not_a_standalone_wake(self):
         self._worker_event_only()
