@@ -507,6 +507,9 @@ def _check_job_projects(config: Config) -> list[str]:
         raise ConfigError(f"Cannot list initialized projects: {exc}") from exc
     needing: list[str] = []
     from .project import check_project_settings, settings_bytes
+    deployment = getattr(config, "deployment", None)
+    if deployment is None:
+        from mizu_development import project_config as deployment
 
     for candidate in entries:
         try:
@@ -531,7 +534,7 @@ def _check_job_projects(config: Config) -> list[str]:
             raise ConfigError(f"{entry.name}: cannot read bounded project settings: {exc}") from exc
         try:
             settings = tomllib.loads(raw.decode("utf-8"))
-            roles, _, _ = check_project_settings(config.deployment, settings)
+            roles, _, _ = check_project_settings(deployment, settings)
             if not roles:
                 raise ConfigError("Project roles must refer to configured roles")
         except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError,
