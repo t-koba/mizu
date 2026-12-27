@@ -113,7 +113,16 @@ def watch_dirs(root: Path | None, config_file: Path | None,
             seen.add(key)
             out.append(Path(key))
     if root is not None:
-        for path in (root, *(root / name for name in (*WATCHED_DIRS, *extra_dirs))):
+        ranked = [root]
+        for name in (*WATCHED_DIRS, *extra_dirs):
+            # Register every existing ancestor of a nested watched path, so
+            # creating the remaining components after arming is observed at
+            # the nearest watched ancestor and the next arming reaches deeper.
+            parts = Path(name).parts
+            for depth in range(1, len(parts)):
+                ranked.append(root.joinpath(*parts[:depth]))
+            ranked.append(root / name)
+        for path in ranked:
             key = os.fspath(path)
             if key not in seen:
                 seen.add(key)
@@ -151,8 +160,11 @@ def _interesting_names(root, config_file, config_files, extra_files=(), extra_di
     from .daemon_wake import WATCHED_DIRS, WATCHED_FILES
     names: dict[str, frozenset] = {}
     if root is not None:
-        names[os.fspath(root)] = frozenset((*WATCHED_FILES, *WATCHED_DIRS,
-                                            *extra_files, *extra_dirs))
+        declared = (*WATCHED_FILES, *WATCHED_DIRS, *extra_files, *extra_dirs)
+        # Allow the top-level component of a nested declared path, so its
+        # creation at the root passes the filter and re-arms deeper coverage.
+        names[os.fspath(root)] = frozenset(
+            (*declared, *(name.replace("\\", "/").split("/")[0] for name in declared)))
     for path in (config_file, *config_files):
         if path is None:
             continue

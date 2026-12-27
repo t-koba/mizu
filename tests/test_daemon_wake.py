@@ -879,6 +879,41 @@ class NativeWakeTests(unittest.TestCase):
         self.assertFalse(thread.is_alive(), "wait did not wake on restored fragment")
         self.assertEqual(result, ["change"])
 
+    def test_native_wait_wakes_on_nested_declared_dir_created_after_arming(self):
+        # A nested declared path that does not exist at arming must still wake
+        # the daemon when it is created: the root watch admits its top-level
+        # component and each re-arming registers the deepest existing ancestor.
+        from mizu import daemon_notify
+        extras = {"extra_dirs": ("evidence/publications",)}
+        baseline = daemon_wake.fingerprint(self.root, **extras)
+        interesting = daemon_notify._interesting_names(
+            self.root, None, (), (), ("evidence/publications",))
+        self.assertIn("evidence", interesting[os.fspath(self.root)])
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        armed = threading.Event()
+        real = daemon_notify.Watcher
+
+        class Spy(real):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                armed.set()
+
+        result = []
+
+        def waiter():
+            result.append(daemon_wake.wait(
+                stop, self.root, baseline, time.monotonic() + 5.0, **extras))
+
+        thread = threading.Thread(target=waiter)
+        with patch.object(daemon_notify, "Watcher", Spy):
+            thread.start()
+            self.assertTrue(armed.wait(3.0), "watcher was not armed")
+            (self.root / "evidence" / "publications").mkdir(parents=True)
+            thread.join(timeout=3.0)
+        self.assertFalse(thread.is_alive(), "wait did not wake on nested creation")
+        self.assertEqual(result, ["change"])
+
     def test_native_wait_wakes_on_watched_file_change(self):
         baseline = daemon_wake.fingerprint(self.root)
 
