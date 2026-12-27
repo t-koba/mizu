@@ -42,6 +42,7 @@ means no configured queue roots.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import os
 import re
 import stat
@@ -753,6 +754,81 @@ def source_commit(workspace: Path, *, timeout: int, cancel=lambda: False) -> str
 
 #: Bound on one ancestry question asked of the operator's repository.
 ANCESTRY_TIMEOUT = 60
+
+
+def repository_ancestors(repository: Path, descendant: str, candidates: set[str], *,
+                         timeout: float = ANCESTRY_TIMEOUT,
+                         maximum: int = 524288) -> set[str]:
+    """Return candidate commits proven reachable from one exact descendant.
+
+    One bounded ``rev-list`` walk answers all candidate questions without
+    launching one process per cached check. Only a real ``.git`` directory is
+    used; grafts and alternate object stores make the graph unknown. Lazy fetch
+    and replacement objects are disabled. Missing objects, an output/time
+    bound, malformed output, or any other Git failure raise ``Denied`` rather
+    than proving either ancestry or unrelated history.
+    """
+    repository = Path(repository)
+    try:
+        wanted = set(candidates)
+    except TypeError as exc:
+        raise Denied("Cannot establish commit ancestry in the given repository") from exc
+    if (not isinstance(descendant, str) or not SHA.fullmatch(descendant)
+            or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in wanted)
+            or type(maximum) is not int or maximum <= 0
+            or not isinstance(timeout, (int, float)) or not math.isfinite(timeout)
+            or timeout <= 0):
+        raise Denied("Cannot establish commit ancestry in the given repository")
+    if not wanted:
+        return set()
+
+    def safe_directory(path: Path, *, required: bool) -> bool:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return not required
+        except OSError:
+            return False
+        return (stat.S_ISDIR(info.st_mode)
+                and not getattr(info, "st_file_attributes", 0) & 0x400)
+
+    git_dir = repository / ".git"
+    objects = git_dir / "objects"
+    git_info = git_dir / "info"
+    object_info = objects / "info"
+    if not all((safe_directory(repository, required=True),
+                safe_directory(git_dir, required=True),
+                safe_directory(objects, required=True),
+                safe_directory(git_info, required=False),
+                safe_directory(object_info, required=False))):
+        raise Denied("Cannot establish commit ancestry in the given repository")
+    # Grafts can invent parent links; alternates can source objects from an
+    # unrelated store. Neither is a trustworthy basis for clearing a failure.
+    for override in (git_info / "grafts", object_info / "alternates"):
+        try:
+            override.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Denied("Cannot establish commit ancestry in the given repository") from exc
+        raise Denied("Cannot establish commit ancestry in the given repository")
+
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ALLOW_PROTOCOL": ""})
+    try:
+        result = process.run(
+            ["git", "--no-replace-objects", "--git-dir=.git", "rev-list", descendant],
+            cwd=repository, env=env, timeout=timeout, maximum=maximum)
+    except OSError as exc:
+        raise Denied("Cannot establish commit ancestry in the given repository") from exc
+    lines = result.stdout.splitlines()
+    if (result.reason != "exited" or result.exit_code != 0 or not lines
+            or lines[0] != descendant or any(not SHA.fullmatch(line) for line in lines)):
+        raise Denied("Cannot establish commit ancestry in the given repository")
+    return wanted.intersection(lines)
 
 
 def repository_contains(repository: Path):

@@ -1,6 +1,7 @@
 """M2 step 2: normalized CI status plus best-effort daemon CI polling. Offline only."""
 import dataclasses
 import json
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -222,6 +223,104 @@ class CiStatusTests(Fixture):
         self.assertEqual([row["terminal"] for row in rows], [True, False])
 
 
+
+    def test_head_pass_uses_only_proven_commit_ancestry_for_unknown_failures(self):
+        from mizu.project import git_env
+        from mizu.fs import write_json
+        from mizu_development.ci_observation import wake_ci_observation
+        from mizu_development.publication import repository_ancestors
+
+        workspace = self.project.workspace
+        env = git_env()
+
+        def git(*args):
+            result = subprocess.run(
+                ["git", "-C", str(workspace), *args], env=env,
+                text=True, capture_output=True, check=True, timeout=10)
+            return result.stdout.strip()
+
+        git("init", "--quiet")
+        git("config", "user.name", "Mizu test")
+        git("config", "user.email", "mizu-test@example.invalid")
+        (workspace / "history.txt").write_text("base\n", encoding="utf-8")
+        git("add", "--", "history.txt")
+        git("commit", "--quiet", "-m", "base")
+        failed_sha = git("rev-parse", "HEAD")
+        git("commit", "--quiet", "--allow-empty", "-m", "descendant")
+        descendant_sha = git("rev-parse", "HEAD")
+        tree = git("write-tree")
+        unrelated_sha = git("commit-tree", tree, "-m", "unrelated root")
+
+        config = dataclasses.replace(self.config, vcs={
+            **adapter_settings(status_code({"checks": []})), "ci_branch": "main",
+            "poll_status_timeout_seconds": 3})
+        head = {"sha": descendant_sha}
+
+        def reader(_settings, _op, params):
+            sha = head["sha"]
+            return {"branch": params["branch"], "sha": sha, "complete": True,
+                    "checks": [{"check": "unit", "state": "success", "sha": sha}]}
+
+        state = {"failures": {"main": [
+            {"sha": failed_sha, "check": "unit"},
+            {"sha": failed_sha, "check": "integration"}]}}
+        with patch("mizu_development.ci_polling.repository_ancestors",
+                   wraps=repository_ancestors) as ancestry:
+            event = poll_ci(config, self.project, state, now=100, interval=10,
+                            branches=["main"], reader=reader)
+        self.assertTrue(event["ok"])
+        ancestry.assert_called_once()
+        self.assertEqual(state["failures"], {"main": [
+            {"sha": failed_sha, "check": "integration"}]})
+        write_json(self.project.root / "vcs-poll.json", state)
+        rows, _facts = wake_ci_observation(self.project, config)
+        self.assertEqual([row["check"] for row in rows], ["integration"])
+
+        # A proven descendant pass clears the last red and its wake projection.
+        state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}
+        event = poll_ci(config, self.project, state, now=200, interval=10,
+                        branches=["main"], reader=reader)
+        self.assertTrue(event["ok"])
+        self.assertEqual(state["failures"], {})
+        self.assertEqual(state["ci_check_summaries"], {})
+        write_json(self.project.root / "vcs-poll.json", state)
+        self.assertEqual(wake_ci_observation(self.project, config), ([], []))
+
+        # An unrelated commit and a partial head envelope cannot clear red CI.
+        state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}
+        head["sha"] = unrelated_sha
+        event = poll_ci(config, self.project, state, now=300, interval=10,
+                        branches=["main"], reader=reader)
+        self.assertTrue(event["ok"])
+        self.assertEqual(state["failures"], {"main": [
+            {"sha": failed_sha, "check": "unit"}]})
+
+        # A repository graft could invent the same parent relation; it is not
+        # evidence and must leave the cached failure intact.
+        grafts = workspace / ".git" / "info" / "grafts"
+        grafts.write_text(f"{unrelated_sha} {failed_sha}\n", encoding="ascii")
+        state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}
+        event = poll_ci(config, self.project, state, now=350, interval=10,
+                        branches=["main"], reader=reader)
+        self.assertTrue(event["ok"])
+        self.assertEqual(state["failures"], {"main": [
+            {"sha": failed_sha, "check": "unit"}]})
+        grafts.unlink()
+
+        state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}
+        head["sha"] = descendant_sha
+        def partial_reader(_settings, _op, params):
+            data = reader(_settings, _op, params)
+            data["complete"] = False
+            return data
+        with patch("mizu_development.ci_polling.repository_ancestors",
+                   wraps=repository_ancestors) as ancestry:
+            event = poll_ci(config, self.project, state, now=400, interval=10,
+                            branches=["main"], reader=partial_reader)
+        self.assertTrue(event["ok"])
+        ancestry.assert_not_called()
+        self.assertEqual(state["failures"], {"main": [
+            {"sha": failed_sha, "check": "unit"}]})
 
     def test_poll_disabled_adapter_never_polls(self):
         state = {}

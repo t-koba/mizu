@@ -9,6 +9,8 @@ imports runtime.
 """
 from __future__ import annotations
 
+from time import monotonic
+
 from mizu_development import vcs as _vcs
 from mizu_development.ci_observation import (ci_cache_limits, _clean_ci_failures,
                              _clean_ci_successes, _clean_ci_check_summaries,
@@ -18,7 +20,7 @@ from mizu_development.ci_requests import CiRequests
 from .vcs_settings import MAX_CI_CACHE_ROWS
 from mizu.errors import Denied, MizuError
 from mizu.fs import now as now_iso
-from mizu_development.publication import Publication
+from mizu_development.publication import Publication, repository_ancestors
 from mizu_development.vcs_poll_policy import (_vcs_poll_number, capped_vcs_settings,
                               upstream_fetch_due, vcs_default_branch,
                               vcs_poll_status_timeout)
@@ -326,6 +328,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         read_rank: dict = {}
         head_reads = []
         coverage_tick = {}
+        head_passes = {}
         for branch in targets:
             data = do_read(config.vcs, "status", {"branch": branch})
             # Validate injected readers too: malformed entries never contribute
@@ -335,6 +338,10 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             coverage = _exact_head_coverage(data, branch, checks, now)
             if coverage is not None:
                 coverage_tick[branch] = coverage
+                head_passes[branch] = (
+                    coverage["sha"],
+                    {row["check"] for row in checks
+                     if row["sha"] == coverage["sha"] and row["state"] == "success"})
         # Follow this installation's dispatched requests to their end, newest
         # dispatch first: a concluded run's result belongs to the published
         # history even after a newer head moved on. Bounded by one exact-SHA
@@ -389,46 +396,34 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         # even when nothing is cached or followed yet.
         for branch in polled:
             wanted.setdefault(branch, set())
-        ranks, ranked, closed = publication_order(project, config, wanted, key="published_sha")
-        def _read_rank(branch, sha):
-            # A found SHA has a known rank. A missing one is older than every
-            # entry only when the order was read completely; otherwise its
-            # age is unknown (None), so a read supersedes nothing.
-            order = ranks.get(branch)
-            if order is None:
-                return None
-            rank = order.get(sha)
-            if rank is not None:
-                return rank
-            return len(order) if branch in ranked else None
-        def _rank_key(rank):
-            # Unknown age is older than every known one.
-            return float("inf") if rank is None else rank
+        ranks, _, closed = publication_order(project, config, wanted, key="published_sha")
+        def _published_rank(branch, sha):
+            # Only an exact SHA in the retained publication line has a known
+            # rank. A complete receipt page cannot place an external commit.
+            return ranks.get(branch, {}).get(sha)
         _ABSENT = object()
-        def _absorb(branch, checks, rank_of, head=False):
-            # Merge one ordered read (newest first): a check already answered
-            # by a newer read is never re-added from an older one. Rows of one
-            # read are distinct observations on their own commits and are all
-            # kept; only earlier reads rank against this one. A head read is
-            # the newest observation of its branch even when the branch has no
-            # recorded line to rank it by.
+        def _absorb(branch, checks, rank_of):
+            # Merge one ordered read (newest first). Only two explicit ranks
+            # establish which read is newer; unknown ages stay incomparable
+            # and cannot hide a red result. Rows within one read remain
+            # distinct observations on their own commits.
             nonlocal failures, check_rows_dropped
             rows, passed_rows, summaries = _status_tick(checks, max_checks)
-            if head:
-                unranked = rank_of
-                rank_of = lambda row: 0 if unranked(row) is None else unranked(row)
             seen = answered.setdefault(branch, {})
             def _newest(check, rank):
                 best = seen.get(check, _ABSENT)
-                return best is _ABSENT or _rank_key(rank) < _rank_key(best)
+                return best is _ABSENT or rank is None or best is None or rank < best
             fresh = [row for row in rows if _newest(row["check"], rank_of(row))]
             for row in [*rows, *passed_rows]:
                 rank = rank_of(row)
                 best = seen.get(row["check"], _ABSENT)
-                if best is _ABSENT or _rank_key(rank) < _rank_key(best):
+                if best is _ABSENT or rank is None or best is None or rank < best:
                     seen[row["check"]] = rank
             for row in fresh + passed_rows:
-                read_rank.setdefault((branch, row["sha"], row["check"]), rank_of(row))
+                # Preserve only the exact publication rank for cache comparisons.
+                # Unknown external history remains unranked.
+                read_rank.setdefault((branch, row["sha"], row["check"]),
+                                     _published_rank(branch, row["sha"]))
             failures += len(fresh)
             combined = tick.get(branch, []) + fresh
             if len(combined) > max_checks:
@@ -441,13 +436,12 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
         for branch, checks in head_reads:
             _absorb(branch, checks,
-                    lambda row, branch=branch: _read_rank(branch, row["sha"]),
-                    head=True)
+                    lambda row, branch=branch: _published_rank(branch, row["sha"]))
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
                 _absorb(branch, vcs_responses.parse_status_checks(data),
-                        lambda row, branch=branch, sha=sha: _read_rank(branch, sha))
+                        lambda row, branch=branch, sha=sha: _published_rank(branch, sha))
             except (Denied, OSError, ValueError):
                 continue
         live = None
@@ -462,19 +456,16 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         cached_successes = _clean_ci_successes(
             state.get("successes"), config, live_branches=live)
         def _tick_rank(branch, row):
-            return read_rank.get((branch, row.get("sha"), row.get("check")), 0)
+            return read_rank.get((branch, row.get("sha"), row.get("check")))
         def _cached_rank(branch, row):
-            # An incomplete page leaves the age unknown: treat the cached row
-            # as newest so a followed read can never supersede it.
-            rank = _read_rank(branch, row.get("sha"))
-            return 0 if rank is None else rank
+            return _published_rank(branch, row.get("sha"))
+        graph_deadline = monotonic() + vcs_poll_status_timeout(config)
         for branch, rows in tick.items():
             if live is None or branch in live:
-                # A result for a check answers earlier failures of that check
-                # only when its read is strictly newer: unknown ages all tie
-                # at the newest rank, so a tie never inherits an unplaced
-                # failure, a followed SHA never overwrites newer cached
-                # evidence, and a moved head with no result answers nothing.
+                # Exact-SHA refreshes and explicit newer publication ranks can
+                # update cached red. Unknown relations stay incomparable; a
+                # complete exact-head pass needs the local-ancestry proof below,
+                # and a moved head with no matching result answers nothing.
                 passes = success_tick.get(branch, ())
                 cached = list(failures_map.get(branch, ()))
                 cached_success = list(cached_successes.get(branch, ()))
@@ -492,12 +483,53 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                     else:
                         cached_successes.pop(branch, None)
                 cached_answers = cached + cached_success
+                # A complete exact-head pass supersedes an older failure only
+                # when publication order places both commits, or the local
+                # Git graph proves the failed SHA is an ancestor. One bounded
+                # walk handles every relevant check on this branch; unavailable
+                # or incomplete history leaves the failure untouched.
+                head_superseded = set()
+                head = head_passes.get(branch)
+                if head is not None:
+                    head_sha, passed_checks = head
+                    candidate_rows = [*cached, *rows]
+                    candidates = set()
+                    head_rank = _published_rank(branch, head_sha)
+                    for candidate in candidate_rows:
+                        if (candidate["check"] not in passed_checks
+                                or candidate["sha"] == head_sha):
+                            continue
+                        failure_rank = _published_rank(branch, candidate["sha"])
+                        if head_rank is not None and failure_rank is not None:
+                            if head_rank < failure_rank:
+                                head_superseded.add((candidate["sha"], candidate["check"]))
+                        else:
+                            candidates.add(candidate["sha"])
+                    if candidates:
+                        remaining = graph_deadline - monotonic()
+                        if remaining > 0:
+                            try:
+                                proven = repository_ancestors(
+                                    project.workspace, head_sha, candidates,
+                                    timeout=remaining,
+                                    maximum=config.vcs.get("max_bytes", 524288))
+                            except (Denied, OSError, TypeError, ValueError):
+                                proven = set()
+                            head_superseded.update(
+                                (candidate["sha"], candidate["check"])
+                                for candidate in candidate_rows
+                                if candidate["sha"] in proven
+                                and candidate["check"] in passed_checks)
                 kept = []
                 for row in cached:
+                    if (row["sha"], row["check"]) in head_superseded:
+                        continue
                     ages = [_tick_rank(branch, answer) for answer in [*rows, *passes]
                             if answer["check"] == row["check"]]
                     ages = [age for age in ages if age is not None]
-                    if ages and min(ages) < _cached_rank(branch, row):
+                    cached_rank = _cached_rank(branch, row)
+                    if (cached_rank is not None and ages
+                            and min(ages) < cached_rank):
                         continue
                     if any(answer["sha"] == row["sha"]
                            and answer["check"] == row["check"]
@@ -508,16 +540,25 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                     kept.append(row)
                 kept_rows = []
                 for row in rows:
+                    if (row["sha"], row["check"]) in head_superseded:
+                        continue
                     rank = _tick_rank(branch, row)
                     if rank is None:
                         # Unknown age supersedes nothing: it may only add a
                         # failure when the cache holds no answer for that check.
                         blocked = any(answer["check"] == row["check"]
+                                      and answer["sha"] != row["sha"]
                                       for answer in cached_answers)
                     else:
-                        blocked = any(answer["check"] == row["check"]
-                                      and _cached_rank(branch, answer) < rank
-                                      for answer in cached_answers)
+                        blocked = False
+                        for answer in cached_answers:
+                            if (answer["check"] != row["check"]
+                                    or answer["sha"] == row["sha"]):
+                                continue
+                            cached_rank = _cached_rank(branch, answer)
+                            if cached_rank is None or cached_rank < rank:
+                                blocked = True
+                                break
                     if not blocked:
                         kept_rows.append(row)
                 failures_map[branch] = kept_rows + kept
