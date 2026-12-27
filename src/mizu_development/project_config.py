@@ -1,5 +1,6 @@
 """Development policy composed into operator-owned project settings."""
 import dataclasses
+import sys
 
 from mizu import config as host
 from . import ci_acceptance, consumers, driver_config, lineage, published_waits, wait_resolutions
@@ -19,6 +20,9 @@ class Role(host.Role, driver_config.RoleSettings):
 @dataclasses.dataclass(frozen=True)
 class Config(host.Config, driver_config.DriverSettings):
     """Host settings extended with the development drivers."""
+
+    # Class binding, not part of serialized settings or their digest.
+    deployment = sys.modules[__name__]
 
     @property
     def wait_source(self):

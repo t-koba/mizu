@@ -275,7 +275,7 @@ class WaitResolutionTests(Fixture):
         original = path.read_text()
         for bad in ('unknown', True, {}, 0, ['worker', 'worker'], ['unknown'], ['worker', 0], ['']):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
-                check_project_settings({'roles': ['worker'], 'work_item_wait_resolution': bad})
+                check_project_settings(self.project.config.deployment, {'roles': ['worker'], 'work_item_wait_resolution': bad})
         path.write_text(original + 'work_item_wait_resolution = ["unknown"]\n')
         with self.assertRaises(ConfigError):
             self.project.refresh_settings()

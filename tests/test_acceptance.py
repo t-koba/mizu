@@ -1507,11 +1507,11 @@ class AcceptanceTests(Fixture):
         from mizu.errors import ConfigError
         from mizu.project import check_project_settings
         for policy in ({}, {'allow_nonempty_cache': False}, {'allow_nonempty_cache': True}):
-            check_project_settings({'acceptance': policy})
+            check_project_settings(self.project.config.deployment, {'acceptance': policy})
         for policy in (True, [], {'unknown': True}, {'allow_nonempty_cache': 1},
                        {'allow_nonempty_cache': 'true'}, {'allow_nonempty_cache': None}):
             with self.subTest(policy=policy), self.assertRaisesRegex(ConfigError, 'project.acceptance'):
-                check_project_settings({'acceptance': policy})
+                check_project_settings(self.project.config.deployment, {'acceptance': policy})
         path = self.project.root / 'project.toml'
         path.write_text('roles = ["worker"]\nverify = ["true"]\n[acceptance]\nallow_nonempty_cache = true\n')
         self.project.refresh_settings()

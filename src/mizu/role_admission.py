@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, failure_events,
                queue_facts)
-from mizu_development import project_config
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
@@ -139,7 +138,7 @@ def wake_rule_deadline(project: Project, name: str, current_time: float | None =
         project.prepare_queues(name, project.config)
     if "queue" in event_kinds and queue_facts.due(project, name):
         events.add("queue")
-    base = project_config.wake_base(project, role)
+    base = project.config.deployment.wake_base(project, role)
     if "operator" in event_kinds and base.operator_woke(project.control()):
         events.add("operator")
     deadlines = []
@@ -167,14 +166,14 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
     if role is None or role_name not in project.roles:
         return False
     control = project.control()
-    base = project_config.wake_base(project, role, snapshot)
+    base = project.config.deployment.wake_base(project, role, snapshot)
     if check_jobs.waiting(project, role_name):
         return False
     paused = _scoped_pause.gate_paused(project, role_name, current_time=current_time,
                                        control=control, facts=lambda: observed_facts(project))
     if not control.get("armed") or paused or control.get("draining"):
         return False
-    if project_config.committed_handoff(project, role) is not None:
+    if project.config.deployment.committed_handoff(project, role) is not None:
         return True
     effects = None
     waits_checked = False
@@ -225,4 +224,4 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             raise RuntimeError(f"scheduler evaluator requested unknown fact: {needed!r}")
         return value
 
-    return project_config.evaluate_daemon(read)
+    return project.config.deployment.evaluate_daemon(read)

@@ -11,7 +11,6 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import project_config
 from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
@@ -110,10 +109,10 @@ class ProjectSettings:
             settings = tomllib.loads(raw.decode("utf-8"))
         except (OSError, ValueError, RecursionError, Denied, LimitExceeded) as exc:
             raise ConfigError(f"Cannot read bounded project settings: {self.name}") from exc
-        roles, verify, recorded_batches = check_project_settings(settings)
+        roles, verify, recorded_batches = check_project_settings(self.config.deployment, settings)
         if not roles or any(role not in self.config.roles for role in roles):
             raise ConfigError("Project roles must refer to configured roles")
-        self._queue_preparers, self._consumer_wakes = project_config.bind(
+        self._queue_preparers, self._consumer_wakes = self.config.deployment.bind(
             self.config, settings, roles, read_only=self._settings_read_only)
         self.settings_digest = digest(raw)
         self.settings = settings
@@ -132,7 +131,7 @@ class Project(ProjectSettings):
         #: Current-state index shared by the project's record stores.
         self.ledger = Ledger(self.root)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
-        self.work_items = project_config.open_work_store(self, read_only=read_only)
+        self.work_items = self.config.deployment.open_work_store(self, read_only=read_only)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
@@ -289,14 +288,14 @@ class Project(ProjectSettings):
         progress = snapshot.get("progress")
         progress_count = progress.get("no_progress_count", 0) if isinstance(progress, dict) else 0
         progress_role = progress.get("role") if isinstance(progress, dict) else None
-        progress_view = project_config.progress_status(snapshot, self.config)
+        progress_view = self.config.deployment.progress_status(snapshot, self.config)
         recovery_threshold_due = progress_view["recovery_due"]
         session_scope = session_persistence_scope(self.config, progress_role)
         recovery_status = ("not_due" if not recovery_threshold_due else
                            "due" if session_scope == "persistent" else
                            "not_applicable" if session_scope == "ephemeral" else
                            "conditional" if session_scope == "conditional" else "unknown")
-        work_status = project_config.work_status(self, snapshot)
+        work_status = self.config.deployment.work_status(self, snapshot)
         try:
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(
@@ -410,10 +409,10 @@ def check_recorded_batches(value) -> dict[str, tuple[str, ...]]:
 
 
 def check_project_settings(
-        settings) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, tuple[str, ...]]]:
+        deployment, settings) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, tuple[str, ...]]]:
     """Validate the complete operator-owned project.toml schema in one place."""
     keys(settings, {"roles", "verify", "attributes", "recorded_batches",
-                    "acceptance", *project_config.KEYS}, "project")
+                    "acceptance", *deployment.KEYS}, "project")
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")
@@ -422,7 +421,7 @@ def check_project_settings(
     keys(acceptance, {"allow_nonempty_cache"}, "project.acceptance")
     if type(acceptance.get("allow_nonempty_cache", False)) is not bool:
         raise ConfigError("project.acceptance.allow_nonempty_cache must be boolean")
-    project_config.validate(settings, roles, verify)
+    deployment.validate(settings, roles, verify)
     return roles, verify, check_recorded_batches(settings.get("recorded_batches"))
 
 

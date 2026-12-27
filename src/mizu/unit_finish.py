@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
-from mizu_development import project_config
 from .config import BOUND_OUTCOME, outcome_effects
 from .errors import Denied, LimitExceeded
 from .fs import now, write_json
@@ -62,7 +61,7 @@ class ContextFinishMixin:
             return self._seal(answer)
         effects = outcome_effects(self.config, self.role)
         seal = BOUND_OUTCOME if self.bound_hit is not None else args["outcome"]
-        receipt = project_config.validate_finish_declaration(self, args, effects)
+        receipt = self.config.deployment.validate_finish_declaration(self, args, effects)
         raw_handles = args.get("ack_events", [])
         routed_failures = {event["ack_token"]: event
                            for event in getattr(self, "failure_events", ())}
@@ -129,7 +128,7 @@ class ContextFinishMixin:
         # Host-recorded effective effects at action: the seal outcome resolved
         # under the sealing role's current configuration. Never model-supplied.
         args = {**args, "finish_effects": effects.pin(seal)}
-        wait = project_config.resolve_parking(self, args)
+        wait = self.config.deployment.resolve_parking(self, args)
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.
         return self._seal({"state": "", **args, "wait_seconds": wait, **receipt})

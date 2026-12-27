@@ -16,7 +16,6 @@ from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import now, safe_read
 from .wake_evidence import WakeSample
-from mizu_development import project_config
 
 # These records are small control-plane facts, never histories or logs.
 RECORD_BYTES = 65536
@@ -234,7 +233,7 @@ def _snapshot(base: WakeSample, config, role_name) -> dict:
         "id": snapshot["id"], "code_digest": snapshot["code_digest"],
         "created_at": snapshot["created_at"], "outcome": snapshot["outcome"],
         "wake_at": snapshot.get("wake_at"),
-        "progress": project_config.progress_status(snapshot, config, role_name)["record"],
+        "progress": config.deployment.progress_status(snapshot, config, role_name)["record"],
     }}
 
 
@@ -259,7 +258,7 @@ def explain(config, project, role_name: str) -> dict:
     role = config.roles[role_name]
     base = WakeSample(project, role)
     snapshot = _snapshot(base, config, role_name)
-    disposition = (project_config.progress_disposition(base.record, config, role_name)
+    disposition = (config.deployment.progress_disposition(base.record, config, role_name)
                    if base.observer or snapshot["status"] == "current" else "unavailable")
     health = _role_record(project, role_name, "health",
                           ("consecutive_failures", "last_run", "updated_at"))

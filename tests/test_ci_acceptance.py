@@ -318,7 +318,7 @@ class CIAcceptanceTests(Fixture):
             ci_acceptance.policy(spec, [])
 
     def test_policy_parser_requires_complete_explicit_bounded_mapping(self):
-        check_project_settings(self.project.settings)
+        check_project_settings(self.project.config.deployment, self.project.settings)
         for modify in (lambda p: p.pop('version'),
                        lambda p: p.update(schema=2),
                        lambda p: p.update(acceptance_scope='unknown'),
@@ -331,7 +331,7 @@ class CIAcceptanceTests(Fixture):
             spec = copy.deepcopy(self.spec)
             modify(spec)
             with self.subTest(spec=spec), self.assertRaises(ConfigError):
-                check_project_settings({**self.project.settings, 'ci_acceptance': spec})
+                check_project_settings(self.project.config.deployment, {**self.project.settings, 'ci_acceptance': spec})
         cli = parser().parse_args(['ci-acceptance', 'sample', '--snapshot', self.snapshot['id'],
             '--publication-id', self.selectors['publication_id'], '--run', '123', '--attempt', '1'])
         self.assertEqual(cli.attempt, 1)

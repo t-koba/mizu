@@ -1175,9 +1175,8 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             continue
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
-    from mizu_development import project_config
     (host_record_ids, work_item_ids, work_item_skipped_paths, receipt_ids,
-     receipt_proof_ids) = project_config.retention_roots(
+     receipt_proof_ids) = project.config.deployment.retention_roots(
          project, manifests, skipped_references)
     queue_ids: set[str] = set()
     for declaration in project.config.queues.values():
@@ -1745,7 +1744,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
             raise Denied("Checkpoint omitted unsupported filesystem objects")
         # Parse operator-owned fields before publishing a usable project.
         settings = tomllib.loads(settings_bytes(stage).decode("utf-8"))
-        roles, _, _ = check_project_settings(settings)
+        roles, _, _ = check_project_settings(config.deployment, settings)
         if not roles or any(r not in config.roles for r in roles):
             raise Denied("Backup roles are not configured on this installation")
         read_goal(
@@ -1762,8 +1761,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    "wake_generation": uuid.uuid4().hex, "reason": "Restored checkpoint; operator review required"})
         atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
         store.publish(checkpoint)
-        from mizu_development import project_config
-        project_config.validate_restored_history(stage, store, config, max_members)
+        config.deployment.validate_restored_history(stage, store, config, max_members)
         _check_project_paths(identities)
         if finalize is not None:
             finalize(parent, stage)
