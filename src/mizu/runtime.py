@@ -42,7 +42,7 @@ from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
 from . import context_join_tools
-from mizu_development import installed_tools
+from mizu_development import project_config
 from .context_grant_read_tools import ContextGrantReadToolsMixin
 from .engine_admission import EngineAdmissionMixin
 from .engine_dispatch import EngineDispatchMixin
@@ -114,7 +114,7 @@ def _is_observational_operation(operation: str, arguments: dict, result=None) ->
             return True
         if arguments.get("action") == "result":
             return not (isinstance(result, dict) and result.get("status") in check_jobs.TERMINAL_WAKE_STATUSES)
-    if operation in OBSERVATIONAL_OPS or installed_tools.is_observational(operation, result):
+    if operation in OBSERVATIONAL_OPS or project_config.is_observational_tool(operation, result):
         return True
     replay_argument = REPLAYABLE_READ_ARGUMENTS.get(operation)
     return replay_argument is not None and replay_argument in arguments
@@ -225,7 +225,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self._activity_max_requests = 0
         self._activity_reaped_requests = 0
         self.request_failure_pending = False
-        self.driver_activity = installed_tools.RunActivity()
+        self.driver_activity = project_config.new_run_activity()
         self.transport_idle_deadline = started + config.limits.model_request_seconds
         # Never hold mutex in transport polling: handle holds it while joining.
         self.joins_idle = threading.Event()
@@ -499,7 +499,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                         self.wrap_up_tools += 1
             if operation == DRIVER_CALL_OPERATION:
                 validate(arguments, DRIVER_CALL_SCHEMA)
-            elif operation != "finish" and operation not in installed_tools.HANDLERS:
+            elif operation != "finish" and not project_config.has_tool_handler(operation):
                 # Seal and installed handlers validate on direct dispatch too.
                 validate(arguments, DEFINITIONS[operation][1])
             self.operation_active.set()
@@ -601,7 +601,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "verify": ContextCheckToolsMixin._op_verify, "check_job": ContextCheckToolsMixin._op_check_job,
         "fetch": ContextWebToolsMixin._op_fetch, "probe": ContextWebToolsMixin._op_probe, "search": ContextWebToolsMixin._op_search, "feed_updates": ContextWebToolsMixin._op_feed_updates,
         "snapshot_note_read": ContextGrantReadToolsMixin._op_snapshot_note_read,
-        **installed_tools.HANDLERS,
+        **project_config.tool_handlers(),
         "report_read": ContextGrantReadToolsMixin._op_report_read,
         "queue_write": ContextKernelToolsMixin._op_queue_write,
         "queue_read": ContextKernelToolsMixin._op_queue_read,

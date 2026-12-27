@@ -62,6 +62,95 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def reservation_reads():
+    """Deployment reservation reads for host protocol composition."""
+    from . import installed_tools
+
+    return installed_tools.RESERVATION_READS
+
+
+def tool_definitions():
+    """Deployment tool definitions for host protocol composition."""
+    from . import installed_tools
+
+    return installed_tools.DEFINITIONS
+
+
+def indirect_capabilities():
+    from . import installed_tools
+
+    return installed_tools.INDIRECT_CAPABILITIES
+
+
+def granted_manuals():
+    from . import installed_tools
+
+    return installed_tools.GRANTED_MANUALS
+
+
+def tool_definition(name, config, role):
+    from . import installed_tools
+
+    return installed_tools.definition(name, config, role)
+
+
+def has_tool_definition(name):
+    from . import installed_tools
+
+    return name in installed_tools.DEFINITIONS
+
+
+def finish_contract(config, role, can_wait):
+    """Deployment finish wire contract for host protocol composition."""
+    from .finish_protocol import contract
+
+    return contract(config, role, can_wait)
+
+
+def finish_effect_contract(outcomes, config, role):
+    from .finish_protocol import effect_contract
+
+    return effect_contract(outcomes, config, role)
+
+
+def finish_deadline_fact(config, role, field=True):
+    from .finish_protocol import deadline_fact
+
+    return deadline_fact(config, role, field=field)
+
+
+def finish_carries_handoff(role, outcomes, effects):
+    from .finish_protocol import carries_handoff
+
+    return carries_handoff(role, outcomes, effects)
+
+
+def is_observational_tool(operation, result):
+    from . import installed_tools
+
+    return installed_tools.is_observational(operation, result)
+
+
+def new_run_activity():
+    """Deployment run-activity tracker for host runtime bookkeeping."""
+    from . import installed_tools
+
+    return installed_tools.RunActivity()
+
+
+def tool_handlers():
+    """Deployment installed tool handlers for host dispatch."""
+    from . import installed_tools
+
+    return installed_tools.HANDLERS
+
+
+def has_tool_handler(operation):
+    from . import installed_tools
+
+    return operation in installed_tools.HANDLERS
+
+
 def shared_families():
     """Deployment shared-record families for host delivery settlement."""
     from .work_wait_results import SHARED
