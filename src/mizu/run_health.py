@@ -454,13 +454,18 @@ def record_deferred_unit(project, role_name):
                        {**health, MISSING_FINISH_COUNT_FACT: 0, "updated_at": now()})
 
 
-def _finish_only(activity) -> bool | None:
-    """Classify complete tool counts; missing finish evidence is not a negative."""
+def _finish_only(activity, *, require_finish=True) -> bool | None:
+    """Classify complete tool counts.
+
+    Stored activity must positively include finish. Live sealing may pass
+    ``require_finish=False`` because the host operation being sealed is the
+    finish itself; absence of its count is not evidence of another tool.
+    """
     if (not isinstance(activity, dict) or type(activity.get("schema")) is not int or activity["schema"] != 1
             or any(activity.get(key, False) is not False for key in ("truncated", "counts_truncated", "incomplete"))):
         return None
     counts = activity.get("counts")
-    if not isinstance(counts, dict) or not 0 < len(counts) <= 128:
+    if not isinstance(counts, dict) or len(counts) > 128 or (require_finish and not counts):
         return None
     other = False
     for key, value in counts.items():
@@ -469,12 +474,16 @@ def _finish_only(activity) -> bool | None:
             return None
         if key.startswith("tool_call:") and key != "tool_call:finish" and value:
             other = True
-    return not other if counts.get("tool_call:finish") else None
+    return not other if counts.get("tool_call:finish") or not require_finish else None
 
 
-def finish_only_activity(activity) -> bool:
-    """Live activity may still have an open request; only positive evidence counts."""
-    return _finish_only(activity) is True
+def finish_only_activity(activity, *, require_finish=True) -> bool:
+    """Whether complete activity proves only finish was called.
+
+    The default is the stored-evidence rule. Live sealing passes
+    ``require_finish=False`` (see ``_finish_only``).
+    """
+    return _finish_only(activity, require_finish=require_finish) is True
 
 
 def record_sealed_unit(project, role_name, run_id, activity, *, at=None):

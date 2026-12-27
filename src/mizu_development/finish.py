@@ -228,7 +228,7 @@ def resolve_parking(context, finished) -> int:
             and not check and not finished.get("ack_events")
             and manages_work(parking_role(context.config, context.role))):
         from mizu.run_health import finish_only_activity
-        if finish_only_activity(context.activity_summary()):
+        if finish_only_activity(context.activity_summary(), require_finish=False):
             return limits.default_wait_seconds
     return wait
 
