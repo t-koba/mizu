@@ -89,6 +89,12 @@ def valid_parent(project, parent) -> bool:
     return True
 
 
+def committed_handoff(project, role):
+    """A committed successor preempts ordinary demand only for its writer."""
+    from mizu.pending_units import ready
+    return ready(project.snapshots, role.name) if role.workspace == "write" else None
+
+
 def bind_handoff(project, role, expected):
     """Interpret only the source seal of an admitted, still-current root."""
     from mizu.pending_units import bind

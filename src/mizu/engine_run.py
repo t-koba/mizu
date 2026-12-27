@@ -35,7 +35,7 @@ from .fs import canonical, digest, lock, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts, record_sealed_unit)
-from mizu_development.finish import bind_handoff, writer_progress
+from mizu_development.finish import bind_handoff, committed_handoff, writer_progress
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context, Project
@@ -395,7 +395,7 @@ class EngineRunMixin:
             # ownership until settlement so no peer recovers a live start.
             continuation_owner.enter_context(lock(
                 project.root / "locks" / f"continuation-{role_name}.lock", blocking=False))
-            if pending_units.committed_handoff(project, role) != pending_units.identity(intent):
+            if committed_handoff(project, role) != pending_units.identity(intent):
                 return None, None, None, {"skipped": "stale-continuation"}
         admission_elapsed, recovery = self._admit(project, role_name, role, stack, wait=retry_busy,
                                        enqueue=enqueue_busy, observation_sink=record_admission,
@@ -407,7 +407,7 @@ class EngineRunMixin:
             return continuation, admission_elapsed, recovery, None
         # A yield may have committed while this ordinary wake queued.
         # Do not allocate a different identity for the same demand.
-        if pending_units.committed_handoff(project, role):
+        if committed_handoff(project, role):
             return None, admission_elapsed, None, {"skipped": "continuation-pending"}
         return None, admission_elapsed, recovery, None
 
@@ -488,7 +488,7 @@ class EngineRunMixin:
                            + " until " + _epoch_text(hold["wait_until"])
                            + "; no model slot acquired")
         self._check_admission(project)
-        intent = pending_units.committed_handoff(project, role)
+        intent = committed_handoff(project, role)
         lock_diagnostics.phase("editor-ingestion")
         editor.ingest(project)
         return intent

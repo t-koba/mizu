@@ -10,14 +10,14 @@ import datetime as dt
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, failure_events, pending_units,
+from . import (check_jobs, failure_events,
                queue_facts)
 from mizu_development.scheduling import evaluate_daemon
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
 from .errors import Denied, LimitExceeded
-from mizu_development.finish import WakeBase
+from mizu_development.finish import WakeBase, committed_handoff
 
 if TYPE_CHECKING:
     from .project import Project
@@ -174,7 +174,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
                                        control=control, facts=lambda: observed_facts(project))
     if not control.get("armed") or paused or control.get("draining"):
         return False
-    if pending_units.committed_handoff(project, role) is not None:
+    if committed_handoff(project, role) is not None:
         return True
     effects = None
     waits_checked = False
