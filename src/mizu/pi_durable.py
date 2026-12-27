@@ -13,6 +13,7 @@ never blindly repeated.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import time
 from pathlib import Path
@@ -425,8 +426,10 @@ class PiDurableDriver:
         context.model_evidence = {"profile": profile, **model, "engine": ENGINE, "requests": 0,
                                   "request_unit": "model_request", "usage": [], "usage_known": False,
                                   "usage_observations": []}
-        with Bridge(context.handle, tools,
-                    timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
+        thinking_level = options.get("thinkingLevel")
+        with (_capture_usage(context, model, thinking_level),
+              Bridge(context.handle, tools, timeout=self.config.limits.model_request_seconds,
+                     on_close=context.cancel_operations) as bridge):
             if "input_history" in context.role.capabilities:
                 from . import input_history
                 input_history.capture_contexts(context, [(policy, "system"), (tools, "tools")],
@@ -486,12 +489,22 @@ class PiDurableDriver:
                 reported = json.loads(result.stdout.strip())
             except (ValueError, UnicodeError) as exc:
                 raise ProtocolError("Durable launcher returned an invalid result") from exc
-            interpret_result(reported, context, model, options.get("thinkingLevel"))
+            interpret_result(reported, context, model, thinking_level)
             context.check_deadlines()
             if getattr(context, 'recovery_probe', False):
                 context.model_evidence['settled'] = True
             return {**context.model_evidence, "opening_head": reported.get("openingHead"),
                     "seconds": round(time.monotonic() - started, 3)}
+
+
+@contextmanager
+def _capture_usage(context, model, thinking_level):
+    """Keep host reports after bridge teardown if no valid settlement arrived."""
+    try:
+        yield
+    finally:
+        if context.execution_attempt not in context.durable_attempt_evidence:
+            _record_launcher_evidence({}, context, model, thinking_level)
 
 
 def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
@@ -508,26 +521,22 @@ def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
         items = sorted((key, value) for key, value in context.runtime_usage.items() if key[0] == attempt)
         admitted = sum(dispatch == attempt for dispatch, _ in context.request_sequences)
         models = [context.runtime_models.get(key, {}) for key, _ in items]
-    requests = reported.get("requests")
-    if type(requests) is not int or requests < 0:
-        requests = 0
-    if items or not requests:
-        requests = admitted
     if items:
         usage = [value for _, value in items]
         observations = [{"usage": value, "provider": identity.get("provider"), "model": identity.get("model")}
                         for value, identity in zip(usage, models)]
         observed_models = [identity for identity in models if identity] or [{**model, "thinkingLevel": thinking_level}]
-        usage_known = len(usage) == requests
+        usage_known = len(usage) == admitted
     else:
         # One launcher delta can cover multiple provider requests.
         delta = reported.get("usage")
-        usage = [dict(delta)] if isinstance(delta, dict) else []
+        usage = [dict(delta)] if admitted and isinstance(delta, dict) else []
         observed_models = [{**model, "thinkingLevel": thinking_level}] if usage else []
         observations = [{"usage": usage[0], **model}] if usage else []
-        usage_known = bool(usage)
+        count = reported.get("requests")
+        usage_known = bool(usage) and type(count) is int and count == admitted
     attempts = context.durable_attempt_evidence
-    attempts[attempt] = {"requests": requests, "usage": usage,
+    attempts[attempt] = {"requests": admitted, "usage": usage,
                          "usage_known": usage_known, "observed_models": observed_models,
                          "usage_observations": observations}
 

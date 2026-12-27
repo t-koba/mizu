@@ -570,6 +570,10 @@ zero. A valid count is retained even if token observations are absent; in that
 case usage is unknown. Only explicit observations supply token totals. Group
 run counts can overlap when one run used multiple models; `totals.runs` and total
 unknown-run counters count unique canonical runs.
+Pi-durable counts host admissions even when the launcher fails. Per-request
+reports survive transport errors; if none arrived, a launcher token delta can
+supply usage for an admitted dispatch. A missing or conflicting launcher count
+leaves that delta’s coverage unknown, without changing the admission count.
 Token observations, logical admissions and external quota facts are distinct;
 none is a bill or a remaining-quota reservation.
 

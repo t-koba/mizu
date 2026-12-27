@@ -592,10 +592,10 @@ class PolicyTests(Fixture):
                                          "reason": "spent", "requests": 5,
                                          "usage": {"input": 10, "output": 5}}, context, model, None)
         self.assertEqual(context.bound_hit, "requests")
-        # The bound-exhausted path keeps launcher accounting, like the done path.
-        # Fallback usage stays in raw provider shape so usage accounting counts it.
-        self.assertEqual(context.model_evidence["requests"], 5)
-        self.assertTrue(context.model_evidence["usage_known"])
+        # A conflicting launcher count cannot replace the admission or prove
+        # complete coverage, but the raw delta still contributes to totals.
+        self.assertEqual(context.model_evidence["requests"], 1)
+        self.assertFalse(context.model_evidence["usage_known"])
         self.assertEqual(context.model_evidence["usage"][0]["input"], 10)
         self.assertEqual(context.model_evidence["usage"][0]["output"], 5)
         self.assertEqual(normalize(context.model_evidence["usage"][0], "pi-durable")["input_tokens"], 10)
@@ -606,7 +606,7 @@ class PolicyTests(Fixture):
             pi_durable.interpret_result({"durable_result": True, "status": "future-status"},
                                          context, model, None)
         pi_durable.interpret_result({"durable_result": True, "status": "done",
-                                     "finish_called": True, "requests": 2,
+                                     "finish_called": True, "requests": 1,
                                      "usage": {"input": 3, "output": 4}},
                                     context, model, None)
         self.assertTrue(context.model_evidence["usage_known"])
@@ -1722,6 +1722,10 @@ class TransportRefusalTests(Fixture):
         def consume_wall(*args, **kwargs):
             # The transport run consumed the unit's remaining wall, so the
             # host's own bound is what ends the unit.
+            context.handle("_budget", {"sequence": 1})
+            context.handle("_model_usage", {"sequence": 1, "usage": {"input": 7}, "model": model})
+            context.handle("_request_done", {"sequence": 1})
+            context.handle("_budget", {"sequence": 2})
             context.deadline = time.monotonic() - 1
             return result
 
@@ -1735,6 +1739,9 @@ class TransportRefusalTests(Fixture):
         # The bound is the cause and the fault the run recorded beside it is
         # named too: a bare deadline would hide the pipe thread that
         # outlived the stop bound, which is the case the rule exists for.
+        self.assertEqual(context.model_evidence["requests"], 2)
+        self.assertEqual(context.model_evidence["usage_observations"], [{"usage": {"input": 7}, **model}])
+        self.assertFalse(context.model_evidence["usage_known"])
         self.assertIn("Whole-unit wall deadline exhausted", str(raised.exception))
         self.assertIn("outlived the stop bound", str(raised.exception))
         self.assertIn("mizu-output", str(raised.exception))
