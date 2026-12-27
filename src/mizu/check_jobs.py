@@ -22,7 +22,7 @@ from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
-from .ledger import generation as _domain_generation
+from .ledger import generation as _index_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
 
@@ -972,7 +972,7 @@ def _release_locked(project, ids, *, protect=frozenset()):
             # Close the probe before removal (Windows cannot unlink an open
             # CRT lock file). check-jobs.lock still excludes execution: a stale
             # runner must re-read the terminal/missing job before starting.
-            with project.ledger.write('check_jobs', [job_id]):
+            with project.ledger.write(job_id):
                 shutil.rmtree(directory)
             original_id = job.get('shared_job')
             if isinstance(original_id, str):
@@ -1343,7 +1343,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 write_job(project, job_id, job)
                 os.utime(root(project), None)
             except BaseException:
-                with project.ledger.write('check_jobs', [job_id]):
+                with project.ledger.write(job_id):
                     shutil.rmtree(directory, ignore_errors=True)
                 raise
             for record in superseded:
@@ -1772,7 +1772,7 @@ def _withdraw_locked(project, job_id, *, role, replaced_by=None):
         raw['status'] = 'cancelled'
         write_job(project, job_id, raw)
     if not interested:
-        with project.ledger.write('check_jobs', [original_id]):
+        with project.ledger.write(original_id):
             write_json(root(project) / original_id / 'cancel.json', {'requested_at': now()})
     os.utime(root(project), None)
     return {**summary(read(project, job_id), project), 'cancel_requested': True}
@@ -2328,7 +2328,7 @@ def set_wait(project, role, job_id, wait_until=None, *, continuation=None):
         if continuation is not None:
             record['continuation'] = {k: continuation[k] for k in ('run', 'snapshot', 'code_digest', 'summary', 'state') if k in continuation}
         name = role + '.wait.json'
-        with project.ledger.write('check_jobs', [name]):
+        with project.ledger.write(name):
             write_json(root(project) / name, record)
         if previous_id is not None and previous_id != job_id:
             _release_wait_target(project, previous_id)
@@ -2387,7 +2387,7 @@ def clear_wait(project, role):
     name = role + '.wait.json'
     with lock(project.root / 'locks/check-jobs.lock'):
         previous_id = _wait_job_id(project, role)
-        with project.ledger.write('check_jobs', [name]):
+        with project.ledger.write(name):
             (root(project) / name).unlink(missing_ok=True)
         _release_wait_target(project, previous_id)
 
@@ -2458,8 +2458,8 @@ def completion_position(project):
     position. Failure: an unavailable index fails the read, never a silent
     fallback to zero.
     """
-    with project.ledger.read('check_jobs', locked=False) as db:
-        return CompletionPosition(_completion_high(db), _domain_generation(db, 'check_jobs'))
+    with project.ledger.read(locked=False) as db:
+        return CompletionPosition(_completion_high(db), _index_generation(db))
 
 
 @dataclasses.dataclass
@@ -2500,8 +2500,8 @@ _STEER_CHANGES_QUERY = (
 
 def _steer_changes(project, role, cursor):
     """Read one bounded page of this role's creation-ordered completions."""
-    with project.ledger.read('check_jobs', locked=False) as db:
-        generation = _domain_generation(db, 'check_jobs')
+    with project.ledger.read(locked=False) as db:
+        generation = _index_generation(db)
         # Only positions from this index generation are comparable. On a
         # rebuild or private repair, re-enroll and let `already` deduplicate.
         if cursor.generation != generation:
@@ -2656,7 +2656,7 @@ def mark_wake_delivered(project, role, ids, run):
             if job.get('role') != role:
                 raise Denied('Check wake belongs to another role')
             if _automatic_wake_pending(project, job):
-                with project.ledger.write('check_jobs', [job_id]):
+                with project.ledger.write(job_id):
                     write_json(root(project) / job_id / 'wake.json',
                                {'id': job_id, 'role': role, 'run': run})
 

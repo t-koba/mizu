@@ -15,7 +15,6 @@ from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
-from .check_job_index import CHECK_JOBS, CheckJobSource
 from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
@@ -123,9 +122,7 @@ class Project(ProjectSettings):
         # The queue store is project-local and built on first use.
         self._kernel_queues = None
         self.snapshots = open_store(self.root, config, create_dirs=not read_only)
-        #: Current-state index shared by the project's record stores.
-        self.ledger = Ledger(self.root)
-        self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
+        self.ledger = Ledger(self)
         self.config.deployment.attach_stores(self, read_only=read_only)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",

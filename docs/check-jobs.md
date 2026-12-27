@@ -299,10 +299,9 @@ one-day maximum caps the configured fallback cadence; a runner that is still
 active can extend the effective recovery time. Operators may choose a faster
 whole-second interval when appropriate. Changing this service policy does not change daemon
 readiness or claim lower idle cost; the default preserves the existing cadence.
-Current job state lives in the project ledger index (`ledger.sqlite3`, domain
-`check_jobs`): job rows hold the exact record, role, status, acknowledgement
+Current job state lives in the project check-job index (`ledger.sqlite3`): job rows hold the exact record, role, status, acknowledgement
 and wake marker, evidence validity, and a derived source/input lifecycle key.
-Reverse `shared_job` edges are indexed; a separate table in the same domain
+Reverse `shared_job` edges are indexed; a separate table in the same index
 tracks retained wait IDs (including waits for roles no longer configured). Records and evidence are validated when a job is written,
 when the index is built and in `mizu work-items PROJECT --audit` (section
 `check_jobs`), never on a read. Runner recovery acts only on jobs whose row

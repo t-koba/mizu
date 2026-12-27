@@ -559,14 +559,11 @@ class QueueWorkStore(WorkItems):
                     if path.exists():
                         path.unlink(missing_ok=True)
                         repaired = True
-        jobs = None
-        if "check_jobs" in self._ledger.domains:
-            with lock(self.root / "locks" / "check-jobs.lock"):
-                jobs = check_job_index.audit(self._ledger, repair=repair, sample_limit=work_bounds.MAX_PAGE_ROWS)
+        with lock(self.root / "locks" / "check-jobs.lock"):
+            jobs = check_job_index.audit(self._ledger, repair=repair, sample_limit=work_bounds.MAX_PAGE_ROWS)
         return {"items": count + len(errors), "index": "history",
-                "consistent": not errors and (jobs is None or jobs["consistent"]),
-                "repaired": repaired or bool(jobs and jobs["repaired"]),
-                **({"check_jobs": jobs} if jobs is not None else {}),
+                "consistent": not errors and jobs["consistent"],
+                "repaired": repaired or jobs["repaired"], "check_jobs": jobs,
                 "corrupt": [{"id": item_id, "error": str(exc)}
                             for item_id, exc in errors[:work_bounds.MAX_PAGE_ROWS]],
                 "corrupt_count": len(errors)}

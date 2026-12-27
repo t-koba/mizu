@@ -530,9 +530,11 @@ journal, `synchronous=FULL`, the durable writer connection retained by the
 Ledger owner, and the configured lock timeout as busy timeout) remains the
 current-state index of check jobs, described in [check jobs](check-jobs.md).
 Unlocked readers use independent short-lived connections. Closing the Ledger
-owner releases its writer handle; intent commits remain FULL and durable. The
-work domain no longer uses this index: no work-item table, intent or change
-counter is read or written.
+owner releases its writer handle; intent commits remain FULL and durable. A
+locked rebuild replaces all derived tables and the completion cursor generation
+in one transaction. A failed rebuild leaves the previous generation intact.
+Unlocked readers replay pending intents in a private copy, or rebuild directly
+from job and wait files in memory when the index is missing or outdated.
 
 The CLI's change feed reads the work history, not any index: it takes each
 item's latest sequence from the validated history inventory, orders by

@@ -315,7 +315,7 @@ class SteerTests(SteerFixture):
         self.assertEqual(check_jobs.steer_pending(self.project, 'worker', presented, cursor=cursor), [])
         self.assertEqual((cursor.floor, cursor.generation), (position.seq, position.generation))
 
-        self.project.ledger.rebuild('check_jobs')
+        self.project.ledger.rebuild()
         rebuilt = check_jobs.completion_position(self.project)
         self.assertEqual(rebuilt.seq, 1)
         self.assertNotEqual(rebuilt.generation, position.generation)
@@ -397,7 +397,7 @@ class SteerTests(SteerFixture):
                 check_jobs.save_execution(self.project, {
                     **record, 'status': 'cancelled', 'finished_at': check_jobs.now()})
         expected = [job['id'] for job in reversed(jobs)]
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             seq_order = [row[0] for row in db.execute(
                 'SELECT job_id FROM check_completion_changes WHERE role=? ORDER BY seq',
                 ('worker',))]
@@ -461,7 +461,7 @@ class SteerTests(SteerFixture):
         check_jobs.acknowledge(self.project, 'worker', acknowledged)
         for job_id in acknowledged:
             self.assertTrue(check_jobs.read(self.project, job_id)['acknowledged'])
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             rows = db.execute('SELECT COUNT(*) FROM check_completion_changes').fetchone()
         self.assertGreaterEqual(rows[0], check_jobs.MAX_CHECK_STEER_CHANGE_ROWS)
 
@@ -501,7 +501,7 @@ class SteerTests(SteerFixture):
             return (base + dt.timedelta(seconds=next(ticks))).isoformat(timespec='seconds')
 
         seed = case.job()
-        with case.project.ledger.read('check_jobs', locked=True) as db:
+        with case.project.ledger.read(locked=True) as db:
             columns = [row[1] for row in db.execute('PRAGMA table_info(check_jobs)')]
             slots = {name: index for index, name in enumerate(columns)}
             template = db.execute('SELECT * FROM check_jobs WHERE id=?',
@@ -528,7 +528,7 @@ class SteerTests(SteerFixture):
             # index-bounded reads during _steer_changes, not how the
             # fixture rows were committed, so one commit is equivalent.
             rows = [prepared(job_id, created_at) for job_id, created_at in entries]
-            with case.project.ledger.read('check_jobs', locked=True) as db:
+            with case.project.ledger.read(locked=True) as db:
                 db.executemany(insert_sql, rows)
                 db.executemany(change_sql,
                                [('worker', job_id, created_at)
@@ -592,7 +592,7 @@ class SteerTests(SteerFixture):
             [row['id'] for row in full])
 
         before = check_jobs.completion_position(case.project)
-        with case.project.ledger.read('check_jobs', locked=True) as db:
+        with case.project.ledger.read(locked=True) as db:
             dropped = retained_ids[small:]
             marks = ','.join('?' * len(dropped))
             db.execute(f'DELETE FROM check_completion_changes WHERE job_id IN ({marks})', dropped)
@@ -602,7 +602,7 @@ class SteerTests(SteerFixture):
         small_pages, small_steps = measured_pages()
         self.assertEqual(small_pages, pages)
 
-        with case.project.ledger.read('check_jobs', locked=False) as db:
+        with case.project.ledger.read(locked=False) as db:
             plan = db.execute(
                 'EXPLAIN QUERY PLAN ' + check_jobs._STEER_CHANGES_QUERY
                 + ' AND (c.created_at, c.job_id) < (?, ?)'
@@ -627,12 +627,12 @@ class SteerTests(SteerFixture):
         self.assertEqual(check_jobs.run_one(self.project, threading.Event(),
                                             sandbox_factory=FakeSandbox)['status'], 'completed')
         shared = check_jobs.submit(self.context())
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             changes = db.execute('SELECT role, job_id FROM check_completion_changes '
                                  'ORDER BY seq').fetchall()
         self.assertEqual(changes, [('worker', original['id']), ('worker', shared['id'])])
-        self.project.ledger.rebuild('check_jobs')
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        self.project.ledger.rebuild()
+        with self.project.ledger.read(locked=False) as db:
             rebuilt = db.execute('SELECT role, job_id FROM check_completion_changes '
                                  'ORDER BY seq').fetchall()
         self.assertEqual(set(rebuilt), set(changes))
@@ -651,9 +651,9 @@ class SteerTests(SteerFixture):
         raw['detached'] = True
         raw['acknowledged'] = False
         path.write_text(json.dumps(raw), encoding='utf-8')
-        self.project.ledger.rebuild('check_jobs')
+        self.project.ledger.rebuild()
         self.assertEqual(check_jobs.read(self.project, shared['id'])['status'], 'cancelled')
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             rows = db.execute('SELECT role, job_id FROM check_completion_changes WHERE job_id=?',
                               (shared['id'],)).fetchall()
         self.assertEqual(rows, [('worker', shared['id'])])

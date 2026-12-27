@@ -17,7 +17,7 @@ from mizu.fs import FileChanged, lock
 def rows(root):
     with contextlib.closing(sqlite3.connect(root / ledger.NAME)) as db, db:
         return (db.execute("SELECT * FROM check_jobs ORDER BY id").fetchall(),
-                db.execute("SELECT key FROM intents WHERE domain='check_jobs'").fetchall())
+                db.execute("SELECT key FROM intents").fetchall())
 
 
 class CheckJobIndexTests(Fixture):
@@ -38,7 +38,7 @@ class CheckJobIndexTests(Fixture):
             pass
 
     def build(self):
-        with self.project.ledger.read('check_jobs', locked=True):
+        with self.project.ledger.read(locked=True):
             pass
         return rows(self.project.root)
 
@@ -57,15 +57,7 @@ class CheckJobIndexTests(Fixture):
     def test_crash_between_file_and_row_is_repaired_by_the_next_locked_use(self):
         job = self.queue()
         self.build()
-        original, calls = ledger.Ledger._repair, []
-
-        def crash_on_replay(self, db, names, *, recover):
-            calls.append(names)
-            if len(calls) == 2:  # The first is the preparation before the intent exists.
-                raise RuntimeError('crash')
-            return original(self, db, names, recover=recover)
-
-        with patch.object(ledger.Ledger, '_repair', crash_on_replay):
+        with patch.object(check_job_index, 'replace', side_effect=RuntimeError('crash')):
             with self.assertRaises(RuntimeError):
                 with lock(self.project.root / 'locks/check-jobs.lock'):
                     acceptance.write_job(self.project, job['id'], {**check_jobs.raw_read(self.project, job['id']),
@@ -80,40 +72,40 @@ class CheckJobIndexTests(Fixture):
         job = self.queue()
         self.project.set_control(paused=False)
         self.run_all()
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             created = db.execute('SELECT created_at FROM check_jobs WHERE id=?',
                                  (job['id'],)).fetchone()[0]
             changes = db.execute('SELECT seq, role, job_id, created_at '
                                  'FROM check_completion_changes').fetchall()
-            schema = db.execute("SELECT value FROM meta WHERE key='check_jobs.schema'").fetchone()[0]
-        self.assertEqual(schema, check_job_index.CHECK_JOBS.schema)
+            schema = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()[0]
+        self.assertEqual(schema, check_job_index.SCHEMA)
         self.assertEqual(changes, [(1, 'worker', job['id'], created)])
-        expected = self.project.ledger.snapshot('check_jobs')
+        expected = self.project.ledger.snapshot()
         forget_ledger(self.project.root)
         self.build()
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             rebuilt = db.execute('SELECT seq, role, job_id, created_at '
                                  'FROM check_completion_changes').fetchall()
             indexes = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='index'")}
         self.assertEqual(rebuilt, changes)
         self.assertNotIn('check_completion_changes_created', indexes)
-        self.assertEqual(self.project.ledger.snapshot('check_jobs'), expected)
+        self.assertEqual(self.project.ledger.snapshot(), expected)
 
     def test_rebuild_changes_generation_without_changing_the_snapshot(self):
         job = self.queue()
         self.project.set_control(paused=False)
         self.run_all()
-        expected = self.project.ledger.snapshot('check_jobs')
-        with self.project.ledger.read('check_jobs', locked=False) as db:
-            first = ledger.generation(db, 'check_jobs')
+        expected = self.project.ledger.snapshot()
+        with self.project.ledger.read(locked=False) as db:
+            first = ledger.generation(db)
         self.assertEqual(len(first), 32)
-        self.project.ledger.rebuild('check_jobs')
-        with self.project.ledger.read('check_jobs', locked=False) as db:
-            second = ledger.generation(db, 'check_jobs')
+        self.project.ledger.rebuild()
+        with self.project.ledger.read(locked=False) as db:
+            second = ledger.generation(db)
         self.assertNotEqual(first, second)
         self.assertEqual(len(second), 32)
-        self.assertEqual(self.project.ledger.snapshot('check_jobs'), expected)
+        self.assertEqual(self.project.ledger.snapshot(), expected)
         self.assertEqual(acceptance.discover(self.project)[0][job['id']]['status'], 'completed')
 
     def test_release_removes_the_row_with_the_directory(self):
@@ -144,13 +136,13 @@ class CheckJobIndexTests(Fixture):
     def test_wait_references_rebuild_and_clear_without_directory_scan(self):
         job = self.queue()
         check_jobs.set_wait(self.project, 'worker', job['id'])
-        expected = self.project.ledger.snapshot('check_jobs')
+        expected = self.project.ledger.snapshot()
         forget_ledger(self.project.root)
         self.build()
-        self.assertEqual(self.project.ledger.snapshot('check_jobs'), expected)
+        self.assertEqual(self.project.ledger.snapshot(), expected)
         self.assertTrue(self.project.work_items.audit()['check_jobs']['consistent'])
         check_jobs.clear_wait(self.project, 'worker')
-        self.assertNotIn('worker.wait.json', self.project.ledger.snapshot('check_jobs')[1])
+        self.assertNotIn('worker.wait.json', self.project.ledger.snapshot()[1])
         record = check_jobs.raw_read(self.project, job['id'])
         with lock(self.project.root / 'locks/check-jobs.lock'):
             acceptance.write_job(self.project, job['id'], {**record, 'status': 'cancelled', 'acknowledged': True})
@@ -166,7 +158,7 @@ class CheckJobIndexTests(Fixture):
     def test_completion_cleanup_is_keyed_and_skips_states_without_a_row(self):
         job = self.queue()
         self.build()
-        with self.project.ledger.read('check_jobs', locked=False) as db:
+        with self.project.ledger.read(locked=False) as db:
             plan = db.execute(
                 "EXPLAIN QUERY PLAN DELETE FROM check_completion_changes WHERE job_id=?",
                 (job['id'],)).fetchall()
@@ -182,7 +174,7 @@ class CheckJobIndexTests(Fixture):
 
             entry = db.execute("SELECT * FROM check_jobs WHERE id=?", (job['id'],)).fetchone()
             recording = RecordingDB(db)
-            check_job_index.CHECK_JOBS.replace(recording, job['id'], [entry])
+            check_job_index.replace(recording, job['id'], [entry])
             self.assertFalse([statement for statement in recording.sql
                               if statement.startswith('DELETE FROM check_completion_changes')])
 
@@ -190,12 +182,12 @@ class CheckJobIndexTests(Fixture):
         self.project.set_control(paused=False)
         self.run_all()
         self.build()
-        with self.project.ledger.read('check_jobs', locked=True) as db:
+        with self.project.ledger.read(locked=True) as db:
             before = db.execute(
                 "SELECT COUNT(*) FROM check_completion_changes WHERE job_id=?",
                 (job['id'],)).fetchone()[0]
             recording = RecordingDB(db)
-            check_job_index.CHECK_JOBS.replace(recording, job['id'], [])
+            check_job_index.replace(recording, job['id'], [])
             after = db.execute(
                 "SELECT COUNT(*) FROM check_completion_changes WHERE job_id=?",
                 (job['id'],)).fetchone()[0]
@@ -219,20 +211,19 @@ class CheckJobIndexTests(Fixture):
             return fd
 
         with patch('os.open', racing_open):
-            self.assertEqual(source.ledger_item(key, None, recover=False), [])
+            self.assertEqual(source.ledger_item(key, advisory=True), [])
             with self.assertRaises(FileChanged):
-                source.ledger_item(key, None, recover=True)
-        self.assertEqual(source.ledger_item(key, None, recover=True)[0][0], key)
+                source.ledger_item(key, advisory=False)
+        self.assertEqual(source.ledger_item(key, advisory=False)[0][0], key)
         os.link(path, path.with_suffix('.link'))
         with self.assertRaisesRegex(Denied, 'non-hardlinked'):
-            source.ledger_item(key, None, recover=False)
+            source.ledger_item(key, advisory=True)
 
     def test_read_only_intent_replay_omits_unstable_job_while_durable_replay_fails(self):
         job, stable = self.queue(), self.queue('two', 'reviewer')
         self.build()
         with contextlib.closing(sqlite3.connect(self.project.root / ledger.NAME)) as db, db:
-            db.execute("INSERT OR REPLACE INTO intents(domain, key, hint) "
-                       "VALUES ('check_jobs', ?, NULL)", (job['id'],))
+            db.execute("INSERT INTO intents VALUES (?)", (job['id'],))
         original = acceptance.read_job
 
         def unstable(project, job_id):
@@ -241,11 +232,11 @@ class CheckJobIndexTests(Fixture):
             return original(project, job_id)
 
         with patch('mizu.acceptance.read_job', side_effect=unstable):
-            with self.project.ledger.read('check_jobs', locked=False) as db:
+            with self.project.ledger.read(locked=False) as db:
                 ids = {row[0] for row in db.execute('SELECT id FROM check_jobs')}
             self.assertEqual(ids, {stable['id']})
             with self.assertRaises(Denied):
-                with self.project.ledger.read('check_jobs', locked=True):
+                with self.project.ledger.read(locked=True):
                     pass
         self.assertIn((job['id'],), rows(self.project.root)[1])  # Intent still pending.
 
@@ -255,11 +246,11 @@ class CheckJobIndexTests(Fixture):
         forget_ledger(self.project.root)
         with patch('mizu.acceptance.read_job',
                    side_effect=FileChanged()):
-            with self.project.ledger.read('check_jobs', locked=False) as db:
+            with self.project.ledger.read(locked=False) as db:
                 self.assertEqual(db.execute('SELECT id FROM check_jobs WHERE id=?',
                                             (job['id'],)).fetchall(), [])
             with self.assertRaises(Denied):
-                with self.project.ledger.read('check_jobs', locked=True):
+                with self.project.ledger.read(locked=True):
                     pass
             with self.assertRaises(Denied):
                 self.project.work_items.audit()
@@ -277,7 +268,7 @@ class CheckJobIndexTests(Fixture):
 
         with patch('mizu.acceptance.read_job', side_effect=unsafe):
             with self.assertRaisesRegex(Denied, 'unsafe shared path'):
-                with self.project.ledger.read('check_jobs', locked=False) as db:
+                with self.project.ledger.read(locked=False) as db:
                     db.execute('SELECT id FROM check_jobs').fetchall()
 
     def test_wake_readiness_reads_columns_not_files(self):

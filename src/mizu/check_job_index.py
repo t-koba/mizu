@@ -1,4 +1,4 @@
-"""Index domain of check jobs: current job records with their validated evidence.
+"""Index of check jobs: current job records with their validated evidence.
 
 One row per entry of ``check-jobs/``. A job directory with a ``job.json``
 becomes a row holding the exact job record plus the columns readers filter
@@ -8,7 +8,7 @@ entry that is not a job; those never reach callers. Evidence is therefore
 validated when a job is written, when the index is built and in the audit,
 never on a read. Subscription overlays (a job sharing another's execution)
 are applied by readers from the original's row, because they change
-whenever the original does. Wait files have their own rows in the same domain;
+whenever the original does. Wait files have their own rows in the same index;
 a null wait job ID means unknown reference state, never an absent reference.
 An advisory read-only projection omits an entry whose producer cannot be read
 at a stable boundary; durable replay and audits still fail closed.
@@ -21,9 +21,9 @@ import stat
 
 from .errors import Denied, LimitExceeded
 from .fs import FileChanged, canonical, digest, safe_read
-from .ledger import Domain
 
-_TABLES = """
+SCHEMA = 14
+TABLES = """
 CREATE TABLE check_waits(name TEXT PRIMARY KEY, job_id TEXT);
 CREATE INDEX check_waits_job ON check_waits(job_id);
 CREATE TABLE check_jobs(
@@ -82,81 +82,77 @@ def lifecycle_key(job):
         'cache_input': job.get('cache_input') if job.get('kind') == 'verify' else None}))
 
 
-class _CheckJobs(Domain):
-    @staticmethod
-    def _completion_role(db, job_id: str):
-        """Role whose live unit should see this job's effective terminal result."""
-        row = db.execute(
-            "SELECT valid, role, status, shared_job, detached FROM check_jobs WHERE id=?",
-            (job_id,)).fetchone()
-        if row is None or not row[0]:
-            return None
-        _, role, status, shared, detached = row
-        original_status = None
-        if shared and not detached:
-            original = db.execute(
-                "SELECT valid, status FROM check_jobs WHERE id=?", (shared,)).fetchone()
-            if original is not None and original[0]:
-                original_status = original[1]
-        status = effective_status(status, detached=detached, shared=shared,
-                                  original_status=original_status)
-        return role if status in TERMINAL else None
+def _completion_role(db, job_id: str):
+    """Role whose live unit should see this job's effective terminal result."""
+    row = db.execute(
+        "SELECT valid, role, status, shared_job, detached FROM check_jobs WHERE id=?",
+        (job_id,)).fetchone()
+    if row is None or not row[0]:
+        return None
+    _, role, status, shared, detached = row
+    original_status = None
+    if shared and not detached:
+        original = db.execute(
+            "SELECT valid, status FROM check_jobs WHERE id=?", (shared,)).fetchone()
+        if original is not None and original[0]:
+            original_status = original[1]
+    status = effective_status(status, detached=detached, shared=shared,
+                              original_status=original_status)
+    return role if status in TERMINAL else None
 
-    def put(self, db, entry) -> None:
-        if len(entry) == 2:
-            db.execute("INSERT OR REPLACE INTO check_waits VALUES (?, ?)", entry)
-            return
-        db.execute("INSERT OR REPLACE INTO check_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", entry)
 
-    def replace(self, db, key, entries) -> None:
-        # A subscription's effective status comes from its original, so the
-        # original's terminal transition is an event for every live subscriber.
-        affected = {key} | {row[0] for row in db.execute(
-            "SELECT id FROM check_jobs WHERE shared_job=?", (key,))}
-        before = {job_id: self._completion_role(db, job_id) for job_id in affected}
-        db.execute("DELETE FROM check_waits WHERE name=?", (key,))
-        db.execute("DELETE FROM check_jobs WHERE id=?", (key,))
-        for entry in entries:
-            self.put(db, entry)
-        for job_id in sorted(affected):
-            role = self._completion_role(db, job_id)
-            if role is None:
-                # Only a job that had a live completion can lose one. Ordinary
-                # queued/running writes have no row, so skip the keyed delete
-                # instead of scanning retained history for nothing.
-                if before.get(job_id) is not None:
-                    db.execute("DELETE FROM check_completion_changes WHERE job_id=?", (job_id,))
-            elif before.get(job_id) is None:
-                created = db.execute(
-                    "SELECT created_at FROM check_jobs WHERE id=?", (job_id,)).fetchone()
-                db.execute(
-                    "INSERT INTO check_completion_changes(role, job_id, created_at) VALUES (?, ?, ?)",
-                    (role, job_id, created[0] if created else ''))
+def put(db, entry) -> None:
+    if len(entry) == 2:
+        db.execute("INSERT OR REPLACE INTO check_waits VALUES (?, ?)", entry)
+        return
+    db.execute("INSERT OR REPLACE INTO check_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", entry)
 
-    def finish(self, db) -> None:
-        # A rebuilt index has no incremental history: seed one exact change per
-        # currently effective terminal job, oldest first so seq orders by time.
-        db.execute("DELETE FROM check_completion_changes")
-        rows = db.execute(
-            "SELECT id, valid, NULL, role, status, NULL, detached, NULL, shared_job, created_at "
-            "FROM check_jobs ORDER BY created_at, id").fetchall()
-        creation = {row[0]: row[9] or '' for row in rows}
-        for role, job_id in completion_pairs(rows):
+
+def replace(db, key, entries) -> None:
+    # A subscription's effective status comes from its original, so the
+    # original's terminal transition is an event for every live subscriber.
+    affected = {key} | {row[0] for row in db.execute(
+        "SELECT id FROM check_jobs WHERE shared_job=?", (key,))}
+    before = {job_id: _completion_role(db, job_id) for job_id in affected}
+    db.execute("DELETE FROM check_waits WHERE name=?", (key,))
+    db.execute("DELETE FROM check_jobs WHERE id=?", (key,))
+    for entry in entries:
+        put(db, entry)
+    for job_id in sorted(affected):
+        role = _completion_role(db, job_id)
+        if role is None:
+            # Only a job that had a live completion can lose one. Ordinary
+            # queued/running writes have no row, so skip the keyed delete
+            # instead of scanning retained history for nothing.
+            if before.get(job_id) is not None:
+                db.execute("DELETE FROM check_completion_changes WHERE job_id=?", (job_id,))
+        elif before.get(job_id) is None:
+            created = db.execute(
+                "SELECT created_at FROM check_jobs WHERE id=?", (job_id,)).fetchone()
             db.execute(
                 "INSERT INTO check_completion_changes(role, job_id, created_at) VALUES (?, ?, ?)",
-                (role, job_id, creation[job_id]))
-
-    def snapshot(self, db):
-        if db is None:
-            return {}
-        return {row[0]: tuple(row) for table in ("check_jobs", "check_waits")
-                for row in db.execute(f"SELECT * FROM {table}")} | {
-            row[0]: tuple(row) for row in db.execute(
-                "SELECT seq, role, job_id, created_at FROM check_completion_changes")}
+                (role, job_id, created[0] if created else ''))
 
 
-#: Bump when the derived rows change shape; the next locked use rebuilds them.
-CHECK_JOBS = _CheckJobs("check_jobs", 13, _TABLES)
+def finish(db) -> None:
+    # A rebuilt index has no incremental history: seed one exact change per
+    # currently effective terminal job, oldest first so seq orders by time.
+    db.execute("DELETE FROM check_completion_changes")
+    rows = db.execute(
+        "SELECT id, valid, NULL, role, status, NULL, detached, NULL, shared_job, created_at "
+        "FROM check_jobs ORDER BY created_at, id").fetchall()
+    creation = {row[0]: row[9] or '' for row in rows}
+    for role, job_id in completion_pairs(rows):
+        db.execute(
+            "INSERT INTO check_completion_changes(role, job_id, created_at) VALUES (?, ?, ?)",
+            (role, job_id, creation[job_id]))
+
+
+def snapshot(db):
+    return {row[0]: tuple(row) for table in ("check_jobs", "check_waits")
+            for row in db.execute(f"SELECT * FROM {table}")} | {
+        row[0]: tuple(row) for row in db.execute(
+            "SELECT seq, role, job_id, created_at FROM check_completion_changes")}
 
 
 def entry_key(name: str) -> str:
@@ -227,7 +223,7 @@ class CheckJobSource:
         except (Denied, LimitExceeded, ValueError, UnicodeError, RecursionError):
             return name, None  # Unknown reference state protects all candidates.
 
-    def _advisory_row(self, name: str, *, recover: bool, advisory: bool):
+    def _advisory_row(self, name: str, *, advisory: bool):
         """Replay one entry; an advisory read omits a producer changed mid-read.
 
         Only a private advisory projection may omit an unstable generation.
@@ -236,11 +232,11 @@ class CheckJobSource:
         try:
             return self._wait_row(name) if name.endswith(".wait.json") else self._row(name)
         except FileChanged:
-            if recover or not advisory:
+            if not advisory:
                 raise
             return None
 
-    def ledger_entries(self, *, recover: bool, skip=frozenset(), advisory: bool = True):
+    def ledger_entries(self, *, advisory: bool):
         base = self.project.root / "check-jobs"
         from . import acceptance
         if not acceptance._present(self.project.root, "check-jobs"):
@@ -252,22 +248,21 @@ class CheckJobSource:
             if stat.S_ISLNK(info.st_mode):
                 raise Denied("Unsafe acceptance producer directory")
             if child.name.endswith(".wait.json"):
-                yield self._advisory_row(child.name, recover=recover, advisory=advisory)
+                yield self._advisory_row(child.name, advisory=advisory)
             elif stat.S_ISDIR(info.st_mode):
-                row = self._advisory_row(child.name, recover=recover, advisory=advisory)
+                row = self._advisory_row(child.name, advisory=advisory)
                 if row is not None:
                     yield row
 
-    def ledger_item(self, key: str, hint, *, recover: bool) -> list:
-        row = self._advisory_row(key, recover=recover, advisory=True)
+    def ledger_item(self, key: str, *, advisory: bool) -> list:
+        row = self._advisory_row(key, advisory=advisory)
         return [] if row is None else [row]
 
 
 def audit(ledger, *, repair: bool, sample_limit: int) -> dict:
     """Validate every job record and compare the files' replay with the index."""
-    files = {row[0]: row for row in ledger.domains["check_jobs"][1].ledger_entries(
-        recover=False, advisory=False)}
-    snapshot = ledger.snapshot("check_jobs")
+    files = {row[0]: row for row in ledger.source.ledger_entries(advisory=False)}
+    snapshot = ledger.snapshot()
     state, indexed = ("missing", {}) if snapshot is None else snapshot
     corrupt = sorted(key for key, row in files.items() if not row[1])
     divergent = sorted(key for key in set(files) | set(indexed)
@@ -278,7 +273,7 @@ def audit(ledger, *, repair: bool, sample_limit: int) -> dict:
     change_consistent = len(actual) == len(changes) and actual == expected
     repaired = bool(repair and (divergent or not change_consistent))
     if repaired:
-        ledger.rebuild("check_jobs")
+        ledger.rebuild()
     return {"jobs": sum(len(row) != 2 for row in files.values()), "index": state,
             "consistent": not corrupt and not divergent and change_consistent,
             "repaired": repaired,

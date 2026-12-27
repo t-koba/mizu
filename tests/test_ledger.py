@@ -12,53 +12,13 @@ from mizu import ledger as ledger_module
 from mizu.errors import Denied
 
 
-class _IndexSource:
-    def __init__(self, *, yield_first=False, fail_after_first=False):
-        self.yield_first = yield_first
-        self.fail_after_first = fail_after_first
-
-    def ledger_entries(self, *, recover, skip=frozenset()):
-        if self.yield_first:
-            yield "record"
-            if self.fail_after_first:
-                raise ValueError("source replay failed")
-
-    def ledger_item(self, key, hint, *, recover):
-        return ()
-
-
-class _IndexDomain(ledger_module.Domain):
-    def __init__(self, name, *, resumable=False, fail_put=False):
-        super().__init__(name, 1, f"CREATE TABLE {name}_rows (item TEXT PRIMARY KEY);")
-        self.resumable = resumable
-        self.fail_put = fail_put
-
-    def done(self, db):
-        return {row[0] for row in db.execute(f"SELECT item FROM {self.name}_rows")}
-
-    def put(self, db, entry):
-        if self.fail_put:
-            raise ValueError("index write failed")
-        db.execute(f"INSERT OR REPLACE INTO {self.name}_rows VALUES (?)", (entry,))
-
-    def replace(self, db, key, entries):
-        db.execute(f"DELETE FROM {self.name}_rows WHERE item=?", (key,))
-        for entry in entries:
-            self.put(db, entry)
-
-    def snapshot(self, db):
-        if db is None:
-            return ()
-        return tuple(row[0] for row in db.execute(f"SELECT item FROM {self.name}_rows"))
-
-
 class LedgerPathTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "project"
         self.root.mkdir()
-        self.ledger = ledger_module.Ledger(self.root)
+        self.ledger = ledger_module.Ledger(self)
         self.addCleanup(self.ledger.close)
         self.outside = self.root.parent / "outside.sqlite3"
         with contextlib.closing(sqlite3.connect(self.outside)) as db, db:
@@ -138,30 +98,17 @@ class LedgerPathTests(unittest.TestCase):
         with self.assertRaises(sqlite3.ProgrammingError):
             cached.execute("SELECT 1")
 
-    def test_failed_resumable_build_discards_transaction_and_durability_state(self):
-        for failure in ("source", "put"):
-            with self.subTest(failure=failure):
-                root = self.root / failure
-                root.mkdir()
-                ledger = ledger_module.Ledger(root)
-                self.addCleanup(ledger.close)
-                broken = _IndexDomain("broken", resumable=True,
-                                      fail_put=failure == "put")
-                source = _IndexSource(yield_first=True, fail_after_first=failure == "source")
-                ledger.attach(broken, source)
-                with self.assertRaises(ValueError):
-                    ledger.rebuild("broken")
-                self.assertIsNone(ledger._connection)
-                self.assertIsNone(ledger._connection_identity)
-
-                healthy = _IndexDomain("healthy")
-                ledger.attach(healthy, _IndexSource())
-                with ledger.write("healthy", ("healthy-key",)):
-                    db = ledger._connection
-                    self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
-                    self.assertFalse(db.in_transaction)
-                self.assertEqual(ledger._connection.execute(
-                    "PRAGMA synchronous").fetchone()[0], 2)
+    def test_failed_build_rolls_back_and_discards_writer(self):
+        self.ledger.rebuild()
+        with self.ledger.read(locked=True) as db:
+            previous = ledger_module.generation(db)
+        with patch.object(self.ledger.source, "ledger_entries", side_effect=ValueError), self.assertRaises(ValueError):
+            self.ledger.rebuild()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
+        with self.ledger.read(locked=True) as reopened:
+            self.assertEqual(ledger_module.generation(reopened), previous)
+            self.assertEqual(reopened.execute("PRAGMA synchronous").fetchone()[0], 2)
 
     def test_unavailable_metadata_is_not_a_missing_index(self):
         for create in (False, True):

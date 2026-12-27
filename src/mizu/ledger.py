@@ -1,104 +1,44 @@
-"""Transactional current-state index of one project's records.
+"""Transactional check-job index. Job and wait files are authoritative.
 
-Queue messages and record files stay the durable,
-append-only history; this SQLite database (``ledger.sqlite3`` in the project
-root, WAL journal) is derived from them and is the only source of
-current-state reads. It is split into *domains* (work items, check jobs),
-each with its own tables,
-schema identity and build state. Every write runs inside :meth:`Ledger.write`
-while the caller holds the project record lock:
-
-1. an intent row naming each affected key is committed (``synchronous=FULL``,
-   so it is durable before the file exists);
-2. the caller commits its record file(s);
-3. each named key is replayed once from its files with full validation and its
-   rows, together with the intent's removal, are committed in one transaction.
-
-Invariant: a key without an intent row has index rows equal to the replay of
-its committed files. A crash between steps leaves the intent; the next locked
-use replays exactly those keys, and a reader that sees one replays it into a
-private in-memory copy. A missing database, an older schema or an interrupted
-build is (re)built from the files by the next process holding the record
-lock; readers meanwhile build a private in-memory index. One durable writer
-connection stays open for the Ledger owner's lifetime, so WAL writes can group
-across operations; intent commits remain FULL and durable. A writer operation
-that exits with an exception discards its connection, so an open transaction
-or changed synchronous mode cannot leak into a later operation. Readers keep
-their independent short-lived connections. Call ``close`` when the owner ends.
-
-A domain supplies its tables and row operations (:class:`Domain`); its source
-replays files into entries (``ledger_entries`` for the whole domain,
-``ledger_item`` for one key) and validates every chain it reads.
+Under the check-job lock, commit an intent before changing a file. Replay
+that key and clear the intent in one transaction afterwards. A crash leaves
+the intent for the next locked use; unlocked readers repair private copies.
+A rebuild replaces all derived rows and the completion cursor generation in
+one transaction. Only writers reuse connections, and never after failure.
 """
 from __future__ import annotations
 
 import contextlib
-import re
 import secrets
 import sqlite3
 import stat
 import threading
-from pathlib import Path
 
+from . import check_job_index as index
 from .errors import Denied
 from .fs import lock_timeout
 
 NAME = "ledger.sqlite3"
-_BASE = """
-CREATE TABLE meta(key TEXT PRIMARY KEY, value);
-CREATE TABLE intents(domain TEXT NOT NULL, key TEXT NOT NULL, hint TEXT, PRIMARY KEY(domain, key));
-"""
 
 
-class Domain:
-    """Tables and row operations of one index domain.
-
-    ``schema`` is bumped when the derived rows change shape; the next locked
-    use rebuilds them. ``resumable`` domains commit entry by entry and resume
-    an interrupted build, skipping the keys ``done`` returns; others build in
-    one transaction.
-    """
-    resumable = False
-
-    def __init__(self, name: str, schema: int, tables: str):
-        self.name, self.schema, self.tables = name, schema, tables
-        self.table_names = re.findall(r"CREATE TABLE (\w+)", tables)
-
-    def schema_for(self, source):
-        """Bind the derived index to any source-specific replay requirements."""
-        return self.schema
-
-    def check_source(self, source) -> None:
-        """Check source compatibility even on clean index hits."""
-
-    def done(self, db) -> set:
-        return set()
-
-    def put(self, db, entry) -> None:
-        raise NotImplementedError
-
-    def replace(self, db, key: str, entries) -> None:
-        raise NotImplementedError
-
-    def finish(self, db) -> None:
-        """Called inside the transaction that completes a build."""
-
-    def snapshot(self, db):
-        raise NotImplementedError
+def generation(db):
+    """Completion positions are meaningful only within one complete build."""
+    try:
+        row = db.execute("SELECT value FROM meta WHERE key='generation'").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise Denied("Ledger index unreadable") from exc
+    if not row or not isinstance(row[0], str) or not row[0]:
+        raise Denied("Ledger index unreadable")
+    return row[0]
 
 
 class Ledger:
-    """Index owner of one project root; domains attach their sources."""
-
-    def __init__(self, root: Path):
-        self.path = Path(root) / NAME
-        self.domains: dict[str, tuple[Domain, object]] = {}
+    def __init__(self, project):
+        self.path = project.root / NAME
+        self.source = index.CheckJobSource(project)
         self._connection_lock = threading.RLock()
         self._connection = None
         self._connection_identity = None
-
-    def attach(self, domain: Domain, source) -> None:
-        self.domains[domain.name] = (domain, source)
 
     def _discard_connection(self, expected=None) -> None:
         db = self._connection
@@ -206,232 +146,99 @@ class Ledger:
                 raise
 
     @staticmethod
-    def _state(db, domain: Domain):
-        """Return (schema, complete) of one domain, or None when absent."""
+    def _usable(db):
         try:
-            values = dict(db.execute("SELECT key, value FROM meta").fetchall())
+            meta = dict(db.execute("SELECT key, value FROM meta"))
         except sqlite3.OperationalError:
-            return None
-        schema = values.get(f"{domain.name}.schema")
-        return None if schema is None else (schema, values.get(f"{domain.name}.complete"))
+            return False
+        return (meta.get("schema") == index.SCHEMA
+                and isinstance(meta.get("generation"), str) and bool(meta["generation"]))
 
-    @staticmethod
-    def _generation(db, name: str):
-        """Domain generation token, or None when meta is unavailable."""
-        try:
-            row = db.execute("SELECT value FROM meta WHERE key=?", (f"{name}.generation",)).fetchone()
-        except sqlite3.OperationalError:
-            return None
-        return row[0] if row else None
-
-    def _usable(self, db, domain: Domain) -> bool:
-        return (self._state(db, domain) == (domain.schema_for(self.domains[domain.name][1]), 1)
-                and self._generation(db, domain.name) is not None)
-
-    def _pending(self, db, names):
-        marks = ", ".join("?" * len(names))
-        return db.execute(f"SELECT domain, key, hint FROM intents WHERE domain IN ({marks})",
-                          tuple(names)).fetchall()
-
-    def _replay(self, db, domain, source, key, hint, *, recover):
-        """Replace one key's derived rows by a replay of its files."""
-        domain.replace(db, key, source.ledger_item(key, hint, recover=recover))
-        db.execute("DELETE FROM intents WHERE domain=? AND key=?", (domain.name, key))
-
-    def _repair(self, db, names, *, recover):
-        for name, key, hint in self._pending(db, names):
-            domain, source = self.domains[name]
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                self._replay(db, domain, source, key, hint, recover=recover)
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-            db.execute("COMMIT")
-
-    def _build(self, db, name, *, recover):
-        """Create or resume one domain's index; restartable when resumable."""
-        domain, source = self.domains[name]
-        state = self._state(db, domain)
-        generation = self._generation(db, name)
-        schema = domain.schema_for(source)
-        if state == (schema, 1) and generation is not None:
-            return
+    def _build(self, db, *, advisory):
         db.execute("BEGIN IMMEDIATE")
-        if "domain" not in [row[1] for row in db.execute("PRAGMA table_info(intents)")] and \
-                db.execute("SELECT 1 FROM sqlite_master WHERE name='intents'").fetchone():
-            # A single-domain index of an older release: discard it whole.
-            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-                db.execute(f'DROP TABLE "{table}"')
-            state = None
-        if self._state(db, domain) is None and not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
-            for statement in filter(str.strip, _BASE.split(";")):
-                db.execute(statement)
-        if state is None or state[0] != schema:
-            for table in domain.table_names:
-                db.execute(f'DROP TABLE IF EXISTS "{table}"')
-            for statement in filter(str.strip, domain.tables.split(";")):
-                db.execute(statement)
-            db.execute("DELETE FROM intents WHERE domain=?", (name,))
-            # The generation changes in the same transaction as the tables: a
-            # position captured against the old rows cannot resume here.
-            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?), (?, 0), (?, ?)",
-                       (f"{name}.schema", schema, f"{name}.complete",
-                        f"{name}.generation", secrets.token_hex(16)))
-        elif generation is None:
-            # An already complete index from before generations still gets a
-            # durable token, so every reader can bind a position to one.
-            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
-                       (f"{name}.generation", secrets.token_hex(16)))
-        if domain.resumable:
-            db.execute("COMMIT")
-            skip = domain.done(db)
-            db.execute("PRAGMA synchronous=NORMAL")  # The final FULL commit flushes these.
-            for entry in source.ledger_entries(recover=recover, skip=skip):
-                db.execute("BEGIN IMMEDIATE")
-                domain.put(db, entry)
-                db.execute("COMMIT")
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
-        else:
-            try:
-                for entry in source.ledger_entries(recover=recover, skip=frozenset()):
-                    domain.put(db, entry)
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        domain.finish(db)
-        db.execute("UPDATE meta SET value=1 WHERE key=?", (f"{name}.complete",))
+        # This database contains only derived tables. Reconstruct the whole
+        # schema from source, including any files left by interrupted writes.
+        tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                            "AND name NOT GLOB 'sqlite_*'").fetchall()
+        for (name,) in tables:
+            db.execute('DROP TABLE "' + name.replace('"', '""') + '"')
+        db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value)")
+        db.execute("CREATE TABLE intents(key TEXT PRIMARY KEY)")
+        for statement in filter(str.strip, index.TABLES.split(";")):
+            db.execute(statement)
+        for entry in self.source.ledger_entries(advisory=advisory):
+            index.put(db, entry)
+        index.finish(db)
+        db.execute("INSERT INTO meta VALUES ('schema', ?), ('generation', ?)",
+                   (index.SCHEMA, secrets.token_hex(16)))
         db.execute("COMMIT")
 
-    def _prepare(self, db, names):
-        """Caller holds the record lock: build, then repair interrupted writes."""
-        for name in names:
-            self._build(db, name, recover=True)
-        self._repair(db, names, recover=True)
-
-    def rebuild(self, name: str) -> None:
-        """Discard and rebuild one domain; caller holds the record lock."""
-        domain, source = self.domains[name]
-        domain.check_source(source)
-        with self._connect(create=True) as db:
+    def _repair(self, db, *, advisory):
+        for (key,) in db.execute("SELECT key FROM intents").fetchall():
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
-                db.execute("DELETE FROM meta WHERE key=?", (f"{name}.schema",))
+            index.replace(db, key, self.source.ledger_item(key, advisory=advisory))
+            db.execute("DELETE FROM intents WHERE key=?", (key,))
             db.execute("COMMIT")
-            self._prepare(db, [name])
 
-    def snapshot(self, name: str):
-        """Raw index contents for an audit: None, or (state label, contents)."""
-        domain, source = self.domains[name]
+    def _prepare(self, db):
+        if self._usable(db):
+            self._repair(db, advisory=False)
+        else:
+            self._build(db, advisory=False)
+
+    def rebuild(self):
+        """Caller holds the check-job lock."""
+        with self._connect(create=True) as db:
+            self._build(db, advisory=False)
+
+    def snapshot(self):
+        """Raw index state for audit, without private repair."""
         with self._connect(create=False) as db:
             if db is None:
                 return None
-            state = self._state(db, domain)
-            if state is None or state[0] != domain.schema_for(source):
-                return "outdated", domain.snapshot(None)
-            contents = domain.snapshot(db)
-            pending = self._pending(db, [name])
-            label = "partial" if state[1] != 1 else "interrupted" if pending else "complete"
-            return label, contents
+            db.execute("BEGIN")
+            if not self._usable(db):
+                return "outdated", {}
+            pending = db.execute("SELECT 1 FROM intents LIMIT 1").fetchone()
+            return ("interrupted" if pending else "complete"), index.snapshot(db)
 
     @contextlib.contextmanager
-    def read(self, *names: str, locked: bool, durable: bool = False):
-        """Yield a connection inside one read transaction of valid domains.
-
-        ``locked`` callers hold the record lock and persist any build or
-        repair. Others never write the index: a missing, older or partial one
-        is built in memory from the files, and pending intents are replayed
-        into an in-memory copy, so no read returns an uncommitted state.
-        ``durable`` readers instead refuse these fallbacks: resumable change
-        cursors must refer to persistent positions, never a private repair.
-        """
-        domains = [self.domains[name][0] for name in names]
-        for domain in domains:
-            domain.check_source(self.domains[domain.name][1])
+    def read(self, *, locked: bool):
+        """Only readers holding the check-job lock persist builds and repairs."""
         with self._connect(create=locked) as db:
             if locked:
-                self._prepare(db, names)
+                self._prepare(db)
                 db.execute("BEGIN")
                 try:
                     yield db
                 finally:
                     db.execute("COMMIT")
                 return
-            usable = ()
             if db is not None:
                 db.execute("BEGIN")
-                try:
-                    usable = [d.name for d in domains if self._usable(db, d)]
-                    if len(usable) == len(names):
-                        marks = ", ".join("?" * len(names))
-                        pending = db.execute(
-                            f"SELECT 1 FROM intents WHERE domain IN ({marks}) LIMIT 1", names).fetchone()
-                        if not pending:
-                            yield db
-                            return
-                finally:
-                    db.execute("COMMIT")
-            if durable:
-                raise Denied("Work-item change index unavailable or awaiting repair; "
-                             "retry after locked recovery or run work-items --audit --repair")
+            usable = db is not None and self._usable(db)
+            if usable and not db.execute("SELECT 1 FROM intents LIMIT 1").fetchone():
+                yield db
+                return
             with contextlib.closing(sqlite3.connect(":memory:", isolation_level=None)) as memory:
-                if db is not None:
+                if usable:
                     db.backup(memory)
-                for name in names:
-                    # A writer may have committed a different generation before backup.
-                    if not self._usable(memory, self.domains[name][0]):
-                        self._build(memory, name, recover=False)
-                self._repair(memory, names, recover=False)
-                memory.execute("BEGIN")
-                try:
-                    yield memory
-                finally:
-                    memory.execute("COMMIT")
+                if db is not None:
+                    db.execute("COMMIT")
+                if usable:
+                    self._repair(memory, advisory=True)
+                else:
+                    self._build(memory, advisory=True)
+                yield memory
 
     @contextlib.contextmanager
-    def write(self, name: str, keys, *, hint=None):
-        """Bracket the caller's record-file commit for ``keys`` of one domain.
-
-        The caller holds the record lock. On exit, normal or not, the named
-        keys are replayed from their files; a replay failure leaves the
-        intents for the next locked use and propagates.
-        """
-        keys = list(dict.fromkeys(keys))
-        if not keys:
-            yield
-            return
-        domain, source = self.domains[name]
-        domain.check_source(source)
+    def write(self, key: str):
+        """Bracket one job or wait file commit under the check-job lock."""
         with self._connect(create=True) as db:
-            self._prepare(db, [name])
-            db.execute("BEGIN IMMEDIATE")
-            db.executemany("INSERT OR REPLACE INTO intents(domain, key, hint) VALUES (?, ?, ?)",
-                           [(name, key, hint) for key in keys])
-            db.execute("COMMIT")
+            self._prepare(db)
+            # Autocommit with synchronous=FULL before yielding to the writer.
+            db.execute("INSERT INTO intents VALUES (?)", (key,))
             try:
                 yield
             finally:
-                self._repair(db, [name], recover=True)
-
-
-def generation(db, name: str) -> str:
-    """One domain's generation token, or '' when the meta row is absent."""
-    try:
-        value = Ledger._generation(db, name)
-    except sqlite3.DatabaseError as exc:
-        raise Denied("Ledger index unreadable") from exc
-    if value is None:
-        return ''
-    if not isinstance(value, str):
-        raise Denied("Ledger index unreadable")
-    return value
-
-
-def rows(db, sql, params=()):
-    """Run one bounded index query; malformed state surfaces as Denied."""
-    try:
-        return db.execute(sql, params).fetchall()
-    except sqlite3.DatabaseError as exc:
-        raise Denied("Ledger index unreadable") from exc
+                self._repair(db, advisory=False)
