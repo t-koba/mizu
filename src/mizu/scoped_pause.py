@@ -27,8 +27,8 @@ import datetime as dt
 from functools import cache
 
 from .errors import Busy
-from .fs import (canonical, identifier, loads_finite, lock, managed_directory, now,
-                 path_present, safe_read_managed, safe_write, touch_directory, unique_object)
+from .fs import (canonical, identifier, lock, managed_directory, now,
+                 path_present, read_managed_json, safe_write, touch_directory)
 
 #: Maximum number of active scoped-pause records retained per project.
 MAX_PAUSES = 128
@@ -161,8 +161,7 @@ def read_pauses(project) -> list:
         if (not managed_directory(project.root, _DIRECTORY)
                 or not path_present(project.root / _STORE)):
             return []
-        raw = safe_read_managed(project.root, _STORE, MAX_RECORD_BYTES)
-        value = loads_finite(raw, object_pairs_hook=unique_object)
+        value = read_managed_json(project.root, _STORE, MAX_RECORD_BYTES)
     except Exception as exc:
         raise UnreadablePauseState("scoped-pause store cannot be read") from exc
     if (not isinstance(value, dict) or type(value.get("version")) is not int

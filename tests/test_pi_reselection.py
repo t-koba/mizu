@@ -139,6 +139,14 @@ class PiReselectionTests(Fixture):
         path, _ = self.record(context, 'alternate')
         ref = next((path.parent.parent / 'families-v2').glob('*.json'))
         original = read_json(ref)
+        for claim in (ref, path.parent / 'family-owner.json'):
+            with self.subTest(claim=claim.name):
+                raw = b'{"entry":"primary",' + claim.read_bytes()[1:]
+                claim.write_bytes(raw)
+                with self.assertRaises(ConfigError):
+                    self.record(context, 'alternate')
+                self.assertEqual(claim.read_bytes(), raw)
+            write_json(claim, original)
         for value in ({}, {**original, 'target': '../elsewhere'}, {**original, 'binding': '0'*64},
                       {**original, 'entry': 'primary'}):
             write_json(ref, value)

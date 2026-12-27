@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
-from .fs import loads_finite, now, safe_read_managed, unique_object
+from .fs import now, read_managed_json
 from .run_activity import active_view
 from .wake_evidence import WakeSample
 
@@ -33,8 +33,7 @@ def _read_record(root: Path, relative: str) -> tuple[str, dict | None]:
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > RECORD_BYTES:
         return "unavailable", None
     try:
-        value = loads_finite(safe_read_managed(root, relative, RECORD_BYTES),
-                             object_pairs_hook=unique_object)
+        value = read_managed_json(root, relative, RECORD_BYTES)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
         return "unavailable", None
     if not isinstance(value, dict):

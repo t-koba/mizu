@@ -14,7 +14,7 @@ import re
 from .config import DispatchEvidence, Usage
 from .run_records import RUN_BYTES, RUN_RECORDS, newest_runs
 from .errors import MizuError
-from .fs import loads_finite, path_present, safe_read_managed, unique_object
+from .fs import path_present, read_managed_json
 
 _SESSION_KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
 DISPATCH_ATTEMPT_SCHEMA = 2
@@ -200,7 +200,7 @@ def _run_record(root, run, name, maximum=RUN_BYTES):
     relative = f"runs/{run}/{name}"
     if not path_present(root / relative):
         return None
-    record = loads_finite(safe_read_managed(root, relative, maximum), object_pairs_hook=unique_object)
+    record = read_managed_json(root, relative, maximum)
     if not isinstance(record, dict):
         raise ValueError("Invalid run record")
     return record

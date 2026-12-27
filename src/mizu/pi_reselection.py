@@ -4,8 +4,8 @@ import secrets
 import threading
 import time
 
-from .errors import ConfigError, ProtocolError
-from .fs import DIGEST, ID, canonical, digest, lock, mkdir, read_json, write_json
+from .errors import ConfigError, Denied, LimitExceeded, ProtocolError
+from .fs import DIGEST, ID, canonical, digest, lock, managed_directory, path_present, read_managed_json, write_json
 
 
 def policy(context):
@@ -38,14 +38,6 @@ def compatible(context, role, spec):
     return common, identities, settings
 
 
-def safe_path(path, *, file=False):
-    # The configured data root is trusted; reject links within the family state.
-    if any(parent.is_symlink() for parent in (path, path.parent, path.parent.parent)):
-        raise ConfigError('Unsafe Pi family path')
-    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1) and file:
-        raise ConfigError('Unsafe Pi family reference')
-
-
 def _family_definition(spec):
     """Session lineage is independent of polling/retry cadence policy."""
     return {key: value for key, value in spec.items()
@@ -54,10 +46,13 @@ def _family_definition(spec):
 
 
 def _family_record(path, *, target_name=None):
-    safe_path(path, file=True)
-    if not path.exists():
-        return None
-    record = read_json(path, max_bytes=4096)
+    directory = path.parent
+    try:
+        if not managed_directory(directory.parent, directory.name) or not path_present(path):
+            return None
+        record = read_managed_json(directory.parent, f'{directory.name}/{path.name}', 4096)
+    except (OSError, Denied, LimitExceeded, ValueError, RecursionError) as exc:
+        raise ConfigError('Invalid Pi family ownership record') from exc
     if (not isinstance(record, dict)
             or set(record) != {'schema', 'binding', 'entry', 'target'}
             or type(record.get('schema')) is not int or record['schema'] != 1
@@ -69,37 +64,22 @@ def _family_record(path, *, target_name=None):
     return record
 
 
-def _family_owner(target, binding, identities):
-    record = _family_record(target / 'family-owner.json', target_name=target.name)
-    if record is None:
-        return None
+def _check_binding(record, binding, identities):
     if (record['binding'] != binding or record['entry'] not in identities
-            or target.name != digest(canonical(identities[record['entry']]))):
-        raise ConfigError('Invalid or conflicting Pi family ownership')
-    return record
-
-
-# Authority-delta identities have a new family-reference namespace as well as
-# new session keys. Never read/adopt old content-bound pointers on this one-time
-# rekey; leave those records untouched. Current ownership still fails closed.
-def _family_reference(root):
-    return _family_record(root / 'families-v2' / 'family.json')
+            or record['target'] != digest(canonical(identities[record['entry']]))):
+        raise ConfigError('Invalid Pi family reference or ownership')
 
 
 def family_directory(context, profile, settings, identity, ordinary):
     role, spec = policy(context)
+    root = ordinary.parent
+    reference = root / 'families-v2' / 'family.json'
     if not spec.get('reselection_interval_seconds', 0):
         if (settings.get('engine') != 'pi' or settings.get('session') != 'persistent'
                 or context.ephemeral):
             return ordinary
-        root = ordinary.parent
-        safe_path(root)
         owner = _family_record(ordinary / 'family-owner.json', target_name=ordinary.name)
-        refs = root / 'families-v2'
-        safe_path(refs)
-        if refs.exists() and not refs.is_dir():
-            raise ConfigError('Invalid Pi family reference directory')
-        pointer = _family_reference(root) if refs.is_dir() else None
+        pointer = _family_record(reference)
         if pointer is not None and pointer['target'] != ordinary.name:
             pointer = None
         if owner is not None and pointer is not None and owner != pointer:
@@ -114,11 +94,7 @@ def family_directory(context, profile, settings, identity, ordinary):
                                 'role': role.name if role else context.role.name,
                                 'family_binding': record['binding'],
                                 'identity': identity}))
-        isolated = root / key
-        safe_path(isolated)
-        if isolated.exists() and not isolated.is_dir():
-            raise ConfigError('Invalid isolated Pi session directory')
-        return isolated
+        return root / key
     common, identities, _ = compatible(context, role, spec)
     decision = getattr(context, 'reselection_decision', None)
     # Ordinary Pi identity already excludes current grants/native tools, so a
@@ -134,25 +110,14 @@ def family_directory(context, profile, settings, identity, ordinary):
                                 'definition': _family_definition(spec),
                                 'project': context.project.name, 'role': role.name,
                                 'conversation': common}))
-    root = ordinary.parent
-    safe_path(root)
-    if root.exists() and not root.is_dir():
-        raise ConfigError('Invalid Pi session root')
-    refs = root / 'families-v2'
-    # One active pointer per role bounds family state across config revisions;
-    # its binding makes selector edits fail closed.
-    reference = refs / 'family.json'
-    safe_path(reference, file=True)
-    mkdir(refs)
+    refs = reference.parent
+    managed_directory(root, refs.name, create=True)
     with lock(refs / 'lock'):
-        if reference.exists():
-            record = _family_record(reference)
-            if (record['binding'] != binding or record['entry'] not in identities
-                    or record['target'] != digest(canonical(identities[record['entry']]))):
-                raise ConfigError('Invalid Pi family reference')
+        record = _family_record(reference)
+        if record is not None:
+            _check_binding(record, binding, identities)
             target = root / record['target']
-            safe_path(target)
-            if not target.is_dir() or _family_owner(target, binding, identities) != record:
+            if _family_record(target / 'family-owner.json', target_name=target.name) != record:
                 raise ConfigError('Dangling or unowned Pi family reference')
             return target
 
@@ -161,39 +126,24 @@ def family_directory(context, profile, settings, identity, ordinary):
         # claim but before the reference write recovers the same target even
         # if a different candidate is selected on restart. A conflicting
         # family never adopts or aliases that mutable history.
-        owners = []
-        for candidate, candidate_identity in identities.items():
-            candidate_dir = root / digest(canonical(candidate_identity))
-            safe_path(candidate_dir)
-            if candidate_dir.exists() and not candidate_dir.is_dir():
-                raise ConfigError('Invalid Pi candidate session directory')
-            if candidate_dir.is_dir():
-                owner = _family_owner(candidate_dir, binding, identities)
-                if owner is not None:
-                    owners.append(owner)
-        if owners:
-            record = owners[0]
-            if any(owner != record for owner in owners):
+        for candidate in identities.values():
+            key = digest(canonical(candidate))
+            owner = _family_record(root / key / 'family-owner.json', target_name=key)
+            if owner is None:
+                continue
+            _check_binding(owner, binding, identities)
+            if record is not None and owner != record:
                 raise ConfigError('Conflicting Pi family ownership records')
-            target = root / record['target']
-            safe_path(target)
-            if not target.is_dir():
-                raise ConfigError('Dangling Pi family ownership record')
-            write_json(reference, record, exclusive=True)
-            return target
+            record = owner
 
-        # First use adopts only the authoritative entry candidate's exact
-        # same-source directory, or initializes that directory. No other
-        # profile history is searched or merged.
-        safe_path(ordinary)
-        if ordinary.exists() and not ordinary.is_dir():
-            raise ConfigError('Invalid Pi candidate session directory')
-        mkdir(ordinary)
-        record = {'schema': 1, 'binding': binding,
-                  'entry': profile, 'target': ordinary.name}
-        write_json(ordinary / 'family-owner.json', record, exclusive=True)
+        if record is None:
+            # Only adopt the authoritative entry's exact same-source directory.
+            managed_directory(root, ordinary.name, create=True)
+            record = {'schema': 1, 'binding': binding,
+                      'entry': profile, 'target': ordinary.name}
+            write_json(ordinary / 'family-owner.json', record, exclusive=True)
         write_json(reference, record, exclusive=True)
-        return ordinary
+        return root / record['target']
 
 
 class Reselection:

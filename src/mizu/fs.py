@@ -1007,6 +1007,11 @@ def managed_directory(root: Path, name: str, *, create=False) -> bool:
     return True
 
 
+def read_managed_json(root: Path, name: str, maximum: int) -> Any:
+    """Decode one bounded managed record, rejecting ambiguous object keys."""
+    return loads_finite(safe_read_managed(root, name, maximum), object_pairs_hook=unique_object)
+
+
 def safe_read_managed(root: Path, name: str, maximum: int) -> bytes:
     """Read managed state without forbidding an overlapping atomic replace.
 

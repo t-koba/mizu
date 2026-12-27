@@ -9,7 +9,7 @@ from . import reaction_rules
 from . import scoped_pause
 from .errors import Cancelled, CaptureLimitExceeded, Denied, LimitExceeded, MissingFinish
 from .fs import (ID, canonical, identifier, loads_finite, managed_directory, now, path_present,
-                 safe_read_managed, safe_write, touch_directory, unique_object)
+                 read_managed_json, safe_write, touch_directory, unique_object)
 
 #: Bounded human-readable failure text retained in a role health record.
 MAX_ERROR_TEXT = 512
@@ -73,8 +73,7 @@ def _event_name(role, spec):
 def _read_event(project, name, spec):
     """Only a bounded, unambiguous local generation is evidence."""
     try:
-        raw = safe_read_managed(project.root, _event_name(name, spec), spec.max_bytes)
-        value = loads_finite(raw, object_pairs_hook=unique_object)
+        value = read_managed_json(project.root, _event_name(name, spec), spec.max_bytes)
         if not isinstance(value, dict) or value.get("kind") != spec.kind:
             return None
         if (value.get("role") != name
@@ -387,8 +386,7 @@ def read_health(project, role_name):
         name = f"health/{identifier(role_name)}.json"
         if not managed_directory(project.root, "health") or not path_present(project.root / name):
             return {}
-        raw = safe_read_managed(project.root, name, HEALTH_BYTES)
-        value = loads_finite(raw, object_pairs_hook=unique_object)
+        value = read_managed_json(project.root, name, HEALTH_BYTES)
         return value if isinstance(value, dict) else {}
     except _HEALTH_ERRORS:
         return None

@@ -389,7 +389,7 @@ class SessionDeltaTests(Fixture):
         from mizu.runtime import session_prompt
         raw = json.dumps({**base, "created_at": 0})
         path.write_text(raw)
-        with patch("mizu.engine_config.safe_read_managed", side_effect=PermissionError):
+        with patch("mizu.fs.safe_read_managed", side_effect=PermissionError):
             with self.assertRaises(ConfigError):
                 session_prompt(ctx, ctx.role, ctx.run_dir)
             with self.assertRaises(ConfigError):

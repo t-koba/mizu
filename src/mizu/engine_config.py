@@ -7,8 +7,8 @@ from pathlib import Path
 
 from .errors import ConfigError, Denied, LimitExceeded
 from .config import role_policy_text
-from .fs import (DIGEST, canonical, digest, loads_finite, managed_directory, path_present,
-                 read_json, safe_read_managed, unique_object, write_json)
+from .fs import (DIGEST, canonical, digest, managed_directory, path_present,
+                 read_json, read_managed_json, write_json)
 
 
 MAX_RESOURCE_BYTES = 64 * 1024 * 1024
@@ -379,18 +379,13 @@ def _generation_number(value):
     return type(value) is int and 0 <= value <= MAX_GENERATION
 
 
-def _session_file(path, maximum):
-    raw = safe_read_managed(path.parent, path.name, maximum)
-    return loads_finite(raw, object_pairs_hook=unique_object)
-
-
 def session_generation(session_dir) -> int:
     """Only an absent marker means zero. Admission reads this same small fact."""
     path = Path(session_dir) / 'generation.json'
     try:
         if not path_present(path):
             return 0
-        marker = _session_file(path, GENERATION_BYTES)
+        marker = read_managed_json(path.parent, path.name, GENERATION_BYTES)
     except (OSError, Denied, LimitExceeded, ValueError, RecursionError) as exc:
         raise ConfigError('Invalid session generation') from exc
     if (not isinstance(marker, dict) or set(marker) != {'generation'}
@@ -416,7 +411,7 @@ def _session_state(path):
     try:
         if not path_present(path):
             return generation, None
-        record = _validate_session(_session_file(path, MAX_SESSION_BYTES))
+        record = _validate_session(read_managed_json(path.parent, path.name, MAX_SESSION_BYTES))
     except (OSError, Denied, LimitExceeded, ValueError, OverflowError, RecursionError) as exc:
         raise ConfigError('Invalid session record') from exc
     if record['generation'] > generation:
@@ -627,7 +622,7 @@ def read_prompt_state(directory):
     may be absent or present as optional current evidence.
     """
     try:
-        record = _session_file(directory / "prompt_state.json", PROMPT_STATE_BYTES)
+        record = read_managed_json(directory, "prompt_state.json", PROMPT_STATE_BYTES)
     except (OSError, ValueError, Denied, LimitExceeded, RecursionError):
         return None
     if (not isinstance(record, dict) or not _PROMPT_STATE_REQUIRED <= set(record)

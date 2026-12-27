@@ -699,11 +699,13 @@ Future dispatches resolve this reference before rotation, prompt projection, res
 and save, so session ID, creation time, usage, generation and existing rotation
 policy remain authoritative.
 A host-created reduced-tool continuation can use that history but cannot restore
-any removed tools. A malformed, linked, mismatched or dangling reference refuses
-execution; it never re-adopts or starts fresh. A versioned ownership claim prevents
-a different selector family from aliasing the same mutable session directory;
-ambiguous ownership fails closed. Changing only polling/retry cadence does not
-change the family identity. Selector-policy or entry-profile identity changes are
+any removed tools. The host writes the candidate's ownership claim before the
+reference. If interrupted between writes, it recovers the unique matching claim
+among the selector's candidates, even if the next dispatch selects another model.
+The host checks both records for size, links and duplicate JSON keys. Unreadable,
+conflicting or malformed records and dangling references stop execution rather
+than starting fresh. Changing only polling/retry cadence does not change the
+family identity. Selector-policy or entry-profile identity changes are
 not migrated; reset the role sessions before using the edited family. Setting the interval
 back to zero stops family routing but retains its reference. If the selected profile's
 ordinary directory is family-owned, disabled runs use a stable fresh isolated

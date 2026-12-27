@@ -5,8 +5,8 @@ import contextlib
 import time
 
 from .errors import Denied, LimitExceeded
-from .fs import (atomic_write, canonical, identifier, loads_finite, managed_directory, now, path_present,
-                 safe_read_managed, safe_write, sync_dir, unique_object)
+from .fs import (atomic_write, canonical, identifier, managed_directory, now, path_present,
+                 read_managed_json, safe_write, sync_dir)
 from .run_records import run_id, stamp
 
 # One admission pointer or bounded live gauge, never an activity history.
@@ -16,8 +16,7 @@ _GAUGE = ("activity", "activity_since", "activity_seconds", "activity_total_seco
 
 def _read(root, name):
     try:
-        raw = safe_read_managed(root, name, _RECORD_BYTES)
-        value = loads_finite(raw, object_pairs_hook=unique_object)
+        value = read_managed_json(root, name, _RECORD_BYTES)
         if isinstance(value, dict):
             return value
     except (OSError, LimitExceeded, ValueError, RecursionError) as exc:
