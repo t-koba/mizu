@@ -697,6 +697,12 @@ def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
     write_json(directory / "prompt_state.json", record)
 
 
+def pi_session_tokens(saved, dispatch_usage):
+    """The resume baseline already includes earlier settled dispatches."""
+    from .usage import pi_dispatch_tokens
+    return min(session_token_total(saved) + pi_dispatch_tokens(dispatch_usage), MAX_SESSION_TOKENS)
+
+
 def save_session(path, identifier, usage):
     """Preserve the first save's epoch time until rotation or an ID change."""
     prior = read_session(path)

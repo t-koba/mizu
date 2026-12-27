@@ -894,6 +894,8 @@ class SyntheticEngineTests(Fixture):
                 self.assertEqual(driver.grants[1], original_grant)
                 self.assertEqual(ctx.request_count,2)
                 self.assertEqual(ctx.request_deadlines,{})
+                _, saved = session_record(ctx, profile, effective(config, ctx.role, profile))
+                self.assertEqual(saved['usage'], {'tokens': 4})  # Two input/output pairs.
                 self.assertEqual(model['missing_finish']['used_followups'],1)
 
     def test_codex_terminal_failure_and_unanswerable_request(self):

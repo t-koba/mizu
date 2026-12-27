@@ -21,9 +21,9 @@ from . import pi as _pi
 from .bridge import Bridge
 from .config import system_context_text
 from .drivers import EVENT_RECORD_BYTES, require_pi_admission
-from .engine_config import (MAX_SESSION_TOKENS, adapter_digest, effective,
+from .engine_config import (adapter_digest, effective, pi_session_tokens,
                              save_session, session_generation, session_record,
-                             session_token_total, validate_compaction_summary_instructions)
+                             validate_compaction_summary_instructions)
 from .errors import RequestYieldExceeded
 from .errors import Cancelled, ConfigError, LimitExceeded, ProtocolError, ModelFailure, RunDeadlineExceeded, DeadlineWrapUp, DrainYieldExceeded
 from .fs import atomic_write, canonical, digest, mkdir, write_json
@@ -341,7 +341,6 @@ class PiDurableDriver:
             # passes _budget admission, so requests_per_run alone bounds the
             # unit and a refusal returns as request_bound below.
             dispatch_attempt = context.execution_attempt
-            context._durable_dispatch_usage = None
             outcome = self._run_once(context, settings, model, prompt, profile, run_key, store_path)
             turn = {"engine": ENGINE}
             head = outcome.pop("opening_head", None)
@@ -351,15 +350,9 @@ class PiDurableDriver:
                 turn["opening_identity"] = outcome["opening_identity"] = opening
             complete_turn(conn, run_key, seq, turn)
             if settings["session"] == "persistent" and not context.ephemeral:
-                dispatch_usage = getattr(context, "_durable_dispatch_usage", None)
-                if dispatch_usage is None:
-                    runtime = _runtime_evidence(context, model, settings.get("options", {}).get("thinkingLevel"),
-                                                execution_attempt=dispatch_attempt)
-                    dispatch_usage = (runtime["usage"] if runtime is not None
-                                      else outcome.get("usage", []))
-                session_outcome = {**outcome, "usage": dispatch_usage}
+                attempt = context.durable_attempt_evidence.get(dispatch_attempt, {})
                 save_session(path, f"pi-durable:{session_key}",
-                             {"tokens": _cumulative_tokens(saved, session_outcome)})
+                             {"tokens": pi_session_tokens(saved, attempt.get("usage", ()))})
             # A clean unsealed return is terminal, even when no follow-up is
             # allowed. Only explicit in-process host permission may reopen it.
             run_result = {"engine": outcome.get("engine"), "requests": outcome.get("requests"),
@@ -501,53 +494,6 @@ class PiDurableDriver:
                     "seconds": round(time.monotonic() - started, 3)}
 
 
-def _runtime_evidence(context, model, thinking_level, *, execution_attempt=None) -> dict | None:
-    """Host-recorded per-request evidence, like the pi engine.
-
-    Schema: reads ``context.runtime_usage`` (``_model_usage`` reports also
-    persisted in ``runtime-usage.jsonl``) plus ``context.runtime_models``
-    identity. Returns None when no
-    per-request usage was reported, so callers fall back to the
-    launcher-aggregated document. Trust: local host evidence only.
-    Failure: never raises; malformed state reads as absent.
-    """
-    try:
-        items = list(getattr(context, "runtime_usage", {}).items())
-        if execution_attempt is not None:
-            items = [(key, value) for key, value in items
-                     if isinstance(key, tuple) and len(key) == 2 and key[0] == execution_attempt]
-        items.sort()
-    except Exception:
-        return None
-    if not items:
-        return None
-    try:
-        models = getattr(context, "runtime_models", {}) or {}
-    except Exception:
-        models = {}
-    usages = [value for _, value in items]
-    observations = []
-    for seq, value in items:
-        try:
-            identity = models.get(seq) or {}
-        except Exception:
-            identity = {}
-        observations.append({"usage": value,
-                             "provider": identity.get("provider"),
-                             "model": identity.get("model")})
-    if execution_attempt is not None:
-        observed = [models.get(seq) for seq, _ in items if models.get(seq)]
-    else:
-        try:
-            observed = list(models.values())
-        except Exception:
-            observed = []
-    if not observed:
-        observed = [{**model, "thinkingLevel": thinking_level}]
-    return {"usage": usages,
-            "observed_models": observed, "usage_observations": observations}
-
-
 def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
     """Record this dispatch's host-preferred evidence in the run total.
 
@@ -557,19 +503,21 @@ def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
     provider shapes are retained. Bounds: evidence stays local. Failure:
     never invents token usage.
     """
-    attempt = getattr(context, "execution_attempt", None)
-    runtime = _runtime_evidence(context, model, thinking_level,
-                                execution_attempt=attempt)
+    attempt = context.execution_attempt
+    with context.mutex:
+        items = sorted((key, value) for key, value in context.runtime_usage.items() if key[0] == attempt)
+        admitted = sum(dispatch == attempt for dispatch, _ in context.request_sequences)
+        models = [context.runtime_models.get(key, {}) for key, _ in items]
     requests = reported.get("requests")
     if type(requests) is not int or requests < 0:
         requests = 0
-    if runtime is not None or not requests:
-        requests = sum(1 for dispatch, _ in context.request_sequences
-                       if attempt is None or dispatch == attempt) or requests
-    if runtime is not None:
-        usage = runtime["usage"]
-        observed_models = runtime["observed_models"]
-        observations = runtime["usage_observations"]
+    if items or not requests:
+        requests = admitted
+    if items:
+        usage = [value for _, value in items]
+        observations = [{"usage": value, "provider": identity.get("provider"), "model": identity.get("model")}
+                        for value, identity in zip(usage, models)]
+        observed_models = [identity for identity in models if identity] or [{**model, "thinkingLevel": thinking_level}]
         usage_known = len(usage) == requests
     else:
         # One launcher delta can cover multiple provider requests.
@@ -578,19 +526,10 @@ def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
         observed_models = [{**model, "thinkingLevel": thinking_level}] if usage else []
         observations = [{"usage": usage[0], **model}] if usage else []
         usage_known = bool(usage)
-    context._durable_dispatch_usage = usage
-
-    attempts = getattr(context, "_durable_attempt_evidence", None)
-    if not isinstance(attempts, dict):
-        attempts = {}
-        context._durable_attempt_evidence = attempts
-    # Execution attempts are unique across turns and selector candidates;
-    # reassigning the current key also makes retries idempotent.
-    key = attempt if isinstance(attempt, int) else len(attempts)
-    attempts[key] = {"requests": requests, "usage": usage,
-                     "usage_known": usage_known,
-                     "observed_models": observed_models,
-                     "usage_observations": observations}
+    attempts = context.durable_attempt_evidence
+    attempts[attempt] = {"requests": requests, "usage": usage,
+                         "usage_known": usage_known, "observed_models": observed_models,
+                         "usage_observations": observations}
 
     ordered = [attempts[index] for index in sorted(attempts)]
     total_requests = sum(item["requests"] for item in ordered)
@@ -663,46 +602,3 @@ def interpret_result(reported, context, model, thinking_level) -> None:
     if not reported.get("finish_called") or context.finished is None:
         raise ProtocolError("Durable finish report disagrees with host seal")
     _record_launcher_evidence(reported, context, model, thinking_level)
-
-
-def _cumulative_tokens(saved, outcome) -> int:
-    """Cumulative durable session tokens: saved total plus this run's usage.
-
-    Schema: reads the bounded saved record plus this run's usage entries
-    in either raw provider shape (``input``/``output``/``cacheRead``/
-    ``cacheWrite``, as recorded from per-request runtime evidence) or
-    canonical shape (``input_tokens``/..., as kept by older evidence).
-    Bounds: capped at 2**63-1. Trust: local evidence only. Failure:
-    unknown shapes add nothing, so rotation stays age-driven when the
-    launcher reports no recognized counters.
-    """
-    from .usage import normalize as _normalize
-    run_total = 0
-    # The run outcome carries model_evidence usage: per-request raw entries
-    # (or one fallback entry, or empty when no usage was reported).
-    items = outcome.get("usage") if isinstance(outcome, dict) else None
-    entries = items if isinstance(items, list) else ([items] if isinstance(items, dict) else [])
-    for value in entries[:4096]:
-        if not isinstance(value, dict):
-            continue
-        try:
-            part = _normalize(value, ENGINE)
-        except Exception:
-            part = None
-        if isinstance(part, dict) and not part.get("unknown_shape"):
-            for field in ("input_tokens", "output_tokens", "cache_read_tokens",
-                          "cache_write_tokens", "other_tokens"):
-                piece = part.get(field, 0)
-                if type(piece) is int and piece > 0:
-                    run_total = min(run_total + piece, MAX_SESSION_TOKENS)
-        else:
-            for field in ("input_tokens", "output_tokens", "cache_read_tokens",
-                          "cache_write_tokens", "other_tokens"):
-                piece = value.get(field, 0)
-                if type(piece) is int and piece > 0:
-                    run_total = min(run_total + piece, MAX_SESSION_TOKENS)
-    try:
-        previous = session_token_total(saved)
-    except Exception:
-        previous = 0
-    return min(previous + run_total, MAX_SESSION_TOKENS)

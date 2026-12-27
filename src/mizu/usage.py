@@ -21,9 +21,11 @@ DISPATCH_ATTEMPT_SCHEMA = 2
 #: Fixed safety ceiling for stored runtime usage-key labels; not a sample count.
 MAX_ATTEMPT_USAGE_KEY_CHARS = 256
 _FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "other_tokens")
+_PI_KEYS = {"input": "input_tokens", "output": "output_tokens",
+            "cacheRead": "cache_read_tokens", "cacheWrite": "cache_write_tokens"}
 _KEYS = {
-    "pi": {"input": "input_tokens", "output": "output_tokens", "cacheRead": "cache_read_tokens", "cacheWrite": "cache_write_tokens"},
-    "pi-durable": {"input": "input_tokens", "output": "output_tokens", "cacheRead": "cache_read_tokens", "cacheWrite": "cache_write_tokens"},
+    "pi": _PI_KEYS,
+    "pi-durable": _PI_KEYS,
     "codex": {"input_tokens": "input_tokens", "output_tokens": "output_tokens", "cached_input_tokens": "cache_read_tokens"},
     "claude": {"inputTokens": "input_tokens", "outputTokens": "output_tokens", "cacheReadInputTokens": "cache_read_tokens", "cacheCreationInputTokens": "cache_write_tokens"},
 }
@@ -52,6 +54,16 @@ def normalize(entry, engine: str = "unknown", *,
             unknown.append(str(key))
     return {**found, "unrecognized_keys": sorted(set(unknown))[:unknown_keys],
             "unknown_shape": invalid or not recognized}
+
+
+def pi_dispatch_tokens(entries):
+    """Sum recognized components once per raw Pi observation for session rotation."""
+    total = 0
+    for entry in entries:
+        part = normalize(entry, "pi")
+        if not part["unknown_shape"]:
+            total += sum(part[field] for field in _FIELDS)
+    return total
 
 
 def attempt_usage(observations: list, engine: str | None, *,

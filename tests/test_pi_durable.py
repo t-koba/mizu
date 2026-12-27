@@ -14,6 +14,15 @@ from mizu.pi_durable_store import (begin_run, check_grant, complete_run, complet
                                    store_path_for)
 
 
+def successful_dispatch(context, settings, model, *args):
+    context.model_evidence = {"engine": "pi-durable"}
+    context.handle("_budget", {"sequence": 1})
+    context.handle("_request_done", {"sequence": 1})
+    pi_durable.interpret_result({"durable_result": True, "status": "done", "finish_called": False,
+                                 "requests": 1, "usage": {"input": 10, "output": 5}}, context, model, None)
+    return dict(context.model_evidence)
+
+
 class SelectionTests(Fixture):
     def test_distinct_engine_preserves_pi(self):
         self.assertEqual(self.config.profiles["primary"]["engine"], "pi")
@@ -864,10 +873,7 @@ class PolicyTests(Fixture):
         self.config.profiles[profile]["session"] = "persistent"
         driver = pi_durable.PiDurableDriver(self.config)
         context = self.context()
-        usage = {"input_tokens": 10, "output_tokens": 5,
-                 "cache_read_tokens": 0, "cache_write_tokens": 0}
-        driver._run_once = lambda *a, **k: {"engine": "pi-durable", "requests": 1,
-                                            "usage": [dict(usage)]}
+        driver._run_once = successful_dispatch
         out = driver.execute(context, "hello", profile=profile)
         self.assertEqual(out["requests"], 1)
         parallel = context.run_dir.parents[1] / "sessions" / role.name
@@ -1081,12 +1087,6 @@ class SessionIsolationTests(Fixture):
         self.config.profiles["durable"] = settings
         return "durable"
 
-    def _succeed(self, driver, tokens=15):
-        usage = {"input_tokens": tokens, "output_tokens": 0,
-                 "cache_read_tokens": 0, "cache_write_tokens": 0}
-        driver._run_once = lambda *a, **k: {"engine": "pi-durable", "requests": 1,
-                                            "usage": [dict(usage)]}
-
     def _ephemeral(self):
         context = self.context()
         context.ephemeral = True
@@ -1095,7 +1095,7 @@ class SessionIsolationTests(Fixture):
     def test_two_ephemeral_runs_use_distinct_stores(self):
         profile = self._durable_profile()
         driver = pi_durable.PiDurableDriver(self.config)
-        self._succeed(driver)
+        driver._run_once = successful_dispatch
         first_ctx, second_ctx = self._ephemeral(), self._ephemeral()
         first = driver.execute(first_ctx, "one", profile=profile)
         second = driver.execute(second_ctx, "two", profile=profile)
@@ -1291,7 +1291,7 @@ class SessionIsolationTests(Fixture):
         # Effort-only retune keeps the conversation and its authority.
         self.config.profiles[profile]["options"] = {
             **self.config.profiles[profile]["options"], "thinkingLevel": "high"}
-        self._succeed(driver)
+        driver._run_once = successful_dispatch
         out = driver.execute(context, "retry same candidate", profile=profile)
         self.assertTrue(out["durable"]["resumed"])
         self.assertEqual([item[0] for item in seen], [context.run_dir.name])
@@ -1311,7 +1311,7 @@ class SessionIsolationTests(Fixture):
         self.config.profiles[profile]["session"] = "persistent"
         role = self.config.roles["worker"]
         driver = pi_durable.PiDurableDriver(self.config)
-        self._succeed(driver, tokens=15)
+        driver._run_once = successful_dispatch
         first = driver.execute(self.context(), "one", profile=profile)
         session_file = next((self.project.root / "sessions" / role.name).rglob("session.json"))
         saved = json.loads(session_file.read_text())
@@ -1352,7 +1352,7 @@ class SessionIsolationTests(Fixture):
         driver._run_once = boom
         with self.assertRaises(ModelFailure):
             driver.execute(context, "hello", profile=profile)
-        self._succeed(driver)
+        driver._run_once = successful_dispatch
         out = driver.execute(context, "hello", profile=profile)
         self.assertTrue(out["durable"]["resumed"])
         self.assertEqual(out["durable"]["pruned_generations"], [])
@@ -1370,7 +1370,7 @@ class SessionIsolationTests(Fixture):
         self.config.profiles[profile]["session"] = "persistent"
         role = self.config.roles["worker"]
         driver = pi_durable.PiDurableDriver(self.config)
-        self._succeed(driver)
+        driver._run_once = successful_dispatch
         driver.execute(self.context(), "one", profile=profile)
         session_dir = next((self.project.root / "sessions" / role.name).rglob("session.json")).parent
         from unittest.mock import patch

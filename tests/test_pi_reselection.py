@@ -331,11 +331,12 @@ class PiReselectionTests(Fixture):
         control = Reselection(context, clock=lambda: 10)
         control.checked = 0
         control.bind_session(path, 'sdk-session-file', {'id': 'old', 'usage': {'tokens': 5}})
-        with mock.patch('mizu.pi._cumulative_tokens', return_value=17) as totals:
-            with mock.patch('mizu.engine_config.save_session') as save:
-                control.handle('_pi_reselect', {})
-        totals.assert_called_once_with({'id': 'old', 'usage': {'tokens': 5}}, context)
-        save.assert_called_once_with(path, 'sdk-session-file', {'tokens': 17})
+        context.handle('_budget', {'sequence': 1})
+        context.handle('_model_usage', {'sequence': 1, 'usage': {'input': 9, 'cacheRead': 3}})
+        context.handle('_request_done', {'sequence': 1})
+        control.handle('_pi_reselect', {})
+        saved = read_json(path)
+        self.assertEqual((saved['id'], saved['usage']), ('sdk-session-file', {'tokens': 17}))
         self.assertIsNotNone(control.pending)
 
     def test_uncertain_or_mismatched_application_poison_admission(self):

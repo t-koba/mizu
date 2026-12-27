@@ -11,7 +11,7 @@ from .bridge import Bridge
 from .config import Config, Role, role_policy_parts
 from .drivers import require_pi_admission
 from .engine_channel import Channel
-from .engine_config import effective, connected_servers, session_record, save_session, session_token_total, MAX_SESSION_TOKENS
+from .engine_config import effective, connected_servers, session_record, save_session, pi_session_tokens
 from .errors import RequestYieldExceeded
 from .errors import ConfigError, DeadlineWrapUp, ProtocolError, ModelFailure
 from .fs import atomic_write, canonical, digest, mkdir, write_json
@@ -329,33 +329,8 @@ def credentials(path: Path) -> dict[str, str]:
 
 
 def _cumulative_tokens(saved, context):
-    """Cumulative Pi session tokens: saved total plus this run's usage.
-
-    Schema: reads the bounded saved record plus ``context.runtime_usage``
-    normalized with the Pi key map. Bounds: capped at 2**63-1. Trust:
-    local evidence only. Failure: unknown shapes add nothing, so rotation
-    stays age-driven when the provider reports no recognized counters.
-    """
-    from .usage import normalize
-    run_total = 0
-    try:
-        items = list(context.runtime_usage.values())
-    except AttributeError:
-        items = []
-    for value in items[:4096]:
-        try:
-            part = normalize(value if isinstance(value, dict) else {}, "pi")
-        except Exception:
-            continue
-        if part.get("unknown_shape"):
-            continue
-        for field in ("input_tokens", "output_tokens", "cache_read_tokens",
-                      "cache_write_tokens", "other_tokens"):
-            piece = part.get(field, 0)
-            if type(piece) is int and piece > 0:
-                run_total = min(run_total + piece, MAX_SESSION_TOKENS)
-    try:
-        previous = session_token_total(saved)
-    except Exception:
-        previous = 0
-    return min(previous + run_total, MAX_SESSION_TOKENS)
+    # Checkpoints in the same dispatch recompute against the same baseline.
+    with context.mutex:
+        usage = [value for (attempt, _), value in context.runtime_usage.items()
+                 if attempt == context.execution_attempt]
+    return pi_session_tokens(saved, usage)
