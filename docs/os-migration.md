@@ -1,10 +1,10 @@
 # Migration to the kernel
 
-This document records the plan for moving Mizu from a harness with a built-in
-development workflow to the kernel specified in [kernel.md](kernel.md). Stage 2
-is complete: the proposal, decision, question, answer, notice and receipt
-machinery was deleted from `src/mizu`, and those flows are declared queues and
-policy text. A stage is complete only when its dedicated code is deleted.
+Mizu separates the [kernel](kernel.md) from development workflow policy.
+The kernel authenticates queue operations and controls resources; the
+[development deployment](../examples/development/README.md) supplies the
+roles, queues and workflow rules. See [acceptance criteria](#end-state-acceptance-criteria)
+for the checks that exercise this boundary.
 
 ## Stage 3 status
 
@@ -368,16 +368,11 @@ change, and the product drifts toward one deployment's process.
 
 ## Userland
 
-Today's behaviour does not disappear: it becomes configuration and policy
-text. The project ships it as `examples/development/`, an example userland
-(queue declarations, roles, wakes, outcomes and policy files) that reproduces
-the current workflow on the kernel. A deployment uses it by including it in its
-own configuration and changes it freely. The kernel never reads it specially.
-
-What a message means, and what a role does on reading it, is written in the
-role policy files. For example, "a proposal is decided by the writer, who
-writes a decision message referring to it" is a sentence in the writer's
-policy and a `decisions` queue in the configuration, not code.
+The example pairs configuration and role policy with the `mizu_development`
+package. For example, the [message policy](../examples/development/policies/messages.md)
+treats a proposal as information, not a request for a decision. A role that
+creates work from it records the proposal message ID as the work item's
+`origin`. The proposal itself has no state and needs no reply.
 
 Existing stored records are converted by operator-run procedures that append
 equivalent messages to the declared queues; they are not part of the kernel or
@@ -396,8 +391,8 @@ appended since, and otherwise defers to the validating replay. The derived
 `work-view.json` cache (schema 7) advances closed membership only from a
 verified prior set plus committed transitions. An incompatible cache or
 membership mismatch requires replay, not conversion.
-There is no native work import or runtime dual-write. `Project.work_items`
-remains authoritative.
+There is no native work import or runtime dual-write. The `work_history`
+queue is authoritative.
 
 ## Stages
 
@@ -573,7 +568,7 @@ The pooled median rose from 0.05 to 0.06 seconds, but the direction reversed
 between runs. This small comparison does not establish a consistent change
 in wake cost or measure provider requests or probe cleanup.
 
-The same settled command on the current tree (`de9068d1`, Linux per-PID,
+The same settled command on the Stage 7 vocabulary cutover (`de9068d1`, Linux per-PID,
 2 projects, 50 retained messages, 2 s windows, 3 repeats) observed steady
 state in every scenario: idle samples were 0.00 CPU seconds in all repeats
 and one-change samples were 0.06, 0.04, 0.04 (median 0.04). Idle daemon cost
@@ -584,7 +579,7 @@ remains below timer resolution at this scale.
 | Stage | Kernel work | Moves to userland | Deleted when done |
 |---|---|---|---|
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
-| 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
+| 2. Proposals, decisions, questions, answers, notices | Nothing new | Proposal, question and notice queues; answers refer to questions; roles decide how to act under policy | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
 | 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; retired stored waits are converted offline; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; bounded additive wake rules evaluate recorded queue thresholds/ages, elapsed time and event kinds | Rule conditions and outcome effects per role; which queues and event kinds wake each role | `idle_seconds` re-evaluation, readiness cadence, fixed wake order and progress outcome lists. The cached-CI re-wake interval remains declared producer policy; native daemon, interval/calendar, event-batch and event-poll settings remain explicit service scheduling/recovery policy. |
 | 5. Drivers | Driver observations appended to configured queues; generic queue messages supply admission | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; cached-CI change/re-wake events through a declared `ci_wake_queue`; the default branch as `[vcs] default_branch`; preserve the active exact `work_wait_results` route across remaining driver cutovers | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, fixed CI admission facts |
@@ -639,43 +634,32 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
 
 ## End-state acceptance criteria
 
-These are migration goals, not claims that all stages have landed. The driver
-cutover does not cover child units, writer policy or prompt text. Stage 4 provides
-additive rules over recorded facts while retaining native schedule and recovery
-settings as a distinct service concern, rather than adding a second recurring
-calendar/timer grammar.
+Use the offline suite to check the boundary. The tests below are in `tests/`.
 
-- An idle deployment's daemons use near-zero CPU regardless of how many
-  messages are retained; they wake only on messages in queues that wake them
-  and on due delayed messages (plus one bounded driver observation where the
-  external system cannot notify the host).
-- Stage 3 preserves `ci`, `publication_ci` and `proposal_merged` waits end to
-  end: the host validates source evidence against an exact native wait, writes
-  the result to `work_wait_results`, and wakes its holder. The worker validates
-  the current wait and explicitly acknowledges handled results; later driver
-  cutovers do not change this userland contract.
-- Adding a queue or a role, or removing review or audit, needs configuration
-  and policy text only.
-- `src/mizu` contains no role type, record state or lifecycle, decision or
-  answer vocabulary, forge or CI concept, or behavioural prompt text.
-- A deployment using `examples/development/` behaves as today.
+- **Idle cost.** A healthy native wait does no periodic work between events
+  and deadlines (`test_daemon_wake.py`, `test_daemon_runtime_ownership.py`).
+  `test_kernel_queues.py` checks wake routing and delayed delivery. The CPU
+  comparisons above measure local daemon cost at the stated loads, not
+  external polling, failed-watch recovery or arbitrary queue sizes.
+- **Wait delivery.** `test_ci_waits.py` and `test_proposal_waits.py` exercise
+  receipt-backed `ci`, `publication_ci` and `proposal_merged` waits, including
+  replay and explicit acknowledgement. Delivery alone neither resolves work
+  nor acknowledges a result.
+- **Workflow independence.** `test_independent_workflow.py` runs another
+  deployment and checks host imports and literals against development roles
+  and queues. `src/mizu` provides extension points, not record lifecycles,
+  forge policy or behavioural prompts. `test_shipped_queue_declarations.py`
+  checks that removing the reviewer needs only configuration changes.
+- **Development deployment.** `test_example_observation_queues.py` exercises
+  reporting through generated and migrated configurations. `test_delegation_async.py`
+  checks child result routing and workspace handback. A result message cannot
+  transfer write authority.
 
-The kernel does not import development policy. Host configuration defines
-only host grants and settings; loading a project composes the development
-schema, including its child grant classifications. Unclassified grants do
-not pass to children.
+`MIZU_DEPLOYMENT` selects the deployment; the shipped development deployment
+is the default. Project loading composes its schema with the host grants
+and settings. Unclassified grants do not pass to children.
 
 The deployment can declare fixed project-relative `DAEMON_WATCHED_FILES`
 accumulated alongside host inputs and `DAEMON_WATCHED_DIRS` for directory
 hints. Both default to empty. Native watches follow missing parents as they
 appear; the fingerprint checks only the declared targets, not their contents.
-
-The vocabulary part of these criteria is met in the host: `src/mizu` names
-no development role, queue or record lifecycle, and workflow concepts (work
-orders, CI waits, proposals, publication review) live in `mizu_development`
-behind deployment hooks. Host hook names such as publication matching and
-parking resolution are extension points, not workflow implementations.
-Deployment selection remains operator configuration (`MIZU_DEPLOYMENT`,
-defaulting to the shipped development deployment). What remains open on the
-umbrella item is assembling the acceptance evidence listed above, not
-further vocabulary removal.
