@@ -664,7 +664,12 @@ accumulated alongside host inputs and `DAEMON_WATCHED_DIRS` for directory
 hints. Both default to empty. Native watches follow missing parents as they
 appear; the fingerprint checks only the declared targets, not their contents.
 
-The migration is incomplete outside the kernel. Deployment selection is
-operator configuration (`MIZU_DEPLOYMENT`, defaulting to the shipped
-development deployment), but host modules still contain workflow concepts.
-Removal of that vocabulary remains necessary to meet the criteria above.
+The vocabulary part of these criteria is met in the host: `src/mizu` names
+no development role, queue or record lifecycle, and workflow concepts (work
+orders, CI waits, proposals, publication review) live in `mizu_development`
+behind deployment hooks. Host hook names such as publication matching and
+parking resolution are extension points, not workflow implementations.
+Deployment selection remains operator configuration (`MIZU_DEPLOYMENT`,
+defaulting to the shipped development deployment). What remains open on the
+umbrella item is assembling the acceptance evidence listed above, not
+further vocabulary removal.

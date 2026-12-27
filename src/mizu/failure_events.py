@@ -15,7 +15,7 @@ is delivered once per observer, while acknowledgement remains an explicit,
 separate act by a completed unit. An attempt that never reached a unit is paced
 without being marked delivered; an operator-configured spacing can re-admit it.
 Reads touch only configured role names and bounded files; malformed or oversized
-state fails closed. Tokens are observer-bound like work-item event tokens and
+state fails closed. Tokens are observer-bound and
 add no authority: acknowledgement also requires a delivered token selected in a
 completed unit.
 """

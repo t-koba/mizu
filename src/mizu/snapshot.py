@@ -484,7 +484,7 @@ class Snapshots:
         unreferenced generation, as before. No external I/O or admission
         changes; fs.lock releases on exit/process death. Never acquire
         records.lock here: delivery binding takes this publication lock
-        first, then records.lock through its immutable work-item append.
+        first, then records.lock through its immutable record append.
         """
         with lock(self.root / "locks" / "publication.lock"):
             from .pending_units import PendingUnits
