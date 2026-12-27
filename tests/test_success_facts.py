@@ -14,7 +14,7 @@ from mizu.run_health import (
     SUCCESS_EVENT_KIND, emit_failure_event, emit_success_event,
     observed_facts, read_success_event,
 )
-from mizu.runtime import _record_health_failure
+from mizu.run_health import _record_health_failure
 
 
 def reaction(after=3, scope="project"):

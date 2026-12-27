@@ -89,23 +89,6 @@ def _exclude_matcher(excludes):
     return re.compile("|".join(fnmatch.translate(p) for p in excludes)).match if excludes else lambda _: False
 
 
-#: Bounds for the persisted consecutive-missing-finish streak (fail-closed read).
-MAX_MISSING_FINISH_STREAK = 1073741824
-
-
-def missing_finish_streak(health: dict | None) -> int:
-    """Validated consecutive-missing-finish streak, or 0 for absent/invalid."""
-    try:
-        if not isinstance(health, dict):
-            return 0
-        streak = health.get("consecutive_missing_finish", 0)
-        if type(streak) is not int or not 0 <= streak <= MAX_MISSING_FINISH_STREAK:
-            return 0
-        return streak
-    except Exception:
-        return 0
-
-
 def open_store(root: Path, config, *, create_dirs: bool = True) -> "Snapshots":
     """Build a Snapshots view with the operator's limits. Single construction site."""
     limits = config.limits

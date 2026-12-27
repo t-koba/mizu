@@ -12,7 +12,8 @@ from mizu.errors import CaptureLimitExceeded, Denied, LimitExceeded
 from mizu.fs import read_json, write_json
 from mizu.project import Project
 from mizu.scoped_pause import read_pauses
-from mizu.runtime import Engine, _record_health_failure, prompt_for
+from mizu.runtime import Engine, prompt_for
+from mizu.run_health import _record_health_failure
 
 
 def reaction(after=3, scope="project"):

@@ -23,9 +23,8 @@ from mizu.run_health import (
     MAX_MISSING_FINISH_EVENT_BYTES, MAX_MISSING_FINISH_GENERATION, MAX_UNIT_CHARS,
     MISSING_FINISH_EVENT_KIND, SUCCESS_EVENT_KIND, emit_failure_event,
     emit_missing_finish_event, emit_success_event, observed_facts,
-    read_failure_event, read_missing_finish_event, read_success_event,
+    read_failure_event, read_missing_finish_event, read_success_event, _record_health_failure,
 )
-from mizu.runtime import _record_health_failure, _record_missing_finish_only
 
 
 def reaction(after=3, scope="project"):
@@ -57,15 +56,6 @@ class FailureEventTests(Fixture):
         self.assertEqual(event["error_class"], "ProtocolError")
         # Below the configured threshold, no reaction pause.
         self.assertFalse(self.project.control()["paused"])
-
-    def test_suppressed_missing_finish_also_emits(self):
-        from mizu.errors import MissingFinish
-        _record_missing_finish_only(self.project, "worker", "run-2",
-                                    MissingFinish(configured=2, used=2,
-                                                  counts_as_failure=False))
-        event = read_failure_event(self.project, "worker")
-        self.assertEqual(event["unit"], "run-2")
-        self.assertEqual(event["error_class"], "MissingFinish")
 
     def test_generation_increments_per_role_and_is_isolated(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("one"))
@@ -702,8 +692,11 @@ class MissingFinishFactTests(Fixture):
         _record_health_failure(self.project, "worker", "r1", ProtocolError("terminal"),
                                reaction(after=99))
         self.assertIsNone(read_missing_finish_event(self.project, "worker"))
-        _record_missing_finish_only(self.project, "worker", "r2",
-                                    self.missing_finish(counts_as_failure=False))
+        _record_health_failure(self.project, "worker", "r2",
+                               self.missing_finish(counts_as_failure=False), reaction(), counted=False)
+        failure = read_failure_event(self.project, "worker")
+        self.assertEqual(failure["unit"], "r2")
+        self.assertEqual(failure["error_class"], "MissingFinish")
         self.assertEqual(read_missing_finish_event(self.project, "worker")["generation"], 0)
         _record_health_failure(self.project, "worker", "r3",
                                self.missing_finish(counts_as_failure=True),
@@ -711,7 +704,7 @@ class MissingFinishFactTests(Fixture):
         event = read_missing_finish_event(self.project, "worker")
         self.assertEqual(event["generation"], 1)
         self.assertEqual(event["unit"], "r3")
-        # The failure fact and the dedicated streak still count both outcomes.
+        # The failure event and missing-finish streak still count both outcomes.
         self.assertEqual(read_failure_event(self.project, "worker")["generation"], 2)
         health = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(health["consecutive_missing_finish"], 2)

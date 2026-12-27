@@ -9,7 +9,7 @@ causes.
 from support import Fixture
 from mizu.errors import ProtocolError
 from mizu.fs import read_json, write_json
-from mizu.runtime import _record_health_failure
+from mizu.run_health import _record_health_failure
 from mizu.run_health import MAX_ERROR_TEXT
 from mizu.scoped_pause import _valid_end, is_paused, read_pauses
 

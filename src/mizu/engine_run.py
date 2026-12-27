@@ -32,8 +32,8 @@ from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denie
                      RunDeadlineExceeded, ToolYieldExceeded)
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .fs import canonical, digest, lock, mkdir
-from .run_health import (_capture_cause, _clear_missing_finish_streak,
-                         _record_health_failure, _record_missing_finish_only,
+from .run_health import (_capture_cause, record_deferred_unit,
+                         _record_health_failure,
                          emit_success_event, observed_facts, record_sealed_unit)
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
@@ -844,7 +844,7 @@ class EngineRunMixin:
                 # handling (including health accounting) if that fails.
                 exc = record_error
             else:
-                _clear_missing_finish_streak(project, role_name)
+                record_deferred_unit(project, role_name)
                 _observe_unit(self.config, state, result)
                 return result
         if isinstance(exc, ModelFailure) and context is not None and context.admission_error:
@@ -928,23 +928,21 @@ class EngineRunMixin:
                                        failure_reaction(self.config), cause=cause,
                                        resolved=resolved)
             else:
-                _clear_missing_finish_streak(project, role_name)
+                record_deferred_unit(project, role_name)
             return {"run": run_id, "role": role_name, "status": "deferred",
                     "error": str(exc), "selection": decision, "selection_action": handled,
                     **({"selection_retries": selection_retries} if selection_retries else {}),
                     "next_evaluation_at": time.time() + role_cooldown_seconds(self.config, role)}
-        suppress_missing_finish_brake = (isinstance(exc, MissingFinish)
-                                         and not self.config.limits.missing_finish_counts_as_failure)
         if is_deferred(exc, context):
-            _clear_missing_finish_streak(project, role_name)
-        elif suppress_missing_finish_brake:
-            _record_missing_finish_only(project, role_name, run_id, exc, cause=cause,
-                                        resolved=resolved)
+            record_deferred_unit(project, role_name)
         else:
-            _pace_uncredited_opening_failure()
+            counted = (not isinstance(exc, MissingFinish)
+                       or self.config.limits.missing_finish_counts_as_failure)
+            if counted:
+                _pace_uncredited_opening_failure()
             _record_health_failure(project, role_name, run_id, exc,
                                    failure_reaction(self.config), cause=cause,
-                                   resolved=resolved)
+                                   resolved=resolved, counted=counted)
         raise exc
 
     def _close_run(self, state: _RunState) -> None:

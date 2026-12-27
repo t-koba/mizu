@@ -540,8 +540,13 @@ generation and records `<label> units N >=T` in `rotation.json` and in
 `prompt_projection.json` under `rotation`; the label is `missing-finish` or
 `finish-only` for those facts and the declared fact name otherwise.
 
+Health streaks share a ceiling of 1,073,741,824. `consecutive_failures`
+advances on counted failures. A deferred unit or a missing finish exempted
+from the failure brake leaves this count unchanged. A seal clears it, and
+operator resume clears all streaks.
+
 `consecutive_missing_finish` counts consecutive units that exhaust
-`missing_finish_followups` without a sealed finish, up to 1,073,741,824. A seal,
+`missing_finish_followups` without a sealed finish. A seal,
 another kind of failure, a bounded drain/deadline/authority outcome, or an
 infrastructure defer resets the streak. The default threshold of 2 is below the
 default `max_failures` of 3. The configured failure-pause policy is independent
@@ -551,8 +556,7 @@ top-level rule.
 
 `consecutive_finish_only` counts consecutive sealed units whose activity has no
 tool call other than `finish` - the same bounded fact as the status finish-only
-rate. Any sealed unit with another tool call resets it, and it shares the same
-streak ceiling. The default threshold of 2 rotates a persistent session that
+rate. A terminal failure or a sealed unit with another tool call resets it. The default threshold of 2 rotates a persistent session that
 would otherwise keep parking without inspecting anything, so a transcript that
 imitates its own prior waits is not continued.
 

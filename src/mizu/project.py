@@ -215,6 +215,8 @@ class Project(ProjectSettings):
         records keep ``last_run`` and note the reset. Failure: never raises;
         unreadable files are skipped.
         """
+        from .run_health import outcome_counts
+        cleared = outcome_counts({})
         reset: dict = {}
         try:
             paths = list((self.root / "health").glob("*.json"))
@@ -227,9 +229,7 @@ class Project(ProjectSettings):
                 record = read_json(path, {})
                 if not isinstance(record, dict):
                     continue
-                record = {**record, "consecutive_failures": 0,
-                          "consecutive_missing_finish": 0,
-                          "consecutive_finish_only": 0,
+                record = {**record, **cleared,
                           "updated_at": now(), "resumed": True}
                 write_json(path, record)
                 reset[path.stem] = 0

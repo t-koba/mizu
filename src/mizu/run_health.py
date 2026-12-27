@@ -10,7 +10,6 @@ from . import reaction_rules
 from . import scoped_pause
 from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
 from .fs import ID, now, read_json, touch_directory, write_json
-from .snapshot import MAX_MISSING_FINISH_STREAK, missing_finish_streak
 
 #: Bounded human-readable failure text retained in a role health record.
 MAX_ERROR_TEXT = 512
@@ -39,7 +38,8 @@ MAX_MISSING_FINISH_GENERATION = (1 << 62) - 1
 FAILURE_COUNT_FACT = "consecutive_failures"
 MISSING_FINISH_COUNT_FACT = "consecutive_missing_finish"
 FINISH_ONLY_COUNT_FACT = "consecutive_finish_only"
-MAX_OBSERVED_COUNT = MAX_MISSING_FINISH_STREAK
+OUTCOME_COUNTS = (FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT, FINISH_ONLY_COUNT_FACT)
+MAX_OBSERVED_COUNT = 1 << 30
 
 
 class _EventSpec(NamedTuple):
@@ -269,8 +269,7 @@ def outcome_facts(health) -> dict[str, int]:
     facts = {}
     try:
         if isinstance(health, dict):
-            for name in (FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT,
-                         FINISH_ONLY_COUNT_FACT):
+            for name in OUTCOME_COUNTS:
                 value = health.get(name)
                 if type(value) is int and 0 <= value <= MAX_OBSERVED_COUNT:
                     facts[name] = value
@@ -443,14 +442,19 @@ def _failure_fact(exc) -> dict:
 
 
 def _health_record(project, role_name):
-    """Read one role's health record and its bounded failure count."""
     health = read_json(project.root / "health" / f"{role_name}.json", {})
-    if not isinstance(health, dict):
-        health = {}
-    failures = health.get("consecutive_failures", 0)
-    if type(failures) is not int or failures < 0:
-        failures = 0
-    return health, failures
+    return health if isinstance(health, dict) else {}
+
+
+def outcome_counts(health, *, matched=(), unchanged=()):
+    """Advance matching streaks, preserve exempt ones and break all others."""
+    previous = outcome_facts(health)
+    counts = dict.fromkeys(OUTCOME_COUNTS, 0)
+    for name in unchanged:
+        counts[name] = previous.get(name, 0)
+    for name in matched:
+        counts[name] = min(MAX_OBSERVED_COUNT, previous.get(name, 0) + 1)
+    return counts
 
 
 def _recorded_capture_cause(health, exc, cause, resolved):
@@ -464,77 +468,34 @@ def _recorded_capture_cause(health, exc, cause, resolved):
     return previous if isinstance(previous, str) and previous else None
 
 
-def _write_health(project, role_name, run_id, exc, failures, streak, recorded):
-    """Write the bounded health record shared by failure and missing-finish paths."""
-    write_json(project.root / "health" / f"{role_name}.json",
-               {"consecutive_failures": failures, "consecutive_missing_finish": streak,
-                "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
-                **({"capture_limit": recorded} if recorded else {})})
-
-
 def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None,
-                           resolved=False):
-    """Advance the consecutive-failure counter once for a terminal failure.
-
-    A configured reaction records a bounded scoped pause at the threshold;
-    the counter, capture-cause and missing-finish semantics are unchanged. A terminal
-    missing-finish increments the dedicated consecutive-missing-finish
-    streak; any other counted failure resets it to zero. The streak lives
-    in the same health record (``consecutive_missing_finish``) and is
-    bounded by ``MAX_MISSING_FINISH_STREAK``.
-    """
+                           resolved=False, *, counted=True):
+    """Record terminal observations even when exempt from failure pacing."""
     with contextlib.suppress(OSError, ValueError, TypeError):
-        health, failures = _health_record(project, role_name)
-        failures += 1
+        health = _health_record(project, role_name)
+        matched = {FAILURE_COUNT_FACT} if counted else set()
         if isinstance(exc, MissingFinish):
-            streak = min(missing_finish_streak(health) + 1, MAX_MISSING_FINISH_STREAK)
+            matched.add(MISSING_FINISH_COUNT_FACT)
             emit_missing_finish_event(project, role_name, run_id)
-        else:
-            streak = 0
+        counts = outcome_counts(health, matched=matched,
+                                unchanged=() if counted else (FAILURE_COUNT_FACT,))
         recorded = _recorded_capture_cause(health, exc, cause, resolved)
-        _write_health(project, role_name, run_id, exc, failures, streak, recorded)
+        write_json(project.root / "health" / f"{role_name}.json",
+                   {**counts, "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
+                    **({"capture_limit": recorded} if recorded else {})})
         emit_failure_event(project, role_name, run_id, exc)
-        apply_failure_reaction(project, role_name, exc, reaction,
-                               failures=failures, recorded_cause=recorded)
+        if counted:
+            apply_failure_reaction(project, role_name, exc, reaction,
+                                   failures=counts[FAILURE_COUNT_FACT], recorded_cause=recorded)
 
 
-def _record_missing_finish_only(project, role_name, run_id, exc, cause=None,
-                                resolved=False):
-    """Count a suppressed missing-finish toward the rotation streak only.
-
-    A missing-finish with ``missing_finish_counts_as_failure`` disabled never
-    touches the consecutive-failure brake or the pause control; it only
-    advances the dedicated consecutive-missing-finish streak so a stuck
-    session still rotates. Failure: never raises.
-    """
+def record_deferred_unit(project, role_name):
+    """Deferrals break only the missing-finish sequence; avoid no-op writes."""
     with contextlib.suppress(OSError, ValueError, TypeError):
-        health, failures = _health_record(project, role_name)
-        streak = min(missing_finish_streak(health) + 1, MAX_MISSING_FINISH_STREAK)
-        recorded = _recorded_capture_cause(health, exc, cause, resolved)
-        _write_health(project, role_name, run_id, exc, failures, streak, recorded)
-        emit_failure_event(project, role_name, run_id, exc)
-        emit_missing_finish_event(project, role_name, run_id)
-
-
-def _clear_missing_finish_streak(project, role_name):
-    """Reset the missing-finish streak after a non-missing-finish unit.
-
-    Best-effort and byte-preserving when there is nothing to reset: a
-    health record without the streak field (or already zero) is left
-    untouched so bounded/deferred paths stay exactly as before.
-    Failure: never raises.
-    """
-    with contextlib.suppress(OSError, ValueError, TypeError):
-        path = project.root / "health" / f"{role_name}.json"
-        health = read_json(path, {})
-        if not isinstance(health, dict):
-            return
-        if health.get("consecutive_missing_finish", 0) == 0 and "consecutive_missing_finish" not in health:
-            return
-        if missing_finish_streak(health) == 0 and health.get("consecutive_missing_finish") == 0:
-            return
-        health = {**health, "consecutive_missing_finish": 0, "updated_at": now()}
-        write_json(path, health)
+        health = _health_record(project, role_name)
+        if health.get(MISSING_FINISH_COUNT_FACT, 0) != 0:
+            write_json(project.root / "health" / f"{role_name}.json",
+                       {**health, MISSING_FINISH_COUNT_FACT: 0, "updated_at": now()})
 
 
 def finish_only_activity(activity) -> bool:
@@ -557,26 +518,12 @@ def finish_only_activity(activity) -> bool:
 
 
 def record_sealed_unit(project, role_name, run_id, activity, *, at=None):
-    """Record a sealed unit's success facts and its finish-only streak.
-
-    A sealed unit resets the consecutive-failure and missing-finish streaks.
-    It advances ``consecutive_finish_only`` when its activity contains no tool
-    call other than finish, and resets that streak otherwise, so declared
-    reaction rules can rotate a persistent session that only parks. The streak
-    is bounded by ``MAX_MISSING_FINISH_STREAK``. Best-effort: never raises, so
-    bookkeeping cannot fail the run it observes.
-    """
+    """Record activity and break failure streaks on a successful seal."""
     with contextlib.suppress(OSError, ValueError, TypeError):
-        health, _ = _health_record(project, role_name)
-        previous = health.get(FINISH_ONLY_COUNT_FACT, 0)
-        if type(previous) is not int or previous < 0:
-            previous = 0
-        streak = (min(previous + 1, MAX_MISSING_FINISH_STREAK)
-                  if finish_only_activity(activity) else 0)
+        matched = (FINISH_ONLY_COUNT_FACT,) if finish_only_activity(activity) else ()
+        counts = outcome_counts(_health_record(project, role_name), matched=matched)
         write_json(project.root / "health" / f"{role_name}.json",
-                   {"consecutive_failures": 0, "consecutive_missing_finish": 0,
-                    FINISH_ONLY_COUNT_FACT: streak,
-                    "last_run": run_id, "updated_at": at or now()})
+                   {**counts, "last_run": run_id, "updated_at": at or now()})
 
 
 # The run-entry policy window lives in [usage]. These fixed safety ceilings
