@@ -132,7 +132,7 @@ def capture_opening(context, *, poll=None, sections=None) -> dict:
     review = "work_order" in caps
     event_signature = None
     if sections is None:
-        sections = prompt_sections.included(context.role)
+        sections = prompt_sections.included(context.role, context.config.deployment)
     # A narrowed tool surface cannot discard a configured progress baseline,
     # but a role configured without work grants needs no inventory capture:
     # its writer finish observation still records ready-work existence.

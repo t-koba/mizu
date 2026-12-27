@@ -1858,7 +1858,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, de
             raise ConfigError(f"roles.{name}.{field} must be own or any")
         evidence_sources[field] = value
     from .prompt_sections import validate as _validate_sections
-    context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
+    context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}), deployment)
     return deployment.Role(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,

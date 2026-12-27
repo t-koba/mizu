@@ -312,7 +312,7 @@ class CiSummaryObservationTests(Fixture):
         role = dataclasses.replace(
             self.config.roles["worker"],
             context_include=("ci",),
-            context_exclude=tuple(n for n in prompt_sections.SECTIONS if n != "ci"))
+            context_exclude=tuple(n for n in prompt_sections.sections(self.project.config.deployment) if n != "ci"))
         config = dataclasses.replace(
             self.config, roles={**self.config.roles, "worker": role})
         run = self.project.root / "runs" / uuid.uuid4().hex
@@ -328,7 +328,7 @@ class CiSummaryObservationTests(Fixture):
         # gets neither the aggregate nor the raw observation through its opening.
         reviewer_ctx = super().context("reviewer")
         reviewer_payload = json.loads(prompt_for(reviewer_ctx))
-        self.assertNotIn("ci", prompt_sections.included(reviewer_ctx.role))
+        self.assertNotIn("ci", prompt_sections.included(reviewer_ctx.role, self.project.config.deployment))
         self.assertNotIn("ci_summary", reviewer_payload)
         reviewer_rows = [r.get("queue") for r in queue_facts.opening(self.project, "reviewer")]
         self.assertNotIn(QUEUE, reviewer_rows)

@@ -208,7 +208,8 @@ class ExternalCheckWakePromptTests(Fixture):
         ctx = self.context("worker")
         ctx.role = dataclasses.replace(ctx.role, capabilities=capabilities,
             context_include=("ci",) if include_ci else (),
-            context_exclude=tuple(name for name in prompt_sections.SECTIONS
+            context_exclude=tuple(name for name in prompt_sections.sections(
+                                      self.project.config.deployment)
                                   if name != "ci" or not include_ci))
         from mizu import queue_facts
         ctx.queues = queue_facts.opening(self.project, "worker")

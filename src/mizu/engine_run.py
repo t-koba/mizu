@@ -597,7 +597,7 @@ class EngineRunMixin:
                 state.session_dir, snapshot=note or state.context.snapshot["id"],
                 generation=generation, note_snapshot=note,
                 broker_grant=grant, opening=opening,
-                sections=sorted(prompt_sections.included(state.context.role)),
+                sections=sorted(prompt_sections.included(state.context.role, state.context.config.deployment)),
                 row_details=session_row_evidence(state.context, grant))
 
     def _write_result(self, state):
