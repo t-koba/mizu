@@ -281,135 +281,52 @@ _DAY_SECONDS = 86400
 _EVENT_LOG_RAW = ("diagnostics.txt", "dispatch-attempts.json")
 
 
-def _event_log_paths(run_dir: Path) -> tuple[list[Path], list[Path]]:
-    """Raw and compressed bulky log paths directly under one run dir.
-
-    The ``*-events-truncated.json`` marker rides with its event stream:
-    it compresses and drops on the same clocks, so a capped stream never
-    leaves an orphaned marker or an unmarked gap.
-    """
-    raw: list[Path] = []
-    compressed: list[Path] = []
-    for child in sorted(run_dir.glob("*-events.jsonl")):
-        if child.is_file() and not child.is_symlink():
-            raw.append(child)
-    for child in sorted(run_dir.glob("*-events-truncated.json")):
-        if child.is_file() and not child.is_symlink():
-            raw.append(child)
-    for name in _EVENT_LOG_RAW:
-        candidate = run_dir / name
-        try:
-            if candidate.is_file() and not candidate.is_symlink():
-                raw.append(candidate)
-        except OSError:
-            continue
-    for child in sorted(run_dir.glob("*-events.jsonl.gz")):
-        if child.is_file() and not child.is_symlink():
-            compressed.append(child)
-    for child in sorted(run_dir.glob("*-events-truncated.json.gz")):
-        if child.is_file() and not child.is_symlink():
-            compressed.append(child)
-    for name in _EVENT_LOG_RAW:
-        candidate = run_dir / f"{name}.gz"
-        try:
-            if candidate.is_file() and not candidate.is_symlink():
-                compressed.append(candidate)
-        except OSError:
-            continue
-    return raw, compressed
+# Prune holds the project exclusions and compresses one log at a time.
+_LOG_STAGE = ".new-event-log.gz"
 
 
-def _file_age_days(path: Path) -> float:
+def _verify_event_log(raw: Path, compressed: Path) -> None:
+    """A retry must preserve the retention clock as well as the entire log."""
+    error = "Conflicting compressed event log"
+    info = compressed.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_mtime_ns != raw.stat().st_mtime_ns):
+        raise Denied(error)
     try:
-        return (time.time() - path.stat().st_mtime) / _DAY_SECONDS
-    except OSError:
-        return -1.0
-
-
-def _gzip_matches_raw(raw: Path, compressed: Path) -> bool:
-    """Stream-compare a gzip file with the raw log it claims to replace."""
-    if compressed.is_symlink():
-        return False
-    try:
-        info = compressed.stat()
-    except OSError:
-        return False
-    if not stat.S_ISREG(info.st_mode):
-        return False
-    try:
-        with raw.open("rb") as source, compressed.open("rb") as packed:
-            with gzip.GzipFile(fileobj=packed, mode="rb") as decoded:
-                while True:
-                    expected = source.read(RESTORE_CHUNK_BYTES)
-                    if not expected:
-                        return decoded.read(1) == b""
-                    if decoded.read(len(expected)) != expected:
-                        return False
-    except (EOFError, OSError, zlib.error):
-        return False
+        with raw.open("rb") as source, gzip.open(compressed, "rb") as decoded:
+            while chunk := source.read(MEBIBYTE_BYTES):
+                if decoded.read(len(chunk)) != chunk:
+                    raise Denied(error)
+            if decoded.read(1):  # also validates the gzip trailer
+                raise Denied(error)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        raise Denied(error) from exc
 
 
 def _compress_event_log(raw: Path) -> Path:
-    """Gzip one raw log without losing evidence to a conflicting sibling.
-
-    The compressed copy is verified against the raw bytes and fsynced before
-    the raw file is removed. An existing ``.gz`` is accepted only for the
-    exact interrupted state left after publication: remove the raw duplicate;
-    any different or corrupt sibling is preserved and refuses the transition.
-    """
     target = raw.with_name(raw.name + ".gz")
-    if target.is_symlink():
-        raise Denied("Refusing a symlink during prune")
-    if raw.is_symlink() or not raw.is_file():
-        raise Denied("Refusing a non-regular event log during prune")
     if path_present(target):
-        if not _gzip_matches_raw(raw, target):
-            raise Denied("Compressed event log already exists")
-        raw.unlink()
-        sync_dir(raw.parent)
-        return target
-    try:
-        mtime = raw.stat().st_mtime
-    except OSError as exc:
-        raise Denied(f"Cannot read event log: {exc}") from exc
-    stale = False
-    prefix = raw.name + ".tmp-"
-    with os.scandir(raw.parent) as entries:
-        for entry in entries:
-            if not entry.name.startswith(prefix) or not entry.name.endswith(".gz"):
-                continue
-            temporary = Path(entry.path)
-            if temporary.is_symlink() or not temporary.is_file():
-                raise Denied("Refusing a symlink during prune")
-            temporary.unlink()
-            stale = True
-    if stale:
-        sync_dir(raw.parent)
-    fd, temporary_name = tempfile.mkstemp(prefix=prefix, suffix=".gz", dir=raw.parent)
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(fd, "wb") as destination:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=destination,
-                               mtime=int(mtime)) as output:
-                with raw.open("rb") as source:
-                    shutil.copyfileobj(source, output, length=RESTORE_CHUNK_BYTES)
-            destination.flush()
-            os.fsync(destination.fileno())
-        if not _gzip_matches_raw(raw, temporary):
-            raise Denied("Compressed event log does not match its raw log")
-        os.utime(temporary, (mtime, mtime))
-        sync_dir(raw.parent)
+        _verify_event_log(raw, target)
+    else:
+        temporary = raw.parent / _LOG_STAGE
+        mtime = raw.stat().st_mtime_ns
+        destination = temporary.open("xb")
         try:
+            with destination:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=destination,
+                                   mtime=mtime // 1_000_000_000) as output, raw.open("rb") as source:
+                    shutil.copyfileobj(source, output, length=MEBIBYTE_BYTES)
+                destination.flush()
+                os.fsync(destination.fileno())
+            os.utime(temporary, ns=(mtime, mtime))
+            _verify_event_log(raw, temporary)
             rename_exclusive(temporary, target)
-        except FileExistsError as exc:
-            raise Denied("Compressed event log already exists") from exc
-        sync_dir(raw.parent)
-        raw.unlink()
-        sync_dir(raw.parent)
-    finally:
-        with contextlib.suppress(OSError):
+        finally:
             temporary.unlink(missing_ok=True)
+    sync_dir(raw.parent)  # also required when retrying an interrupted rename
+    raw.unlink()  # prune syncs the directory after all removals
     return target
+
 
 def _web_cache_seconds(project: Project) -> int:
     """Operator-selected web-cache reuse TTL ([web] cache_seconds)."""
@@ -649,6 +566,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                 # too.
                 if run_plan.get("spool"):
                     (project.root / run_plan["spool"]).unlink(missing_ok=True)
+        log_clock = time.time()
         for run_dir in sorted((project.root / "runs").glob("*")):
             if not run_dir.is_dir() or run_dir.is_symlink():
                 continue
@@ -658,28 +576,24 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                     and (any((run_dir / name).exists() for name in RUN_RECORDS)
                          or isolated_child_start(run_dir))):
                 candidates.append(run_dir / "input")
-            raw, compressed = _event_log_paths(run_dir)
-            for path in raw:
-                if path.is_symlink():
-                    raise Denied("Refusing a symlink during prune")
-                age = _file_age_days(path)
-                if age < 0:
-                    continue
-                if retention_days and age >= retention_days:
-                    to_drop.append(path)
-                elif compress_days and age >= compress_days:
-                    to_compress.append(path)
-            for path in compressed:
-                if path.is_symlink():
-                    raise Denied("Refusing a symlink during prune")
-                age = _file_age_days(path)
-                if age < 0:
-                    continue
-                if retention_days and age >= retention_days:
-                    to_drop.append(path)
-        # A path selected for the drop stage is never also compressed.
-        drop_set = {str(path) for path in to_drop}
-        to_compress = [path for path in to_compress if str(path) not in drop_set]
+            # One clock for both siblings: an exact retry cannot expire
+            # its gzip while the raw copy is selected for compression.
+            with os.scandir(run_dir) as entries:
+                for entry in entries:
+                    if entry.name == _LOG_STAGE:
+                        if apply and entry.is_file(follow_symlinks=False):
+                            Path(entry.path).unlink()
+                        continue
+                    name = entry.name.removesuffix(".gz")
+                    if name not in _EVENT_LOG_RAW and not name.endswith(("-events.jsonl", "-events-truncated.json")):
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    age = (log_clock - entry.stat(follow_symlinks=False).st_mtime) / _DAY_SECONDS
+                    if retention_days and age >= retention_days:
+                        to_drop.append(Path(entry.path))
+                    elif name == entry.name and compress_days and age >= compress_days:
+                        to_compress.append(Path(entry.path))
         to_compress.sort()
         to_drop.sort()
         if keep_artifacts:

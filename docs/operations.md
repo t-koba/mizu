@@ -1760,7 +1760,10 @@ than truncating them into false identities; unknown usage keys use the fixed
 summary sampling, not these stored samples. This per-run
 measurement log is compressed/dropped by `mizu prune` according to
 `event_log_compress_days` and `event_log_retention_days` (defaults 7/31 days;
-0 disables each stage). Compression verifies the gzip copy against the raw log and fsyncs it before removing the raw file; a conflicting existing `.gz` is preserved and refuses compression, while an exact duplicate left by an interrupted transition is removed. Atomic replacement with staged-data fsync
+0 disables each stage). Compression flushes and verifies the gzip copy
+before removing the raw log. On retry, both the decoded content and the
+modification time must match before prune removes the raw duplicate;
+otherwise compression stops with both files intact. Atomic replacement with staged-data fsync
 (and a POSIX containing-directory sync; no Windows directory-flush guarantee)
 writes a start before calling the driver, updates local session
 selection when observed, and settles timing/attempt-only facts in `finally`.

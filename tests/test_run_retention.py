@@ -184,20 +184,27 @@ class RunRetentionTests(Fixture):
         run = self._run_with_logs("conflict", 10)
         raw = run / "pi-events.jsonl"
         target = run / "pi-events.jsonl.gz"
+        mtime = raw.stat().st_mtime_ns
         for sibling in (b"preserved", gzip.compress(b"different")):
             target.write_bytes(sibling)
-            with self.assertRaisesRegex(Denied, "already exists"):
+            os.utime(target, ns=(mtime, mtime))
+            with self.assertRaisesRegex(Denied, "Conflicting"):
                 prune(self.project, apply=True)
             self.assertEqual(target.read_bytes(), sibling)
             self.assertTrue(raw.exists())
 
         target.write_bytes(gzip.compress(raw.read_bytes()))
+        _touch(target, 40)
+        with self.assertRaises(Denied):
+            prune(self.project, apply=True)
+        self.assertTrue(raw.exists())
+        os.utime(target, ns=(mtime, mtime))
         prune(self.project, apply=True)
         self.assertFalse(raw.exists())
         self.assertEqual(gzip.open(target, "rb").read(), b'{"type":"x"}\n')
 
         stale_run = self._run_with_logs("stale-temp", 10)
-        stale = stale_run / "pi-events.jsonl.tmp-interrupted.gz"
+        stale = stale_run / ".new-event-log.gz"
         stale.write_bytes(b"partial")
         prune(self.project, apply=True)
         self.assertFalse(stale.exists())
