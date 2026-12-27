@@ -1,10 +1,11 @@
 import re
 import unittest
 
-from mizu.protocol import GRANTED_MANUALS, definitions, tool_definitions
+from mizu.protocol import definitions, granted_manuals, tool_definitions
 from mizu_development import project_config
 
 DEFINITIONS = definitions(project_config)
+GRANTED_MANUALS = granted_manuals(project_config)
 
 
 PURPOSE_PREFIXES = {

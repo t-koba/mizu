@@ -15,7 +15,7 @@ from .protocol import definitions, operation_allowed, validate
 
 
 def _gate(context, operation: str, args: dict) -> None:
-    if not operation_allowed(operation, context.role.capabilities):
+    if not operation_allowed(operation, context.role.capabilities, context.config.deployment):
         raise Denied(f"Role has no capability: {operation}")
     validate(args, definitions(context.config.deployment)[operation][1])
 

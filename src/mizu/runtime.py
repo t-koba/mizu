@@ -481,7 +481,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 # wrap-up tool must wait for the reduced-grant invocation;
                 # otherwise polling could reap it while that tool dispatches.
                 raise Denied(self._bound_message())
-            if not operation_allowed(operation, self.role.capabilities):
+            if not operation_allowed(operation, self.role.capabilities, self.config.deployment):
                 raise Denied(f"Role has no capability: {operation}")
             if self.bound_hit is not None and operation not in WRAP_UP_OPS:
                 raise Denied(self._bound_message())

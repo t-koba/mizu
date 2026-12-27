@@ -21,6 +21,6 @@ class ContextGrantReadToolsMixin:
                 "state": note[:maximum] if isinstance(note, str) else ""}
 
     def _op_report_read(self, args: dict) -> dict:
-        if not operation_allowed("report_read", self.role.capabilities):
+        if not operation_allowed("report_read", self.role.capabilities, self.config.deployment):
             raise Denied("Report read requires the report grant")
         return {"previous_report": _previous_report(self.project)}

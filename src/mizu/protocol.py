@@ -477,12 +477,21 @@ DRIVER_CALL_DESCRIPTION = (
 # The note read is a fixed kernel read: every role sees it, with no grant.
 UNGATED_READ_OPS = frozenset({"snapshot_note_read"})
 
-STATE_READ_CAPABILITIES = {
-    **project_config.indirect_capabilities(),
+_HOST_STATE_READ_CAPABILITIES = {
     "report_read": frozenset({"report"}),
     "input_history_list": frozenset({"input_history"}),
     "input_history_read": frozenset({"input_history"}),
 }
+
+_STATE_READ_CACHE = {}
+
+
+def state_read_capabilities(deployment):
+    cached = _STATE_READ_CACHE.get(id(deployment))
+    if cached is None:
+        cached = _STATE_READ_CACHE[id(deployment)] = {
+            **deployment.indirect_capabilities(), **_HOST_STATE_READ_CAPABILITIES}
+    return cached
 
 #: The queue tools share one capability: the grant names the part of the
 #: kernel, not each operation over it.
@@ -497,11 +506,18 @@ KERNEL_CAPABILITIES = {
 
 # Additional explicitly granted work operations are distinct from read tools
 # and from kernel queue operations.
-INDIRECT_CAPABILITIES = {
-    "child": frozenset(CHILD_REQUESTS),
-    **STATE_READ_CAPABILITIES,
-    **KERNEL_CAPABILITIES,
-}
+_INDIRECT_CACHE = {}
+
+
+def indirect_capabilities(deployment):
+    cached = _INDIRECT_CACHE.get(id(deployment))
+    if cached is None:
+        cached = _INDIRECT_CACHE[id(deployment)] = {
+            "child": frozenset(CHILD_REQUESTS),
+            **state_read_capabilities(deployment),
+            **KERNEL_CAPABILITIES,
+        }
+    return cached
 
 
 #: Manuals naming an option or tool with its own grant: grant, gated text,
@@ -512,8 +528,17 @@ GRANTED_MANUALS = {
                    ("mode", "scratch_paths")),
     "verify": ("check_job", VERIFY_QUEUED_TEXT,
                " The configured checks run in this call and return their result directly.", ()),
-    **project_config.granted_manuals(),
 }
+
+_GRANTED_MANUALS_CACHE = {}
+
+
+def granted_manuals(deployment):
+    cached = _GRANTED_MANUALS_CACHE.get(id(deployment))
+    if cached is None:
+        cached = _GRANTED_MANUALS_CACHE[id(deployment)] = {
+            **GRANTED_MANUALS, **deployment.granted_manuals()}
+    return cached
 
 
 def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict] | None:
@@ -528,7 +553,7 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
     description, schema = definition
     if name == "child":
         return child_definition(capabilities, config, role)
-    gate = GRANTED_MANUALS.get(name)
+    gate = granted_manuals(deployment).get(name)
     if gate is None or gate[0] in capabilities:
         return description, schema
     _, text, replacement, hidden = gate
@@ -547,18 +572,16 @@ def definitions(deployment):
     return cached
 
 
-def _fallback_definitions():
-    return definitions(project_config)
-
-
-def operation_allowed(operation: str, capabilities) -> bool:
+def operation_allowed(operation: str, capabilities, deployment=None) -> bool:
     if operation == DRIVER_CALL_OPERATION:
         return "driver_tools" in set(capabilities or ())
-    if operation not in _fallback_definitions():
+    if deployment is None:
+        deployment = project_config
+    if operation not in definitions(deployment):
         return False
     if operation in UNGATED_READ_OPS:
         return True
-    gates = INDIRECT_CAPABILITIES.get(operation)
+    gates = indirect_capabilities(deployment).get(operation)
     return bool(gates & set(capabilities)) if gates is not None else operation in capabilities
 
 
@@ -568,9 +591,10 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
     available = definitions(getattr(config, "deployment", None) or project_config)
     operations = [name for name in capabilities if name in available]
     operations += [name for name in UNGATED_READ_OPS if name not in operations and name in available]
-    indirect = tuple(INDIRECT_CAPABILITIES)
+    deployment = getattr(config, "deployment", None) or project_config
+    indirect = tuple(indirect_capabilities(deployment))
     operations += [name for name in indirect
-                   if name not in granted and operation_allowed(name, granted)]
+                   if name not in granted and operation_allowed(name, granted, deployment)]
     tools = []
     for name in operations:
         definition = grant_aware_definition(name, granted, config, role)
