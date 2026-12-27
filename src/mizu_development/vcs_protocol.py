@@ -93,7 +93,7 @@ TOOLS = {
     "vcs_read": _read_definition(),
     "vcs_request": ("Request CI at a published commit and record the dispatch outcome. "
                     "Use branch (current published head, re-resolved once if it moves before dispatch), "
-                    "publication_id or unique snapshot_id. Runs must match the published SHA. "
+                    "publication_id or unique snapshot_id. Runs are checked against the published SHA. "
                     "Covered work (2048 canonical JSON UTF-8 bytes) waits only after successful dispatch; "
                     "registration requires a blocked ci transition grant, even on replay. "
                     "Retry the same request and attempt (default 1): resolved requests replay; "
