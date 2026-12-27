@@ -381,6 +381,8 @@ class ReceiptKeyLookupTests(Fixture):
             observation = self.observation()
             self.assertEqual(observation.resolve(BRANCH, DIGEST), first["publication_id"])
             self.assertEqual(observation.resolve(BRANCH, OTHER_DIGEST), second["publication_id"])
+            observation.receipt(first["publication_id"]).clear()
+            self.assertEqual(observation.receipt(first["publication_id"]), first)
             self.assertIsNone(observation.resolve(BRANCH, "e" * 64))
             self.assertIsNone(observation.resolve("unpublished", DIGEST))
         self.assertEqual(index_reads.call_count, 1)

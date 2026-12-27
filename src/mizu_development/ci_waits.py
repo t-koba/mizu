@@ -173,7 +173,8 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
     if resumed is not None and publication_id != exact_receipt:
         return None
     if publication_id is not None:
-        receipt = Publication.read_receipt(store.root, publication_id)
+        receipt = (receipt_keys.receipt(publication_id) if selection is not None and receipt_keys is not None
+                   else Publication.read_receipt(store.root, publication_id))
         if (receipt["code_digest"] != target["code_digest"] or receipt["branch"] != wait["branch"]
                 or receipt.get("snapshot_id", target["snapshot_id"]) != target["snapshot_id"]
                 or (resumed is not None and "snapshot_id" not in receipt)):
@@ -1379,6 +1380,8 @@ def _poll_candidates(store, descendants, errors, limit, *, receipt_cache=None, s
     """Stream eligible receipt-resolved candidates, retaining no waiter list."""
     resume = (lambda item, receipt: proofs.candidate(item, receipt, advance=advance)) if proofs else None
     selection = selection or _selection(store)
+    if receipt_keys is None:
+        receipt_keys = _receipt_keys(store)
     for item in _poll_items(store):
         try:
             if _evidence(store, item) is not None:

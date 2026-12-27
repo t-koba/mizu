@@ -2433,6 +2433,7 @@ class ReceiptKeyObservation:
         self._keys = {}
         self._observed = {}
         self._all_receipts = all_receipts
+        self._validated = {}
         self._snapshot_receipts = {}
         self._branch_keys = {}
 
@@ -2499,11 +2500,23 @@ class ReceiptKeyObservation:
         return publication_id
 
     def _receipt(self, publication_id):
+        if publication_id in self._validated:
+            return self._validated[publication_id]
         observed = self._observed.get(publication_id)
         if observed is None:
             raise Denied("Publication evidence changed")
         store = Publication._receipt_store_for_id(self.root, publication_id)
-        return Publication._validated_receipt(store, publication_id, observed=observed)
+        receipt = Publication._validated_receipt(store, publication_id, observed=observed)
+        # Discovery can revisit each key for several waiters and passes.
+        # Retention streams all records once and needs no second inventory.
+        if not self._all_receipts:
+            self._validated[publication_id] = receipt
+        return receipt
+
+    def receipt(self, publication_id):
+        """Copy the validated record from this observation, not a newer read."""
+        self._load()
+        return deepcopy(self._receipt(publication_id))
 
     def snapshot_receipts(self, branch, snapshots, *, strict=False):
         """Unique exact bindings for discovery. Ambiguity never selects a receipt."""
