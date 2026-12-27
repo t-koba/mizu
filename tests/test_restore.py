@@ -1,3 +1,4 @@
+import gzip
 import io
 import shutil
 from pathlib import Path
@@ -404,6 +405,27 @@ class RestoreTests(Fixture):
             for name in ('objects/escape', 'role-state/searcher.json'):
                 with self.subTest(kind=kind, name=name), self.assertRaises(Denied):
                     restore(self.config, 'restored', self.malicious(name, kind))
+
+    def test_restore_requires_an_intact_archive_through_the_gzip_trailer(self):
+        self.project.set_control(paused=True)
+        archive = self.root / 'saved.tar.gz'
+        backup(self.project, archive)
+        data = archive.read_bytes()
+        bad_crc = data[:-8] + bytes([data[-8] ^ 1]) + data[-7:]
+        for damaged in (bad_crc, data[:-1], data + gzip.compress(b'hidden')):
+            archive.write_bytes(damaged)
+            with self.assertRaises(Denied):
+                restore(self.config, 'restored', archive)
+            self.assertFalse((self.config.data / 'projects/restored').exists())
+
+    def test_restore_bounds_metadata_before_the_first_payload(self):
+        archive = self.root / 'large-pax.tar.gz'
+        with tarfile.open(archive, 'w:gz', format=tarfile.PAX_FORMAT) as saved:
+            member = tarfile.TarInfo('backup.json')
+            member.pax_headers = {'comment': 'a' * 262144}
+            saved.addfile(member)
+        with self.assertRaisesRegex(Denied, 'framing'):
+            storage.preflight_restore_archive(self.config, archive)
 
     def test_refuses_large_archive(self):
         with self.assertRaises(Denied):

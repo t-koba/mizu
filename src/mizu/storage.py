@@ -135,24 +135,6 @@ def _add_record(archive, name, contents):
     archive.addfile(info, io.BytesIO(contents))
 
 
-def _verify_backup(raw, expected, files, deployment):
-    """Re-read the staged archive using restore's member rules, through the gzip trailer."""
-    raw.seek(0)
-    seen = set()
-    try:
-        with gzip.GzipFile(fileobj=raw, mode="rb") as decoded:
-            with tarfile.open(fileobj=decoded, mode="r:") as archive:
-                for member in archive:
-                    _validated_backup_member(member, seen, files, deployment)
-            # Tar iteration stops at the end marker, before the gzip CRC.
-            while decoded.read(RESTORE_CHUNK_BYTES):
-                pass
-    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError) as exc:
-        raise Denied("Backup verification failed") from exc
-    if len(seen) != expected:
-        raise Denied("Backup member count changed during verification")
-
-
 def backup(project: Project, destination: Path, *, verify: bool = False) -> dict:
     # Resolve the containing directory, never a dangling final symlink.
     destination = destination.parent.resolve() / destination.name
@@ -265,8 +247,11 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                 os.fsync(raw.fileno())
                 if verify:
                     member_count = len(archive.members)
+                    size = sum(member.size for member in archive.members)
                     del archive  # release the writer's member list before re-reading
-                    _verify_backup(raw, member_count, files, project.config.deployment)
+                    raw.seek(0)
+                    if _read_backup(raw, files, project.config.deployment, size, member_count) != member_count:
+                        raise Denied("Backup member count changed during verification")
             try:
                 rename_exclusive(temporary, destination)
             except FileExistsError:
@@ -1621,6 +1606,100 @@ def _validated_backup_member(member, seen, files, deployment):
     return relative, parts
 
 
+class _BackupStream:
+    """Give tarfile only the current payload and one member's framing ahead.
+
+    PAX and GNU extension data are read before tarfile yields a member.
+    Allow a UTF-8 path, fixed metadata and block padding per header, not
+    the entire remaining payload budget for a single metadata allocation.
+    """
+    def __init__(self, decoded, root):
+        from .snapshot_manifest import decoded_path_limit
+        self.decoded = decoded
+        self.framing = 4 * decoded_path_limit(root) + 4 * tarfile.BLOCKSIZE
+        self.limit = self.framing
+        self.end_marker = False
+
+    def tell(self):
+        return self.decoded.tell()
+
+    def seek(self, offset):
+        if not self.tell() <= offset <= self.limit:
+            raise Denied("Invalid backup offset")
+        if self.decoded.seek(offset) != offset:
+            raise Denied("Truncated backup member")
+        return offset
+
+    def read(self, size):
+        if size < 0 or self.tell() + size > self.limit:
+            raise Denied("Backup header exceeds its framing bound")
+        data = self.decoded.read(size)
+        self.end_marker = len(data) == tarfile.BLOCKSIZE and not any(data)
+        return data
+
+
+def _read_backup(raw, files, deployment, max_bytes, max_members, *, stage=None):
+    """Verify once, optionally extracting each accepted member to a private stage."""
+    seen = set()
+    total = 0
+    try:
+        with gzip.GzipFile(fileobj=raw, mode="rb") as decoded:
+            stream = _BackupStream(decoded, stage)
+            with tarfile.open(fileobj=stream, mode="r:") as archive:
+                while (member := archive.next()) is not None:
+                    archive.members.clear()  # no name lookups or links; do not cache PAX metadata
+                    relative, parts = _validated_backup_member(member, seen, files, deployment)
+                    total += member.size
+                    if len(seen) > max_members or member.size < 0 or total > max_bytes:
+                        raise Denied("Backup exceeds restore limits")
+                    end = member.offset_data + member.size
+                    if (member.issparse() or (member.isdir() and member.size)
+                            or archive.offset != end + (-end % tarfile.BLOCKSIZE)):
+                        raise Denied("Unsupported backup member layout")
+                    stream.limit = archive.offset + stream.framing
+                    if stage is not None:
+                        _extract_member(archive, member, stage / relative, parts)
+            # Tarfile also stops on invalid headers. Require both zero end
+            # blocks and at most one record of padding, reading to gzip EOF
+            # for CRC validation without draining an arbitrary suffix.
+            bound = tarfile.BLOCKSIZE + tarfile.RECORDSIZE
+            tail = decoded.read(bound)
+            if (not stream.end_marker or not tarfile.BLOCKSIZE <= len(tail) < bound
+                    or len(tail) % tarfile.BLOCKSIZE or any(tail)):
+                raise Denied("Invalid backup end marker or padding")
+    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, RecursionError) as exc:
+        raise Denied("Backup verification failed") from exc
+    return len(seen)
+
+
+def _extract_member(archive, member, target, parts):
+    # Queue SQLite indexes (including recovery sidecars) are derived.
+    # Never open archive-supplied databases, even during preflight.
+    if (len(parts) >= 3 and parts[0] == "queues"
+            and parts[2].casefold().startswith(("query-index.sqlite3",
+                                               "author-index.sqlite3", "citations.sqlite3"))):
+        return
+    if member.isdir():
+        mkdir(target)
+        return
+    mkdir(target.parent)
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise Denied("Backup file has no content")
+    with stream, target.open("xb") as output:
+        remaining = member.size
+        while remaining:
+            block = stream.read(min(RESTORE_CHUNK_BYTES, remaining))
+            if not block:
+                raise Denied("Truncated backup member")
+            output.write(block)
+            remaining -= len(block)
+        output.flush()
+        os.fsync(output.fileno())
+    with contextlib.suppress(OSError, AttributeError, NotImplementedError):
+        target.chmod(0o600)
+
+
 def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    max_members: int, locks: contextlib.ExitStack,
                    lock_name: str | None = None, finalize=None) -> tuple[Path, Path, dict, str]:
@@ -1646,41 +1725,8 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
     identities[stage] = _directory_identity(stage)
     try:
         _check_project_paths(identities)
-        total = count = 0
-        seen = set()
-        with tarfile.open(archive_path, "r:gz") as archive:
-            for member in archive:
-                relative, parts = _validated_backup_member(member, seen, files, config.deployment)
-                count += 1
-                total += member.size
-                if count > max_members or member.size < 0 or total > max_bytes:
-                    raise Denied("Backup exceeds restore limits")
-                # Queue SQLite indexes (including recovery sidecars) are derived.
-                # Never open archive-supplied databases, even during preflight.
-                if (len(parts) >= 3 and parts[0] == "queues"
-                        and parts[2].casefold().startswith(("query-index.sqlite3",
-                                                           "author-index.sqlite3", "citations.sqlite3"))):
-                    continue
-                target = stage / relative
-                if member.isdir():
-                    mkdir(target)
-                    continue
-                mkdir(target.parent)
-                stream = archive.extractfile(member)
-                if stream is None:
-                    raise Denied("Backup file has no content")
-                with stream, target.open("xb") as output:
-                    remaining = member.size
-                    while remaining:
-                        block = stream.read(min(RESTORE_CHUNK_BYTES, remaining))
-                        if not block:
-                            raise Denied("Truncated backup member")
-                        output.write(block)
-                        remaining -= len(block)
-                    output.flush()
-                    os.fsync(output.fileno())
-                with contextlib.suppress(OSError, AttributeError, NotImplementedError):
-                    target.chmod(0o600)
+        with archive_path.open("rb") as raw:
+            _read_backup(raw, files, config.deployment, max_bytes, max_members, stage=stage)
         acceptance.audit(stage, deployment=config.deployment)
         from .web import SOURCE_SCOPE_MARKER, portable_source_scope
         portable_source_scope(stage)
