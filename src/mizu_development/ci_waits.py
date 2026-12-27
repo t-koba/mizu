@@ -1238,38 +1238,37 @@ def _request_batches(store, publication_id, sha, cache=None):
     return batches
 
 
-def _request_waits(root, batch):
-    """Normalize the complete bounded coverage set against its exact receipt."""
-    fields = {"id", "rev", "kind", "publication_id", "branch", "sha", "checks"}
-    covered = batch.get("covered") if isinstance(batch, dict) else None
-    request_id = batch.get("request_id") if isinstance(batch, dict) else None
-    publication_id = batch.get("publication_id") if isinstance(batch, dict) else None
-    sha = batch.get("sha") if isinstance(batch, dict) else None
-    if (not isinstance(covered, list) or not covered or len(covered) > MAX_COVERED_ITEMS
-            or not isinstance(request_id, str) or not DIGEST.fullmatch(request_id)):
-        return None
-    try:
-        check_coverage_size(covered)
-    except (Denied, KeyError, ValueError, TypeError):
-        return None
-    from mizu_development.creation import ITEM_ID
+def bind_coverage(records, pin):
+    """Bind the full decision set to one validated receipt and request.
+
+    Dispatch supplies the receipt pin; poll and evidence readers supply a
+    normalized wait. Each record must carry that same publication, branch
+    and SHA. Only the check names vary between waits.
+    """
+    from .creation import ITEM_ID
+    from .work_records import MAX_REVISIONS
+
+    if not isinstance(records, list) or len(records) > MAX_COVERED_ITEMS:
+        raise Denied(f"A CI request covers at most {MAX_COVERED_ITEMS} work items")
+    request_id = pin["request_id"]
+    if not isinstance(request_id, str) or not DIGEST.fullmatch(request_id):
+        raise Denied("Invalid CI request binding")
+    target = {key: pin[key] for key in ("kind", "publication_id", "branch", "sha")}
+    fields = target.keys() | {"id", "rev", "checks"}
     waits, seen = [], set()
-    for entry in covered:
-        if (not isinstance(entry, dict) or set(entry) != fields
-                or not isinstance(entry["id"], str) or ITEM_ID.fullmatch(entry["id"]) is None
-                or entry["id"] in seen or type(entry["rev"]) is not int
-                or not 1 <= entry["rev"] < 256 or entry["kind"] != "ci"
-                or entry["publication_id"] != publication_id or entry["sha"] != sha):
-            return None
-        seen.add(entry["id"])
-        try:
-            wait = normalize(root, {"kind": "ci", "publication_id": publication_id,
-                                    "checks": entry["checks"], "request_id": request_id})
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
-            return None
-        if entry["branch"] != wait["branch"] or entry["sha"] != wait["sha"]:
-            return None
-        waits.append((entry, wait))
+    for record in records:
+        if (not isinstance(record, dict) or record.keys() != fields
+                or not isinstance(record["id"], str) or not ITEM_ID.fullmatch(record["id"])
+                or type(record["rev"]) is not int or not 1 <= record["rev"] < MAX_REVISIONS):
+            raise Denied("Invalid covered work item or revision")
+        if record["id"] in seen:
+            raise Denied("Duplicate covered work item")
+        seen.add(record["id"])
+        if any(record[key] != value for key, value in target.items()):
+            raise Denied("CI coverage differs from its publication receipt")
+        _check_names(record["checks"])
+        waits.append((record, {**target, "request_id": request_id, "checks": sorted(record["checks"])}))
+    check_coverage_size(records)
     return waits
 
 
@@ -1287,15 +1286,13 @@ def terminal_request_batch(batch):
             for run in sorted(batch["runs"], key=lambda row: row["run_id"])]
 
 
-def _request_terminal_rows(store, item, wait, status_rows, batches):
+def _request_terminal_rows(item, wait, status_rows, batches):
     batch = next((row for row in batches or () if row["request_id"] == wait["request_id"]), None)
     summaries = terminal_request_batch(batch)
     if not summaries:
         return None, None, None
     expected_runs = {run["run_id"] for run in summaries}
-    coverage = _request_waits(store.root, batch)
-    if coverage is None:
-        return None, None, None
+    coverage = bind_coverage(batch["covered"], wait)
 
     own_rows = None
     coverage_results = []
@@ -1334,9 +1331,9 @@ def _validate_request_evidence(store, item, wait, record):
 
     expected_runs = {run["run_id"] for run in summaries}
     matched = False
-    coverage = _request_waits(store.root, batch)
+    coverage = bind_coverage(batch["covered"], wait)
     results = record.get("request_coverage")
-    if coverage is None or not isinstance(results, list) or len(results) != len(coverage):
+    if not isinstance(results, list) or len(results) != len(coverage):
         raise Denied("CI evidence does not cover every request waiter")
     for (entry, covered_wait), result in zip(coverage, results):
         if (not isinstance(result, dict) or set(result) != {"work_item", "rev", "checks"}
@@ -1961,7 +1958,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 if "request_id" in wait:
                     batches = _request_batches(store, wait["publication_id"], wait["sha"], request_cache)
                     rows, request_runs, request_coverage = _request_terminal_rows(
-                        store, item, wait, status_rows, batches)
+                        item, wait, status_rows, batches)
                 else:
                     settled = ({row["run_id"] for row in run_inventory["run_inventory"]}
                                if run_inventory is not None else None)

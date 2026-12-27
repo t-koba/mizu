@@ -1569,6 +1569,21 @@ class CiRequestTests(PublicationFixture):
         # The holder keeps the completion decision.
         self.assertEqual(item["holder"], "worker")
 
+    def test_coverage_limits_precede_dispatch(self):
+        ctx = self.context(runs(), poll_enabled=True)
+        item = self.covered_item()
+        bulky = [{"id": "wi_%032d" % i, "rev": 1, "checks": ["x" * 100]} for i in range(16)]
+        for entries, message in (({}, "array"), ([item] * 17, "Too many"), ([item, item], "Duplicate"),
+                                 (bulky, "2048 UTF-8 bytes")):
+            with self.subTest(message=message), self.assertRaisesRegex(Denied, message):
+                self.request_covered(ctx, entries)
+        self.assertEqual(self.request_records(), [])
+        # Small caller decisions can still exceed the durable marker budget.
+        pinned = [dict(entry, checks=["unit"], kind="ci", branch="a" * 256,
+                       publication_id=self.receipt["publication_id"], sha=SHA) for entry in bulky]
+        with self.assertRaisesRegex(Denied, "Receipt-bound coverage too large"):
+            ci_requests.check_coverage_size(pinned)
+
     def test_covering_work_items_is_refused_before_a_run_is_spent(self):
         def stale():
             item = self.covered_item()

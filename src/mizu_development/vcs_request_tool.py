@@ -6,8 +6,7 @@ from functools import partial
 from mizu_development import ci_dispatch as _ci
 from mizu import host_drivers
 from mizu_development.ci_conclusions import consume_for_roles, register_pending
-from mizu_development.ci_requests import (MAX_COVERED_ITEMS, CiRequests, check_coverage_size,
-                                          coverage_decisions, member_id,
+from mizu_development.ci_requests import (CiRequests, coverage_decisions, member_id,
                                           request_id as ci_request_id)
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, now, write_json
@@ -130,6 +129,8 @@ def request(context, args: dict) -> dict:
 
 
 def _request_publication(context, publication_id: str, args: dict) -> dict:
+    from .ci_waits import bind_coverage
+
     receipt = Publication.read_receipt(context.project.root, publication_id)
     publication, sha = receipt["publication_id"], receipt["published_sha"]
     _ci.validate_ci_request(sha, args["workflows"])
@@ -139,13 +140,17 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
     attempt = args.get("attempt", 1)
     batch = ci_request_id(publication, sha, workflows, attempt)
     requests = CiRequests(context.project.root, context.config.ci_requests)
-    covered = _covered_waits(context, args.get("covered"), receipt, batch)
+    target = {"kind": "ci", "publication_id": publication, "branch": receipt["branch"], "sha": sha}
+    covered = [{**target, "id": row["id"], "rev": row["rev"], "checks": sorted(row["checks"])}
+               for row in args.get("covered", [])]
+    requested = bind_coverage(covered, {**target, "request_id": batch})
 
     def coverage(record, owner, has_runs):
         if not has_runs:
             return {"registered": [], "waiting": [], "moved": [], "refused": [],
                     "not_applied": [entry["id"] for entry in covered]}
-        state = _coverage_state(context, _bind_coverage(record["covered"], owner, receipt), owner, register=True)
+        waits = bind_coverage(record["covered"], {**target, "request_id": owner})
+        state = _coverage_state(context, waits, register=True)
         recorded = {entry["id"] for entry in record["covered"]}
         state["not_applied"] = [entry["id"] for entry in covered if entry["id"] not in recorded]
         return state
@@ -180,7 +185,6 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
 
     def _build_template():
         dispatched_at = now()
-        covered_records = [entry["record"] for entry in covered]
         template: dict = {}
         for call in calls:
             workflow, identity = call["workflow"], call["request_id"]
@@ -189,7 +193,7 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
                     publication, sha, workflow, attempt, rows=rows)
             marker = {"request_id": identity, "publication_id": publication, "sha": sha,
                       "workflows": [workflow], "dispatched_at": dispatched_at, "attempt": attempt,
-                      "covered": covered_records}
+                      "covered": covered}
             if len(calls) > 1:
                 marker.update(batch_id=batch, batch_workflows=sorted(workflows))
             template[identity] = marker
@@ -205,7 +209,7 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
                                             cancel=context.tools_cancelled) if pending else [])
     else:
         markers = _build_template()
-        _coverage_state(context, covered, owner, register=False)
+        _coverage_state(context, requested, register=False)
 
         def before_invoke():
             template = list(markers.values())
@@ -313,51 +317,7 @@ def _record_ci_outcomes(context, outcomes, publication, sha):
         host_drivers.report(context.config, context.project, _ci.DRIVER, body, id=identity)
 
 
-def _covered_waits(context, raw, receipt, request_id):
-    """Validate the covered work items and the CI waits they carry.
-
-    Each covered item names the revision it is covered at and the checks
-    whose result settles it. The wait is pinned to the published receipt,
-    so it observes exactly that commit, and the holder of the item keeps
-    the completion decision. Bounds: at most 16 items, at most 64 checks
-    each, 2 KiB of decisions and 6 KiB including the receipt pins.
-    """
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or len(raw) > MAX_COVERED_ITEMS:
-        raise Denied(f"A CI request covers at most {MAX_COVERED_ITEMS} work items")
-    from mizu_development.ci_waits import _check_names
-    records = []
-    seen = set()
-    for entry in raw:
-        item_id = entry["id"]
-        if item_id in seen:
-            raise Denied("Duplicate covered work item")
-        seen.add(item_id)
-        _check_names(entry["checks"])
-        records.append({"id": item_id, "rev": entry["rev"], "checks": sorted(entry["checks"]),
-                        "kind": "ci", "publication_id": receipt["publication_id"],
-                        "branch": receipt["branch"], "sha": receipt["published_sha"]})
-    check_coverage_size(records)
-    return _bind_coverage(records, request_id, receipt)
-
-
-def _bind_coverage(records, request_id, receipt):
-    """Bind validated new or replayed decisions to the already-read receipt."""
-    waits = []
-    for record in records:
-        if (record["publication_id"] != receipt["publication_id"] or record["branch"] != receipt["branch"]
-                or record["sha"] != receipt["published_sha"]):
-            raise Denied("CI coverage differs from its publication receipt")
-        value = {"kind": "ci", "publication_id": receipt["publication_id"],
-                 "checks": record["checks"], "request_id": request_id}
-        wait = {**value, "branch": receipt["branch"], "sha": receipt["published_sha"]}
-        waits.append({"id": record["id"], "rev": record["rev"], "wait": wait,
-                      "input": value, "record": record})
-    return waits
-
-
-def _coverage_state(context, waits, identity, *, register):
+def _coverage_state(context, waits, *, register):
     """Report the covered items' state and register the pending waits.
 
     A covered item that cannot take the CI wait is refused before the
@@ -366,11 +326,12 @@ def _coverage_state(context, waits, identity, *, register):
     item keeps that decision, and the recorded outcome is still returned.
     """
     from .installed_tools import check_request
-    from .work_history import MAX_REVISIONS
 
     registered, waiting, moved, refused = [], [], [], []
-    reason = f"Waits for the CI request {identity}"
-    for entry in waits:
+    for entry, wait in waits:
+        identity = wait["request_id"]
+        reason = f"Waits for the CI request {identity}"
+        decision = {key: wait[key] for key in ("kind", "publication_id", "checks")}
         # Reconciliation can apply recorded coverage even when this caller
         # supplied none. Check the current unit's public transition contract
         # before adding the host-only request binding.
@@ -378,18 +339,16 @@ def _coverage_state(context, waits, identity, *, register):
             if not (context.config.vcs.get("poll_enabled") and context.config.vcs.get("command")
                     and context.config.vcs.get("wait_driver")):
                 raise Denied("Covering work items requires automatic VCS polling and a host wait driver")
-            if entry["rev"] >= MAX_REVISIONS:
-                raise Denied("Covered work item cannot append a wait revision")
             check_request(context, "work_items_transition", {
                 "id": entry["id"], "expected_rev": entry["rev"], "status": "blocked", "reason": reason,
-                "wait": {k: v for k, v in entry["input"].items() if k != "request_id"}})
+                "wait": decision})
         except Denied:
             if not register:
                 raise
             refused.append(entry["id"])
             continue
         item = context.project.work_items.get(entry["id"])
-        if item["status"] == "blocked" and item.get("wait") == entry["wait"]:
+        if item["status"] == "blocked" and item.get("wait") == wait:
             # Already registered: the item's revision moved with the wait.
             waiting.append(entry["id"])
             continue
@@ -409,7 +368,7 @@ def _coverage_state(context, waits, identity, *, register):
         if register:
             context.project.work_items.transition(
                 entry["id"], expected_rev=entry["rev"], status="blocked",
-                actor=context.role.name, wait=entry["input"],
+                actor=context.role.name, wait={**decision, "request_id": identity},
                 reason=reason)
             registered.append(entry["id"])
     return {"registered": registered, "waiting": waiting,
