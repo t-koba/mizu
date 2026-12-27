@@ -2403,7 +2403,7 @@ class CacheInputTests(CheckJobFixture):
         # execution key and have no request-identity relation to verify.
         for index in range(32):
             context = self.context()
-            job = check_jobs.submit(context, script=f'echo retained-{index}')
+            job = check_jobs.submit(context, script=f'echo retained-{index}', kind='exec')
             self.assertEqual(self.run_job()['status'], 'completed')
             check_jobs.acknowledge(self.project, context.role.name, [job['id']])
         self.assertGreaterEqual(len(list(check_jobs.root(self.project).glob('*/job.json'))), 32)

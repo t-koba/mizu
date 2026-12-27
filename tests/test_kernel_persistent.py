@@ -480,13 +480,12 @@ class ConfigWiring(Fixture):
 
     def test_development_storage_is_opt_in_and_scoped_to_declared_kinds(self):
         from mizu.check_jobs import execution_key
-        from mizu.sandbox import scratch_selection
 
         example = (ROOT / "examples/development/persistent.toml").read_text()
         self.file.write_text(self.file.read_text() + "\n" + example)
         configured = load(self.file)
         self.assertEqual(configured.staged_paths("verify"), ("target",))
-        self.assertEqual(scratch_selection(configured, ["target"]), ("target",))
+        self.assertEqual(configured.staged_paths("experiment"), ("target",))
         self.assertFalse(configured.staged_paths("exec"))
         # A rule may scope one kind to a single declared path.
         scoped = parse_persistent({"artifacts": {
@@ -496,9 +495,8 @@ class ConfigWiring(Fixture):
         holder = dataclasses.replace(configured, persistent=scoped)
         self.assertEqual(holder.staged_paths("verify"), ("target", "cache"))
         self.assertEqual(holder.staged_paths("experiment"), ("cache",))
-        self.assertEqual(scratch_selection(holder, ["cache"]), ("cache",))
-        with self.assertRaises(Denied):
-            scratch_selection(holder, ["target"])
+        self.assertEqual(holder.staged_paths("experiment"), ("cache",))
+        self.assertNotIn("target", holder.staged_paths("experiment"))
         with self.assertRaises(ConfigError):
             parse_persistent({"artifacts": {
                 "identity_from": ["execution"], "paths": ["target"],
@@ -508,8 +506,7 @@ class ConfigWiring(Fixture):
         group["mounts"] = [{"mode": "rw", "when": {"kind": "verify"}}]
         restricted = dataclasses.replace(configured, persistent=parse_persistent(raw))
         self.assertNotEqual(execution_key(restricted), execution_key(configured))
-        with self.assertRaises(Denied):
-            scratch_selection(restricted, ["target"])
+        self.assertEqual(restricted.staged_paths("experiment"), ())
         for bad in ({"paths": ["../other"]}, {"paths": ["same", "same"]},
                     {"identity_from": ["unknown"]}, {"mounts": [{"mode": "ro", "when": {}}]}):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):

@@ -23,10 +23,8 @@ class ContextCheckToolsMixin:
         custom = has_script or has_commands or has_batch
         if sum((has_script, has_commands, has_batch)) > 1:
             raise Denied('script, commands and batch_name are exclusive')
-        if action != 'start' and (custom or 'scratch_paths' in args or 'batch_name' in args):
+        if action != 'start' and (custom or 'batch_name' in args):
             raise Denied('Custom check input requires action=start')
-        if action == 'start' and args.get('scratch_paths') and not custom:
-            raise Denied('scratch_paths requires a custom experiment script, commands or batch_name')
         if action == 'start':
             commands = args.get('commands')
             if has_batch:
@@ -39,7 +37,7 @@ class ContextCheckToolsMixin:
                 commands = list(batches[raw])
             return check_jobs.submit(self, args.get('script'), commands=commands,
                                      fresh=args.get('fresh', False),
-                                     purpose=args.get('purpose'), scratch_paths=args.get('scratch_paths'))
+                                     purpose=args.get('purpose'))
         if action == 'list':
             from .acceptance import discover, producer_diagnostics
             discovery = discover(self.project)

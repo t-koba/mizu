@@ -34,83 +34,63 @@ class ScratchTests(Fixture):
         self.cache = check_jobs.cache_base(self.project)
 
     def submit(self, ctx=None, **kwargs):
-        return check_jobs.submit(ctx or self.context(), 'compile', scratch_paths=['target'], **kwargs)
+        return check_jobs.submit(ctx or self.context(), 'compile', **kwargs)
 
     def run_job(self, factory=FakeSandbox, stop=None):
         return check_jobs.run_one(self.project, stop or threading.Event(), sandbox_factory=factory)
 
-    def test_schema_and_subset_validation(self):
+    def test_schema_has_no_scratch_selection(self):
         for op, base in [('experiment', {'script': 'compile'}),
                          ('check_job', {'action': 'start', 'script': 'compile'})]:
-            schema = DEFINITIONS[op][1]
-            validate({**base, 'scratch_paths': ['target']}, schema)
-            validate({**base, 'scratch_paths': []}, schema)
-            for names in [['target', 'target'], ['../target'], 'target', [1], None,
-                          ['name' + str(i) for i in range(33)], ['x' * 256]]:
-                with self.subTest(op=op, names=names), self.assertRaises(Denied):
-                    validate({**base, 'scratch_paths': names}, schema)
+            with self.subTest(op=op), self.assertRaises(Denied):
+                validate({**base, 'scratch_paths': ['target']}, DEFINITIONS[op][1])
         ctx = self.context()
-        for names in [['unknown'], ['target', 'target'], ['../target'], [1], 'target', ['x' * 256]]:
-            with self.subTest(names=names), self.assertRaises(Denied):
-                check_jobs.submit(ctx, 'compile', scratch_paths=names)
-        from mizu.sandbox import scratch_selection
-        many = tuple('cache' + str(index) for index in range(33))
-        too_many = dataclasses.replace(self.config, persistent=self.storage(*many))
-        with self.assertRaises(Denied):
-            scratch_selection(too_many, many)
         first = check_jobs.submit(ctx, 'compile')
-        self.assertEqual(first['id'], check_jobs.submit(ctx, 'compile', scratch_paths=[])['id'])
-        selected = check_jobs.submit(ctx, 'compile', scratch_paths=['target', 'cache'])
-        self.assertEqual(selected['id'], check_jobs.submit(ctx, 'compile', scratch_paths=['cache', 'target'])['id'])
-        self.assertNotEqual(first['id'], selected['id'])
-        self.assertNotEqual(selected['id'], self.submit(ctx)['id'])
-        # Empty selection remains a no-op on the generic check_job start.
-        verification = self.context()._op_check_job({'action': 'start', 'scratch_paths': []})
+        self.assertEqual(first['id'], check_jobs.submit(ctx, 'compile')['id'])
+        # No per-call selection exists; nothing is recorded on the job.
+        self.assertEqual(check_jobs.read(self.project, first['id'])['staged_paths'], ['target', 'cache'])
+        verification = self.context()._op_check_job({'action': 'start'})
         self.assertEqual(verification['kind'], 'verify')
-        with self.assertRaises(Denied):
-            self.context()._op_check_job({'action': 'list', 'scratch_paths': []})
 
-    def test_only_queued_custom_experiments_accept_selection(self):
+    def test_queued_custom_experiments_stage_automatically(self):
         ctx = self.context()
-        reader = self.context('reviewer')
-        for who, op, extra in [(ctx, 'experiment', {}),
-                               (ctx, 'experiment', {'mode': 'sync'}),
-                               (ctx, 'experiment', {'source_receipt': 'a' * 64}),
-                               (ctx, 'experiment', {'mode': 'async', 'source_receipt': 'a' * 64}),
-                               (ctx, 'exec', {}), (reader, 'exec', {'mode': 'async'})]:
-            with self.subTest(op=op, extra=extra), self.assertRaises(Denied):
-                who._op_exec_experiment(op, {'script': 'compile', 'scratch_paths': ['target'], **extra})
-        # An empty selection is equivalent to omission and preserves direct routing.
+        for extra in ({'source_receipt': 'a' * 64},
+                      {'mode': 'async', 'source_receipt': 'a' * 64}):
+            with self.subTest(extra=extra), self.assertRaises(Denied):
+                ctx._op_exec_experiment('experiment', {'script': 'compile', **extra})
         direct_result = {
                 'id': 'b' * 32, 'kind': 'experiment', 'exit_code': 0, 'reason': 'exited',
                 'seconds': 0.1, 'writable': False, 'script': 'compile', 'stdout': '', 'stderr': ''}
         with patch.object(ctx.sandbox, 'execute', return_value=dict(direct_result)) as spy:
-            result = ctx._op_exec_experiment('experiment', {'script': 'compile', 'mode': 'sync', 'scratch_paths': []})
+            result = ctx._op_exec_experiment('experiment', {'script': 'compile', 'mode': 'sync'})
             self.assertNotIn('status', result)
-            self.assertNotIn('scratch_paths', spy.call_args.kwargs)
-        with patch.object(ctx.sandbox, 'execute', return_value=dict(direct_result)) as spy:
-            result = ctx._op_exec_experiment('experiment', {'script': 'compile', 'scratch_paths': []})
-            self.assertNotIn('status', result)
-            self.assertNotIn('scratch_paths', spy.call_args.kwargs)
+            self.assertNotIn('staged_paths', spy.call_args.kwargs)
         ctx.role = dataclasses.replace(ctx.role, capabilities=tuple(c for c in ctx.role.capabilities if c != 'check_job'))
         with self.assertRaises(Denied):
-            ctx._op_exec_experiment('experiment', {'script': 'compile', 'mode': 'async', 'scratch_paths': ['target']})
+            ctx._op_exec_experiment('experiment', {'script': 'compile', 'mode': 'async'})
         for op in ('exec', 'verify'):
             with self.assertRaises(Denied):
                 validate({'script': 'compile', 'scratch_paths': ['target']} if op == 'exec'
                          else {'scratch_paths': ['target']}, DEFINITIONS[op][1])
-        for script, kind in [(None, 'experiment'), ('compile', 'exec'), ('compile', 'verify')]:
-            with self.assertRaises(Denied):
-                check_jobs.submit(reader, script, kind=kind, scratch_paths=['target'])
-        for args in [{'action': 'start'}, {'action': 'list'}, {'action': 'join', 'id': 'a' * 64}]:
-            with self.assertRaises(Denied):
-                reader._op_check_job({**args, 'scratch_paths': ['target']})
-        first = self.context()._op_exec_experiment('experiment', {'script': 'compile', 'mode': 'async', 'scratch_paths': ['target']})
-        self.assertEqual(first['scratch_paths'], ['target'])
-        second = self.context()._op_check_job({'action': 'start', 'script': 'compile', 'scratch_paths': ['target']})
-        self.assertNotEqual(first['id'], second['id'])
+        observed = []
 
-    def test_two_runs_stage_only_selected_artifacts_and_never_import_acceptance(self):
+        class Recorder(FakeSandbox):
+            def execute(inner, workspace, script, **kwargs):
+                observed.append(kwargs)
+                return super().execute(workspace, script, **kwargs)
+
+        first = self.context()._op_exec_experiment('experiment', {'script': 'compile', 'mode': 'async'})
+        self.assertEqual(self.run_job(Recorder)['id'], first['id'])
+        self.assertEqual(observed[-1].get('staged_paths'), ('target', 'cache'))
+        second = self.context()._op_check_job({'action': 'start', 'script': 'compile'})
+        self.assertNotEqual(first['id'], second['id'])
+        self.assertEqual(self.run_job(Recorder)['id'], second['id'])
+        self.assertEqual(observed[-1].get('staged_paths'), ('target', 'cache'))
+        exec_job = self.context()._op_exec_experiment('exec', {'script': 'compile', 'mode': 'async'})
+        self.assertEqual(self.run_job(Recorder)['id'], exec_job['id'])
+        self.assertNotIn('staged_paths', observed[-1])
+
+    def test_two_runs_stage_declared_artifacts_and_never_import_acceptance(self):
         observed = []
         (self.cache / 'cache').mkdir(parents=True)
         (self.cache / 'cache/unselected').write_text('untouched')
@@ -119,10 +99,10 @@ class ScratchTests(Fixture):
 
         class Compiler(FakeSandbox):
             def execute(inner, workspace, script, **kwargs):
-                test.assertEqual(kwargs, {'writable': False, 'experiment': True, 'scratch_paths': ('target',)})
+                test.assertEqual(kwargs, {'writable': False, 'experiment': True, 'staged_paths': ('target', 'cache')})
                 test.assertTrue(held(test.project.root / 'locks/check-cache.lock'))
                 test.assertFalse((test.cache / 'target').exists())
-                test.assertFalse((workspace / 'cache').exists())
+                test.assertEqual((workspace / 'cache/unselected').read_text(), 'untouched')
                 artifact = workspace / 'target/object'
                 observed.append(artifact.read_text() if artifact.exists() else None)
                 artifact.write_text('compiled')
@@ -140,6 +120,7 @@ class ScratchTests(Fixture):
             self.assertNotIn('acceptance_scope', check_jobs.read(self.project, job['id']))
             self.assertFalse((check_jobs.root(self.project) / job['id'] / 'input').exists())
         self.assertEqual(observed, [None, 'compiled'])
+        self.assertEqual((self.cache / 'target/object').read_text(), 'compiled')
         self.assertEqual((self.cache / 'cache/unselected').read_text(), 'untouched')
         self.assertFalse((self.project.workspace / 'target').exists())
         self.assertEqual(self.project.snapshots.capture_files(self.project.workspace)['code_digest'], before)
@@ -163,7 +144,7 @@ class ScratchTests(Fixture):
 
     def test_cache_lock_precedes_slot_and_does_not_block_unrelated_work(self):
         scratch = self.submit()
-        ordinary = check_jobs.submit(self.context(), 'unrelated')
+        ordinary = check_jobs.submit(self.context(), 'unrelated', kind='exec')
         cache_lock = self.project.root / 'locks/check-cache.lock'
         attempts = []
 
@@ -184,10 +165,10 @@ class ScratchTests(Fixture):
         self.assertLess(attempts.index(cache_lock), attempts.index(slot))
 
     def test_storage_preflight_precedes_every_move(self):
-        # Selection order is canonical: an invalid target must not cost us cache.
+        # Preflight covers the whole granted group before any move.
         (self.cache / 'cache').mkdir(parents=True)
         (self.cache / 'target').write_text('not a directory')
-        check_jobs.submit(self.context(), 'compile', scratch_paths=['cache', 'target'])
+        self.submit()
         with patch('mizu.check_jobs.cleanup'):
             self.assertEqual(self.run_job()['status'], 'interrupted')
         self.assertTrue((self.cache / 'cache').is_dir())
@@ -322,7 +303,7 @@ class ScratchTests(Fixture):
         check_jobs.result(ctx, job['id'])
         self.assertIsNone(ctx.verification)
 
-    def test_durable_scratch_jobs_refuse_malformed_or_acceptance_fields(self):
+    def test_legacy_scratch_records_refuse_malformed_or_acceptance_fields(self):
         job = self.submit()
         path = check_jobs.root(self.project) / job['id'] / 'job.json'
         record = read_json(path)
@@ -331,11 +312,11 @@ class ScratchTests(Fixture):
                         {'scratch_paths': ['x' * 256]}, {'kind': 'verify'},
                         {'shared_key': 'a' * 64}, {'acceptance_scope': {}}]:
             with self.subTest(changes=changes), self.assertRaises(acceptance.InvalidProducer):
-                write_json(path, {**record, **changes})
+                write_json(path, {**record, 'scratch_paths': ['target'], **changes})
                 acceptance.read_job(self.project, job['id'])
         write_json(path, record)
 
-    def test_command_evidence_records_selected_scratch(self):
+    def test_command_evidence_records_staged_directories(self):
         job = self.submit()
         directory = check_jobs.root(self.project) / job['id']
         workspace = directory / 'input'
@@ -344,11 +325,11 @@ class ScratchTests(Fixture):
         with patch('mizu.sandbox.assert_no_checkpoint'), patch('mizu.sandbox.run',
                 return_value=Result(0, 'output', '', 'exited', 0.01)):
             record = box.execute(workspace, 'compile', writable=False, experiment=True,
-                                 scratch_paths=('target',))
-        self.assertEqual(record['scratch_paths'], ['target'])
+                                 staged_paths=('target',))
+        self.assertEqual(record['staged_paths'], ['target'])
         self.assertFalse(record['writable'])
         self.assertEqual(record['kind'], 'experiment')
-        self.assertEqual(read_json(directory / 'commands' / (record['id'] + '.json'))['scratch_paths'], ['target'])
+        self.assertEqual(read_json(directory / 'commands' / (record['id'] + '.json'))['staged_paths'], ['target'])
 
     def test_bind_args_uses_separator_safe_platform_spellings(self):
         self.assertEqual(bind_args('/host/input', '/workspace', readonly=True,
@@ -366,7 +347,7 @@ class ScratchTests(Fixture):
         box = Sandbox(self.config, self.project.root, check_jobs.job_role(job['id']), directory)
         linux = host_platform.IS_LINUX
         args = box.argv('test', workspace, 'compile', writable=False, experiment=True,
-                        scratch_paths=('target',))
+                        staged_paths=('target',))
         for readonly, source, target in [(True, workspace, '/workspace'),
                                           (False, workspace / 'target', '/work/target')]:
             expected = bind_args(str(source), target, readonly=readonly,
@@ -379,4 +360,4 @@ class ScratchTests(Fixture):
         self.assertFalse(any('/work/target' in arg for arg in plain))
         for extra in ({'experiment': False}, {'experiment': True, 'source_receipt': 'a' * 64}):
             with self.assertRaises(Denied):
-                box.argv('test', workspace, 'compile', writable=False, scratch_paths=('target',), **extra)
+                box.argv('test', workspace, 'compile', writable=False, staged_paths=('target',), **extra)

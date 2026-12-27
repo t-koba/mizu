@@ -1129,7 +1129,7 @@ class AcceptanceTests(Fixture):
                     completed = self.project.work_items.transition(item['id'], expected_rev=binding['rev'],
                         status='done', actor='worker', snapshot_id=ctx.snapshot['id'])
                     self.assertEqual(completed['status'], 'done')
-                    custom = check_jobs.submit(ctx, script='true')
+                    custom = check_jobs.submit(ctx, script='true', kind='exec')
                     self.assertEqual(self.run_job()['id'], custom['id'])
                 except Exception as exc:
                     results.append(exc)

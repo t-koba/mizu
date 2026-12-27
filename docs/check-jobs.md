@@ -58,28 +58,21 @@ reusable execution. Only that owner can read its result and logs.
 
 ## Opt-in disk-backed experiment scratch
 
-Queued custom experiments accept `scratch_paths`, an array of unique names from
-[persistent paths enabled for experiments](configuration.md#staged-persistent-directories). Both `experiment` (`mode=async`) and
-`check_job` (`action=start` with `script`, `commands` or `batch_name`) expose
-it under the existing grants. Names are configured
-top-level artifact directories, not host paths; duplicate, unconfigured and
-malformed names are refused. The tool schema
-bounds each name to 255 ASCII characters and the array to 32 entries. Omission or
-`[]` keeps ordinary tmpfs-only execution and the existing job identity. A
-nonempty selection is canonicalized into the run-local job identity and appears
-in job summaries and command evidence. For `experiment`, an empty selection is
-always equivalent to omission; a nonempty selection requires `mode=async`, the
-`check_job` grant and no source receipt. Omitted or synchronous modes are
-refused so a direct call never silently ignores scratch. For `check_job`, supply
-the field only
-with `action=start`; an empty selection there is equivalent to omission, while a
-nonempty selection requires a custom experiment script, `commands` or a named
-`batch_name`. `exec` never accepts scratch paths. This grants no new execution
-authority.
+Queued custom experiments automatically stage every path granted to the
+`experiment` kind by [persistent declarations](configuration.md#staged-persistent-directories).
+There is no per-call selection field: the declaration is the whole policy.
+Both `experiment` (`mode=async`) and `check_job` (`action=start` with
+`script`, `commands` or `batch_name`) stage under the existing grants.
+Paths are configured top-level artifact directories, not host paths; every
+granted path must be snapshot-excluded. The staged set is recorded on the
+job and in command evidence, and staged jobs never share results.
+Synchronous experiments and `exec` never stage stored directories, and a
+source receipt excludes staging exactly as before. This grants no new
+execution authority.
 
 At execution time the runner takes the project's existing `check-cache.lock`
 **before** a compute slot, just as for verification. A blocked scratch job
-cannot hold a compute slot or stop unrelated no-cache work. Selected paths must
+cannot hold a compute slot or stop unrelated no-cache work. Granted paths must
 be excluded from snapshots. The runner moves only those trees from
 `staged/<execution>` into the job-private frozen `input/<name>`, creating
 empty directories when no prior artifact exists. Before the first move the
@@ -90,7 +83,7 @@ individual renames, not a transaction across crashes. Persistent cache directori
 are never container mounts. `/workspace` remains read-only and `/work` remains
 the configured size-bounded tmpfs; only selected `input/<name>` directories are
 bound read-write at `/work/<name>`. For example, with a configured, excluded
-`build` path, an experiment can use `scratch_paths=["build"]` and write to
+`build` path granted to experiments, a queued experiment writes to
 `build/object` from its ordinary `/work` working directory. Other temporary
 files still consume tmpfs. Disk-backed scratch uses the existing harness-owned
 cache storage/reserve and cleanup policy, not the tmpfs size allowance.
@@ -132,7 +125,7 @@ Each command runs in its own separate sandbox context. Ordinary `/work` is a
 fresh size-bounded tmpfs per command, not a persistent shell session: exports,
 working-directory changes and other shell state do not carry from one command
 to the next. Sequence work as explicit ordered commands rather than relying on
-carry-over state. Selected disk-backed scratch (`scratch_paths`) follows the
+carry-over state. Staged disk-backed directories follow the
 existing job lifecycle for batches exactly as for a single custom script
 (staging before execution, commit after clean completion, discard on
 cancellation/interruption/timeout/launcher failure, quarantine on cleanup
@@ -142,7 +135,7 @@ A custom batch is always kind `experiment`, never acceptance, even when its
 entries equal the configured verification commands. It cannot mint an
 acceptance receipt or import `context.verification`. Multiple custom selectors,
 empty or oversized lists, non-string/blank/oversized entries, and custom
-`script`/`commands`/`batch_name`/`scratch_paths` on non-`start` actions are
+`script`/`commands`/`batch_name` on non-`start` actions are
 refused before execution.
 
 ## Named recorded batches
@@ -168,8 +161,8 @@ commands plus the current full frozen source/environment, never on the
 definition name alone, so renaming a batch without changing its commands
 selects the same job, while editing, adding, removing, or reordering entries
 selects a different one. `check_reuse` remains the global cross-job sharing
-gate; selecting a name does not enable sharing by itself. `scratch_paths` works
-with a named batch exactly as with an ad-hoc batch. A named batch is custom
+gate; selecting a name does not enable sharing by itself. Staged directories
+apply to a named batch exactly as to an ad-hoc batch. A named batch is custom
 evidence only even when its resolved commands equal the configured acceptance
 commands, and a submitted
 job keeps its resolved commands while later configuration edits affect new
@@ -387,8 +380,8 @@ failures retain the tree until operator recovery confirms container removal.
 The optional [development declaration](../examples/development/persistent.toml)
 preserves incremental artifacts in `target`. Exclude all selected paths from
 source snapshots. The `verify` rule stages the entire group for verification;
-the `experiment` rule permits a queued custom experiment to select a subset
-through `scratch_paths`. A rule may also name one `path`, granting only that
+every path granted to the `experiment` rule is staged automatically in queued
+custom experiments. A rule may also name one `path`, granting only that
 tree to its kind. Either rule may be omitted independently. Every job using a cache takes the same project
 cache exclusion; unrelated checks can pass a cache-blocked job without consuming
 that cache or bypassing the shared compute bound. One project cache owner moves

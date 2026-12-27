@@ -16,18 +16,12 @@ def exec_experiment(context, op: str, args: dict) -> dict:
     mode = args.get("mode")
     if mode is not None and mode not in MODES:
         raise Denied("Unsupported execution mode")
-    scratch_requested = bool(args.get("scratch_paths"))
-    if scratch_requested and (op != "experiment" or mode != "async"
-                              or "source_receipt" in args
-                              or "check_job" not in context.role.capabilities):
-        raise Denied("scratch_paths requires an async custom experiment without source_receipt")
-    scratch = {"scratch_paths": args["scratch_paths"]} if scratch_requested else {}
     if mode == "async":
         if "check_job" not in context.role.capabilities:
             raise Denied("Async mode requires check_job")
         if "source_receipt" in args:
             raise Denied("Async mode cannot carry a source receipt")
-        return check_jobs.submit(context, args["script"], kind=op, **scratch)
+        return check_jobs.submit(context, args["script"], kind=op)
     # Omitted mode and sync share the direct path; only explicit async queues.
     if context.role.workspace == "none":
         raise Denied("This role has no workspace")

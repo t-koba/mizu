@@ -200,8 +200,6 @@ class BatchRequestShapeTests(BatchFixture):
                     self.context()._op_check_job({**args, "script": "echo hi"})
                 with self.assertRaises(Denied):
                     self.context()._op_check_job({**args, "commands": ["echo hi"]})
-                with self.assertRaises(Denied):
-                    self.context()._op_check_job({**args, "scratch_paths": []})
 
     def test_tool_start_accepts_commands(self):
         ctx = self.context()
@@ -249,7 +247,7 @@ class BatchOwnershipTests(BatchFixture):
         self.assertEqual(check_jobs.read(self.project, first["id"])["status"], "cancelled")
 
 
-class BatchScratchTests(BatchFixture):
+class BatchStagedTests(BatchFixture):
     def setUp(self):
         super().setUp()
         self.config = dataclasses.replace(
@@ -259,27 +257,15 @@ class BatchScratchTests(BatchFixture):
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
 
-    def test_scratch_batches_never_share(self):
+    def test_staged_batches_never_share(self):
         ctx = self.context()
-        job = check_jobs.submit(ctx, commands=["echo a", "echo b"],
-                                scratch_paths=["target"])
-        self.assertEqual(job["scratch_paths"], ["target"])
+        job = check_jobs.submit(ctx, commands=["echo a", "echo b"])
         self.assertIsNone(check_jobs.read(self.project, job["id"])["shared_key"])
         self.run_job()
         self.assertFalse(check_jobs.available(self.context()))
         with self.assertRaises(Denied):
             check_jobs.join(self.context(), job["id"])
-        other = check_jobs.submit(self.context(), commands=["echo a", "echo b"],
-                                  scratch_paths=["target"])
+        other = check_jobs.submit(self.context(), commands=["echo a", "echo b"])
         self.assertNotEqual(other["id"], job["id"])
         # Same request in the same run remains one demand.
-        self.assertEqual(check_jobs.submit(ctx, commands=["echo a", "echo b"],
-                                           scratch_paths=["target"])["id"], job["id"])
-
-    def test_scratch_requires_custom_batch(self):
-        with self.assertRaises(Denied):
-            self.context()._op_check_job(
-                {"action": "start", "scratch_paths": ["target"]})
-        with self.assertRaises(Denied):
-            check_jobs.submit(self.context(), commands=["echo a"],
-                              scratch_paths=["unknown"])
+        self.assertEqual(check_jobs.submit(ctx, commands=["echo a", "echo b"])["id"], job["id"])

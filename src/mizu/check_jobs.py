@@ -24,7 +24,7 @@ from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
 from .kernel.persistence import identity_for, select_staged, stage_directories
 from .ledger import generation as _index_generation
-from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
+from .sandbox import Sandbox, cleanup, cleanup_refused
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
 
 
@@ -346,7 +346,8 @@ def cache_guard(project, *, blocking=True, job=None):
     if job is None:
         required = project.config.staged_paths('verify')
     else:
-        required = (job.get('scratch_paths') or 'cache_request' in job
+        required = (job.get('kind') == 'experiment' and project.config.staged_paths('experiment')
+                    or 'cache_request' in job
                     or job.get('kind') == 'verify' and project.config.staged_paths('verify'))
     if not required:
         yield
@@ -649,7 +650,7 @@ def keep_cache_identity(project, directory, record):
 
 
 def reusable(job):
-    return (not job.get('cache_binding_pending') and not job.get('scratch_paths') and not job.get('shared_job') and not job.get('detached')
+    return (not job.get('cache_binding_pending') and not job.get('scratch_paths') and not job.get('staged_paths') and not job.get('shared_job') and not job.get('detached')
             and (job.get('status') in ('queued', 'running')
                  or job.get('status') == 'completed' and job.get('passed')))
 
@@ -924,14 +925,16 @@ def _normalized_commands(commands):
     return normalized
 
 
-def _scratch_paths(project, scratch_paths, custom, kind):
-    """Bound scratch mounts to a custom experiment over excluded source."""
-    scratch_paths = scratch_selection(project.config, scratch_paths)
-    if scratch_paths and (not custom or kind != 'experiment'):
-        raise Denied('Scratch requires a custom queued experiment')
-    if any(not project.snapshots.excluded(name) for name in scratch_paths):
+def _experiment_staged(project, custom, kind):
+    """Directories a queued custom experiment stages automatically.
+
+    The declaration grants them; no per-call selection exists. Staging
+    requires excluded source so stored trees never enter the snapshot.
+    """
+    staged = project.config.staged_paths('experiment') if custom and kind == 'experiment' else ()
+    if any(not project.snapshots.excluded(name) for name in staged):
         raise Denied('Build cache must be excluded from source')
-    return scratch_paths
+    return staged
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -950,10 +953,10 @@ class _Demand:
     fresh: bool
     request_identity: dict
     cache_request: str
-    scratch_paths: list
+    staged: tuple
 
 
-def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _Demand:
+def _demand(context, script, commands, kind, fresh, purpose) -> _Demand:
     """Validate one submission and derive the identity of what it asks for."""
     project = context.project
     has_script = script is not None
@@ -963,7 +966,7 @@ def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _
     if has_commands:
         commands = _normalized_commands(commands)
     custom = has_script or has_commands
-    scratch_paths = _scratch_paths(project, scratch_paths, custom, kind)
+    staged = _experiment_staged(project, custom, kind)
     owner = _demand_owner(context)
     if context.role.workspace == 'none':
         raise Denied('Check jobs require visible source')
@@ -999,7 +1002,7 @@ def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _
                    purpose=purpose, job_commands=job_commands, capture=capture,
                    env=env, env_bounds=env_bounds, fresh=fresh,
                    request_identity=request_identity, cache_request=cache_request,
-                   scratch_paths=scratch_paths)
+                   staged=staged)
 
 
 def _request_slot(demand: _Demand):
@@ -1084,8 +1087,8 @@ def _request_slot(demand: _Demand):
     return job_id, False, sequence
 
 
-def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None, scratch_paths=None):
-    demand = _demand(context, script, commands, kind, fresh, purpose, scratch_paths)
+def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None):
+    demand = _demand(context, script, commands, kind, fresh, purpose)
     project = demand.project
     custom = demand.custom
     job_commands = demand.job_commands
@@ -1095,7 +1098,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
     env = demand.env
     env_bounds = demand.env_bounds
     cache_request = demand.cache_request
-    scratch_paths = demand.scratch_paths
+    staged = demand.staged
     cache_configured = not custom and bool(project.config.staged_paths('verify'))
     with contextlib.ExitStack() as stack:
         pending_binding = False
@@ -1122,13 +1125,11 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
         # separate decisions.
         shared_key = digest(canonical({'source': capture['code_digest'], 'execution': execution_key(context.config),
                                        'commands': job_commands, 'kind': 'verify' if not custom else kind,
-                                       'environment': env, **cache_binding})) if (env is not None and not scratch_paths
+                                       'environment': env, **cache_binding})) if (env is not None and not staged
                                        and not pending_binding and (not cache_binding or current is not None)) else None
         identity = {'run': context.run_dir.name, 'source': capture['code_digest'],
                     'execution': execution_key(context.config), 'commands': job_commands,
                     'kind': 'verify' if not custom else kind, 'environment': env, 'fresh': fresh}
-        if scratch_paths:
-            identity['scratch_paths'] = list(scratch_paths)
         job_id = digest(canonical(identity))
         directory = root(project) / job_id
         with lock(project.root / 'locks/check-jobs.lock'):
@@ -1219,8 +1220,8 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                     job['environment_bounds'] = env_bounds
                 if cache_binding:
                     job.update(cache_binding)
-                if scratch_paths:
-                    job['scratch_paths'] = list(scratch_paths)
+                if staged:
+                    job['staged_paths'] = list(staged)
                 if purpose is not None:
                     job['purpose'] = purpose
                 write_job(project, job_id, job)
@@ -1288,7 +1289,7 @@ def summary(job, project, *, viewer=None):
                   if isinstance(job[key], str) else job[key])
             for key in ('id', 'role', 'run', 'kind', 'code_digest', 'status',
                         'created_at', 'finished_at', 'passed', 'error', 'shared_job',
-                        'purpose', 'replaced_by', 'scratch_paths', 'cache_diagnostics')
+                        'purpose', 'replaced_by', 'scratch_paths', 'staged_paths', 'cache_diagnostics')
             if key in job
         },
     }
@@ -1898,7 +1899,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
     def refuse(error):
         return finalize(status='refused', error=error, finished_at=now())
 
-    def scratch_failed(exc):
+    def staged_failed(exc):
         job.update(
             status='cleanup_failed', passed=False,
             error=('Scratch cleanup requires recovery: ' + str(exc))
@@ -1909,10 +1910,10 @@ def _execute(project, job, stop, sandbox_factory, slot):
     if prepared is not None:
         return prepared
     cache = cache_base(project, execution=job['execution'])
-    workspace, scratch_paths, results, record = _execute_run(
+    workspace, staged, results, record = _execute_run(
         project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested)
     return _execute_finalize(project, job, stop, cache, workspace, record, results,
-                             scratch_paths, cancel_requested, scratch_failed)
+                             staged, cancel_requested, staged_failed)
 
 
 def _execute_prepare(project, job, cancel_requested, finalize, refuse):
@@ -1966,7 +1967,7 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
             # before staging; deletion cannot be repaired by timestamp hints.
             current_cache = refresh_cache_identity(project, job)
         job.pop('cache_binding_pending', None)
-        if job.get('environment') is not None and not job.get('scratch_paths'):
+        if job.get('environment') is not None and not (job['kind'] == 'experiment' and project.config.staged_paths('experiment')):
             job['shared_key'] = digest(canonical({'source': job['code_digest'], 'execution': job['execution'],
                                                   'commands': job['commands'], 'kind': 'verify',
                                                   'environment': job['environment'], 'cache_input': current_cache}))
@@ -1979,7 +1980,7 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
 
 
 def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested):
-    record, results, scratch_paths = None, None, None
+    record, results, staged = None, None, ()
     staged_cache = None
     # A job-specific container role prevents ordinary role cleanup from deleting
     # a check after the requesting model unit has ended.
@@ -1990,15 +1991,13 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
         before = project.snapshots.capture_files(workspace)
         if before['code_digest'] != job['code_digest'] or before['skipped']:
             raise Denied('Check job source changed before execution')
-        scratch_paths = scratch_selection(project.config, job.get('scratch_paths'))
-        if scratch_paths and job['kind'] != 'experiment':
-            raise Denied('Scratch requires a custom queued experiment')
-        cache_names = project.config.staged_paths('verify') if job['kind'] == 'verify' else scratch_paths
+        staged = project.config.staged_paths('experiment') if job['kind'] == 'experiment' else ()
+        cache_names = project.config.staged_paths('verify') if job['kind'] == 'verify' else staged
         if cache_names:
             if not all(project.snapshots.excluded(name) for name in cache_names):
                 raise Denied('Persistent directories must be excluded from source')
             stage_directories(project.root, cache, workspace, cache_names,
-                              create_missing=bool(scratch_paths))
+                              create_missing=bool(staged))
             staged_cache = cache
         results = []
         for command in job['commands']:
@@ -2006,7 +2005,7 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
                 raise Denied('Check job interrupted')
             if cancel_requested():
                 break
-            scratch = {'scratch_paths': scratch_paths} if scratch_paths else {}
+            scratch = {'staged_paths': staged} if staged else {}
             results.append(sandbox.execute(workspace, command, writable=job['kind'] == 'verify', experiment=job['kind'] == 'experiment', **scratch))
         after = project.snapshots.capture_files(workspace)
         unchanged = after['code_digest'] == before['code_digest']
@@ -2048,7 +2047,7 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
                 [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
             )
     _execute_publish(project, job, directory, staged_cache, workspace, record)
-    return workspace, scratch_paths, results, record
+    return workspace, staged, results, record
 
 
 def _execute_publish(project, job, directory, cache, workspace, record):
@@ -2093,47 +2092,49 @@ def _execute_publish(project, job, directory, cache, workspace, record):
                 record['cache_diagnostics'] = job['cache_diagnostics']
             if completed:
                 write_json(directory / 'result.json', record)
-        if not job.get('scratch_paths'):
+        if not (job['kind'] == 'experiment' and project.config.staged_paths('experiment')):
             shutil.rmtree(directory / 'input', ignore_errors=True)
 
 
-def _execute_finalize(project, job, stop, cache, workspace, record, results, scratch_paths,
-                      cancel_requested, scratch_failed):
-    clean_scratch = (bool(job.get('scratch_paths')) and job['status'] == 'completed'
+def _execute_finalize(project, job, stop, cache, workspace, record, results, staged_paths,
+                      cancel_requested, staged_failed):
+    staged_paths = staged_paths or (project.config.staged_paths('experiment')
+                                    if job['kind'] == 'experiment' else ())
+    clean_staged = (bool(staged_paths) and job['status'] == 'completed'
                      and all(r['reason'] == 'exited' for r in results))
-    if clean_scratch:
+    if clean_staged:
         try:
             # Delete frozen source before committing artifacts. Neither source
             # cleanup nor potentially large scratch discards hold the queue lock.
             for child in workspace.iterdir():
-                if child.name not in scratch_paths:
+                if child.name not in staged_paths:
                     if child.is_dir() and not child.is_symlink():
                         shutil.rmtree(child)
                     else:
                         child.unlink()
         except OSError as exc:
-            scratch_failed(exc)
+            staged_failed(exc)
     # Finalize only after execution/cache cleanup. Until then the producer is
     # running on disk and cannot be collected or evicted. Cancel, artifact
     # commit and terminal publication serialize on check-jobs.lock.
     while True:
-        discard_scratch = False
+        discard_staged = False
         with lock(project.root / 'locks/check-jobs.lock'):
             latest = raw_read(project, job['id'])
             _merge_latest(job, latest)
             if job['status'] == 'completed' and (stop.is_set() or cancel_requested()):
                 job.update(status='cancelled', passed=False)
-            if job.get('scratch_paths') and job['status'] != 'cleanup_failed' and workspace.exists():
-                if job['status'] == 'completed' and clean_scratch:
+            if staged_paths and job['status'] != 'cleanup_failed' and workspace.exists():
+                if job['status'] == 'completed' and clean_staged:
                     try:
-                        stage_directories(project.root, workspace, cache, scratch_paths,
+                        stage_directories(project.root, workspace, cache, staged_paths,
                                           create_missing=False)
                         workspace.rmdir()
                     except (OSError, Denied) as exc:
-                        scratch_failed(exc)
+                        staged_failed(exc)
                 else:
-                    discard_scratch = True
-            if not discard_scratch:
+                    discard_staged = True
+            if not discard_staged:
                 if job['status'] == 'completed' and job.get('passed') and job['kind'] == 'verify' and job.get('environment') is not None:
                     bound = {'commands': job['commands'], 'execution': job['execution'],
                              'environment': job['environment'], 'image': record['image']}
@@ -2149,12 +2150,12 @@ def _execute_finalize(project, job, stop, cache, workspace, record, results, scr
                             and len(canonical({**job, 'acceptance_scope': bound})) <= project.config.limits.file_bytes):
                         job['acceptance_scope'] = bound
                 write_job(project, job['id'], job)
-        if not discard_scratch:
+        if not discard_staged:
             break
         try:
             shutil.rmtree(workspace)
         except OSError as exc:
-            scratch_failed(exc)
+            staged_failed(exc)
     from .acceptance import recover_job
     recover_job(project, job['id'])
     os.utime(root(project), None)

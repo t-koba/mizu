@@ -236,7 +236,7 @@ class NamedIdentityTests(NamedFixture):
         self.assertEqual(self.run_job()["status"], "completed")
 
 
-class NamedScratchTests(NamedFixture):
+class NamedStagedTests(NamedFixture):
     def setUp(self):
         super().setUp()
         self.config = dataclasses.replace(
@@ -246,19 +246,11 @@ class NamedScratchTests(NamedFixture):
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
 
-    def test_scratch_works_with_named_batch(self):
+    def test_staged_works_with_named_batch(self):
         ctx = self.context()
-        job = ctx._op_check_job({"action": "start", "batch_name": "single",
-                                 "scratch_paths": ["target"]})
-        self.assertEqual(job["scratch_paths"], ["target"])
+        job = ctx._op_check_job({"action": "start", "batch_name": "single"})
         self.assertIsNone(check_jobs.read(self.project, job["id"])["shared_key"])
         self.run_job()
         self.assertFalse(check_jobs.available(self.context()))
-        other = check_jobs.submit(self.context(), commands=["echo hi"],
-                                  scratch_paths=["target"])
+        other = check_jobs.submit(self.context(), commands=["echo hi"])
         self.assertNotEqual(other["id"], job["id"])
-
-    def test_scratch_still_requires_custom(self):
-        with self.assertRaises(Denied):
-            self.context()._op_check_job(
-                {"action": "start", "scratch_paths": ["target"]})

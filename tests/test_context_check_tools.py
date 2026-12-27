@@ -25,13 +25,13 @@ class ContextCheckToolsTests(unittest.TestCase):
     def test_check_job_action_reaches_check_jobs_with_trusted_args(self):
         context = Mock()
         args = {"action": "start", "script": "echo ok", "fresh": True,
-                "purpose": "acceptance", "scratch_paths": ["scratch"]}
+                "purpose": "acceptance"}
         with patch("mizu.context_check_tools.check_jobs") as owner:
             owner.submit.return_value = {"id": "job"}
             result = Context._DISPATCH["check_job"](context, args)
         owner.submit.assert_called_once_with(
             context, "echo ok", commands=None, fresh=True,
-            purpose="acceptance", scratch_paths=["scratch"])
+            purpose="acceptance")
         self.assertEqual(result, {"id": "job"})
 
     def test_result_dispatch_passes_only_context_and_id(self):

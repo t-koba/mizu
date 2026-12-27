@@ -146,11 +146,14 @@ def read_job(project, job_id):
         if job['execution'] == execution_key(project.config):
             raise InvalidProducer(job_id, 'job_schema')
     scratch = job.get('scratch_paths', [])
-    if (not isinstance(scratch, list) or len(scratch) > 32
-            or any(not isinstance(name, str) or len(name) > 255
-                   or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) for name in scratch)
-            or len(set(scratch)) != len(scratch)
-            or scratch and (job.get('kind') != 'experiment' or job.get('shared_job')
+    staged = job.get('staged_paths', [])
+    def _bad_names(names):
+        return (not isinstance(names, list) or len(names) > 32
+                or any(not isinstance(name, str) or len(name) > 255
+                       or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) for name in names)
+                or len(set(names)) != len(names))
+    if (_bad_names(scratch) or _bad_names(staged)
+            or (scratch or staged) and (job.get('kind') != 'experiment' or job.get('shared_job')
                             or job.get('shared_key') is not None or job.get('acceptance_scope') is not None)):
         raise InvalidProducer(job_id, 'job_schema')
     try:

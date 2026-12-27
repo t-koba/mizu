@@ -74,11 +74,6 @@ def validate(value, schema: dict, path: str = "arguments") -> None:
 PAGE_FIELDS = {"offset": {"type": "integer", "minimum": 0, "maximum": 2147483647},
                "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}
 
-#: Configured top-level cache names; runtime validates the configured subset.
-SCRATCH_PATHS_SCHEMA = {"type": "array", "uniqueItems": True, "maxItems": 32,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 255,
-                                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"}}
-
 #: Caller-selected execution mode for ordinary exec/experiment calls.
 MODE_SCHEMA = {"type": "string", "enum": ["sync", "async"]}
 
@@ -173,8 +168,8 @@ EXEC_GATED_TEXT = (
 EXEC_NARROW_TEXT = "The command runs directly in this call."
 EXPERIMENT_GATED_TEXT = (
     "Default mode=sync returns directly. mode=async submits frozen inputs to "
-    "check_job and excludes source_receipt. Only async experiments support configured "
-    "disk-backed scratch_paths under /work/<name>; those results are not shared.")
+    "check_job and excludes source_receipt. Async experiments stage the directories "
+    "granted to experiments by the persistent declaration under /work/<name>; those results are not shared.")
 EXPERIMENT_NARROW_TEXT = "The experiment runs directly in this call."
 VERIFY_QUEUED_TEXT = (
     " Returns immediately with a check_job subscription on frozen inputs, "
@@ -276,13 +271,13 @@ DEFINITIONS = {
                    "/work/input/body; treat them as external-untrusted. "
                    + EXPERIMENT_GATED_TEXT,
                    obj({"script": text(SCRIPT_MAX), "question": text(2000), "comparison": text(2000),
-                        "measure": text(2000), "source_receipt": text(64), "mode": MODE_SCHEMA,
-                        "scratch_paths": SCRATCH_PATHS_SCHEMA}, ("script",))),
+                        "measure": text(2000), "source_receipt": text(64), "mode": MODE_SCHEMA}, ("script",))),
     "check_job": ("Queue or join a sandbox check on frozen inputs.\n\n"
                   "action=start requires visible source. With no script, commands or batch_name "
                   "it runs acceptance (requires verify); exactly one selects a custom check "
-                  "(requires experiment, never acceptance). Configured scratch_paths are custom "
-                  "only and disable sharing. fresh=true bypasses reuse. A purpose (1–64 printable "
+                  "(requires experiment, never acceptance). Custom experiments stage the "
+                  "directories granted to experiments by the persistent declaration and disable "
+                  "sharing. fresh=true bypasses reuse. A purpose (1–64 printable "
                   "characters, no path separators) supersedes unfinished subscriptions with the "
                   "same purpose for this role only.\n\n"
                   "list shows owned jobs, joinable checks and batch names. Other actions take id: "
@@ -293,7 +288,7 @@ DEFINITIONS = {
                   "acceptance imports only with verify and matching source, commands and environment. "
                   "logs lists up to 32 evidence IDs and page requests; evidence_id selects a "
                   "command record, content_id pins further pages.",
-                  obj({"action": {"type": "string", "enum": ["start", "list", "result", "cancel", "logs", "join"]}, "fresh": {"type": "boolean"}, "purpose": text(64), "scratch_paths": SCRATCH_PATHS_SCHEMA, "id": text(64), "script": text(SCRIPT_MAX), "commands": CHECK_COMMANDS_SCHEMA, "batch_name": text(63), "evidence_id": text(32), "content_id": text(64), "offset": PAGE_FIELDS["offset"], "limit": {"type": "integer", "minimum": 1, "maximum": 8192}}, ("action",))),
+                  obj({"action": {"type": "string", "enum": ["start", "list", "result", "cancel", "logs", "join"]}, "fresh": {"type": "boolean"}, "purpose": text(64), "id": text(64), "script": text(SCRIPT_MAX), "commands": CHECK_COMMANDS_SCHEMA, "batch_name": text(63), "evidence_id": text(32), "content_id": text(64), "offset": PAGE_FIELDS["offset"], "limit": {"type": "integer", "minimum": 1, "maximum": 8192}}, ("action",))),
     "verify": ("Run configured acceptance checks to obtain a result bound to your code digest."
                + VERIFY_QUEUED_TEXT, obj()),
     "fetch": ("Fetch allowlisted HTTPS text and receive an external-untrusted result with a replay "
@@ -531,7 +526,7 @@ HOST_INDIRECT = {
 GRANTED_MANUALS = {
     "exec": ("check_job", EXEC_GATED_TEXT, EXEC_NARROW_TEXT, ("mode",)),
     "experiment": ("check_job", EXPERIMENT_GATED_TEXT, EXPERIMENT_NARROW_TEXT,
-                   ("mode", "scratch_paths")),
+                   ("mode",)),
     "verify": ("check_job", VERIFY_QUEUED_TEXT,
                " The configured checks run in this call and return their result directly.", ()),
 }

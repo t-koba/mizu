@@ -1445,8 +1445,8 @@ Omitted or empty `paths` does not enable staging.
 
 Staging moves directories, so it requires `rw` rules whose equalities name
 `kind` and optionally one declared `path`. `verify` stages all paths granted
-to it in queued verification; `experiment` permits explicit selection among
-its granted paths in queued custom experiments. Other kinds do
+to it in queued verification; paths granted to `experiment` are staged
+automatically in queued custom experiments. Other kinds do
 not stage directories. These rules do not grant execution. Staging requires
 `identity_from = ["execution"]`: the host binds the declaration, sandbox
 settings (except sharing and traversal controls), command deadline and output
