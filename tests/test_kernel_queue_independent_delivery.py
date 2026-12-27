@@ -81,6 +81,19 @@ class IndependentDelivery(unittest.TestCase):
         later = self.store.read("indep", "role:alpha", now=LATER, unit="u")
         self.assertEqual([m["seq"] for m in later["messages"]], [1])
 
+    def test_threshold_preserves_an_earlier_delayed_message_deadline(self):
+        import datetime as dt
+        store = self.store
+        store.append("indep", BODY, "operator", now=NOW, deliver_at=LATER)
+        for _ in range(3):
+            store.append("indep", BODY, "operator", now=SOONER)
+        deadlines = []
+        self.assertEqual(store.pending_threshold("indep", "role:alpha", 2, now=SOONER,
+                                                 deadlines=deadlines), (2, SOONER))
+        self.assertEqual(deadlines, [dt.datetime.fromisoformat(LATER).timestamp()])
+        self.assertEqual(store.pending_threshold("indep", "role:alpha", 2, now=LATER), (2, NOW))
+        self.assertEqual(store.pending("indep", "role:alpha", now=LATER)["count"], 4)
+
     def test_next_delivery_min_vs_head_of_line(self):
         # Out-of-order deadlines: earlier row is later in time.
         self.store.append("fifo", BODY, "operator", now=NOW, deliver_at=LATER)

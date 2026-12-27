@@ -1391,8 +1391,9 @@ for writers and by the individual role cursor for observers. The pending
 and oldest-age conditions serve queues the menu wakes slowly or not at all:
 under an eight-hour `event_batch_seconds`, a `queue`/`pending = 10` rule
 wakes the role as soon as ten messages wait instead of when the batch
-expires. A signals daemon rechecks the rule at the next reachable delayed
-message even on queues without a direct wake. The deadline does not itself
+expires. Each queue is counted only up to the largest threshold its rules
+need. Even without a direct queue wake, a signals daemon rechecks when a
+delayed delivery could change a threshold or the oldest pending message. The deadline does not itself
 satisfy the rule or record delivery. Unknown keys, wrong types, out-of-bound numbers, duplicate rules,
 a rule with no condition, and a queue the configuration does not declare
 are refused at load. `event` must also appear in that role's effective

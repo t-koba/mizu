@@ -93,14 +93,16 @@ def _rule_facts(base, rules, current_time, event_kinds, deadlines=None):
     if any(rule.event == "code" for rule in rules) and not base.code_observed:
         event_kinds = {*event_kinds, "code"}
     pending_map, oldest_map = {}, {}
-    for queue in sorted({rule.queue for rule in rules if rule.queue is not None}):
+    thresholds = {}
+    for rule in rules:
+        if rule.queue is not None:
+            thresholds[rule.queue] = max(thresholds.get(rule.queue, 0), rule.pending or 1)
+    for queue, threshold in thresholds.items():
         try:
-            view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1, deadlines=deadlines)
-            pending_map[queue] = view["count"]
-            rows = view["messages"]
-            if rows:
-                stamp = dt.datetime.fromisoformat(rows[0]["at"]).timestamp()
-                oldest_map[queue] = current_time - stamp
+            pending_map[queue], first = project.kernel_queues.pending_threshold(
+                queue, queue_facts.principal(name), threshold, deadlines=deadlines)
+            if first is not None:
+                oldest_map[queue] = current_time - dt.datetime.fromisoformat(first).timestamp()
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError):
             pending_map[queue] = MAX_PENDING
             oldest_map[queue] = float(MAX_SECONDS)

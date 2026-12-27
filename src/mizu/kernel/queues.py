@@ -3336,6 +3336,23 @@ class QueueStore:
         earliest independent delayed candidate, regardless of wake grants.
         Read-only: no lock, delivery, body or index write.
         """
+        return self._scan_pending(queue, actor, newest, now, prefer_unnoticed, deadlines, None)
+
+    def pending_threshold(self, queue: str, actor: str, threshold: int, *, now=None,
+                          deadlines: list[float] | None = None) -> tuple[int, str | None]:
+        """Return min(pending, threshold) and the first pending message's timestamp.
+
+        Once the threshold holds, later deliveries cannot change either fact.
+        Earlier independent delays can still change the first message, so
+        preserve their deadlines even when the count saturates.
+        """
+        if type(threshold) is not int or threshold < 1:
+            raise Denied("Invalid pending threshold")
+        view = self._scan_pending(queue, actor, 1, now, False, deadlines, threshold)
+        rows = view["messages"]
+        return view["count"], rows[0]["at"] if rows else None
+
+    def _scan_pending(self, queue, actor, newest, now, prefer_unnoticed, deadlines, threshold):
         declaration = self._grant(queue, actor, write=False)
         if type(newest) is not int or not 0 <= newest <= PAGE_MAX:
             raise Denied(f"newest must be from 0 to {PAGE_MAX}")
@@ -3355,7 +3372,7 @@ class QueueStore:
         # an earlier deadline never hides a later due message; skipped rows
         # are neither counted nor exposed.
         independent = declaration.independent_delivery
-        while seq < head:
+        while seq < head and count != threshold:
             seq = self._skip_to(index, seq, stamp, independent=independent)
             if seq >= head:
                 break
