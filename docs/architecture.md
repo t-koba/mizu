@@ -1148,8 +1148,11 @@ child's local timeout cancels only the child. Parent deadlines keep ticking:
 after joining an expired finite parent cannot infer again. Claude/Codex request
 bounds enclose the entire query/turn, including tools; they do not claim to time
 every opaque provider HTTP subcall.
-Synchronous calls lend the admitted caller's execution slot while it joins,
-even with `parallel_runs = 1`. An asynchronous delegate runs concurrently
+The waiting caller lends its execution slot to synchronous calls, even with
+`parallel_runs = 1`. For isolated drafts every additional editor occupies a
+separate execution slot. All editors share the writer’s spend, but only the
+writer can integrate their returned edits into its workspace. An asynchronous
+delegate runs concurrently
 with its caller and therefore holds a separate slot and its own role lock
 through child execution. It uses fail-fast FIFO admission before reservation.
 

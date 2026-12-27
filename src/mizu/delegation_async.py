@@ -21,13 +21,12 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import platform
 from .admission import admission, role_exclusion
 from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_admission import fresh_directory
 from .engine_collaboration import (child_identity, child_reply, child_start,
-                                   deliver_children, observe_child)
+                                   deliver_children, driver_teardown, observe_child)
 from .errors import Denied
 from .fs import canonical, digest, loads_finite
 
@@ -51,11 +50,9 @@ class _Child:
 
     def proof(self):
         """Check native teardown evidence; never accept caller assertions."""
-        channels = tuple(getattr(self.context, "_driver_channels", ()) or ())
         return {
             'thread_done': self.done.is_set(),
-            'drivers_quiescent': all(channel.quiescent is True for channel in channels),
-            'process_groups_absent': all(platform.process_group_absent(channel.process) for channel in channels),
+            **driver_teardown(self.context),
             'directory': self.directory,
         }
 

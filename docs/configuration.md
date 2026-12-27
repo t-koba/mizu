@@ -456,8 +456,8 @@ continues and history is never reset.
 | `data_dir` | Private local filesystem state; restart before moving it |
 | `engines` | Named Pi/Codex/Claude environments: trusted `command` argv and private `directory` |
 | `timezone` | IANA zone for Linux calendar timers and the request-budget day; default UTC. macOS uses explicit local; Windows supports local and UTC (see completion-contracts.md) |
-| `roles.<name>.child_modes` | Distinct incoming child modes (`consult`, `delegate`); defaults to `[]` (no incoming calls). |
-| `roles.<name>.child_defaults` | Optional table mapping each outgoing mode (`consult`, `delegate`) to a default target role. Defaults come from the configured caller, not turn overrides. Each entry requires the caller grant and matching target `child_modes`; delegation requires a distinct role and async starts add file-only restrictions. Omit an entry to require explicit targets. Defaults do not restrict explicit choices. |
+| `roles.<name>.child_modes` | Distinct incoming child modes (`consult`, `draft`, `delegate`); defaults to `[]` (no incoming calls). |
+| `roles.<name>.child_defaults` | Optional table mapping each outgoing mode (`consult`, `draft`, `delegate`) to a default target role. Defaults come from the configured caller, not turn overrides. Each entry requires the caller grant and matching target `child_modes`; delegation requires a distinct role and async starts add file-only restrictions. Omit an entry to require explicit targets. Defaults do not restrict explicit choices. |
 | `exclude` | Snapshot/import exclusion patterns; not a secret detection system. The product's reserved private evidence tree (`private-validation/`) is always left out of a capture, whatever this list holds. The product's own host state (the per-engine adapter start-up record `adapter-startup.json` and its lock) is left out for the same reason: it holds one host's measurements, not the product's source |
 | `include` | Shared TOML fragments merged before validation; duplicate keys are errors (see below) |
 | `completion_evidence` | Versioned work-item done contract, inline evidence budget and default-empty reopening role allowlist (see above) |
@@ -1869,7 +1869,7 @@ tool boundary, never the meaning of a message or the outcome of work.
 | `check_job` | Submit and inspect asynchronous frozen-input sandbox checks; results import only while source, commands and environment still match |
 | `fetch`, `search`, `feed_updates`, `probe` | Allowlisted retrieval, trusted discovery, query-free feed observation and one policy-bounded HTTPS probe |
 | `queues` | Append to, read and look up messages in declared queues under the principal grants; delivery is recorded by the kernel on handoff or read |
-| `consult`, `delegate`, `delegate_join` | Bounded read-only consultation and one-shot implementation children under their own role grants. `delegate` is synchronous by default; a parent also holding `delegate_join` can pass `async_mode=true` to start one in-process child and join it with `mizu_delegate_join` by its exact job id. Live mode has no external runner, fan-out or second concurrent child |
+| `consult`, `draft`, `delegate`, `delegate_join` | Bounded read-only consultation, isolated edit drafts and one-shot implementation children under their own role grants. `delegate` is synchronous by default; a parent also holding `delegate_join` can pass `async_mode=true` to start one in-process child and join it with `mizu_delegate_join` by its exact job id. Live mode has no external runner, fan-out or second concurrent child |
 | `report`, `finish`, `review_verdict` | Stage a report, seal a work unit, or record a typed publication review receipt |
 | `sync`, `vcs_read`, `vcs_retire` | Refresh refs, inspect VCS evidence or retire branches under the configured adapter policy |
 | `vcs_publish`, `vcs_dispose` | External publication and proposal merge require recorded human `GO <branch>` approval. Proposal close uses `close_grant`; merge uses `merge_grant` |
@@ -2084,7 +2084,7 @@ Each child must create its own run directory exclusively before writing start
 evidence or taking responsibility for cleanup. An existing directory is never
 reused; for asynchronous delegation, uncertain creation keeps the reservation held.
 
-Consultation and delegation require the corresponding caller grant under the admitting configuration and a live, unsealed caller execution-slot lease from `Engine.run` (unadmitted calls fail with `Busy` before child inference). `Engine.request_child` serializes both operations with parent dispatch, lease revocation and reservation handoff, including direct host calls. Role defaults apply only when the target is omitted. Synchronous children use that held slot; consultation fan-out is bounded by `parallel_consults`, and child contexts cannot lend onward. An asynchronous child needs separate FIFO admission for its role and one execution slot. Contention returns `Busy` without queuing or consuming the parent’s workspace reservation. Joining an existing job needs no additional slot.
+Child requests require the corresponding caller grant under the admitting configuration and a live, unsealed caller execution-slot lease from `Engine.run` (unadmitted calls fail with `Busy` before child inference). `Engine.request_child` serializes both operations with parent dispatch, lease revocation and reservation handoff, including direct host calls. Role defaults apply only when the target is omitted. Synchronous children use that held slot; consultation fan-out is bounded by `parallel_consults`, and child contexts cannot lend onward. An asynchronous child needs separate FIFO admission for its role and one execution slot. Contention returns `Busy` without queuing or consuming the parent’s workspace reservation. Joining an existing job needs no additional slot.
 
 Each caller supplies its own child defaults. Loading validates both the caller grant
 and the target’s authority. A default selects a target, not an allowlist: explicitly
@@ -2093,16 +2093,16 @@ child defaults; supply `--role` unless only one role is configured.
 
 Child admission requires both an outgoing capability on a project-enabled caller
 and an incoming mode on the target. For example, `child_modes = ["consult"]`
-allows isolated calls only. `"delegate"` permits live workspace loans, including
+allows read-only consultation only. `"delegate"` permits live workspace loans, including
 asynchronous execution when the additional restrictions below hold. Declare
-both only on roles suitable for both. These settings apply to explicit names
+only modes suitable for that role. These settings apply to explicit names
 and defaults alike. A child need not be enabled as a top-level project role;
 listing it in `project.roles` neither grants nor restricts incoming calls.
 
 `mizu_child` requires a `mode` matching a caller grant (`consult` for
-isolated execution or `delegate` for live execution). There is no blanket
+read-only answers, `draft` for private edits or `delegate` for live execution). There is no blanket
 child grant. Only `consult` accepts `source_snapshot` and only `delegate`
-with `delegate_join` accepts `async_mode`. Both modes take a nonblank `request` of at most 8,000 characters and a `roles` array of distinct targets (one for live execution, one to eight for isolated execution). Omit the array only when the caller has a `child_defaults` entry for that mode. Replies do not echo the request; the parent run retains it with the ordered child references.
+with `delegate_join` accepts `async_mode`. All modes take a nonblank `request` of at most 8,000 characters and a `roles` array of distinct targets (one for live execution, one to eight for isolated execution). Omit the array only when the caller has a `child_defaults` entry for that mode. Replies do not echo the request; the parent run retains it with the ordered child references.
 
 Each child unit runs the named role as configured — its own fixed `profile` or a bounded selector preview on the caller’s admitted snapshot (the exact reserved source during a workspace loan, never an unpublished file capture or a later publication) with no routing consumption and no classifier inference — with one profile per child and no in-child reselection. The `delegate` capability names one-shot implementation children: a role holding it hands a self-contained `request` to one target (default from the configured `child_defaults.delegate`, fail-closed when unset) that works in the caller's live workspace while the caller waits holding its workspace lock, so exactly one writer touches the tree. The child takes grants, profile or selector, and policy from the delegate role's own configuration, never vcs-mutating or `delegate` grants (refused at delegation time); the mechanism ensures a terminal `finish` seal (idempotent when the configured role already carries `finish` for its own top-level runs) that returns its summary to the caller, and verification and publication stay with the caller. The child's normal requests, tools, and daily budget count against the caller's unit. Caller and child share atomic per-run spend accounting, including native tools and both wrap-up shares; daily admission refusals do not debit per-run allowances. Request and tool invocation identities remain local to each context. The child's wall and logical-request deadlines belong to the child's own role/Context, never `min(child,parent)`. Delegated children share only the configured aggregate portion of the wrap-up allowance (`delegate_wrap_up_requests` and `delegate_wrap_up_tools`, each clamped to the spend role's effective `wrap_up_requests`/`wrap_up_tools` total minus one); unused child share is available to the root, while the root always retains at least one request and wrap-up tool for its seal. These child shares aggregate across repeated delegations and do not enlarge the total allowance. Consultation units are independent and unaffected. Nested delegation and consultation stay disabled so no spend escapes. Consultations likewise use their answering roles' own deadlines. An already admitted synchronous child/join drains even if the parent's wall expires: parent transport cleanup waits rather than cancelling the child. Explicit operator stop, pause/unarm/authority revocation, and child-local timeout still cancel their intended scope. After the join, an expired finite parent receives no further inference allowance; neither its wall nor any enclosing query/turn request deadline is renewed. The `consult` capability names the mode (bounded child units on the same snapshot, answers returned unranked); role and profile names are operator configuration — avoid naming a role or profile `consult` when that overload confuses review, since the capability, role, profile, and `child_defaults.consult` key are distinct.
 
@@ -2121,7 +2121,7 @@ the caller receives `error` (a prefix of at most 2,048 UTF-8 bytes) and
 `error_truncated` instead of an answer. Full execution diagnostics, including
 activity and model evidence, belong in the child's run, not the tool reply.
 
-Both kinds of child call `mizu_finish` with **only** a nonblank `summary`
+All children call `mizu_finish` with **only** a nonblank `summary`
 (up to 12,000 characters). It becomes the caller's `answer`. A child has no
 scheduler outcome, even when it inherits workspace write access. It cannot
 acknowledge events, schedule a continuation, park or publish through the seal.
@@ -2141,7 +2141,7 @@ records or publish. The shared gate (`ISOLATED_CHILD.check_authority`, also used
 at configuration load and by `smoke --live`) checks all answering roles before input capture. Fan-out
 uses those validated roles, not a fresh lookup in each thread. Consultation
 and delegation both derive answer-only roles; only delegation borrows the
-caller’s workspace mode. A live child borrowing a non-writable workspace
+caller’s live workspace. A live child borrowing a non-writable workspace
 receives no `edit`, `verify` or `sync` grant, even if configured for its own
 writable runs.
 How answers are combined is worker judgment under policy, never a mechanism
@@ -2155,6 +2155,35 @@ Avoid multiple writer roles on one project even though a shared workspace lock
 serializes them. The supplied Maintainer belongs to its own candidate project.
 Editor is intentionally not an autonomous role table: it is a separate,
 human-triggered stock harness connected through a readonly capsule.
+
+### Isolated edit drafts
+
+A writer with `draft`, `read` and `edit` can call `mizu_child` with
+`mode="draft"`, for example `roles=["logic", "tests"]` and one `request`
+assigning each role its part. Each target must opt into `child_modes=["draft"]`,
+use `workspace="read"` and grant `read`, `edit` and `finish`. Only `files`
+and `result_read` may supplement those grants. Native tools, persistent exec
+and MCP servers are excluded. The `edit` grant applies to the private copy,
+not to the role’s read-only top-level input.
+
+The caller waits with its workspace locked. Each role runs on a separate
+copy of the same captured input, sharing the writer’s request, tool and
+wrap-up allowances as for delegation. The first borrows the waiting caller’s
+slot; each additional concurrent role requires another `parallel_runs` slot.
+Contention returns `Busy` before capture or launch. Drafts cannot start during
+a live workspace loan. They use synchronous cancellation and cleanup, not a
+durable job: retry starts fresh and cannot replay changes into the workspace.
+
+The result contains `snapshot`, `roles`, ordered `answers` and `conflicts`
+(sorted paths edited by multiple returned drafts, even for disjoint lines).
+Only a completed child with confirmed driver teardown returns `edits`, the
+ordered `mizu_edit` arguments also recorded in its `child.json`. Each path
+must match the input manifest exactly. The sum of canonical JSON bytes of
+these arguments per child is bounded by `tool_response_bytes`; an edit that
+would exceed it is refused before writing. Combined results can page normally.
+The host applies nothing. The caller can inspect and replay selected edits
+in order; each checks its `content_id` separately. A stale edit fails without
+rolling back earlier edits. Verification and publication remain with the writer.
 
 ### Editing without command execution
 

@@ -8,10 +8,21 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
+from . import platform
+from .admission import admission
 from .engine_admission import fresh_directory
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
+
+
+def driver_teardown(context):
+    """Native evidence for returning changes from an implementation child."""
+    channels = tuple(context._driver_channels) if context is not None else ()
+    return {
+        "drivers_quiescent": all(channel.quiescent is True for channel in channels),
+        "process_groups_absent": all(platform.process_group_absent(channel.process) for channel in channels),
+    }
 
 
 def child_identity(parent, run_dir, role, profile, snapshot):
@@ -60,6 +71,8 @@ def child_reply(result: dict) -> dict:
         reply["error"], reply["error_truncated"] = text_preview(result["error"], 2048)
     else:
         reply["answer"] = result["answer"]
+        if "edits" in result:
+            reply["edits"] = result["edits"]
     return reply
 
 
@@ -123,6 +136,17 @@ class EngineCollaborationMixin:
             if mode.asynchronous:
                 from .delegation_async import start
                 return start(self, parent, parent.run_dir.name, roles[0].name, task, parent.snapshot)
+            if mode.draft:
+                # Like a consultation the caller waits and lends its slot.
+                # Additional editors use FIFO admission, never pending tickets.
+                roles = [self._child_profile(parent.project, role, parent.snapshot) for role in roles]
+                if any(self.config._raw_profile(role.profile)["mcp_servers"] for role in roles):
+                    raise Denied("Draft children cannot use MCP servers")
+                with contextlib.ExitStack() as slots:
+                    for _ in roles[1:]:
+                        slots.enter_context(admission(self.config, stop=parent.stop,
+                                                      check=lambda: self._check_admission(parent.project)))
+                    return self._sync_children(parent, mode, roles, task, None)
             return self._sync_children(parent, mode, roles, task, args.get("source_snapshot"))
 
     def _sync_children(self, parent, mode, roles, task, source):
@@ -130,7 +154,7 @@ class EngineCollaborationMixin:
             # Only a pinned isolated request passed the reservation gate.
             snap = parent.project.snapshots.get(source)
         else:
-            snap = _capture_input(parent, "Delegation" if mode.live else "Consultation")
+            snap = _capture_input(parent, mode.label)
 
         @self.config.runtime_policy()
         def execute(role):
@@ -141,7 +165,7 @@ class EngineCollaborationMixin:
             return contextvars.Context().run(execute, role)
 
         with delegate_guard(parent, roles[0]) if mode.live else contextlib.nullcontext():
-            workers = min(len(roles), self.config.limits.parallel_consults)
+            workers = len(roles) if mode.draft else min(len(roles), self.config.limits.parallel_consults)
             if mode.live:
                 replies = [execute(roles[0])]
             elif workers == 1:
@@ -154,7 +178,15 @@ class EngineCollaborationMixin:
             observe_child(parent, result)
         if mode.live:
             return results[0]
-        return {"snapshot": snap["id"], "roles": [r.name for r in roles], "answers": results}
+        response = {"snapshot": snap["id"], "roles": [r.name for r in roles], "answers": results}
+        if mode.draft:
+            seen, conflicts = set(), set()
+            for answer in results:
+                paths = {edit["path"] for edit in answer.get("edits", ())}
+                conflicts.update(seen & paths)
+                seen.update(paths)
+            response["conflicts"] = sorted(conflicts)
+        return response
 
     def _run_child(self, parent, role, task, snap, run_dir, mode, *, identity=None, context_sink=None):
         """Execute one admitted child. Only the live-tree caller lends write authority."""
@@ -166,7 +198,7 @@ class EngineCollaborationMixin:
 
         live = mode.live
         workspace = parent.workspace if live else run_dir / "input"
-        kind = "Delegation" if live else "Consultation"
+        kind = mode.label
         ctx = None
         try:
             # Async launch passes the identity it recorded before runner claim.
@@ -188,19 +220,24 @@ class EngineCollaborationMixin:
                 container_runtime(self.config)
                 cleanup(self.config, parent.project.root, role.name, owner=True)
             ctx = Context(self.config, parent.project, role, run_dir, snap, workspace,
-                          stop=parent.stop, goal=parent.goal, spend_from=parent if live else None)
+                          stop=parent.stop, goal=parent.goal, spend_from=parent if live or mode.draft else None)
+            if mode.draft:
+                ctx.draft_edits = []
             ctx.ephemeral = True
             ctx.parent_run = parent.run_dir.name
             ctx.dispatch_class = mode.grant
             if context_sink is not None:
                 context_sink(ctx)
             request = ("Task:\n" if live else "Request:\n") + task
+            if mode.draft:
+                request = "Private draft copy. Successful edits return to the caller for review.\n" + request
             try:
                 model = self._execute(ctx, driver, prompt_for(ctx) + "\n\n" + request, profile=role.profile)
             finally:
                 # Only shared spend bounds constrain the caller's seal.
-                if live and ctx.bound_hit != "deadline":
-                    parent.bound_hit = parent.bound_hit or ctx.bound_hit
+                if ctx.delegated_child and ctx.bound_hit not in (None, "deadline"):
+                    with ctx._spend.lock:
+                        parent.bound_hit = parent.bound_hit or ctx.bound_hit
             if ctx.host_cancelled() or (ctx.finished is None and ctx.cancelled()):
                 raise Cancelled(f"{kind} cancelled before completion")
             if ctx.finished is None:
@@ -209,6 +246,10 @@ class EngineCollaborationMixin:
                       "answer": ctx.finished["summary"], "model": model, **ctx.run_evidence()}
             if "bound" in ctx.finished:
                 result.update(status="bounded", bound=ctx.finished["bound"])
+            elif mode.draft:
+                if not all(driver_teardown(ctx).values()):
+                    raise Denied("Draft driver teardown is unconfirmed")
+                result["edits"] = ctx.draft_edits
             write_json(run_dir / "child.json", result)
             return child_reply(result)
         except Exception as exc:

@@ -302,6 +302,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # admission/work clears it; provider text never creates this evidence.
         self.tool_admission_exception: LimitExceeded | None = None
         self.read_content_ids: dict[str, str] = {}
+        self.draft_edits: list[dict] | None = None
+        self.draft_bytes = 0
         self.admission_wait = False
         # Selector failover identity for durable submissions. Retries and
         # recovery of this candidate keep the same ordinal; only a proven
@@ -567,6 +569,13 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             raise Denied("Path is not writable")
         if not old or old == new:
             raise Denied("Edit requires a nonempty match and a change")
+        if self.draft_edits is not None:
+            # Exact manifest spelling prevents aliases hiding overlapping edits.
+            if path not in self.snapshot["files"]:
+                raise Denied("Draft edit requires an exact input path")
+            size = len(canonical(args))
+            if self.draft_bytes + size > self.config.limits.tool_response_bytes:
+                raise LimitExceeded("Draft edits exceed tool_response_bytes")
         self.close_exec()
         maximum = self.config.limits.file_bytes
         data = safe_read(self.workspace, path, maximum)
@@ -583,6 +592,9 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         if len(result) > maximum:
             raise LimitExceeded("Edited file exceeds file_bytes")
         safe_write(self.workspace, path, result, replace_only=True)
+        if self.draft_edits is not None:
+            self.draft_edits.append(dict(args))
+            self.draft_bytes += size
         return {"path": path, "content_id": digest(result), "bytes": len(result)}
 
     def _op_report(self, args: dict) -> dict:

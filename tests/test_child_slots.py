@@ -277,6 +277,65 @@ class ChildSlotTests(Fixture):
         with slot(config):
             pass
 
+    def test_draft_fanout_is_private_bounded_and_requires_explicit_replay(self):
+        from mizu.config import load
+
+        text = self.file.read_text().replace('"queues", "consult",', '"queues", "consult", "draft", "edit",', 1)
+        for name in ("left", "right"):
+            text += f'''
+[roles.{name}]
+child_modes = ["draft"]
+profile = "alternate"
+policy = "policies/shared.md"
+workspace = "read"
+capabilities = ["read", "edit", "finish"]
+'''
+        self.file.write_text(text.replace('"edit", "finish"', '"edit", "finish", "exec"'))
+        with self.assertRaisesRegex(ConfigError, "Draft targets"):
+            load(self.file)
+        self.file.write_text(text)
+        config = load(self.file)
+        config = dataclasses.replace(config, limits=dataclasses.replace(config.limits, parallel_runs=2))
+        rendezvous = threading.Barrier(2, timeout=5)
+        copies = []
+        live = self.project.workspace / "app.py"
+
+        def work(ctx, *_):
+            if ctx.role.name != "worker":
+                copies.append(ctx.workspace)
+                before = ctx.handle("read", {"path": "app.py"})
+                edit = dict(path="app.py", content_id=before["content_id"], match="2", replacement=ctx.role.name)
+                with self.assertRaisesRegex(Denied, "no capability"):
+                    ctx.handle("exec", {"script": "true"})
+                ctx.handle("edit", edit)
+                rendezvous.wait()
+                self.assertEqual((ctx.workspace / "app.py").read_text(), f"VALUE = {ctx.role.name}\n")
+                self.assertEqual(live.read_text(), "VALUE = 2\n")
+                return
+            args = {"mode": "draft", "roles": ["left", "right"], "request": "Suggest a value"}
+            config.profiles["alternate"]["mcp_servers"] = {"external": "tool"}
+            try:
+                with self.assertRaisesRegex(Denied, "MCP servers"):
+                    ctx.handle("child", args)
+            finally:
+                config.profiles["alternate"]["mcp_servers"] = {}
+            with slot(config), self.assertRaises(Busy):
+                ctx.handle("child", args)
+            self.assertFalse(copies)
+            result = ctx.handle("child", args)
+            self.assertEqual(ctx.request_count, 3)
+            self.assertEqual(len(set(copies)), 2)
+            self.assertFalse(any(path.exists() for path in copies))
+            self.assertEqual(live.read_text(), "VALUE = 2\n")
+            self.assertEqual(result["conflicts"], ["app.py"], result)
+            left, right = result["answers"]
+            ctx.handle("edit", left["edits"][0])
+            with self.assertRaisesRegex(Denied, "changed"):
+                ctx.handle("edit", right["edits"][0])
+
+        Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(live.read_text(), "VALUE = left\n")
+
     def test_consult_fanout_stays_bounded_when_all_global_slots_are_held(self):
         config = self.configured(parallel_runs=2, parallel_consults=2)
         names = [f"advisor-{n}" for n in range(4)]

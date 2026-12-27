@@ -17,7 +17,9 @@ the same `run` when the live reservation is available, then returns the sealed
 child record (already carrying `run`) unchanged after terminal execution and
 handback. Both tools require the
 `delegate` and `delegate_join` capabilities; the child role has neither. There
-is no external runner, fan-out or second concurrent child.
+is no external runner, fan-out or second concurrent child in live mode.
+[Isolated drafts](configuration.md#isolated-edit-drafts) use separate copies
+and a synchronous join, not the live reservation.
 
 ## Reservation and retry contract
 

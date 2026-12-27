@@ -22,7 +22,7 @@ from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_
 
 CAPABILITIES = frozenset({"diff", "files", "read", "edit", "exec", "experiment", "verify", "check_job", "fetch", "probe",
                           "driver_tools",
-                          "search", "feed_updates", "consult", "delegate", "delegate_join",
+                          "search", "feed_updates", "consult", "draft", "delegate", "delegate_join",
                           "report", "finish", "research_read", "research", "input_history",
                           "materialize", "command_evidence_read", "experiment_evidence_read",
                           "result_read",
@@ -1770,6 +1770,8 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, de
     if set(engine_tools) & {"bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Computer", "Glob", "Grep"}:
         raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
     driver_config.validate_capabilities(name, workspace, caps)
+    if "draft" in caps and (workspace != "write" or not {"read", "edit"}.issubset(caps)):
+        raise ConfigError("draft requires a writable caller with read and edit")
     if "delegate_join" in caps and ("delegate" not in caps or workspace != "write"):
         raise ConfigError(f"roles.{name}: delegate_join requires delegate and a writable workspace")
     if "finish" not in caps:
@@ -1895,6 +1897,14 @@ class ChildMode:
     live: bool
     asynchronous: bool = False
 
+    @property
+    def draft(self):
+        return self.grant == "draft"
+
+    @property
+    def label(self):
+        return "Delegation" if self.live else "Draft" if self.draft else "Consultation"
+
     def owner(self, config: Config, project, name: str, effective: Role | None = None) -> Role:
         """Neither a configured grant nor an admitted role can widen the other."""
         caller = config.roles.get(name)
@@ -1912,13 +1922,21 @@ class ChildMode:
     def _require(self, caller: Role) -> None:
         if self.grant not in caller.capabilities:
             raise Denied(f"Child invocation requires the admitted caller's {self.grant} grant")
+        if self.draft and (caller.workspace != "write" or not {"read", "edit"}.issubset(caller.capabilities)):
+            raise Denied("Drafts require a writable caller with read and edit")
         if self.asynchronous and "delegate_join" not in caller.capabilities:
             raise Denied("Async delegation requires the delegate_join capability")
 
     def check_authority(self, role: Role) -> None:
         if not self.live and role.workspace != "read":
             raise ConfigError(f"Isolated child {role.name} must be read-only")
-        extra = set(role.capabilities) - self.target_grants - role.child_reads
+        extra = set(role.capabilities) - self.target_grants
+        if self.draft:
+            if (extra or role.engine_tools or role.persistent_exec
+                    or not {"read", "edit"}.issubset(role.capabilities)):
+                raise ConfigError("Draft targets require read and edit and only file tools")
+            return
+        extra -= role.child_reads
         if self.live and not self.asynchronous:
             extra -= role.child_actions
         if self.asynchronous and (extra or role.engine_tools or role.persistent_exec):
@@ -1947,7 +1965,7 @@ class ChildMode:
         if self.live and name == caller.name:
             raise Denied("A role cannot delegate to itself")
         role = self.checked(config.roles, name)
-        workspace = caller.workspace if self.live else role.workspace
+        workspace = caller.workspace if self.live or self.draft else role.workspace
         withheld = {"check_job", "consult"}
         if workspace != "write":
             withheld.update({"edit", "verify"}, role.child_actions)
@@ -1957,10 +1975,12 @@ class ChildMode:
 
 
 ISOLATED_CHILD = ChildMode("consult", CONSULT_GRANTS, live=False)
+DRAFT_CHILD = ChildMode("draft", frozenset({"files", "read", "edit", "finish", "result_read"}),
+                        live=False)
 LIVE_CHILD = ChildMode("delegate", DELEGATE_GRANTS, live=True)
 # A top-level check grant can be configured but never passes to a child.
 ASYNC_CHILD = dataclasses.replace(LIVE_CHILD, target_grants=ASYNC_GRANTS | {"check_job"}, asynchronous=True)
-CHILD_REQUESTS = {mode.grant: mode for mode in (ISOLATED_CHILD, LIVE_CHILD)}
+CHILD_REQUESTS = {mode.grant: mode for mode in (ISOLATED_CHILD, LIVE_CHILD, DRAFT_CHILD)}
 
 
 def child_mode(operation: str, asynchronous: bool) -> ChildMode:

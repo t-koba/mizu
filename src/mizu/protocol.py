@@ -182,7 +182,7 @@ VERIFY_QUEUED_TEXT = (
 
 def child_schema(modes, asynchronous):
     fields = {"request": text(8000), "roles": {
-        **array(text(64), 8 if "consult" in modes else 1), "minItems": 1, "uniqueItems": True}}
+        **array(text(64), 8 if "consult" in modes or "draft" in modes else 1), "minItems": 1, "uniqueItems": True}}
     if "consult" in modes:
         fields["source_snapshot"] = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
     if "delegate" in modes and asynchronous:
@@ -202,6 +202,10 @@ def child_definition(capabilities, config=None, role=None):
         if name == "consult":
             parts.append("consult: ask up to eight read-only roles independently on one immutable snapshot. "
                          "Supply source_snapshot only during a workspace reservation, matching its exact pin.")
+        elif name == "draft":
+            parts.append("draft: up to eight roles edit private copies of the same input with shared spend. "
+                         "Returns ordered answers with edits for explicit mizu_edit replay and conflict paths. "
+                         "No live changes. Each concurrent role after the first needs a free slot.")
         else:
             parts.append("delegate: one role shares your live workspace and spend, without VCS mutation."
                          + (DELEGATE_ASYNC_TEXT if asynchronous else " Delegation is synchronous."))
