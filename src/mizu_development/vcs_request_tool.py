@@ -326,11 +326,6 @@ def _covered_waits(context, raw, receipt, request_id):
         return []
     if not isinstance(raw, list) or len(raw) > MAX_COVERED_ITEMS:
         raise Denied(f"A CI request covers at most {MAX_COVERED_ITEMS} work items")
-    if raw and "work_items_transition" not in set(context.role.capabilities):
-        raise Denied("Covering work items requires the work-item capability")
-    if raw and not (context.config.vcs.get("poll_enabled") and context.config.vcs.get("command")
-                    and context.config.vcs.get("wait_driver")):
-        raise Denied("Covering work items requires automatic VCS polling and a host wait driver")
     from mizu_development.ci_waits import _check_names
     records = []
     seen = set()
@@ -370,8 +365,29 @@ def _coverage_state(context, waits, identity, *, register):
     run is spent the state is only reported: a holder that resumed an
     item keeps that decision, and the recorded outcome is still returned.
     """
+    from .installed_tools import check_request
+    from .work_history import MAX_REVISIONS
+
     registered, waiting, moved, refused = [], [], [], []
+    reason = f"Waits for the CI request {identity}"
     for entry in waits:
+        # Reconciliation can apply recorded coverage even when this caller
+        # supplied none. Check the current unit's public transition contract
+        # before adding the host-only request binding.
+        try:
+            if not (context.config.vcs.get("poll_enabled") and context.config.vcs.get("command")
+                    and context.config.vcs.get("wait_driver")):
+                raise Denied("Covering work items requires automatic VCS polling and a host wait driver")
+            if entry["rev"] >= MAX_REVISIONS:
+                raise Denied("Covered work item cannot append a wait revision")
+            check_request(context, "work_items_transition", {
+                "id": entry["id"], "expected_rev": entry["rev"], "status": "blocked", "reason": reason,
+                "wait": {k: v for k, v in entry["input"].items() if k != "request_id"}})
+        except Denied:
+            if not register:
+                raise
+            refused.append(entry["id"])
+            continue
         item = context.project.work_items.get(entry["id"])
         if item["status"] == "blocked" and item.get("wait") == entry["wait"]:
             # Already registered: the item's revision moved with the wait.
@@ -394,7 +410,7 @@ def _coverage_state(context, waits, identity, *, register):
             context.project.work_items.transition(
                 entry["id"], expected_rev=entry["rev"], status="blocked",
                 actor=context.role.name, wait=entry["input"],
-                reason=f"Waits for the CI request {identity}")
+                reason=reason)
             registered.append(entry["id"])
     return {"registered": registered, "waiting": waiting,
             "moved": moved, "refused": refused, "not_applied": []}

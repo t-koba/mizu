@@ -92,16 +92,15 @@ TOOLS = {
              obj()),
     "vcs_read": _read_definition(),
     "vcs_request": ("Request CI at a published commit and record the dispatch outcome. "
-                    "Name the target by branch (its current published head, re-resolved once "
-                    "if the head moves before dispatch), by publication_id, or by snapshot_id "
-                    "when unique. "
-                    "Covered work (2048 UTF-8 bytes of canonical JSON) waits only after successful dispatch. Returned runs are checked "
-                    "against the published SHA. "
-                    "Attempt defaults to 1. Keep the same request and attempt on retry: a resolved "
-                    "request replays; an unresolved one queries reconcile_runs without dispatching. "
-                    "Increment attempt only after a typed not_dispatched result confirms no run "
-                    "could have been created. Missing, malformed, timed-out or uncertain results "
-                    "stay unresolved. The adapter echoes request ID and attempt for reconciliation.",
+                    "Use branch (current published head, re-resolved once if it moves before dispatch), "
+                    "publication_id or unique snapshot_id. Runs must match the published SHA. "
+                    "Covered work (2048 canonical JSON UTF-8 bytes) waits only after successful dispatch; "
+                    "registration requires a blocked ci transition grant, even on replay. "
+                    "Retry the same request and attempt (default 1): resolved requests replay; "
+                    "unresolved requests query reconcile_runs without dispatching. Increment attempt "
+                    "only after a typed not_dispatched result confirms no run could have been created. "
+                    "Missing, malformed, timed-out or uncertain results stay unresolved. "
+                    "The adapter echoes request ID and attempt for reconciliation.",
                obj({"publication_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "snapshot_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "branch": text(256),

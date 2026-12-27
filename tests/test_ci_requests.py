@@ -713,8 +713,14 @@ class CiRequestTests(PublicationFixture):
         with self.assertRaises(Denied):
             self.request_covered(ctx, [covered])
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        ctx = self.context({**runs(), "request_id": identity, "attempt": 1}, poll_enabled=True)
+        # An empty caller-supplied list does not authorize the recorded waits.
+        ctx = self.context({**runs(), "request_id": identity, "attempt": 1}, poll_enabled=True,
+                           drop=("work_items_transition",))
         with patch("mizu_development.ci_dispatch.request_runs_via") as dispatch:
+            result = self.request(ctx)
+            self.assertEqual(result["coverage"]["refused"], [covered["id"]])
+            self.assertEqual(self.project.work_items.get(covered["id"])["status"], "open")
+            ctx = self.context(runs(), poll_enabled=True)
             result = self.request_covered(ctx, [other])
         dispatch.assert_not_called()
         self.assertEqual(result["coverage"]["not_applied"], [other["id"]])
@@ -1545,6 +1551,12 @@ class CiRequestTests(PublicationFixture):
     def test_a_covered_item_waits_for_the_requested_checks(self):
         ctx = self.context(runs(), poll_enabled=True)
         covered = self.covered_item()
+        role = ctx.role
+        ctx.role = dataclasses.replace(role, allowed_wait_kinds=("code_change",))
+        with self.assertRaises(Denied):
+            self.request_covered(ctx, [covered])
+        self.assertEqual(self.request_records(), [])
+        ctx.role = role
         out = self.request_covered(ctx, [covered])
         self.assertEqual(out["covered"][0]["id"], covered["id"])
         self.assertEqual(out["covered"][0]["checks"], ["lint", "unit"])

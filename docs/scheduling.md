@@ -1000,8 +1000,12 @@ check, and a subsequent retry does not change the wait's check set. Without
 any validated run, the call leaves coverage unchanged and reports it as
 `not_applied`. Replaying or reconciling known runs can complete the original
 coverage registration without new dispatch. Requested items outside the recorded
-coverage are reported as not applied. Covering work items requires the work-item
-capability, automatic CI polling and the configured host-only `wait_driver`.
+coverage are reported as not applied. Coverage registration requires automatic CI polling, the configured host-only
+`wait_driver` and a current `work_items_transition` grant allowing `blocked`
+with the requested `ci` wait. This applies even when the caller omits `covered`
+on replay. A caller without that authority can recover the run outcome but
+gets `refused` for the recorded items; an authorized caller can replay to
+register unchanged items without another dispatch.
 
 Registration requires `[vcs].poll_enabled = true`, a configured trusted VCS
 adapter and the host-only `[vcs].wait_driver` for exact status/proposal reads;
