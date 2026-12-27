@@ -197,6 +197,7 @@ class SmokeProbeTests(Fixture):
         self.assertRegex(result["smoke_id"], r"^[0-9a-f]{32}$")
         self.assertEqual(result["status"], "pass")
         self.assertTrue(result["result"]["finish"]["summary"])
+        self.assertFalse((self.config.data / "locks" / f"init-smoke-{result['smoke_id']}.lock").exists())
         validation = self.config.data / "validation"
         self.assertEqual(list(validation.iterdir()), [validation / "smoke-runs"])
         self.assertEqual(list((validation / "smoke-runs").iterdir()), [])

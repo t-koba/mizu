@@ -31,8 +31,7 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, path_present, read_json,
                  rename_exclusive, reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
 from . import acceptance, lock_diagnostics
-from .project import (Project, _check_project_paths, _directory_identity,
-                      _discard_project_stage, _project_parents, check_project_settings, read_goal, settings_bytes)
+from .project import Project, _project_stage, check_project_settings, read_goal, settings_bytes
 from .snapshot import open_store
 
 #: Fixed archive-member read chunk; restore(max_bytes, max_members) separately bound totals/work.
@@ -1701,30 +1700,15 @@ def _extract_member(archive, member, target, parts):
 
 
 def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
-                   max_members: int, locks: contextlib.ExitStack,
-                   lock_name: str | None = None, finalize=None) -> tuple[Path, Path, dict, str]:
-    """Extract and validate an archive in a disposable staging project.
-
-    ``locks`` stays with the caller so the init-project lock also covers
-    publication (restore) or stage disposal (preflight). ``finalize`` runs
-    after all validation; only restore
-    supplies one, to publish the stage under its final project name.
-    """
+                   max_members: int, preflight: bool = False) -> str:
+    """Validate the entire staged project before publication or preflight disposal."""
     identifier(name)
     if max_bytes < 1:
         raise Denied("Restore byte limit must be positive")
     if max_members < 1:
         raise Denied("Restore member limit must be positive")
-    parent, staging, identities = _project_parents(config)
     files = _backup_files(config.deployment)
-    locks.enter_context(lock(config.data / "locks" / f"init-{lock_name or name}.lock", blocking=False))
-    if (parent / name).exists():
-        raise Denied("Restore never overwrites an existing project")
-    _check_project_paths(identities)
-    stage = Path(tempfile.mkdtemp(prefix=".restore-", dir=staging))
-    identities[stage] = _directory_identity(stage)
-    try:
-        _check_project_paths(identities)
+    with _project_stage(config.data / "projects" / name, prefix=".restore-", preflight=preflight) as stage:
         with archive_path.open("rb") as raw:
             _read_backup(raw, files, config.deployment, max_bytes, max_members, stage=stage)
         acceptance.audit(stage, deployment=config.deployment)
@@ -1760,13 +1744,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
         atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
         store.publish(checkpoint)
         config.deployment.validate_restored_history(stage, store, config, max_members)
-        _check_project_paths(identities)
-        if finalize is not None:
-            finalize(parent, stage)
-    except BaseException:
-        _discard_project_stage(stage, identities)
-        raise
-    return parent, stage, identities, checkpoint["id"]
+        return checkpoint["id"]
 
 
 def restore(config, name: str, archive_path: Path, *, max_bytes: int = 1073741824,
@@ -1776,15 +1754,7 @@ def restore(config, name: str, archive_path: Path, *, max_bytes: int = 107374182
     Backups carry code and evidence, not Git history, credentials, global policy,
     or the shared budget. Resource limits also apply to malicious archives.
     """
-    def publish(destination_parent, stage):
-        os.rename(stage, destination_parent / name)
-        sync_dir(stage.parent)
-        sync_dir(destination_parent)
-
-    with contextlib.ExitStack() as locks:
-        _, _, _, checkpoint = _restore_stage(
-            config, name, archive_path, max_bytes=max_bytes, max_members=max_members,
-            locks=locks, finalize=publish)
+    checkpoint = _restore_stage(config, name, archive_path, max_bytes=max_bytes, max_members=max_members)
     return {"project": name, "checkpoint": checkpoint, "armed": False, "paused": True,
             "note": "Review restored goals, acceptance commands, policies and evidence before arming. Git history is not included."}
 
@@ -1802,11 +1772,6 @@ def preflight_restore_archive(config, archive_path: Path, *, max_bytes: int = 10
     caller may retry independently after the archive is repaired.
     """
     name = "preflight-" + uuid.uuid4().hex
-    with contextlib.ExitStack() as locks:
-        _, stage, identities, checkpoint = _restore_stage(
-            config, name, archive_path, max_bytes=max_bytes, max_members=max_members,
-            locks=locks, lock_name="restore-preflight")
-        try:
-            return {"project": name, "checkpoint": checkpoint, "archive": str(archive_path)}
-        finally:
-            _discard_project_stage(stage, identities)
+    checkpoint = _restore_stage(config, name, archive_path, max_bytes=max_bytes,
+                                max_members=max_members, preflight=True)
+    return {"project": name, "checkpoint": checkpoint, "archive": str(archive_path)}

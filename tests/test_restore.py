@@ -1,10 +1,8 @@
 import gzip
 import io
-import shutil
-from pathlib import Path
 import tarfile
 import uuid
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from support import Fixture, bind_delivery
 from mizu.errors import Denied, LimitExceeded
 from mizu.project import Project
@@ -212,93 +210,22 @@ class RestoreTests(Fixture):
         restored = restore(self.config, 'restored', archive)
         self.assertEqual(restored['checkpoint'], saved['checkpoint'])
 
-    def test_restore_checks_filesystem_before_creation_and_publication(self):
+    def test_restore_preserves_a_destination_created_during_publication(self):
+        from mizu import project
         self.project.set_control(paused=True)
         archive = self.root / 'saved.tar.gz'
         backup(self.project, archive)
-        staging = self.config.data / 'staging/projects'
         destination = self.config.data / 'projects/restored'
-        original_stat, original_audit = Path.lstat, storage.acceptance.audit
-        original_rename = storage.os.rename
-        project_publications = []
+        rename = project.rename_exclusive
 
-        def observe_rename(source, target):
-            if Path(target) == destination:
-                project_publications.append((Path(source), Path(target)))
-            return original_rename(source, target)
-        for late in (False, True):
-            mismatch = not late
+        def race(stage, target):
+            destination.mkdir()
+            rename(stage, target)
 
-            def device(path):
-                info = original_stat(path)
-                if path == staging and mismatch:
-                    return Mock(st_mode=info.st_mode, st_dev=info.st_dev + 1, st_ino=info.st_ino, st_reparse_tag=0, st_file_attributes=0)
-                return info
-
-            def audit(stage, **kwargs):
-                nonlocal mismatch
-                original_audit(stage, **kwargs)
-                mismatch = True
-
-            with self.subTest(late=late), patch.object(Path, 'lstat', device), \
-                 patch.object(storage.acceptance, 'audit', side_effect=audit), \
-                 patch.object(storage.tempfile, 'mkdtemp', wraps=storage.tempfile.mkdtemp) as create, \
-                 patch.object(storage.os, 'rename', side_effect=observe_rename):
-                with self.assertRaisesRegex(Denied, 'share a filesystem|identity changed'):
-                    restore(self.config, 'restored', archive)
-                self.assertEqual(create.call_count, int(late))
-                self.assertEqual(project_publications, [])
-            self.assertEqual(len(list(staging.iterdir())), int(late))
-            for leftover in staging.iterdir():
-                shutil.rmtree(leftover)
-            self.assertFalse((self.config.data / 'projects/restored').exists())
-
-
-    def test_publication_rejects_replaced_directories_without_cleanup(self):
-        self.project.set_control(paused=True)
-        archive = self.root / 'saved.tar.gz'
-        backup(self.project, archive)
-        self.project.close()
-        self._check_publication_replacement(
-            'directory', lambda: restore(self.config, 'replaced', archive))
-
-    def test_publication_rejects_replaced_symlinks_without_cleanup(self):
-        probe = self.root / 'link-probe'
-        try:
-            probe.symlink_to(self.root, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            self.skipTest('Directory symlinks unavailable on this platform')
-        probe.unlink()
-        self.project.set_control(paused=True)
-        archive = self.root / 'saved.tar.gz'
-        backup(self.project, archive)
-        self.project.close()
-        self._check_publication_replacement(
-            'symlink', lambda: restore(self.config, 'replaced', archive))
-
-    def test_unidentifiable_new_stage_is_not_published_or_removed(self):
-        self.project.set_control(paused=True)
-        archive = self.root / 'saved.tar.gz'
-        backup(self.project, archive)
-        staging = self.config.data / 'staging/projects'
-        original = Path.lstat
-
-        def unidentified(path):
-            info = original(path)
-            if path.parent == staging and path.name.startswith('.restore-'):
-                return Mock(st_mode=info.st_mode, st_dev=info.st_dev, st_ino=0,
-                            st_reparse_tag=0, st_file_attributes=0)
-            return info
-
-        with patch.object(Path, 'lstat', unidentified), \
-             patch.object(storage.os, 'rename') as rename, \
-             patch.object(storage.shutil, 'rmtree', wraps=shutil.rmtree) as remove:
-            with self.assertRaises(Denied):
-                restore(self.config, 'unidentifiable', archive)
-            rename.assert_not_called()
-            remove.assert_not_called()
-        # Identity could not be established: leave the uncertain stage alone.
-        self.assertEqual(len(list(staging.iterdir())), 1)
+        with patch.object(project, 'rename_exclusive', race), self.assertRaises(Denied):
+            restore(self.config, 'restored', archive)
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(list((self.config.data / 'staging/projects').iterdir()), [])
 
     def test_roundtrip_preserves_work_item_completion_evidence(self):
         item = self.project.work_items.create(

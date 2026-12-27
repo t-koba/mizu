@@ -621,10 +621,8 @@ class ProjectStagingTests(Fixture):
         staging = self.config.data / 'staging/projects'
         destination = self.config.data / 'projects/staged'
         original_stat, original_import = Path.lstat, lifecycle._import_plain_directory
-        original_rename = lifecycle.os.rename
         for late in (False, True):
             mismatch = not late
-            publication_attempts = []
 
             def device(path):
                 info = original_stat(path)
@@ -637,35 +635,64 @@ class ProjectStagingTests(Fixture):
                 original_import(*args, **kwargs)
                 mismatch = True
 
-            def guard_project_publication(source, target, *args, **kwargs):
-                # `os.rename` is process-global; Windows atomic_write uses it
-                # for immutable files inside the stage. Forward those writes,
-                # and forbid only the stage-to-active-project publication.
-                try:
-                    source_path, target_path = Path(source), Path(target)
-                except TypeError:
-                    return original_rename(source, target, *args, **kwargs)
-                if (source_path.parent == staging and source_path.name.startswith('.init-')
-                        and target_path == destination):
-                    publication_attempts.append((source_path.name, target_path.name))
-                    raise AssertionError('Project stage publication was attempted')
-                return original_rename(source, target, *args, **kwargs)
-
             with self.subTest(late=late), patch.object(Path, 'lstat', device), \
                  patch.object(lifecycle, '_import_plain_directory', side_effect=capture), \
                  patch.object(lifecycle.tempfile, 'mkdtemp', wraps=tempfile.mkdtemp) as create, \
-                 patch.object(lifecycle.os, 'rename', side_effect=guard_project_publication):
+                 patch.object(lifecycle, 'rename_exclusive') as rename:
                 with self.assertRaisesRegex(Denied, 'share a filesystem|identity changed'):
                     self.initialize()
                 self.assertEqual(create.call_count, int(late))
-                self.assertEqual(publication_attempts, [])
+                rename.assert_not_called()
             self.assertEqual(len(list(staging.iterdir())), int(late))
             for leftover in staging.iterdir():
                 shutil.rmtree(leftover)
-            self.assertFalse((self.config.data / 'projects/staged').exists())
+            self.assertFalse(destination.exists())
+
+    def _check_publication_replacement(self, kind):
+        staging = self.config.data / 'staging/projects'
+        saved = self.root / 'original-directory'
+        original = snapshot_module.Snapshots.publish
+        for subject in ('stage', 'staging', 'staging-ancestor', 'destination'):
+            for fail in (False, True):
+                target = stage = None
+
+                def swap(store, snapshot):
+                    nonlocal target, stage
+                    original(store, snapshot)
+                    stage = store.root
+                    target = {'stage': stage, 'staging': staging, 'staging-ancestor': staging.parent,
+                              'destination': self.config.data / 'projects'}[subject]
+                    target.replace(saved)
+                    if kind == 'symlink':
+                        target.symlink_to(saved, target_is_directory=True)
+                    else:
+                        shutil.copytree(saved, target)
+                    (target / 'replacement-marker').write_text('untouched')
+                    if fail:
+                        raise Denied('Injected failure after stage replacement')
+
+                with self.subTest(subject=subject, fail=fail), \
+                     patch.object(snapshot_module.Snapshots, 'publish', swap), \
+                     patch.object(lifecycle, 'rename_exclusive') as rename:
+                    try:
+                        with self.assertRaises(Denied):
+                            self.initialize('replaced')
+                        rename.assert_not_called()
+                        self.assertFalse((self.config.data / 'projects/replaced').exists())
+                        self.assertEqual((target / 'replacement-marker').read_text(), 'untouched')
+                        self.assertTrue(stage.is_dir())
+                    finally:
+                        if saved.exists():
+                            if target.is_symlink():
+                                target.unlink()
+                            else:
+                                shutil.rmtree(target)
+                            saved.replace(target)
+                        if stage and stage.exists():
+                            shutil.rmtree(stage)
 
     def test_publication_rejects_replaced_directories_without_cleanup(self):
-        self._check_publication_replacement('directory', lambda: self.initialize('replaced'))
+        self._check_publication_replacement('directory')
 
     def test_publication_rejects_replaced_symlinks_without_cleanup(self):
         probe = self.root / 'link-probe'
@@ -674,7 +701,7 @@ class ProjectStagingTests(Fixture):
         except (OSError, NotImplementedError):
             self.skipTest('Directory symlinks unavailable on this platform')
         probe.unlink()
-        self._check_publication_replacement('symlink', lambda: self.initialize('replaced'))
+        self._check_publication_replacement('symlink')
 
     def test_directory_identity_fails_closed_without_file_identity(self):
         path = self.config.data
@@ -707,7 +734,7 @@ class ProjectStagingTests(Fixture):
             return info
 
         with patch.object(Path, 'lstat', unidentified), \
-             patch.object(lifecycle.os, 'rename') as rename, \
+             patch.object(lifecycle, 'rename_exclusive') as rename, \
              patch.object(lifecycle.shutil, 'rmtree', wraps=shutil.rmtree) as remove:
             with self.assertRaises(Denied):
                 self.initialize()

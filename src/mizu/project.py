@@ -14,7 +14,8 @@ from pathlib import Path
 from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
-from .fs import ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
+from .fs import (ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, path_present,
+                 read_json, rename_exclusive, safe_read, sync_dir, write_json)
 from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
@@ -607,8 +608,7 @@ def _check_project_paths(identities: dict[Path, tuple[int, int]]) -> None:
             raise Denied("Project publication directory identity changed")
 
 
-def _discard_project_stage(stage: Path, identities: dict[Path, tuple[int, int]],
-                           *, ignore_errors: bool = False) -> None:
+def _discard_project_stage(stage: Path, identities: dict[Path, tuple[int, int]]) -> None:
     # Leave uncertain paths for operator recovery, never traverse a replacement.
     if stage not in identities:
         return
@@ -616,7 +616,7 @@ def _discard_project_stage(stage: Path, identities: dict[Path, tuple[int, int]],
         _check_project_paths(identities)
     except Denied:
         return
-    shutil.rmtree(stage, ignore_errors=ignore_errors)
+    shutil.rmtree(stage)
 
 
 def managed_projects(config: Config) -> list[Path]:
@@ -647,10 +647,11 @@ def _project_root(config: Config, name: str, smoke_root: Path | None) -> Path:
     return smoke_root
 
 
-def _project_parents(config: Config, smoke_root: Path | None = None) -> tuple[Path, Path, dict[Path, tuple[int, int]]]:
-    """Prepare and bind isolated staging and active publication directories."""
-    data = smoke_root.parent.parent if smoke_root is not None else config.data
-    parent = data / "projects"
+@contextlib.contextmanager
+def _project_stage(destination: Path, *, prefix: str, preflight: bool = False):
+    """Hold the creation lock through exclusive publication or verified disposal."""
+    parent = destination.parent
+    data = parent.parent
     staging = data / "staging" / "projects"
     identities = {}
     for path in (data, parent, staging.parent, staging):
@@ -661,8 +662,30 @@ def _project_parents(config: Config, smoke_root: Path | None = None) -> tuple[Pa
         identities[path] = _directory_identity(path)
     if identities[parent][0] != identities[staging][0]:
         raise Denied("Project staging and destination must share a filesystem")
-    _check_project_paths(identities)
-    return parent, staging, identities
+    lock_name = "restore-preflight" if preflight else destination.name
+    with lock(data / "locks" / f"init-{lock_name}.lock", blocking=False):
+        if path_present(destination):
+            raise Denied("Project already exists")
+        _check_project_paths(identities)
+        stage = Path(tempfile.mkdtemp(prefix=prefix, dir=staging))
+        identities[stage] = _directory_identity(stage)
+        try:
+            _check_project_paths(identities)
+            yield stage
+            _check_project_paths(identities)
+            if not preflight:
+                try:
+                    rename_exclusive(stage, destination)
+                except FileExistsError as exc:
+                    raise Denied("Project already exists") from exc
+        except BaseException:
+            _discard_project_stage(stage, identities)
+            raise
+        if preflight:
+            shutil.rmtree(stage)
+        else:
+            sync_dir(staging)
+            sync_dir(parent)
 
 
 def initialize(config: Config, name: str, source: Path, goal_file: Path,
@@ -693,39 +716,24 @@ def initialize(config: Config, name: str, source: Path, goal_file: Path,
             raise ConfigError("project.verify must be UTF-8") from exc
         if len(metadata) > PROJECT_SETTINGS_BYTES:
             raise ConfigError(f"project.toml exceeds {PROJECT_SETTINGS_BYTES} bytes")
-        parent, staging, identities = _project_parents(config, _smoke_root)
-        with lock(config.data / "locks" / f"init-{name}.lock", blocking=False):
-            if destination.exists():
-                raise Denied("Project already exists; initialization never overwrites it")
-            _check_project_paths(identities)
-            stage = Path(tempfile.mkdtemp(prefix=".init-", dir=staging))
-            try:
-                identities[stage] = _directory_identity(stage)
-                _check_project_paths(identities)
-                env = git_env()
-                if (source / ".git").exists():
-                    _import_git_tree(source, stage / "workspace", env, config.project_import)
-                else:
-                    _import_plain_directory(source, stage / "workspace", stage, config,
-                                            exclude_dirs=exclude_dirs)
-                atomic_write(stage / "PROJECT.md", goal.encode())
-                atomic_write(stage / "project.toml", metadata)
-                write_json(stage / "control.json", {"armed": armed, "paused": not armed,
-                                                    "draining": False,
-                                                    "wake_generation": uuid.uuid4().hex, "updated_at": now(),
-                                                    "reason": "Operator initialized armed" if armed else "Initialized unarmed; operator arm required"})
-                mkdir(stage / "spool" / "editor")
-                atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
-                store = open_store(stage, config)
-                captured = store.capture_files(stage / "workspace")
-                initial = store.create(captured, goal=goal, state="Initialized; no autonomous work has run.",
-                                       run=None, outcome="wait", summary="Project initialized, unarmed.")
-                store.publish(initial)
-                _check_project_paths(identities)
-                os.rename(stage, destination)
-                sync_dir(staging)
-                sync_dir(parent)
-            except BaseException:
-                _discard_project_stage(stage, identities, ignore_errors=True)
-                raise
+        with _project_stage(destination, prefix=".init-") as stage:
+            env = git_env()
+            if (source / ".git").exists():
+                _import_git_tree(source, stage / "workspace", env, config.project_import)
+            else:
+                _import_plain_directory(source, stage / "workspace", stage, config,
+                                        exclude_dirs=exclude_dirs)
+            atomic_write(stage / "PROJECT.md", goal.encode())
+            atomic_write(stage / "project.toml", metadata)
+            write_json(stage / "control.json", {"armed": armed, "paused": not armed,
+                                                "draining": False,
+                                                "wake_generation": uuid.uuid4().hex, "updated_at": now(),
+                                                "reason": "Operator initialized armed" if armed else "Initialized unarmed; operator arm required"})
+            mkdir(stage / "spool" / "editor")
+            atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
+            store = open_store(stage, config)
+            captured = store.capture_files(stage / "workspace")
+            initial = store.create(captured, goal=goal, state="Initialized; no autonomous work has run.",
+                                   run=None, outcome="wait", summary="Project initialized, unarmed.")
+            store.publish(initial)
         return Project(config, name, _smoke_root=_smoke_root)
