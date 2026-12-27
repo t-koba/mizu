@@ -126,6 +126,9 @@ class WakeBase(WakeSample):
     Only publishers consume publication-wide signals.
     """
 
+    def receipt_required(self) -> bool:
+        return "review_verdict" in self.role.capabilities
+
     def wait_deadline(self, effects=None):
         """Only the sealing role may resume its own pinned wait."""
         record = self.record

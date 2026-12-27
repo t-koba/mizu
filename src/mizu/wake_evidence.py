@@ -107,10 +107,18 @@ class WakeSample:
     def cursor(self):
         return _role_cursor(self.project, self.role.name)
 
+    def receipt_required(self) -> bool:
+        """Policy hook: whether this deployment requires receipt proof.
+
+        The mechanism default is False; the deployment sample subclass
+        supplies its own capability-based rule.
+        """
+        return False
+
     @cached_property
     def code_observed(self):
         return observed(self.project, self.role.name, self.cursor, self.snapshot,
-                        require_receipt="review_verdict" in self.role.capabilities)
+                        require_receipt=self.receipt_required())
 
     @property
     def record(self):
