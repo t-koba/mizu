@@ -578,40 +578,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertIsNone(proposal_waits.evidence(self.store, item))
         self.assertEqual(input_generation(self.project), generation)
 
-    def test_superseded_worker_source_cleanup_failure_is_retryable(self):
-        from mizu.errors import Denied
-
-        row = {"id": "forge:owner/repo#3", "state": "open", "draft": False,
-               "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
-               "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
-        reader = Mock(side_effect=[{"proposals": [row], "complete": True},
-                                   {"proposals": [{**row, "state": "merged"}], "complete": True}])
-        poll_proposals(self.config, self.project, self.state, now=1000, interval=15, reader=reader)
-        item = self.block(wait={"kind": "proposal_merged", "publication_id": self.receipt["publication_id"],
-                                "proposal_id": row["id"]})
-        poll_proposals(self.config, self.project, self.state, now=1030, interval=15, reader=reader)
-        retire = proposal_waits.retire_queue_source
-        attempts = 0
-
-        def fail_once(store, candidate):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise OSError("injected source cleanup failure")
-            return retire(store, candidate)
-
-        with patch.object(proposal_waits, "retire_queue_source", side_effect=fail_once):
-            with self.assertRaises(OSError):
-                self.store.transition(item["id"], expected_rev=item["rev"], status="open",
-                                      actor="worker", reason="proposal wait superseded")
-            self.assertEqual(self.store.current(item["id"])["status"], "open")
-            self.assertIsNotNone(proposal_waits.evidence(self.store, item))
-            with self.assertRaises(Denied):
-                self.store.transition(item["id"], expected_rev=item["rev"], status="open",
-                                      actor="worker", reason="proposal wait superseded")
-        self.assertIsNone(proposal_waits.evidence(self.store, item))
-
-    def test_superseded_worker_proposal_source_is_retired(self):
+    def merged_worker_wait(self):
         row = {"id": "forge:owner/repo#3", "state": "open", "draft": False,
                "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
                "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
@@ -622,7 +589,37 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                                 "proposal_id": row["id"]})
         poll_proposals(self.config, self.project, self.state, now=1030, interval=15, reader=reader)
         self.assertIsNotNone(proposal_waits.evidence(self.store, item))
+        return item
 
+    def test_superseded_worker_source_cleanup_failure_is_retryable(self):
+        item = self.merged_worker_wait()
+        shared = proposal_waits.shared_store(self.store)
+        envelope, _ = proposal_waits.evidence(self.store, item)
+        source = shared.root / shared.record_name(envelope["id"])
+        unlink = Path.unlink
+
+        def fail_cleanup(path, *args, **kwargs):
+            if path == source:
+                raise OSError("injected source cleanup failure")
+            return unlink(path, *args, **kwargs)
+
+        def supersede():
+            return self.store.transition(item["id"], expected_rev=item["rev"], status="open",
+                                         actor="worker", reason="proposal wait superseded")
+
+        # The transition is already durable when retirement runs. Its caller
+        # must see success even if removing the superseded evidence fails.
+        with patch.object(Path, "unlink", fail_cleanup):
+            opened = supersede()
+        self.assertEqual(opened["status"], "open")
+        self.assertIsNotNone(proposal_waits.evidence(self.store, item))
+        with self.assertRaises(Denied):
+            supersede()
+        self.assertEqual(self.store.get(item["id"]), opened)
+        self.assertIsNone(proposal_waits.evidence(self.store, item))
+
+    def test_superseded_worker_proposal_source_is_retired(self):
+        item = self.merged_worker_wait()
         self.store.transition(item["id"], expected_rev=item["rev"], status="open",
                               actor="worker", reason="proposal wait superseded")
         self.assertIsNone(proposal_waits.evidence(self.store, item))
