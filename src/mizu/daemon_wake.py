@@ -35,7 +35,7 @@ WATCHED_FILES = (
 )
 
 WATCHED_DIRS = (
-    "wake", "queues", "histories", "snapshots", "check-jobs", "waits", "spool",
+    "wake", "queues", "histories", "snapshots", "check-jobs", "waits", "spool/editor",
     "active", "health", "health/pauses", "health/events", "health/events/success",
     "role-state", "routing", "selection", "observed", "shared-records",
 )

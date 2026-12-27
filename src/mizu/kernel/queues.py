@@ -938,6 +938,10 @@ class _AuthorKeys:
             raise Denied("Queue author index is unavailable") from exc
 
 
+class MessageRejected(Denied):
+    """Invalid append body or conflicting caller ID, not a storage failure."""
+
+
 class ExpectedReferenceUnavailable(Denied):
     """The exact reference is gone, differs, or is no longer the guarded tail."""
 
@@ -1398,9 +1402,6 @@ class QueueStore:
                 keys.cover_to(target)
             return target
 
-    def _body(self, declaration: Queue, body: Any) -> dict:
-        return declaration.validate_body(body)
-
     def _refs(self, refs: Any) -> tuple[str, ...]:
         if refs is None:
             return ()
@@ -1569,16 +1570,16 @@ class QueueStore:
             return None
         queue = pointer["queue"]
         if queue != request["queue"]:
-            raise Denied(f"Message id {message_id} already exists in another queue")
+            raise MessageRejected(f"Message id {message_id} already exists in another queue")
         message = self._message_by_id(message_id)
         fact = self._pointer_operation(message_id, pointer, "operation", self._operation_state(queue))
         if message is None and (fact is None or not fact["caller"]):
-            raise Denied(f"Message id {message_id} was removed and cannot be reused while reserved")
+            raise MessageRejected(f"Message id {message_id} was removed and cannot be reused while reserved")
         fingerprint = fact["fingerprint"] if fact is not None else self._fingerprint(message)
         if message is not None and fact is not None and fingerprint != self._fingerprint(message):
             raise Denied("Queue operation record does not match its body")
         if fingerprint != self._fingerprint(request):
-            raise Denied(f"Message id {message_id} already carries different content")
+            raise MessageRejected(f"Message id {message_id} already carries different content")
         if (fact is not None and "predecessor_id" in fact
                 and request.get("replaces") != fact["predecessor_id"]):
             raise Denied("Queue operation record does not match its request")
@@ -2665,11 +2666,14 @@ class QueueStore:
         declaration = self._grant(queue, actor, write=True)
         if replaces is not None:
             _id(replaces, "replaces")
-        values = self._body(declaration, body)
-        if declaration.snapshot_refs:
-            tuple(declaration.reference_ids(values))
-        if declaration.receipt_refs:
-            tuple(declaration.reference_ids(values, receipts=True))
+        try:
+            values = declaration.validate_body(body)
+            if declaration.snapshot_refs:
+                tuple(declaration.reference_ids(values))
+            if declaration.receipt_refs:
+                tuple(declaration.reference_ids(values, receipts=True))
+        except Denied as exc:
+            raise MessageRejected(str(exc)) from exc
         ref_ids = self._refs(refs)
         _append_guards(ref_ids, _expected_ref, _expected_tail, _expected_referrers)
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
@@ -2706,7 +2710,7 @@ class QueueStore:
             while (self._id_pointer(message_id) is not None or self._retire_pending(message_id)
                    or self._replacement_holds(message_id) or self._refs_to(message_id)):
                 if id is not None:
-                    raise Denied(f"Message id {id} already exists")
+                    raise MessageRejected(f"Message id {id} already exists")
                 message_id = secrets.token_hex(16)
             seq = self._head(declaration.name) + 1
             message = {"queue": declaration.name, "seq": seq, "id": message_id,

@@ -5,18 +5,20 @@ separate account with only the exported bundle and outbox mounted.
 """
 from __future__ import annotations
 
-import dataclasses
+import itertools
 import os
 import re
 import shutil
+import stat
 import tempfile
 import uuid
 from pathlib import Path
 
-from .config import Editor, editor_settings
-from .errors import ConfigError, Denied, LimitExceeded
+from .config import EDITOR_SEARCH_FIELDS, Editor, editor_settings
+from .errors import ConfigError, Denied
+from .kernel.queues import MessageRejected
 from .fs import (MAX_FRAME, PREVIEW_BYTES, loads_finite, atomic_write, canonical,
-                 digest, mkdir, now, path_present, relative_parts, rename_exclusive,
+                 digest, managed_directory, mkdir, now, path_present, relative_parts, rename_exclusive,
                  safe_read, sync_dir, touch_directory, unique_object, write_json, page, lock)
 from .project import Project
 from .protocol import MCP_VERSIONS, PAGE_FIELDS, obj, text, validate
@@ -83,8 +85,9 @@ def export(project: Project, destination: Path, settings: Editor = Editor()) -> 
     mkdir(destination.parent)
     stage = Path(tempfile.mkdtemp(prefix=".export-", dir=destination.parent))
     try:
-        policy = editor_settings(dataclasses.asdict(settings))
-        write_json(stage / "editor-search.json", dataclasses.asdict(policy))
+        policy = {name: getattr(settings, name) for name in EDITOR_SEARCH_FIELDS}
+        editor_settings(policy)
+        write_json(stage / "editor-search.json", policy)
         snapshot = project.snapshots.get()
         project.snapshots.materialize(snapshot, stage / "code")
         write_json(stage / "snapshot.json", snapshot)
@@ -141,7 +144,7 @@ class Capsule:
             settings = loads_finite(
                 safe_read(self.bundle, "editor-search.json", EDITOR_SEARCH_SETTINGS_BYTES),
                 object_pairs_hook=unique_object)
-            if not isinstance(settings, dict) or set(settings) != set(dataclasses.asdict(Editor())):
+            if not isinstance(settings, dict) or settings.keys() != EDITOR_SEARCH_FIELDS.keys():
                 raise ValueError("Expected all editor-search settings")
             self.editor = editor_settings(settings)
         except (ValueError, ConfigError) as exc:
@@ -226,17 +229,13 @@ class Capsule:
                             result["truncated"] = True
                             return result
             return result
-        if not arguments["title"].strip() or not arguments["body"].strip():
-            raise Denied("Message title and body must be nonempty")
+        _check_message(arguments)
         message_id = uuid.uuid4().hex
-        record = dict(arguments)
-        if len(canonical(record)) > PREVIEW_BYTES:
-            raise Denied("Message exceeds outbox ingest byte bound")
         # The outbox is the only shared mount with the project.
-        write_json(self.outbox / f"{message_id}.json", record, exclusive=True)
+        write_json(self.outbox / f"{message_id}.json", arguments, exclusive=True)
         # Non-authoritative hint for the daemon's fixed-path watch, never
         # admission evidence: ingest reads the committed outbox files.
-        touch_directory(self.outbox.parent)
+        touch_directory(self.outbox)
         return {"id": message_id, "status": "written_to_outbox"}
 
 
@@ -244,41 +243,58 @@ class Capsule:
 INGEST_BATCH = 100
 
 
-def ingest(project) -> dict:
-    """Append Editor outbox messages to ``[editor] queue`` as the host principal.
+def _check_message(record):
+    if not record["title"].strip() or not record["body"].strip():
+        raise Denied("Message title and body must be nonempty")
+    if len(canonical(record)) > PREVIEW_BYTES:
+        raise Denied("Message exceeds outbox ingest byte bound")
 
-    Each outbox file ``<32 hex>.json`` holds ``{"title", "body"}``; its name
-    is the message id, so a retried ingest appends nothing twice. A file the
-    queue refuses moves to ``rejected/`` with the reason. Without a
-    configured queue nothing is read. Bounds: ``INGEST_BATCH`` files per call.
-    """
+
+def _ingest_message(project, queue, path):
+    if not re.fullmatch(r"[0-9a-f]{32}\.json", path.name):
+        raise MessageRejected("Invalid outbox message name")
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > PREVIEW_BYTES
+            or getattr(info, "st_file_attributes", 0) & 0x400):
+        raise MessageRejected("Unsafe or oversized outbox file")
+    # An unavailable or changing file is not evidence of a bad proposal.
+    raw = safe_read(path.parent, path.name, PREVIEW_BYTES)
+    try:
+        record = loads_finite(raw, object_pairs_hook=unique_object)
+        validate(record, TOOLS["write_message"][1])
+        _check_message(record)
+    except (ValueError, Denied) as exc:
+        raise MessageRejected(str(exc)) from exc
+    project.kernel_queues.append(queue, record, "host", id=path.stem)
+
+
+def ingest(project) -> dict:
+    """Quarantine invalid proposals; leave uncertain appends for exact ID retry."""
     queue = project.config.editor.queue
     if not queue:
         return {"accepted": 0, "rejected": 0}
     accepted = rejected = 0
-    spool = project.root / "spool" / "editor"
-    with lock(project.root / "locks" / "editor-ingest.lock"):
-        try:
-            paths = sorted(spool.glob("*.json"))[:INGEST_BATCH]
-        except OSError:
-            paths = []
+    spool = project.root / "spool/editor"
+    with lock(project.root / "locks/editor-ingest.lock"):
+        if not managed_directory(project.root, "spool/editor"):
+            return {"accepted": 0, "rejected": 0}
+        with os.scandir(spool) as entries:
+            messages = (Path(e.path) for e in entries if e.name.endswith(".json"))
+            paths = list(itertools.islice(messages, INGEST_BATCH))
         for path in paths:
             try:
-                if not re.fullmatch(r"[0-9a-f]{32}", path.stem):
-                    raise Denied("Invalid outbox message name")
-                record = loads_finite(safe_read(spool, path.name, PREVIEW_BYTES))
-                if not isinstance(record, dict) or set(record) != {"title", "body"}:
-                    raise Denied("Invalid outbox fields")
-                project.kernel_queues.append(queue, record, "host", id=path.stem)
+                _ingest_message(project, queue, path)
+            except MessageRejected as exc:
+                quarantine_id = uuid.uuid4().hex
+                managed_directory(project.root, "rejected", create=True)
+                rename_exclusive(path, project.root / "rejected" / (quarantine_id + ".item"))
+                write_json(project.root / "rejected" / f"{quarantine_id}.json",
+                           {"name": path.name.encode(errors="backslashreplace").decode(),
+                            "error": str(exc), "created_at": now()})
+                rejected += 1
+            else:
                 path.unlink()
                 accepted += 1
-            except (ValueError, TypeError, Denied, LimitExceeded, OSError) as exc:
-                quarantine_id = uuid.uuid4().hex
-                mkdir(project.root / "rejected")
-                os.rename(path, project.root / "rejected" / (quarantine_id + ".item"))
-                write_json(project.root / "rejected" / f"{quarantine_id}.json",
-                           {"name": path.name, "error": str(exc), "created_at": now()})
-                rejected += 1
     return {"accepted": accepted, "rejected": rejected}
 
 

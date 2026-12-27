@@ -1220,8 +1220,10 @@ for privacy, coverage and timeout semantics.
 
 ## Editor search
 
-Top-level `[editor]` controls exported capsule search policy, not live workspace
-access. Omitted fields keep these defaults:
+Top-level `[editor]` controls capsule search and host outbox routing, not live
+workspace access. Set `queue` to a declared host-writable queue for `title` and
+`body` strings. Empty (default) disables ingestion. Only the following search
+settings travel with the export:
 
 | Field | Default | Accepted integer range |
 |---|---|---|

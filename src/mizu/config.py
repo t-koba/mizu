@@ -1194,19 +1194,20 @@ class Editor:
     queue: str = ""
 
 
+EDITOR_SEARCH_FIELDS = {f.name: f.default for f in dataclasses.fields(Editor) if f.name != "queue"}
+
+
 def editor_settings(raw: dict, queues=None) -> Editor:
-    fields = [field for field in dataclasses.fields(Editor) if field.name != "queue"]
-    keys(raw, {field.name for field in fields} | {"queue"}, "editor")
+    keys(raw, EDITOR_SEARCH_FIELDS.keys() | {"queue"}, "editor")
     queue = string(raw.get("queue", ""), "editor.queue")
     if queue:
         from .kernel.queues import allows
         if queues is None or queue not in queues or not allows(queues[queue].write, "host"):
             raise ConfigError("editor.queue must name a declared queue that host may write")
     return Editor(**{
-        field.name: number(raw.get(field.name, field.default), f"editor.{field.name}", 1,
-                           MAX_EDITOR_SEARCH_MATCH_CHARS
-                           if field.name == "search_match_chars" else TOML_INTEGER_MAX)
-        for field in fields
+        name: number(raw.get(name, default), f"editor.{name}", 1,
+                     MAX_EDITOR_SEARCH_MATCH_CHARS if name == "search_match_chars" else TOML_INTEGER_MAX)
+        for name, default in EDITOR_SEARCH_FIELDS.items()
     }, queue=queue)
 
 

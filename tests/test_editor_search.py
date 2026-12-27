@@ -10,11 +10,15 @@ from unittest.mock import patch
 from support import Fixture
 from mizu.cli import _cmd_editor_export
 from mizu.config import (Editor, MAX_EDITOR_SEARCH_MATCH_CHARS, TOML_INTEGER_MAX, load)
-from mizu import editor as editor_module
+from mizu import daemon_wake, editor as editor_module
 from mizu.editor import (Capsule, EDITOR_SEARCH_RESPONSE_BYTES, EDITOR_SEARCH_SETTINGS_BYTES,
                          export, export_public_source, serve)
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, PREVIEW_BYTES, READ_PAGE_CHARS, canonical, digest, lock, read_json, write_json
+
+
+def search_fields(policy):
+    return {k: v for k, v in dataclasses.asdict(policy).items() if k != 'queue'}
 
 
 class EditorSearchTests(Fixture):
@@ -54,7 +58,7 @@ class EditorSearchTests(Fixture):
                 _cmd_editor_export(cfg, self.project, args)
         self.assertFalse(bundle.exists())
         _cmd_editor_export(cfg, self.project, args)
-        self.assertEqual(read_json(bundle / 'editor-search.json'), dataclasses.asdict(policy))
+        self.assertEqual(read_json(bundle / 'editor-search.json'), search_fields(policy))
         capsule = Capsule(bundle, self.root / 'outbox')
         self.assertEqual(capsule.editor, policy)
         self.assertEqual(capsule.call('search_files', {'query': 'VALUE'}), {
@@ -103,11 +107,11 @@ class EditorSearchTests(Fixture):
         bundle = self.root / 'bundle'
         export(self.project, bundle)
         settings = bundle / 'editor-search.json'
-        defaults = dataclasses.asdict(Editor())
+        defaults = search_fields(Editor())
         invalid = [b'{broken', b'[]', b'{}', b'null', b'\xff',
                    canonical({'search_max_bytes': 1, 'search_max_matches': 1}),
                    b'{"search_max_bytes":NaN,"search_max_matches":1,"search_match_chars":1}',
-                   canonical({**defaults, 'extra': 1}),
+                   canonical({**defaults, 'queue': ''}),
                    b'{"search_max_bytes":1,"search_max_bytes":2,"search_max_matches":1,"search_match_chars":1}',
                    b' ' * (EDITOR_SEARCH_SETTINGS_BYTES + 1)]
         for name in defaults:
@@ -159,17 +163,49 @@ class EditorSearchTests(Fixture):
         snapshot['id'] = digest(canonical(snapshot))
         write_json(bundle / 'snapshot.json', snapshot)
         write_json(bundle / 'public_source.json', export_public_source(snapshot))
-        write_json(bundle / 'editor-search.json', dataclasses.asdict(policy))
+        write_json(bundle / 'editor-search.json', search_fields(policy))
         return Capsule(bundle, self.root / 'outbox')
 
-    def test_write_message_bumps_watched_spool_directory_mtime(self):
-        capsule = self.capsule({'a': b'needle\n'}, Editor())
-        watched = capsule.outbox.parent
+    def test_host_ingests_editor_proposals_once_after_an_uncertain_append(self):
+        self.file.write_text(self.file.read_text() + """
+[editor]
+queue = "inbox"
+[queues.inbox]
+write = ["host"]
+read = ["role:worker"]
+""")
+        self.project.config = cfg = load(self.file)
+        bundle = self.root / 'bundle'
+        _cmd_editor_export(cfg, self.project, types.SimpleNamespace(destination=bundle))
+        capsule = Capsule(bundle, self.project.root / 'spool/editor')
+        watched = capsule.outbox
         old = watched.stat().st_mtime_ns - 1_000_000_000
         os.utime(watched, ns=(old, old))
+        before = daemon_wake.fingerprint(self.project.root)
         result = capsule.call('write_message', {'title': 'Title', 'body': 'Body'})
         self.assertEqual(result['status'], 'written_to_outbox')
-        self.assertGreater(watched.stat().st_mtime_ns, old)
+        self.assertNotEqual(daemon_wake.fingerprint(self.project.root), before)
+
+        path = capsule.outbox / (result['id'] + '.json')
+        store = self.project.kernel_queues
+        append = store.append
+
+        def interrupted(*args, **kwargs):
+            append(*args, **kwargs)
+            raise OSError('lost acknowledgement')
+
+        with patch.object(store, 'append', interrupted), self.assertRaises(OSError):
+            editor_module.ingest(self.project)
+        self.assertTrue(path.exists())
+        ambiguous = capsule.outbox / ('a' * 32 + '.json')
+        ambiguous.write_bytes(b'{"title":"first","title":"second","body":"text"}')
+        self.assertEqual(editor_module.ingest(self.project), {'accepted': 1, 'rejected': 1})
+        self.assertFalse(path.exists())
+        write_json(path, {'title': 'different', 'body': 'text'})
+        self.assertEqual(editor_module.ingest(self.project), {'accepted': 0, 'rejected': 1})
+        rows = store.read('inbox', 'role:worker')['messages']
+        self.assertEqual([(r['id'], r['author'], r['body']) for r in rows],
+                         [(result['id'], 'host', {'title': 'Title', 'body': 'Body'})])
 
     def test_policy_controls_scan_matches_excerpt_and_query_is_unchanged(self):
         capsule = self.capsule({'a': b'needle-long\nneedle-two\n', 'b': b'needle\n',

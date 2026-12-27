@@ -60,8 +60,9 @@ malformed entries, and a dedicated volume quota is needed for total bytes.
 | `get_changes` | Anchored published diff |
 | `write_message` | Append a bounded `title`/`body` message to the outbox; no control authority |
 
-Search accepts a nonempty literal query up to 1,000 characters. Operator policy
-in top-level `[editor]` is captured at export time, not read from live config:
+Search accepts a nonempty literal query up to 1,000 characters. The search limits in
+`[editor]` are captured at export time. Only the host uses `queue`; it is never
+exported. Re-export existing bundles that include it in `editor-search.json`.
 
 ```toml
 [editor]
@@ -104,10 +105,13 @@ future engine that sends protocol version or capabilities only in `_meta`, or
 expects `server/discover`, is an explicit compatibility revisit trigger: it must
 be pinned and tested before this handshake or its version list is changed.
 
-After submission, the Worker daemon ingests outbox messages into the configured
-editor queue even while idling. The queue accepts only `title` and `body`;
-any other fields are refused, and the message author is stamped by the host,
-not trusted from prose. Read the messages with `mizu queue demo read <editor-queue>`
+Set `[editor] queue` to a declared queue writable by `host` that accepts the
+`title` and `body` strings. Without a route the host leaves the outbox unread.
+An armed, unpaused daemon ingests up to 100 JSON files per pass, stamping
+`host` as author. Duplicate keys, invalid proposals and conflicting IDs go to
+`rejected/`. Queue or filesystem failures stop ingestion rather than rejecting
+an uncertain submission. The host retries with the file's original ID so a
+committed message is not repeated while its ID is reserved. Read the messages with `mizu queue demo read <editor-queue>`
 and acknowledge them with `mizu queue demo ack <editor-queue> SEQ`. A role
 decides what a message means under the deployment's policy; a human goal change
 belongs in the operator-owned `PROJECT.md` while paused, not disguised as an
