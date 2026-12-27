@@ -1454,8 +1454,10 @@ contents are bound separately for [verification](check-jobs.md).
 
 Replace the sandbox artifact list with the declaration before loading the
 configuration. Recompute pinned acceptance scopes and run fresh checks:
-the execution key format changes even for a sandbox without storage. Existing
-artifact trees are not imported or deleted automatically.
+the execution key format changes even for a sandbox without storage. The
+former `check-cache/<execution>` trees are not imported or deleted
+automatically: move the current one to `staged/<execution>` yourself, or
+delete the old layout and let the next check rebuild.
 
 ## Sandbox
 

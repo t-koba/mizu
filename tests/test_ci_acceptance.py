@@ -489,7 +489,7 @@ class CIAcceptanceTests(Fixture):
         with self.assertRaisesRegex(Denied, 'CI policy acceptance scope mismatch'):
             ci_acceptance.validate_scope({**self.local, 'ci': {**ci, 'policy': policy}})
         self.assertEqual(acceptance.effective(self.project, self.snapshot)['receipt_id'], receipt_id)
-        cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.project.config) / 'target'
+        cache = check_jobs.cache_base(self.project) / 'target'
         cache.mkdir(parents=True)
         (cache / 'object').write_text('changed cache input')
         for allow in (False, True):

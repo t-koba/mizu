@@ -1071,7 +1071,7 @@ class AcceptanceTests(Fixture):
         self.config = dataclasses.replace(self.config, exclude=(*self.config.exclude, 'target'))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
-        return self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
+        return check_jobs.cache_base(self.project) / 'target'
 
     def test_running_cache_check_keeps_projections_responsive_and_judges_receipts(self):
         from mizu.selection import work_inputs

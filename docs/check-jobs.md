@@ -81,7 +81,7 @@ At execution time the runner takes the project's existing `check-cache.lock`
 **before** a compute slot, just as for verification. A blocked scratch job
 cannot hold a compute slot or stop unrelated no-cache work. Selected paths must
 be excluded from snapshots. The runner moves only those trees from
-`check-cache/<execution>` into the job-private frozen `input/<name>`, creating
+`staged/<execution>` into the job-private frozen `input/<name>`, creating
 empty directories when no prior artifact exists. Before the first move the
 runner checks the storage and workspace paths for links or reparse points,
 requires every existing selected entry to be a directory and every destination
@@ -416,8 +416,15 @@ retime the staged tree to request rebuilds for changed content. An input staged
 while another check owned the cache has no prepared identity, so an unbound
 rebound cache is discarded. Renames are removals plus additions and follow the
 same reset rule.
-Cache storage requires ordinary
-operator disk maintenance and remains subject to the free-space admission reserve.
+Staged storage has exactly one current identity, named by a bounded pointer
+file under the host-only `staged/` root. When the declaration or its execution
+identity changes, the check runner — the only writer, under the same storage
+exclusion — retires the previous directory before selecting the new one;
+removing the declaration deletes the group the same way. Retirement is
+resumed after an interruption and never scans sibling directories that the
+pointer does not name. Trees left under the former `check-cache/` layout are
+neither read nor deleted by the runner; convert or remove them by hand.
+Staged storage remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not
 wait. Cache content is provenance, not lookup identity: a slot is the non-cache
 scope plus the execution-start classification, so a receipt that matches can be
@@ -568,7 +575,7 @@ Neither build artifacts nor command text alone can establish passed validation.
 Configured verification caches have a separate `cache_input` fingerprint, not
 part of the external-dependency `environment`. It binds every configured name,
 absence or directory presence, nested names, file bytes, permissions and mtimes
-under `check-cache/<execution>`. Inode/ctime observations detect concurrent edits
+under `staged/<execution>`. Inode/ctime observations detect concurrent edits
 but are not part of the content key, so staging an unchanged tree out and back
 does not invalidate it. Traversal independently uses the same `check_input_files`
 and `check_input_bytes` bounds; directories and absent configured names count as
@@ -603,7 +610,7 @@ cancellation, and cannot be shared, joined or supply proof. Unbindable cache
 contents use the same pending-binding state; an unsafe or ambiguous retained
 job/evidence store still fails closed.
 Unbindable configured caches are recoverable cache misses, never empty inputs:
-under cache exclusion the runner deletes only `check-cache/<execution>` without
+under cache exclusion the runner deletes only `staged/<execution>` without
 following symlinks/reparse points, then fingerprints the clean cache before running.
 A reset or clean-rebind failure explicitly refuses the job without acceptance.
 The runner fingerprints the configured cache under the same exclusive lock

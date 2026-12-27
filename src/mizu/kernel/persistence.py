@@ -251,6 +251,43 @@ def _directory(path: Path, *, create: bool) -> None:
     _path_info(path, stat.S_IFDIR)
 
 
+def select_staged(root: Path, identity: str | None, guard: Path,
+                  current: Callable[[], str | None]) -> None:
+    """Replace the staged group under its stable, cross-identity writer lock.
+
+    The caller excludes all transfers for the lifetime of each use. No
+    command mounts this root. The pointer is written before materialization
+    and stays on the former owner until retirement completes. A released
+    slot remembers that fact to fence a stale writer after removal.
+    """
+    if not fs.held(guard) or (identity is not None and not fs.DIGEST.fullmatch(identity)):
+        raise Denied("Invalid staged ownership")
+    desired = identity.encode("ascii") if identity is not None else b"-"
+    if _path_info(root, stat.S_IFDIR, missing_ok=True) is None:
+        if identity is None:
+            return
+        _directory(root, create=True)
+    if _path_info(root / "current", stat.S_IFREG, missing_ok=True) is not None:
+        raw = fs.safe_read(root, "current", 64)
+        if raw != b"-" and not re.fullmatch(b"[a-f0-9]{64}", raw):
+            raise Denied("Invalid staged identity")
+        if raw != desired and current() != identity:
+            raise Denied("Staged directory configuration changed")
+        if raw != b"-":
+            old = root / raw.decode("ascii")
+            retired = root / ("retiring-" + old.name)
+            # Resume an interrupted removal, even on configuration rollback.
+            if _path_info(retired, stat.S_IFDIR, missing_ok=True) is not None:
+                shutil.rmtree(retired)
+            if raw != desired and _path_info(old, stat.S_IFDIR, missing_ok=True) is not None:
+                old.rename(retired)
+                fs.sync_dir(root)
+                shutil.rmtree(retired)
+        if raw == desired:
+            return
+    fs.safe_write(root, "current", desired)
+
+
 def stage_directories(root: Path, source: Path, destination: Path, names: tuple[str, ...], *,
                       create_missing: bool) -> None:
     """Move a selection between disjoint, quiescent trees under host exclusion.

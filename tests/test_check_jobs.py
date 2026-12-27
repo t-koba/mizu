@@ -1017,6 +1017,48 @@ class JobTests(CheckJobFixture):
         self.assertEqual(observed, [False, True])
         self.assertFalse((ctx.workspace / 'target').exists())
 
+    def test_staged_storage_follows_configuration_even_without_a_pending_job(self):
+        base = self.file.read_text()
+
+        def configure(name):
+            self.file.write_text(base + (f"""
+[persistent.{name}]
+identity_from = ["execution"]
+paths = ["target"]
+mounts = [{{mode = "rw", when = {{kind = "verify"}}}}]
+""" if name else ''))
+            self.config = self.project.config = dataclasses.replace(load(self.file), roles=self.config.roles)
+
+        def drain():
+            return check_jobs.run_pending(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+
+        self.project.snapshots.excludes += ('target',)
+        configure('first')
+        original = self.config
+        self.submit()
+        self.assertTrue(self.run_job()['passed'])
+        old = check_jobs.cache_base(self.project)
+        (old / 'large').write_text('stored')
+        configure('second')
+        with check_jobs.cache_guard(self.project):
+            drain()
+            self.assertTrue(old.exists())
+        with patch('mizu.kernel.persistence.shutil.rmtree', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                drain()
+        self.assertFalse(old.exists())
+        self.submit()
+        self.assertEqual(drain()['processed'], 1)
+        new = check_jobs.cache_base(self.project)
+        self.assertEqual([entry for entry in new.parent.iterdir() if entry.is_dir()], [new])
+        # A stale in-process configuration mutates nothing and crashes nothing.
+        with patch.object(self.project, 'config', original):
+            self.assertEqual(drain()['status'], 'idle')
+        self.assertTrue(new.is_dir())
+        configure(None)
+        self.assertEqual(drain()['status'], 'idle')
+        self.assertFalse(new.exists())
+
     def test_mount_fingerprint_ignores_malformed_cache_shapes(self):
         source = self.root / 'single-byte-input'
         source.write_bytes(b'x')
@@ -2039,7 +2081,7 @@ class CacheInputTests(CheckJobFixture):
             persistent=self.storage('target'), sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
-        self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
+        self.cache = check_jobs.cache_base(self.project) / 'target'
 
     def test_unfinished_check_returns_only_successfully_staged_directories(self):
         self.seed('previous')
@@ -3117,7 +3159,7 @@ class CacheInputTests(CheckJobFixture):
         self.config = dataclasses.replace(self.config,
             persistent=self.storage('target', 'objects'))
         self.project.config = self.config
-        self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
+        self.cache = check_jobs.cache_base(self.project) / 'target'
         self.seed()
         objects = self.cache.with_name('objects')
         objects.mkdir()

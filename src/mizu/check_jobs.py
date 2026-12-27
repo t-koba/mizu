@@ -22,7 +22,7 @@ from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
-from .kernel.persistence import identity_for, stage_directories
+from .kernel.persistence import identity_for, select_staged, stage_directories
 from .ledger import generation as _index_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
@@ -319,6 +319,22 @@ def execution_environment(project, job):
     return _mount_fingerprint(project, job.get('environment_bounds'))
 
 
+def _staged_identity(config):
+    return execution_key(config) if config.staged_directory is not None else None
+
+
+def _select_storage(project, guard):
+    from .config import load
+
+    def current():
+        config = load(project.config.file)
+        if config.data != project.config.data:
+            raise Denied('Project storage location changed')
+        return _staged_identity(config)
+
+    select_staged(project.root / 'staged', _staged_identity(project.config), guard, current)
+
+
 class CacheOwned(Busy):
     """The cache lock is held; no owner identity is implied."""
 
@@ -335,12 +351,15 @@ def cache_guard(project, *, blocking=True, job=None):
     if not required:
         yield
         return
-    guard = lock(project.root / 'locks/check-cache.lock', blocking=blocking)
+    path = project.root / 'locks/check-cache.lock'
+    guard = lock(path, blocking=blocking)
     try:
         guard.__enter__()
     except Busy as exc:
         raise CacheOwned('Configured check cache busy; retry after its owner releases it') from exc
     try:
+        if job is not None and job['status'] == 'queued' and job.get('execution') == execution_key(project.config):
+            _select_storage(project, path)
         yield
     finally:
         guard.__exit__(None, None, None)
@@ -437,7 +456,7 @@ def _source_set_digest(files):
 
 
 def cache_base(project, *, execution=None):
-    return project.root / 'check-cache' / (execution_key(project.config) if execution is None else execution)
+    return project.root / 'staged' / (execution_key(project.config) if execution is None else execution)
 
 
 def _identity(value):
@@ -1727,7 +1746,7 @@ def run_one(project, stop, *, sandbox_factory=Sandbox):
     return {**result, **acceptance.producer_diagnostics(invalid)}
 
 
-def _run_one(project, stop, sandbox_factory, invalid):
+def _run_one(project, stop, sandbox_factory, invalid, *, reconcile=True):
     from . import acceptance
     # Never while holding check-jobs.lock. Keep ALL invalid IDs out of the
     # scheduler's reads/sort, even when only 32 diagnostics can be displayed.
@@ -1735,6 +1754,17 @@ def _run_one(project, stop, sandbox_factory, invalid):
     control = project.control()
     if not control.get('armed') or control.get('paused') or control.get('draining') or stop.is_set():
         return {'status': 'deferred'}
+    # A declaration can disappear with no job pending. Reconcile once per
+    # batch, before disk admission. A busy owner must not block other jobs.
+    if reconcile and (project.root / 'staged').exists():
+        guard = project.root / 'locks/check-cache.lock'
+        # A configuration that changed under this process must not mutate
+        # storage, but neither may it crash the batch: queued jobs with a
+        # drifted execution are refused below, and the next invocation loads
+        # the current configuration. I/O failures still propagate so an
+        # interrupted retirement is retried by the recovery trigger.
+        with contextlib.suppress(Busy, Denied), lock(guard, blocking=False):
+            _select_storage(project, guard)
     if shutil.disk_usage(project.root).free < project.config.limits.free_disk_mb * MEBIBYTE_BYTES:
         return {'status': 'disk-reserve'}
     blocked = False
@@ -1825,7 +1855,7 @@ def run_pending(project, stop, *, sandbox_factory=Sandbox):
     invalid = {}
     processed = 0
     for _ in range(project.config.limits.check_pending):
-        result = _run_one(project, stop, sandbox_factory, invalid)
+        result = _run_one(project, stop, sandbox_factory, invalid, reconcile=not processed)
         if result.get('status') not in ('completed', 'refused', 'cancelled', 'interrupted'):
             break
         processed += 1

@@ -1063,8 +1063,10 @@ leave partially removed data mountable as complete. The marker is removed with
 the instance; the stable lock anchor remains for the lifetime of the supplied
 root and must not be unlinked. The pure `unreferenced` helper and the removal
 operation perform work only for the instances or candidate the caller supplies;
-there is no scan or instance-count cap. Production check-cache routing does not
-use this API yet.
+there is no scan or instance-count cap. Staged check storage uses the
+pointer-based sibling `select_staged`: exactly one current identity under a
+host-only root, replaced only under a stable writer lock by an owner that has
+revalidated the current configuration.
 
 ## Bounds
 

@@ -31,7 +31,7 @@ class ScratchTests(Fixture):
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
-        self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config)
+        self.cache = check_jobs.cache_base(self.project)
 
     def submit(self, ctx=None, **kwargs):
         return check_jobs.submit(ctx or self.context(), 'compile', scratch_paths=['target'], **kwargs)
