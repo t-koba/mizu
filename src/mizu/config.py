@@ -789,7 +789,7 @@ DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failu
 
 
 @dataclasses.dataclass(frozen=True)
-class Role(driver_config.RoleSettings):
+class Role:
     name: str
     profile: str
     policy: tuple
@@ -1266,7 +1266,7 @@ def editor_settings(raw: dict, queues=None) -> Editor:
 
 
 @dataclasses.dataclass(frozen=True)
-class Config(driver_config.DriverSettings):
+class Config:
     file: Path
     data: Path
     engines: dict[str, dict]
@@ -1307,10 +1307,6 @@ class Config(driver_config.DriverSettings):
 
     def __post_init__(self):
         object.__setattr__(self, "tzinfo", resolve_timezone(self.timezone))
-
-    @property
-    def wait_source(self):
-        return driver_config.wait_source(self.queues)
 
     def lock_policy(self):
         """Scope this config's lock deadline and retry cadence.
@@ -1744,7 +1740,7 @@ def _role_policies(name: str, role: dict, file: Path) -> tuple[Path, ...]:
     return tuple(policies)
 
 
-def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) -> Role:
+def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, role_type: type[Role]) -> Role:
     """Validate one role declaration and build its policy object."""
     from .engine_config import validate_compaction_summary_instructions
     from .wake_rules import parse_wake_rules
@@ -1864,7 +1860,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
         evidence_sources[field] = value
     from .prompt_sections import validate as _validate_sections
     context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
-    return Role(name, profile, policy, workspace, caps,
+    return role_type(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
                        child_modes=strings(role.get("child_modes", []), f"roles.{name}.child_modes"),
@@ -2008,7 +2004,7 @@ def load(file: Path) -> Config:
     if not isinstance(role_tables, dict):
         raise ConfigError("roles must be a table")
     for name, role in role_tables.items():
-        roles[name] = _role(name, role, profiles, selectors, file)
+        roles[name] = _role(name, role, profiles, selectors, file, project_config.Role)
     if not roles:
         raise ConfigError("At least one role is required")
     for caller in roles.values():
@@ -2056,7 +2052,8 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{role.name}.{field} cannot mix unit facts with other host observations")
     mat = _materialize(data)
     tool_effects = _tool_effects(data)
-    config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
+    config = project_config.Config(
+                  file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
                   profiles, roles, timezone, web, mat,
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",

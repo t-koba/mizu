@@ -1,7 +1,29 @@
 """Development policy composed into operator-owned project settings."""
-from . import ci_acceptance, consumers, lineage, published_waits, wait_resolutions
+import dataclasses
+
+from mizu import config as host
+from . import ci_acceptance, consumers, driver_config, lineage, published_waits, wait_resolutions
 
 KEYS = wait_resolutions.PROJECT_KEYS | {"vcs", "ci_acceptance"}
+
+
+@dataclasses.dataclass(frozen=True)
+class Role(host.Role, driver_config.RoleSettings):
+    """A configured development role, distinct from host-only probes."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Config(host.Config, driver_config.DriverSettings):
+    """Host settings extended with the development drivers."""
+
+    @property
+    def wait_source(self):
+        # work_tools describes customizations, not whether the source exists.
+        from .work_history import HISTORY_QUEUE
+        if HISTORY_QUEUE in self.queues:
+            from . import work_wait_results
+            return work_wait_results
+        return None
 
 
 def validate(settings, roles, verify):
