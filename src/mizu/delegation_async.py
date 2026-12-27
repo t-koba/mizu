@@ -2,7 +2,7 @@
 
 This is the opt-in async entrypoint, not a scheduler or a general runner. The
 child is an ephemeral Engine execution thread inside the admitted caller
-process: it shares the caller's workspace lease, slot and spend ledger, and
+process: it holds its own slot, shares the caller's workspace lease and spend, and
 uses the durable reservation ledger as its only durable state. No external
 scope, worktree, container or background process is created by this module.
 Capabilities that could create them are refused before launch.
@@ -22,11 +22,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import platform
+from .admission import admission, role_exclusion
 from .config import ASYNC_CHILD
 from .delegation_jobs import DelegationJobs, MAX_RESULT_BYTES, _directory_identity
 from .engine_admission import fresh_directory
 from .engine_collaboration import (child_identity, child_reply, child_start,
-                                   delegate_guard, deliver_children, observe_child)
+                                   deliver_children, observe_child)
 from .errors import Denied
 from .fs import canonical, digest, loads_finite
 
@@ -42,7 +43,7 @@ class _Child:
     directory: dict = field(init=False)
     done: threading.Event = field(default_factory=threading.Event)
     context: object | None = None
-    guard: contextlib.ExitStack | None = None
+    guard: contextlib.ExitStack = field(init=False)
 
     def __post_init__(self):
         # Compare against creation, not two observations made at teardown.
@@ -71,7 +72,7 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
 
     # Serialize lookup and reservation on the admitted owner. The ledger is
     # the only retry authority, even if the original process is still alive.
-    with parent.mutex:
+    with parent.mutex, contextlib.ExitStack() as guard:
         owner = ASYNC_CHILD.owner(engine.config, parent.project, parent.role.name, parent.role).name
         key = digest(canonical([role_name, task, snap['id']]))[:32]
         delivery = DelegationJobs.child_delivery(parent.project.root, owner, start_key=[parent_run, key])
@@ -79,20 +80,25 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
             return _deliver(parent, delivery)
         if parent_run != parent.run_dir.name:
             raise Denied('Delegation start is outside the admitted parent run')
+        # The caller can keep inferring. Acquire a separate slot without
+        # waiting behind it or spending the workspace start on contention.
+        target = ASYNC_CHILD.checked(engine.config.roles, role_name)
+        guard.enter_context(admission(engine.config, [role_exclusion(parent.project.root, target.name)],
+                                      stop=parent.stop, check=lambda: engine._check_admission(parent.project)))
         store, reservation = engine._reserve_delegation(parent, key, {
             'role': role_name, 'task': task, 'profile': None, 'source_snapshot': snap['id']})
 
-    job_id = reservation['id']
-    run_id = reservation['run_id']
-    # On uncertain creation leave the reservation held, never abort-clean.
-    run_dir = fresh_directory(parent.project, run_id)
-    child = _Child(job_id, reservation['token'], run_id, run_dir, task, store)
-    request = reservation['request']
-    identity = child_identity(parent, run_dir, request['role'], request['profile'], request['source_snapshot'])
+        job_id = reservation['id']
+        run_id = reservation['run_id']
+        # On uncertain creation leave the reservation held, never abort-clean.
+        run_dir = fresh_directory(parent.project, run_id)
+        child = _Child(job_id, reservation['token'], run_id, run_dir, task, store)
+        request = reservation['request']
+        identity = child_identity(parent, run_dir, request['role'], request['profile'], request['source_snapshot'])
+        child.guard = guard.pop_all()
     admitted = False
     try:
         fresh, role = engine._resolve_delegation_request(parent.project, owner, request)
-        child.guard = delegate_guard(parent, role)
         child_start(parent, run_dir, identity, live=True)
         store.runner_claim_inprocess(job_id, child.token,
                                      authority_digest=fresh['authority_digest'], run_id=run_id)
@@ -115,8 +121,7 @@ def start(engine, parent, parent_run: str, role_name: str, task: str, snap: dict
             admitted = True
     except BaseException as exc:
         if not admitted:
-            if child.guard is not None:
-                child.guard.close()
+            child.guard.close()
             child.done.set()
             record = child_reply({**identity, 'status': 'interrupted', 'error': str(exc)})
             # Only a committed handback permits removing the unlaunched run.

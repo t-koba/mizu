@@ -165,8 +165,8 @@ def finish_definition(outcomes: tuple[str, ...], *,
 #: grant. Each entry keeps one text and one replacement, so the default
 #: manual and the narrowed view cannot drift apart.
 DELEGATE_ASYNC_TEXT = (
-    " Pass async_mode=true to start one bounded child and get a durable job id "
-    "promptly; join it with mizu_delegate_join. Without it delegation stays synchronous.")
+    " async_mode=true needs a free execution slot and returns a durable job id for "
+    "mizu_delegate_join. Slot contention refuses before reservation. Delegation defaults to synchronous.")
 EXEC_GATED_TEXT = (
     "Default mode=sync returns directly. mode=async submits a check_job on a "
     "frozen read-only workspace snapshot.")

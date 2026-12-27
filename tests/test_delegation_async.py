@@ -21,7 +21,7 @@ from mizu.config import load
 from mizu.platform import current_pipe_poll_interval
 from mizu.project import Project
 from mizu.protocol import tool_definitions
-from mizu.runtime import Engine
+from mizu.runtime import Engine, slot
 
 
 def _configured(fixture):
@@ -338,6 +338,8 @@ class AsyncDelegationTests(Fixture):
 
     def test_nonterminal_retry_from_fresh_owner_context_keeps_one_child_and_fence(self):
         """A new owner view cannot relaunch or unfence a still-running child."""
+        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
+            self.config.limits, parallel_runs=2))
         count = []
         release = threading.Event()
         child_started = threading.Event()
@@ -350,9 +352,15 @@ class AsyncDelegationTests(Fixture):
                 ctx.handle('finish', {"summary": 'Child'})
                 return
             snap = ctx.snapshot
-            accepted = ctx.handle("child", {"mode": "delegate", 'roles': ['helper'], 'request': self.task,
-                                               'async_mode': True})
+            args = {"mode": "delegate", 'roles': ['helper'], 'request': self.task, 'async_mode': True}
+            # Admission contention cannot consume the one start or fence the parent.
+            with slot(self.config), self.assertRaises(Busy):
+                ctx.handle('child', args)
+            self.assertIsNone(ctx._reservation_view)
+            accepted = ctx.handle('child', args)
             self.assertTrue(child_started.wait(5))
+            with self.assertRaises(Busy), slot(self.config):
+                pass
             # Model a restarted owner: a fresh context with only the durable
             # reservation projection, while the original child is nonterminal.
             fresh = self.context(reservation_view=DelegationJobs.reservation_projection(
@@ -372,6 +380,8 @@ class AsyncDelegationTests(Fixture):
             result = _join_until_terminal(ctx, accepted['id'])
             self.assertEqual(result['answer'], 'Child')
             self.assertEqual(result['run'], count[0])
+            with slot(self.config):  # The caller is still active; the child has released its slot.
+                pass
 
         self.run_parent(work)
         self.assertEqual(len(count), 1)

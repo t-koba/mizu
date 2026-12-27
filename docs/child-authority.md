@@ -7,7 +7,10 @@ Synchronous delegation uses the same role/profile resolver and remains
 synchronous by default.
 
 Calling `mizu_child` with `mode="delegate"` and `async_mode=true` starts one in-process
-child under that reservation and returns a durable job id with the child's
+child under that reservation. A new launch needs an additional `parallel_runs`
+slot and the child role lock. Contention returns `Busy` without queuing,
+reserving the tree or consuming the one start. Looking up a prior launch
+requires neither resource. A successful start returns a durable job id with the child's
 `run` identity promptly. Its narrow companion `mizu_delegate_join` accepts only
 that exact id: while the child holds the tree it reports `status=running` and
 the same `run` when the live reservation is available, then returns the sealed

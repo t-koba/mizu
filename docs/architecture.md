@@ -1148,8 +1148,10 @@ child's local timeout cancels only the child. Parent deadlines keep ticking:
 after joining an expired finite parent cannot infer again. Claude/Codex request
 bounds enclose the entire query/turn, including tools; they do not claim to time
 every opaque provider HTTP subcall.
-Consultation and delegation lend the already admitted caller's execution slot
-while it joins; no additional slot is acquired, even with `parallel_runs = 1`.
+Synchronous calls lend the admitted caller's execution slot while it joins,
+even with `parallel_runs = 1`. An asynchronous delegate runs concurrently
+with its caller and therefore holds a separate slot and its own role lock
+through child execution. It uses fail-fast FIFO admission before reservation.
 
 Caller admission uses a bounded FIFO list in `data/slots/queue.json`, protected
 by a short, nonblocking `queue.lock` transaction.
