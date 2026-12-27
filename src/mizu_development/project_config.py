@@ -2,7 +2,7 @@
 import dataclasses
 import sys
 
-from . import ci_delivery as delivery_pins
+from . import ci_delivery as delivery_pins, prompt_text
 
 from mizu import config as host
 from mizu.errors import Denied

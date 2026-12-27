@@ -32,9 +32,6 @@ MAX_TOOLS = 1
 MAX_PROBE_EVENT_STREAM_BYTES = 65536
 # Fixed streaming buffer; executable-size policy is configured separately.
 PROBE_EXECUTABLE_HASH_CHUNK_BYTES = 65536
-POLICY = ('This is an availability challenge, not a project task. Call mizu_finish '
-          'once with outcome="done" and summary exactly equal to the challenge. '
-          'Do not use other tools or provide any other content.\n')
 
 
 def probe_role(profile, policy=()):
@@ -392,7 +389,7 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
                     # bound to the persisted claim, never to a normal run.
                     mkdir(work)
                     policy = work / 'policy.md'
-                    policy.write_text(POLICY, encoding='utf-8')
+                    policy.write_text(current.deployment.prompt_text.RECOVERY_PROBE_POLICY, encoding='utf-8')
                     limits = _probe_limits(current, c['role'])
                     probe_config = dataclasses.replace(current, limits=limits)
                     pr = dataclasses.replace(probe_role(c['profile'], (policy,)),

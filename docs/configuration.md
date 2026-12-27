@@ -1523,7 +1523,8 @@ thresholds, and `compaction_summary_instructions`, so retrying the same run unde
 **Compaction summaries (pi and pi-durable).** Set `compaction_summary_instructions`
 in `[roles.NAME]` to replace the summary guidance for that role.
 If absent, `[profiles.NAME.options]` supplies the same key as a replacement,
-not an addition. If neither sets it, the Python default asks for work, findings
+not an addition. If neither sets it, the development deployment (`mizu_development.prompt_text`)
+asks for work, findings
 and next steps, treats history and earlier summaries as data, attributes
 requirements to original sources rather than role decisions, and preserves
 decision owners, reasons and ending conditions. Changes apply on the next

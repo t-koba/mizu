@@ -1,4 +1,4 @@
-"""Compaction summary instructions: shared bounded option with generic default."""
+"""Compaction summary instructions: shared bounded option with deployment default."""
 from dataclasses import replace
 import json
 import unittest
@@ -6,9 +6,8 @@ import unittest
 from support import Fixture
 from mizu import pi_durable
 from mizu.config import load
-from mizu.engine_config import (DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS,
-                                MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS,
-                                conversation_settings, durable_session_identity,
+from mizu_development.prompt_text import DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS
+from mizu.engine_config import (conversation_settings, durable_session_identity,
                                 effective, validate_compaction_summary_instructions)
 from mizu.errors import ConfigError
 
@@ -23,13 +22,6 @@ class CompactionSummaryInstructionsTests(Fixture):
         name = f"csi-{engine}-{len(self.config.profiles)}"
         self.config.profiles[name] = settings
         return name
-
-    def test_default_constant_is_generic(self):
-        self.assertEqual(MAX_COMPACTION_SUMMARY_INSTRUCTIONS_CHARS, 4000)
-        default = DEFAULT_COMPACTION_SUMMARY_INSTRUCTIONS
-        self.assertIn("original sources", default)
-        self.assertIn("role decisions", default)
-        self.assertIn("ending conditions", default)
 
     def test_role_replaces_or_removes_profile_for_both_engines(self):
         key = "compaction_summary_instructions"

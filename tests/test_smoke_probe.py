@@ -162,7 +162,7 @@ class SmokeProbeTests(Fixture):
                 smoke.live(self.config, role_name="consult")
             except RuntimeError:
                 pass
-        self.assertEqual(seen["policy"], smoke.SMOKE_PROBE_POLICY)
+        self.assertEqual(seen["policy"], self.config.deployment.prompt_text.SMOKE_PROBE_POLICY)
         self.assertNotIn("Never read workspace files", seen["policy"])
         self.assertIn("exact path probe.txt", seen["policy"])
 

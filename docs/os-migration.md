@@ -550,7 +550,10 @@ This measures daemon wake cost, not child execution or time parked with work due
 ### Stage 7: text and periphery
 
 The host reports the effective grant, recorded activity and seal state on
-recovery. Role policy supplies the response strategy. Installation checks the
+recovery. Role policy supplies the response strategy. The deployment supplies
+compaction guidance and the fixed prompts for recovery and live smoke probes
+in `mizu_development.prompt_text`; probe grants and evidence checks stay in
+the host. Installation checks the
 staged adapter contract without running the source suite. Live probes return
 results to the operator; neither role execution nor work records manage probe
 storage. [Transfer retained evidence](operations.md#live-smoke-evidence)

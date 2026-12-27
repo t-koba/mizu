@@ -37,19 +37,6 @@ SMOKE_REQUESTS_PER_RUN = 4
 SMOKE_TOOLS_PER_RUN = 5
 SMOKE_RUN_SECONDS = 120
 
-#: Fixed probe system prompt (mechanism, not operator policy): the live probe
-#: must read ``probe.txt`` even when the operator's consult policy says to
-#: advise from the snapshot without reading files. Mirrors the probe goal
-#: so engine and goal agree on the operative instruction; operator consult
-#: text is never used here.
-SMOKE_PROBE_POLICY = (
-    "You are the Mizu live smoke probe. Read the file probe.txt in the"
-    " workspace root (exact path probe.txt) with a single read. Do not list"
-    " files first; the workspace contains only probe.txt. Then call"
-    " mizu_finish alone with outcome 'wait' and summary exactly the file"
-    " contents. Do nothing else.\n"
-)
-
 
 def live(config: Config, *, role_name: str, profile: str | None = None) -> dict:
     if _platform.is_root():
@@ -96,7 +83,7 @@ def live(config: Config, *, role_name: str, profile: str | None = None) -> dict:
         mkdir(source)
         (source / "probe.txt").write_text(challenge)
         goal = root / "goal.md"
-        goal.write_bytes(SMOKE_PROBE_POLICY.encode("utf-8"))
+        goal.write_bytes(config.deployment.prompt_text.SMOKE_PROBE_POLICY.encode("utf-8"))
         role = dataclasses.replace(role, policy=(goal,))
         config = dataclasses.replace(config, roles={**config.roles, role_name: role}, limits=limits)
         with closing(initialize(config, name, source, goal, [role_name], [], armed=True,
