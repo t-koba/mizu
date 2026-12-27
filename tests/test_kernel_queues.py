@@ -1449,17 +1449,28 @@ class QueueStoreTests(unittest.TestCase):
         seq, actor = message["seq"], "operator"
         self.assertFalse(self.store.delivered("notes", seq, actor))
         path = self.root / "queues" / "notes" / "delivery" / f"{seq:020d}" / "operator.json"
-        for payload in ({"unit": "read"},  # missing key
-                        {"unit": "read", "at": "2026-01-01T00:00:00"},  # naive
-                        {"unit": "read", "at": NOW, "extra": 1},
-                        {"unit": "x" * 129, "at": NOW}):
-            atomic_write(path, canonical(payload))
+        for payload in (b'null', b'{"unit":"read",' + canonical({"unit": "other", "at": NOW})[1:],
+                        canonical({"unit": "read"}), canonical({"unit": "read", "at": "2026-01-01T00:00:00"}),
+                        canonical({"unit": "read", "at": NOW, "extra": 1}),
+                        canonical({"unit": "x" * 129, "at": NOW})):
+            atomic_write(path, payload)
             with self.subTest(payload=str(payload)[:40]), self.assertRaises(Denied):
                 self.store.delivered("notes", seq, actor)
             with self.assertRaises(Denied):
                 self.store.record_delivery("notes", seq, actor, "other", now=NOW)
         path.unlink()
         self.assertFalse(self.store.delivered("notes", seq, actor))
+
+        self.store.record_delivery("notes", seq, actor, "\x01" * 128, now=NOW)
+        self.assertTrue(self.store.delivered("notes", seq, actor))
+
+    def test_ambiguous_replacement_neither_hides_nor_revives_a_message(self):
+        message = self.store.append("tasks", BODY, "operator", now=NOW)
+        path = self.store._replaced_path("tasks", message["seq"])
+        for payload in (b'null', b'{"by":null,' + canonical({"by": "a" * 32})[1:]):
+            atomic_write(path, payload)
+            with self.subTest(payload=payload), self.assertRaises(Denied):
+                self.store.pending("tasks", "role:alpha", now=NOW)
 
     def test_removing_a_message_removes_its_delivery_facts(self):
         old = self.store.append("notes", {}, "role:alpha", now=OLD)

@@ -65,7 +65,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier, path_present,
                   loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
-                  safe_read_info, safe_read_stream, sync_dir)
+                  safe_read_info, safe_read_stream, sync_dir, unique_object)
 from ..source_refs import parse_source_ref
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
@@ -116,15 +116,10 @@ _RETIRE_BUCKETS = ("retire-next.d", "retire.d")
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
 _RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "compact_from"})
 _DELIVERY_UNIT_MAX = 128
+#: Six bytes per JSON-escaped unit character plus time and object framing.
+MAX_DELIVERY_BYTES = 6 * _DELIVERY_UNIT_MAX + 128
 _TYPES = ("string", "integer", "boolean", "instant", "digest", "id", "principal", "source_ref", "list")
 _FIELD_KEYS = frozenset({"type", "required", "max", "min", "values", "item", "max_items"})
-
-
-def _unique_retention_keys(pairs: list[tuple[str, Any]]) -> dict:
-    state = dict(pairs)
-    if len(state) != len(pairs):
-        raise ValueError("Duplicate queue retention key")
-    return state
 
 
 def _keys(table: Any, allowed: frozenset[str], where: str) -> None:
@@ -340,7 +335,7 @@ class Queue:
                 continue
             if member:
                 try:
-                    obj = loads_finite(value, object_pairs_hook=_unique_retention_keys)
+                    obj = loads_finite(value, object_pairs_hook=unique_object)
                 except (ValueError, RecursionError) as exc:
                     raise Denied(f"Invalid JSON for reference {ref}") from exc
                 if obj is None and not receipts:
@@ -1004,8 +999,8 @@ class QueueStore:
 
     def _query_generation_record(self, queue: str) -> tuple[str, int] | None:
         """Read and validate one query-generation record, or None when absent."""
-        stored = self._retention_json(self._relative(queue, "query-generation.json"),
-                                      "Corrupt queue query generation")
+        stored = self._optional_record(self._relative(queue, "query-generation.json"),
+                                       "Corrupt queue query generation")
         return None if stored is None else self._query_generation_state(stored)
 
     def _store_query_generation(self, queue: str, incarnation: str, generation: int) -> str:
@@ -1298,7 +1293,7 @@ class QueueStore:
         if boundary < 0:
             raise Denied("Queue author index cannot read its message author")
         try:
-            header = loads_finite(raw[:boundary] + b"}")
+            header = loads_finite(raw[:boundary] + b"}", object_pairs_hook=unique_object)
         except (ValueError, RecursionError) as exc:
             raise Denied("Queue author index cannot read its message author") from exc
         if not isinstance(header, dict) or set(header) != {"at", "author"}:
@@ -1464,7 +1459,7 @@ class QueueStore:
 
     def _operation_state(self, queue: str) -> dict:
         error = "Corrupt queue operation boundary"
-        state = self._retention_json(self._relative(queue, "operation.json"), error)
+        state = self._optional_record(self._relative(queue, "operation.json"), error)
         if state is None:
             return {"head": 0, "floor": 0, "at": None}
         if (not {"head", "floor", "at"} <= set(state)
@@ -1510,8 +1505,8 @@ class QueueStore:
         return self._relative(queue, "operations", f"{number:020d}.json")
 
     def _operation_fact(self, queue: str, number: int) -> dict:
-        fact = self._validate_operation(self._retention_json(self._operation_name(queue, number),
-                                        "Corrupt queue operation record"), queue)
+        fact = self._validate_operation(self._optional_record(self._operation_name(queue, number),
+                                                              "Corrupt queue operation record"), queue)
         if fact["operation"] != number:
             raise Denied("Queue operation record has the wrong sequence")
         return fact
@@ -1654,7 +1649,7 @@ class QueueStore:
 
     def _unlink_replacement(self, message_id: str, direction: str, source: Mapping) -> None:
         path = self._replacement_link(message_id, direction)
-        stored = self._retention_json(path.relative_to(self.root).as_posix(), "Corrupt replacement dependency")
+        stored = self._optional_record(path.relative_to(self.root).as_posix(), "Corrupt replacement dependency")
         if stored is not None and stored != {key: source[key] for key in ("queue", "seq", "id")}:
             raise Denied("Conflicting replacement dependency")
         self._unlink_synced(path)
@@ -1674,7 +1669,7 @@ class QueueStore:
             return []
 
     def _dead_phase(self, queue: str) -> int:
-        phase = self._retention_json(self._relative(queue, "dead.json"), "Corrupt tombstone cursor")
+        phase = self._optional_record(self._relative(queue, "dead.json"), "Corrupt tombstone cursor")
         if phase is None:
             return 0
         if set(phase) != {"phase"} or type(phase["phase"]) is not int or phase["phase"] not in (0, 1):
@@ -1768,7 +1763,7 @@ class QueueStore:
             if entry.startswith(ATOMIC_WRITE_TEMP_PREFIX) and path.is_file() and not path.is_symlink():
                 self._unlink_synced(path)
                 continue
-            fact = self._retention_json(path.relative_to(self.root).as_posix(), "Corrupt identity tombstone")
+            fact = self._optional_record(path.relative_to(self.root).as_posix(), "Corrupt identity tombstone")
             if (not re.fullmatch(r"[0-9]{20}\.json", entry) or not fact or set(fact) != {"id"}
                     or not 1 <= (seq := int(path.stem)) <= INTEGER_LIMIT):
                 raise Denied("Corrupt identity tombstone")
@@ -1811,7 +1806,7 @@ class QueueStore:
     @contextlib.contextmanager
     def _preflight_history(self, queue):
         """Under the queue lock, a standalone append cannot change another history."""
-        intent = self._retention_json("queues/intent.json", "Invalid queue intent", MAX_MESSAGE_BYTES)
+        intent = self._optional_record("queues/intent.json", "Invalid queue intent", MAX_MESSAGE_BYTES)
         if intent is None:
             yield None
             return
@@ -1841,7 +1836,7 @@ class QueueStore:
         if not self._retire_directory(directory):
             return
         error = "Incomplete retained queue history"
-        stored = self._retention_json(self._relative(queue, "head.json"), error)
+        stored = self._optional_record(self._relative(queue, "head.json"), error)
         head = stored.get("seq") if stored is not None else 0
         if type(head) is not int or not 0 <= head <= INTEGER_LIMIT:
             raise Denied(error)
@@ -1864,8 +1859,8 @@ class QueueStore:
 
     def _retained_row(self, queue, seq):
         error = "Incomplete retained queue history"
-        row = self._retention_json(self._relative(queue, "messages", f"{seq:020d}.json"),
-                                   error, MAX_MESSAGE_BYTES)
+        row = self._optional_record(self._relative(queue, "messages", f"{seq:020d}.json"),
+                                    error, MAX_MESSAGE_BYTES)
         if (not row or row.get("queue") != queue or type(row.get("seq")) is not int
                 or row["seq"] != seq):
             raise Denied(error)
@@ -1995,7 +1990,7 @@ class QueueStore:
 
     def _stored_head(self, queue: str) -> int:
         error = "Corrupt queue sequence boundary"
-        stored = self._retention_json(self._relative(queue, "head.json"), error, 128)
+        stored = self._optional_record(self._relative(queue, "head.json"), error, 128)
         if stored is None:
             return 0
         if (set(stored) != {"seq"} or type(stored["seq"]) is not int
@@ -2011,35 +2006,22 @@ class QueueStore:
             seq += 1
         return seq
 
-    def _read_json(self, name: str) -> Any:
-        return loads_finite(safe_read(self.root, name, MAX_MESSAGE_BYTES))
-
-    def _optional_json(self, name: str) -> Any | None:
-        """Absent files (including absent parents) are normal; unsafe ones are not."""
-        path = self.root / name
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            return None
-        return self._read_json(name)
-
     def _body_path(self, queue: str, seq: int) -> Path:
         return self.root / self._relative(queue, "messages", f"{seq:020d}.json")
 
     def _message(self, queue: str, seq: int) -> dict | None:
-        path = self._body_path(queue, seq)
-        if not path_present(path):
+        message = self._optional_record(self._relative(queue, "messages", f"{seq:020d}.json"),
+                                        "Corrupt queue message", MAX_MESSAGE_BYTES)
+        if message is None:
             return None
-        message = self._read_json(path.relative_to(self.root).as_posix())
-        if (not isinstance(message, Mapping) or message.get("queue") != queue
-                or type(message.get("seq")) is not int or message["seq"] != seq):
+        if message.get("queue") != queue or type(message.get("seq")) is not int or message["seq"] != seq:
             raise Denied("Corrupt queue message")
-        return dict(message)
+        return message
 
     def _id_pointer(self, message_id: str) -> dict | None:
         message_id = _id(message_id, "message id")
-        pointer = self._retention_json(self._relative("ids", message_id + ".json"),
-                                       "Corrupt message id index", MAX_ID_POINTER_BYTES)
+        pointer = self._optional_record(self._relative("ids", message_id + ".json"),
+                                        "Corrupt message id index", MAX_ID_POINTER_BYTES)
         if pointer is None:
             return None
         queue, seq = pointer.get("queue"), pointer.get("seq")
@@ -2082,10 +2064,11 @@ class QueueStore:
 
     def _replaced_by(self, queue: str, seq: int) -> str | None:
         """The id of the message that replaced ``seq``, or None; corrupt facts fail closed."""
-        stored = self._optional_json(self._relative(queue, "replaced", f"{seq:020d}.json"))
+        stored = self._optional_record(self._relative(queue, "replaced", f"{seq:020d}.json"),
+                                       "Corrupt replacement record")
         if stored is None:
             return None
-        if not isinstance(stored, Mapping) or set(stored) != {"by"}:
+        if set(stored) != {"by"}:
             raise Denied("Corrupt replacement record")
         return _id(stored["by"], "replacement id")
 
@@ -2128,7 +2111,7 @@ class QueueStore:
     def _removed(self, queue: str, seq: int) -> dict | None:
         """A validated removal fact, or None; corrupt facts license nothing."""
         name = self._relative(queue, "removed", f"{seq:020d}.json")
-        stored = self._retention_json(name, "Corrupt queue removal fact")
+        stored = self._optional_record(name, "Corrupt queue removal fact")
         return self._validate_removed(stored) if stored is not None else None
 
     def _removal_proof(self, queue: str, seq: int) -> dict | None:
@@ -2138,13 +2121,12 @@ class QueueStore:
         except (Denied, LimitExceeded):
             return None
 
-    def _retention_json(self, name: str, error: str, limit: int = 512) -> dict | None:
-        try:
-            (self.root / name).lstat()
-        except FileNotFoundError:
+    def _optional_record(self, name: str, error: str, limit: int = 512) -> dict | None:
+        """Only a missing file is absent. Every queue record is a unique-key object."""
+        if not path_present(self.root / name):
             return None
         try:
-            stored = loads_finite(safe_read(self.root, name, limit), object_pairs_hook=_unique_retention_keys)
+            stored = loads_finite(safe_read(self.root, name, limit), object_pairs_hook=unique_object)
             if isinstance(stored, dict):
                 return stored
         except (Denied, ValueError, RecursionError):
@@ -2154,7 +2136,7 @@ class QueueStore:
     def _retention(self, queue: str, head: int | None = None) -> _Retention:
         """Validate the same progress for readers, retention and query."""
         error = "Corrupt retained queue boundary"
-        stored = self._retention_json(self._relative(queue, "retain.json"), error)
+        stored = self._optional_record(self._relative(queue, "retain.json"), error)
         if stored is None:
             return _Retention()
         keys = set(stored)
@@ -2198,7 +2180,7 @@ class QueueStore:
 
     def _pruned(self, queue: str, seq: int) -> bool:
         error = "Corrupt queue pruned marker"
-        stored = self._retention_json(self._pruned_name(queue, seq), error)
+        stored = self._optional_record(self._pruned_name(queue, seq), error)
         if stored is None:
             return False
         if set(stored) != {"seq"} or type(stored["seq"]) is not int or stored["seq"] != seq:
@@ -2343,7 +2325,7 @@ class QueueStore:
             return []
         try:
             entries = loads_finite(safe_read(self.root, name, MAX_MESSAGE_BYTES),
-                                   object_pairs_hook=_unique_retention_keys)
+                                   object_pairs_hook=unique_object)
         except (ValueError, RecursionError) as exc:
             raise Denied("Corrupt reference index") from exc
         if not isinstance(entries, list) or len(entries) > MAX_REFS:
@@ -2576,7 +2558,7 @@ class QueueStore:
 
     def _pending_operation(self) -> dict | None:
         """Read the journal target without applying or authorizing the operation."""
-        intent = self._retention_json(self._relative("intent.json"), "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
+        intent = self._optional_record(self._relative("intent.json"), "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
         if intent is None:
             return None
         message = intent.get("message")
@@ -2823,21 +2805,14 @@ class QueueStore:
         actor = self._actor(actor)
         name = self._relative(queue, "delivery", f"{seq:020d}",
                               actor.replace(":", "_") + ".json")
-        try:
-            stored = self._optional_json(name)
-        except Denied:
-            raise
-        except (ValueError, RecursionError) as exc:
-            raise Denied("Corrupt delivery record") from exc
+        stored = self._optional_record(name, "Corrupt delivery record", MAX_DELIVERY_BYTES)
         if stored is None:
             return None
-        unit = stored.get("unit") if isinstance(stored, Mapping) else None
-        if (not isinstance(stored, Mapping) or set(stored) != _DELIVERY_KEYS
-                or not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                or "\x00" in unit):
+        if set(stored) != _DELIVERY_KEYS:
             raise Denied("Corrupt delivery record")
+        _delivery_unit(stored["unit"])
         _instant(stored["at"], "delivery time")
-        return dict(stored)
+        return stored
 
     def _write_delivery(self, message, actor: str, unit: str, at: str, *,
                         replay: bool = False, new_deliveries=None, page=None) -> dict:
@@ -2899,14 +2874,8 @@ class QueueStore:
         name = self._relative(queue, "prompt_notice", f"{seq:020d}",
                               actor.replace(":", "_") + ".json")
         try:
-            stored = self._retention_json(name, "Corrupt prompt-budget notice",
-                                          MAX_PROMPT_NOTICE_BYTES)
-        except (Denied, LimitExceeded, ValueError, RecursionError):
-            return None
-        if stored is None:
-            return None
-        try:
-            if (not isinstance(stored, Mapping) or set(stored) != _NOTICE_KEYS):
+            stored = self._optional_record(name, "Corrupt prompt-budget notice", MAX_PROMPT_NOTICE_BYTES)
+            if stored is None or set(stored) != _NOTICE_KEYS:
                 return None
             _id(stored["id"], "notice message id")
             for key in ("body_digest", "refs_digest"):
@@ -2914,13 +2883,10 @@ class QueueStore:
                 if not isinstance(value, str) or not _DIGEST.fullmatch(value):
                     return None
             _instant(stored["at"], "notice time")
-            unit = stored["unit"]
-            if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                    or "\x00" in unit):
-                return None
-        except (Denied, ValueError, RecursionError):
+            _delivery_unit(stored["unit"])
+        except (Denied, LimitExceeded, ValueError, RecursionError):
             return None
-        return dict(stored)
+        return stored
 
     def _has_valid_prompt_notice(self, queue: str, seq: int, actor: str, message: Mapping) -> bool:
         """Whether a stored notice names this exact live body and suppresses its wake."""
@@ -3079,14 +3045,15 @@ class QueueStore:
         """
         path = self._skip_path(queue, actor, ack)
         try:
-            stored = self._optional_json(path.relative_to(self.root).as_posix())
-            if ack and isinstance(stored, dict):
+            stored = self._optional_record(path.relative_to(self.root).as_posix(),
+                                           "Corrupt queue skip index", MAX_MESSAGE_BYTES)
+            if ack and stored is not None:
                 revision = self._query_generation(ack, create=False)
                 if not revision or stored.pop("ack", None) != [ack, revision]:
                     return (), ()
-        except (Denied, ValueError, RecursionError):
+        except (Denied, LimitExceeded, ValueError, RecursionError):
             return (), ()
-        if not isinstance(stored, Mapping) or set(stored) != _SKIP_KEYS:
+        if stored is None or set(stored) != _SKIP_KEYS:
             return (), ()
         raw_runs, raw_gates = stored["runs"], stored["gates"]
         if (not isinstance(raw_runs, list) or not isinstance(raw_gates, list)
@@ -3606,7 +3573,7 @@ class QueueStore:
                 return {"record": None, "record_bytes": 0,
                         "size_refused": True, "due": None}
             try:
-                message = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
+                message = loads_finite(raw, object_pairs_hook=unique_object)
                 if (not isinstance(message, Mapping) or message.get("queue") != queue
                         or type(message.get("seq")) is not int or message["seq"] != seq):
                     raise Denied("Corrupt queue message")
@@ -3827,7 +3794,7 @@ class QueueStore:
             return None
         try:
             raw = safe_read(self.root, path.relative_to(self.root).as_posix(), MAX_MESSAGE_BYTES)
-            stored = loads_finite(raw, object_pairs_hook=_unique_retention_keys)
+            stored = loads_finite(raw, object_pairs_hook=unique_object)
         except (Denied, LimitExceeded, ValueError, RecursionError):
             return None
         if (not isinstance(stored, Mapping)

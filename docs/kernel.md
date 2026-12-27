@@ -347,7 +347,9 @@ its policy meaning, and the source check and append are atomic.
 
 - Each reader principal has one create-only delivery fact per delivered
   message (`queues/<queue>/delivery/<seq:020d>/<principal>.json`, with `unit`
-  and `at`). Each fact commits separately. A page invalidates joined queries
+  and `at`). Only a missing record means no fact. Readers reject null or
+  duplicate-key delivery and replacement records rather than treating them
+  as absent or choosing one value. Each fact commits separately. A page invalidates joined queries
   before the first new fact per queue and updates that queue's delivery index
   once at the end. If interrupted, retries still consult individual facts for
   positions the index does not cover. A read delivers the oldest messages in
