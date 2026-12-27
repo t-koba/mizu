@@ -232,14 +232,13 @@ class RequestYieldTests(Fixture):
         ctx.bound_hit = 'requests'
         ctx.request_admission_refused = True
         report = {'durable_result':True, 'status':'request_bound'}
-        with patch('mizu.pi_durable._dispatch_usage', return_value={}), \
-                patch('mizu.pi_durable._record_launcher_evidence'):
-            with self.assertRaises(DeadlineWrapUp):
-                interpret_result(report, ctx, {}, None)
-            ctx.wrap_up_attempted = True
-            ctx.request_bound_exhausted = True
-            with self.assertRaises(RequestYieldExceeded):
-                interpret_result(report, ctx, {}, None)
+        ctx.model_evidence = {}
+        with self.assertRaises(DeadlineWrapUp):
+            interpret_result(report, ctx, {}, None)
+        ctx.wrap_up_attempted = True
+        ctx.request_bound_exhausted = True
+        with self.assertRaises(RequestYieldExceeded):
+            interpret_result(report, ctx, {}, None)
 
 
 class NonPiRequestCeilingTests(Fixture):

@@ -506,7 +506,7 @@ def _runtime_evidence(context, model, thinking_level, *, execution_attempt=None)
 
     Schema: reads ``context.runtime_usage`` (``_model_usage`` reports also
     persisted in ``runtime-usage.json``) plus ``context.runtime_models``
-    identity and the host admission count. Returns None when no
+    identity. Returns None when no
     per-request usage was reported, so callers fall back to the
     launcher-aggregated document. Trust: local host evidence only.
     Failure: never raises; malformed state reads as absent.
@@ -544,26 +544,8 @@ def _runtime_evidence(context, model, thinking_level, *, execution_attempt=None)
             observed = []
     if not observed:
         observed = [{**model, "thinkingLevel": thinking_level}]
-    try:
-        if execution_attempt is not None:
-            requests = sum(1 for attempt, _ in context.request_sequences
-                           if attempt == execution_attempt)
-        else:
-            requests = len(context.request_sequences)
-    except Exception:
-        requests = 0
-    return {"requests": requests, "usage": usages, "usage_known": True,
+    return {"usage": usages,
             "observed_models": observed, "usage_observations": observations}
-
-
-def _dispatch_usage(reported, context, model, thinking_level) -> list[dict]:
-    """Usage for this one Harness dispatch, with its own launcher delta fallback."""
-    runtime = _runtime_evidence(context, model, thinking_level,
-                                execution_attempt=getattr(context, "execution_attempt", None))
-    if runtime is not None:
-        return runtime["usage"]
-    usage = reported.get("usage") if isinstance(reported, dict) else None
-    return [dict(usage)] if isinstance(usage, dict) else []
 
 
 def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
@@ -578,31 +560,25 @@ def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
     attempt = getattr(context, "execution_attempt", None)
     runtime = _runtime_evidence(context, model, thinking_level,
                                 execution_attempt=attempt)
-    usage = None
+    requests = reported.get("requests")
+    if type(requests) is not int or requests < 0:
+        requests = 0
+    if runtime is not None or not requests:
+        requests = sum(1 for dispatch, _ in context.request_sequences
+                       if attempt is None or dispatch == attempt) or requests
     if runtime is not None:
-        usage = list(runtime["usage"])
-        requests = runtime["requests"]
-        if not requests:
-            try:
-                requests = int((reported.get("requests", 0)
-                                if isinstance(reported, dict) else 0) or 0)
-            except Exception:
-                requests = 0
+        usage = runtime["usage"]
         observed_models = runtime["observed_models"]
         observations = runtime["usage_observations"]
-        usage_known = True
+        usage_known = len(usage) == requests
     else:
-        reported_usage = reported.get("usage") if isinstance(reported, dict) else None
-        usage = [dict(reported_usage)] if isinstance(reported_usage, dict) else []
-        try:
-            requests = int((reported.get("requests", 0)
-                            if isinstance(reported, dict) else 0) or 0)
-        except Exception:
-            requests = 0
-        observed_models = ([{**model, "thinkingLevel": thinking_level}]
-                           if usage else [])
-        observations = ([{"usage": usage[0], **model}] if usage else [])
+        # One launcher delta can cover multiple provider requests.
+        delta = reported.get("usage")
+        usage = [dict(delta)] if isinstance(delta, dict) else []
+        observed_models = [{**model, "thinkingLevel": thinking_level}] if usage else []
+        observations = [{"usage": usage[0], **model}] if usage else []
         usage_known = bool(usage)
+    context._durable_dispatch_usage = usage
 
     attempts = getattr(context, "_durable_attempt_evidence", None)
     if not isinstance(attempts, dict):
@@ -619,7 +595,7 @@ def _record_launcher_evidence(reported, context, model, thinking_level) -> None:
     ordered = [attempts[index] for index in sorted(attempts)]
     total_requests = sum(item["requests"] for item in ordered)
     all_usage = [entry for item in ordered for entry in item["usage"]]
-    known = any(item["usage_known"] for item in ordered)
+    known = bool(all_usage) and all(item["usage_known"] for item in ordered if item["requests"] or item["usage"])
     all_models = [entry for item in ordered for entry in item["observed_models"]]
     all_observations = [entry for item in ordered for entry in item["usage_observations"]]
     context.model_evidence.update(requests=total_requests, usage=all_usage,
@@ -647,7 +623,6 @@ def interpret_result(reported, context, model, thinking_level) -> None:
     """
     if not isinstance(reported, dict) or reported.get("durable_result") is not True:
         raise ProtocolError("Durable launcher returned an invalid result")
-    context._durable_dispatch_usage = _dispatch_usage(reported, context, model, thinking_level)
     if reported.get("status") in ("request_bound", "drain"):
         _record_launcher_evidence(reported, context, model, thinking_level)
         # The launcher names the bound it was given: a reported drain is the

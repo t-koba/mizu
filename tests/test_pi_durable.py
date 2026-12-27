@@ -639,6 +639,23 @@ class PolicyTests(Fixture):
         self.assertEqual(facts["totals"]["output_tokens"], 8)
         self.assertEqual(facts["totals"]["requests"], 2)
 
+    def test_partial_host_usage_stays_unknown_across_followup(self):
+        context = self.context()
+        context.model_evidence = {}
+        model = {"provider": "p", "model": "m"}
+        for count in (2, 1):
+            context.handle("_hello", {})
+            for sequence in range(1, count + 1):
+                context.handle("_budget", {"sequence": sequence})
+                context.handle("_request_done", {"sequence": sequence})
+            context.handle("_model_usage", {"sequence": count + 1, "usage": {"input": count}, "model": model})
+            pi_durable.interpret_result({"durable_result": True, "status": "done", "finish_called": False,
+                                         "requests": count, "usage": {"input": 999}}, context, model, None)
+            self.assertFalse(context.model_evidence["usage_known"])
+            context.execution_attempt += 1
+        self.assertEqual(context.model_evidence["requests"], 3)
+        self.assertEqual(context.model_evidence["usage"], [{"input": 2}, {"input": 1}])
+
     def test_engine_records_terminal_unanswered_usage_and_preserves_unknown(self):
         from unittest import mock
         from mizu.fs import read_json

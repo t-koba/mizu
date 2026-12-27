@@ -330,9 +330,13 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
                         raise Cancelled('Recovery cancelled before admission')
                     _budget_available(self.config, sponsor)
 
+                def runtime_evidence(self):
+                    return {'engine': self.config.engine(c['profile']),
+                            'usage_known': 0 < len(self.runtime_usage) == self.request_count,
+                            'usage': list(self.runtime_usage.values())}
+
                 def recovery_progress(self):
-                    model = {'engine': self.config.engine(c['profile']),
-                             'usage_known': bool(self.runtime_usage), 'usage': list(self.runtime_usage.values())}
+                    model = self.runtime_evidence()
                     store.probe_progress(identity, revision=c['revision'], claim=claim,
                                          requests=self.request_count, model=_summary(model))
 
@@ -430,8 +434,7 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
             event['admitted'] = context.request_count > 0
             evidence = model or getattr(context, 'model_evidence', None)
             if not evidence and context.runtime_usage:
-                evidence = {'engine': config.engine(c['profile']), 'usage_known': True,
-                            'usage': list(context.runtime_usage.values())}
+                evidence = context.runtime_evidence()
             event['model'] = _summary(evidence)
             from . import input_history
             input_history.close_context(context)

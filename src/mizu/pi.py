@@ -292,7 +292,8 @@ class PiDriver:
                     context.admission_error = 'Pi model authorization is uncertain'
                 context.request_failure_pending = False
                 context.model_evidence.update(requests=len(context.request_sequences), usage=list(context.runtime_usage.values()),
-                                              usage_known=bool(context.runtime_usage), observed_models=observed+list(context.runtime_models.values()),
+                                              usage_known=0 < len(context.runtime_usage) == len(context.request_sequences),
+                                              observed_models=observed+list(context.runtime_models.values()),
                                               usage_observations=[{"usage": value, "provider": context.runtime_models.get(seq, {}).get("provider"),
                                                                    "model": context.runtime_models.get(seq, {}).get("model")}
                                                                   for seq, value in context.runtime_usage.items()])
