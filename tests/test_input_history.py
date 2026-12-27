@@ -521,22 +521,20 @@ class InputHistoryTests(Fixture):
             rid = input_history.append(self.project, "worker", "tool", canonical({"n": i}).decode(),
                                        {"operation": "files", "n": i}, operation="files")
             self.assertIsNotNone(rid)
-        total = input_history.list_page(self.project, "worker", limit=100)["total"]
-        self.assertEqual(total, count)
-        # Walk the whole history newest-first with bounded pages.
-        collected = []
-        cursor = None
-        while True:
-            args = {"limit": 32} if cursor is None else {"cursor": cursor, "limit": 32}
-            page = ctx.handle("input_history_list", args)
-            self.assertLessEqual(len(page["records"]), 32)
+        # Start with a byte-limited page, then resume with a row-limited one.
+        first = input_history.list_page(self.project, "worker", limit=32, bound=4096)
+        self.assertEqual(first["total"], count)
+        self.assertLessEqual(len(canonical(first)), 4096)
+        collected = first["records"]
+        self.assertTrue(1 < len(collected) < 32)
+        cursor = first["next_cursor"]
+        while cursor is not None:
+            page = ctx.handle("input_history_list", {"limit": 32, "cursor": cursor})
+            self.assertEqual(len(page["records"]), min(32, count - len(collected)))
             # History responses stay under the configured bound.
             self.assertLessEqual(len(canonical(page)), ctx.config.limits.tool_response_bytes)
             collected.extend(page["records"])
-            nxt = page.get("next_cursor")
-            if nxt is None:
-                break
-            cursor = nxt
+            cursor = page["next_cursor"]
         self.assertEqual(len(collected), count)
         # Stable monotonic newest-first order: n descends.
         self.assertEqual([r["provenance"]["n"] for r in collected],

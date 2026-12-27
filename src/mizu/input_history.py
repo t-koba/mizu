@@ -152,8 +152,6 @@ DEFAULT_LIST_LIMIT = 32
 #: ``watermark`` pins the first page's ``sqlite_sequence`` value; ``before_seq``
 #: is the exclusive sequence boundary returned by the previous page.
 MAX_CURSOR_SEQ = 9223372036854775807
-# Worst-case summary bytes used to choose a bounded query size before reading.
-MAX_SUMMARY_BYTES = 3072
 #: Fixed storage-integrity block size; reads verify only blocks they touch.
 BLOCK_BYTES = 4096
 #: Body paging bound: maximum UTF-8 bytes per read page.
@@ -623,6 +621,51 @@ def _read_preview(db, body_digest: str, total: int, block_digest: str) -> tuple[
     return preview, size < total
 
 
+def _listing(db, rows, limit, watermark, bound, current_prompt_id=None):
+    result = {"records": [], "total": watermark, "next_cursor": None, "historical": True,
+              "trust": "historical-untrusted: prior records of the same role only"}
+    # Count the encoded envelope once, replacing null with the actual cursor
+    # size. One metadata row of lookahead avoids a second query for older rows.
+    base = _response_size(result) - len(b"null")
+    used = 0
+    following = next(rows, None)
+    for _ in range(limit):
+        if following is None:
+            break
+        item, following = following, next(rows, None)
+        seq = item["seq"]
+        if type(seq) is not int or not 1 <= seq <= watermark:
+            raise Denied("Input history is unavailable")
+        cursor = {"watermark": watermark, "before_seq": seq} if following is not None else None
+        try:
+            _check_id(item["id"])
+            provenance = _check_metadata(item["kind"], item["operation"], item["created_at"],
+                                         item["digest"], item["bytes"], item["provenance"])
+            preview, truncated = _read_preview(db, item["digest"], item["bytes"], item["preview_digest"])
+            summary = {key: item[key] for key in ("id", "kind", "operation", "digest", "bytes", "created_at")}
+            summary.update(provenance=provenance, preview=preview, preview_truncated=truncated)
+            # A comma between summaries replaces the canonical trailing LF.
+            size = _response_size(summary) - 1 + bool(used)
+        except (Denied, ValueError, RecursionError):
+            # Consume a malformed slot without making it a continuation trap.
+            result["next_cursor"] = cursor
+            continue
+        if base + used + size + _response_size(cursor) - 1 > bound:
+            if not used:
+                raise Denied("Input history summary exceeds the configured response bound")
+            break
+        used += size
+        result["records"].append(summary)
+        result["next_cursor"] = cursor
+    if current_prompt_id is not None:
+        result["current_prompt_id"] = current_prompt_id
+        if _response_size(result) > bound:
+            result.pop("current_prompt_id")
+    if _response_size(result) > bound:
+        raise Denied("Input history summary exceeds the configured response bound")
+    return result
+
+
 def list_page(project, role_name: str, *, cursor: dict | None = None,
               limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None,
               current_prompt_id: str | None = None,
@@ -655,14 +698,7 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     if not path.exists():
         if parsed is not None and parsed[0] != 0:
             raise Denied("Invalid input-history cursor")
-        empty: dict = {"records": [], "total": 0, "next_cursor": None, "historical": True,
-                "trust": "historical-untrusted: prior records of the same role only"}
-        if _response_size(empty) > active_bound:
-            raise Denied("Input history summary exceeds the configured response bound")
-        return empty
-    # Provenance is itself bounded; reserve ample space per summary so the
-    # requested page is selected small enough before any row is read.
-    query_limit = min(limit, max(1, active_bound // MAX_SUMMARY_BYTES))
+        return _listing(None, iter(()), limit, 0, active_bound)
     try:
         with _open_read_db(project, role_name, _db) as db:
             db.row_factory = sqlite3.Row
@@ -693,106 +729,17 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
             if before_seq is not None:
                 query += " AND r.seq < ?"
                 params += (before_seq,)
-            address_sql = ""
-            address_params: tuple = ()
             if address is not None:
                 for key in sorted(address):
-                    address_sql += " AND json_extract(r.provenance, '$.\"%s\"') = ?" % key
-                    address_params += (address[key],)
-            fetched = db.execute(
-                query + address_sql + " ORDER BY r.seq DESC LIMIT ?",
-                (*params, *address_params, query_limit),
-            ).fetchall()
-            fetched_seqs = []
-            for item in fetched:
-                seq_value = item["seq"]
-                if type(seq_value) is not int:
-                    raise Denied("Input history is unavailable")
-                fetched_seqs.append(seq_value)
-            page: list[dict] = []
-            last_consumed_seq: int | None = None
-            truncated = False
-            include_current_prompt_id = current_prompt_id is not None
-            for item, seq_value in zip(fetched, fetched_seqs):
-                try:
-                    record_id = item["id"]
-                    _check_id(record_id)
-                    provenance = _check_metadata(
-                        item["kind"], item["operation"], item["created_at"],
-                        item["digest"], item["bytes"], item["provenance"])
-                    size_value = item["bytes"]
-                    if type(size_value) is not int or size_value < 1:
-                        raise Denied("Unknown input-history record")
-                    preview_text, preview_truncated = _read_preview(
-                        db, item["digest"], size_value, item["preview_digest"])
-                    summary = {"id": record_id, "kind": item["kind"],
-                               "operation": item["operation"],
-                               "digest": item["digest"], "bytes": item["bytes"],
-                               "created_at": item["created_at"],
-                               "provenance": provenance,
-                               "preview": preview_text,
-                               "preview_truncated": preview_truncated}
-                except sqlite3.DatabaseError:
-                    raise
-                except Exception:
-                    # Skip malformed rows (including a corrupt first block),
-                    # but advance the cursor over their indexed slot so they
-                    # cannot cause duplicate pages or a stuck listing.
-                    last_consumed_seq = seq_value
-                    continue
-                candidate = [*page, summary]
-                probe = {"records": candidate, "total": watermark,
-                         "next_cursor": {"watermark": watermark,
-                                         "before_seq": seq_value},
-                         "historical": True,
-                         "trust": "historical-untrusted: prior records of the same role only"}
-                if include_current_prompt_id:
-                    probe["current_prompt_id"] = current_prompt_id
-                if _response_size(probe) > active_bound and include_current_prompt_id:
-                    # The address is helpful but optional. Never let it make a
-                    # bounded list unusable when the rows themselves fit.
-                    probe.pop("current_prompt_id")
-                    if _response_size(probe) <= active_bound:
-                        include_current_prompt_id = False
-                if _response_size(probe) > active_bound:
-                    if not page:
-                        raise Denied("Input history summary exceeds the configured response bound")
-                    truncated = True
-                    break
-                page.append(summary)
-                last_consumed_seq = seq_value
-            if truncated and last_consumed_seq is not None:
-                next_cursor: dict | None = {"watermark": watermark,
-                                            "before_seq": last_consumed_seq}
-            elif len(fetched) < query_limit:
-                next_cursor = None
-            else:
-                if not fetched_seqs:
-                    next_cursor = None
-                else:
-                    oldest = min(fetched_seqs)
-                    older = db.execute(
-                        "SELECT 1 FROM records AS r WHERE r.seq <= ? AND r.seq < ?"
-                        + address_sql + " LIMIT 1",
-                        (watermark, oldest, *address_params),
-                    ).fetchone()
-                    next_cursor = ({"watermark": watermark, "before_seq": oldest}
-                                   if older is not None else None)
+                    query += " AND json_extract(r.provenance, '$.\"%s\"') = ?" % key
+                    params += (address[key],)
+            with contextlib.closing(db.execute(query + " ORDER BY r.seq DESC LIMIT ?",
+                                               (*params, limit + 1))) as rows:
+                return _listing(db, rows, limit, watermark, active_bound, current_prompt_id)
     except Denied:
         raise
     except Exception:
         raise Denied("Input history is unavailable")
-
-    result: dict = {"records": page, "total": watermark, "next_cursor": next_cursor,
-            "historical": True,
-            "trust": "historical-untrusted: prior records of the same role only"}
-    if include_current_prompt_id:
-        result["current_prompt_id"] = current_prompt_id
-        if _response_size(result) > active_bound:
-            result.pop("current_prompt_id")
-    if _response_size(result) > active_bound:
-        raise Denied("Input history summary exceeds the configured response bound")
-    return result
 
 
 def _verified_window(db, body_digest: str, total: int, offset: int, budget: int) -> bytes:

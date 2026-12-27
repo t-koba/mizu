@@ -2069,9 +2069,10 @@ Reads: `mizu_input_history_list` pages summaries newest-first by stable
 monotonic insertion order with a validated cursor object
 `{watermark, before_seq}` (`limit` 1-100, default 32), returning `total` and
 `next_cursor` (`null` at the end), using indexed sequence bounds and SQLite's
-monotonic sequence watermark for `total`; only the requested page's metadata
-plus one small bounded preview per row is read and there is no total-record
-cutoff. Each row carries its stable `id` with a UTF-8 byte-bounded `preview`
+monotonic sequence watermark for `total`. The listing scans up to `limit`
+matching rows plus one metadata row of lookahead. It counts actual encoded
+summary bytes against the response bound, leaving the first summary that
+does not fit for the next page. There is no total-record cutoff. Each row carries its stable `id` with a UTF-8 byte-bounded `preview`
 (first 256 bytes trimmed to a character boundary) and `preview_truncated`
 so a specific record can be identified without opening unrelated bodies.
 Only the first 4 KiB integrity block per listed row is read and its block
