@@ -157,7 +157,7 @@ TOOLS = _encode({
                               "validation refusals append nothing. An explicit doing-to-doing bind first "
                               "also works. "
                               "Set snapshot_id on done only for require_snapshot: if both are required, "
-                              "it must equal any existing binding; otherwise use a retained published snapshot. "
+                              "it equals any existing binding; otherwise use a retained published snapshot. "
                               "Both require passing verification bound to the snapshot digest. "
                               "require_retained accepts only independent retained acceptance, even with "
                               "embedded proof. Item closure does not satisfy writer finish verification.\n\n"
