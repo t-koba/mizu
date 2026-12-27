@@ -399,15 +399,15 @@ def validate_result(record, bound, *, producer):
 def _receipt_bytes(value, *, imported=False, mint=False):
     """Validate against the producer partition before hashing or persisting."""
     if imported:
-        from mizu_development.ci_acceptance import RECEIPT_SCHEMA, validate
-    expected = RECEIPT_SCHEMA if imported else 1
+        from mizu_development import project_config
+    expected = project_config.ci_receipt_schema() if imported else 1
     found = value.get('schema') if isinstance(value, dict) else None
     if type(found) is not int or found != expected:
         version = found if type(found) is int else 'invalid'
         raise Denied(f'Misplaced acceptance object or invalid schema: found {version}, expected {expected}')
     try:
         if imported:
-            validate(value, mint=mint)
+            project_config.validate_ci_receipt(value, mint=mint)
         else:
             _validate_local(value)
         raw = canonical(value)
@@ -450,8 +450,9 @@ def get(root, receipt_id):
     if digest(_receipt_bytes(value, imported=imported)) != receipt_id:
         raise Denied('Invalid acceptance receipt identity')
     if imported:
-        from mizu_development.ci_acceptance import publication_matches
-        publication_matches(root, value)
+        from mizu_development import project_config
+
+        project_config.ci_publication_matches(root, value)
     return value
 
 
@@ -515,8 +516,9 @@ def _retain(root, value, *, imported=False):
         else:
             if imported:
                 # Receipt retirement holds this same lock through unlink.
-                from mizu_development.ci_acceptance import publication_matches
-                publication_matches(root, value)
+                from mizu_development import project_config
+
+                project_config.ci_publication_matches(root, value)
             directory = _directory(root, _OBJECTS if imported else _LOCAL)
             atomic_write(directory / f'{receipt_id}.json', raw, exclusive=True)
         return _select(root, receipt_id, value)
@@ -626,8 +628,8 @@ def effective_projection(project, snapshot):
             proof, diagnostic = _local_projection(project, code, bound)
             if proof is not None:
                 return proof, None
-            from mizu_development.ci_acceptance import bound as imported_scope
-            scope = imported_scope(project, snapshot, bound)
+            from mizu_development import project_config
+            scope = project_config.ci_bound_scope(project, snapshot, bound)
             if scope is not None:
                 match = lookup(project.root, code, scope)
                 if match is not None:

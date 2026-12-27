@@ -62,6 +62,26 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def ci_receipt_schema():
+    """Deployment CI receipt schema version for host acceptance checks."""
+    return ci_acceptance.RECEIPT_SCHEMA
+
+
+def validate_ci_receipt(value, *, mint=False):
+    """Deployment CI receipt validation for host acceptance checks."""
+    ci_acceptance.validate(value, mint=mint)
+
+
+def ci_publication_matches(root, value):
+    """Deployment CI publication binding for host acceptance reads."""
+    ci_acceptance.publication_matches(root, value)
+
+
+def ci_bound_scope(project, snapshot, local):
+    """Deployment CI acceptance scope for host receipt selection."""
+    return ci_acceptance.bound(project, snapshot, local)
+
+
 def record_kinds(table):
     """Deployment publisher record kinds for host configuration loading."""
     from .publisher import configuration
