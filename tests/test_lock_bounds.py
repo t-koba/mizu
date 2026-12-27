@@ -337,7 +337,7 @@ class LockPolicyTests(Fixture):
         ctx = self.context()
         seen = []
 
-        def tool(*args):
+        def tool(*args, **kwargs):
             seen.append((fs._lock_timeout.get(), platform.current_pipe_poll_interval()))
             raise Busy("stop after policy binding")
 

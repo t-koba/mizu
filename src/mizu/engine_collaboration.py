@@ -108,7 +108,8 @@ class EngineCollaborationMixin:
                 delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
             else:
                 delegation_gates.check_access(parent._reservation_view, parent.role.name,
-                                              parent.snapshot, "child", {"mode": operation, **args})
+                                              parent.snapshot, "child", {"mode": operation, **args},
+                                              deployment=parent.config.deployment)
             task = args["request"]
             if not task.strip():
                 raise Denied("Child execution needs a nonblank request")

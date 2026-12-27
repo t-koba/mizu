@@ -174,7 +174,8 @@ VERIFY_QUEUED_TEXT = (
     " Returns immediately with a check_job subscription on frozen inputs, "
     "which may reuse a matching result.")
 
-RESERVATION_READS = project_config.reservation_reads()
+def reservation_reads(deployment):
+    return deployment.reservation_reads()
 
 
 def child_schema(modes, asynchronous):

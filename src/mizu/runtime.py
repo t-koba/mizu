@@ -444,7 +444,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             raise Denied("Invalid operation")
         with self.config.runtime_policy(), self.mutex, lock_diagnostics.bind(self._lock_diagnostics):
             delegation_gates.check_access(self._reservation_view, self.role.name,
-                                          self.snapshot, operation, arguments)
+                                          self.snapshot, operation, arguments,
+                                          deployment=self.config.deployment)
             checkpoint_protocol = self.checkpoint_seal_only and operation in ("_model_usage", "_request_done")
             if self.host_cancelled() or (self.operations_stopped.is_set() and not checkpoint_protocol):
                 raise Cancelled("Run is stopped or paused")
@@ -558,7 +559,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         # Direct host dispatch shares the handoff boundary with handle().
         with self.mutex:
             delegation_gates.check_access(self._reservation_view, self.role.name,
-                                          self.snapshot, op, args)
+                                          self.snapshot, op, args,
+                                          deployment=self.config.deployment)
             handler = self._DISPATCH.get(op)
             if handler is None:
                 handler = _tool_handlers(self.config.deployment).get(op)

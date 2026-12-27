@@ -12,14 +12,17 @@ import tomllib
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, safe_read
-from .protocol import DEFINITIONS, RESERVATION_READS, child_definition, validate
+from .protocol import DEFINITIONS, child_definition, reservation_reads, validate
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "docs" / "async-delegation-gates.toml"
 POLICY_MAX_BYTES = 65536
 
 
-def _policy():
+def _policy(deployment=None):
     """Load only for a held/unknown reservation; missing/bad policy is denial."""
+    if deployment is None:
+        raise Denied("Reservation access policy is unavailable or malformed")
+    reads = reservation_reads(deployment)
     try:
         raw = safe_read(POLICY_PATH.parent, POLICY_PATH.name, POLICY_MAX_BYTES)
         policy = tomllib.loads(raw.decode("utf-8"))
@@ -32,24 +35,24 @@ def _policy():
                     or any(not isinstance(item, str) or not item for item in policy[key])):
                 raise ValueError
         rules = policy["parameterized"]
-        if not isinstance(rules, dict) or rules.keys() != RESERVATION_READS.keys():
+        if not isinstance(rules, dict) or rules.keys() != reads.keys():
             raise ValueError
         unconditional = set(policy["parent_control_plane"] + policy["parent_transport"])
         for name, rule in rules.items():
             if (name in unconditional or rule["default"] != "deny" or not isinstance(rule["allow"], list)
-                    or not RESERVATION_READS[name].issuperset(rule["allow"])):
+                    or not reads[name].issuperset(rule["allow"])):
                 raise ValueError
         return policy
     except (OSError, ValueError, KeyError, TypeError, LimitExceeded):
         raise Denied("Reservation access policy is unavailable or malformed") from None
 
 
-def check_access(view, role_name, snapshot, operation, arguments):
+def check_access(view, role_name, snapshot, operation, arguments, deployment=None):
     if view is None:
         if operation == "child" and isinstance(arguments, dict) and "source_snapshot" in arguments:
             raise Denied("Consultation source_snapshot requires a trusted reservation")
         return  # No policy I/O or change to ordinary authorization.
-    policy = _policy()
+    policy = _policy(deployment)
     if (not isinstance(view, dict) or not isinstance(view.get("id"), str)
             or not DIGEST.fullmatch(view["id"]) or view.get("owner") != role_name
             or not isinstance(view.get("status"), str)
