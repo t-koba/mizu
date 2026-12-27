@@ -51,17 +51,14 @@ class UnitFinishTests(Fixture):
                 ctx.config = dataclasses.replace(self.config, roles={**self.config.roles, name: ctx.role})
                 contract = effect_contract(ctx.role.finish_outcomes, ctx.config, ctx.role)
                 self.assertEqual("finish-only wait" in contract, manages)
-                ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
-                                "summary": "Nothing new", "state": "Idle"})
+                ctx.handle("finish", {"outcome": "wait", "wait_seconds": 86400,
+                                      "summary": "Nothing new", "state": "Idle"})
                 self.assertEqual(ctx.finished["wait_seconds"],
                                  self.config.limits.default_wait_seconds if manages else 86400)
         ctx = self.context()
-        with patch.object(ctx, "activity_summary",
-                          return_value={"counts": {"tool_call:read": 1}}):
-            self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
-                                             "summary": "Checked the inputs",
-                                             "state": "Waiting for the answer"}),
-                             {"sealed": True})
+        ctx.handle("files", {})
+        ctx.handle("finish", {"outcome": "wait", "wait_seconds": 86400,
+                              "summary": "Checked the inputs", "state": "Waiting for the answer"})
         self.assertEqual(ctx.finished["wait_seconds"], 86400)
 
     def test_no_progress_and_ready_work_do_not_refuse_a_valid_handoff(self):
