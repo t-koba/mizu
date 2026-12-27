@@ -17,7 +17,7 @@ from time import time
 
 from mizu_development import lineage
 from mizu_development import vcs
-from . import ci_delivery, ci_selection, work_bounds
+from . import wait_delivery, ci_selection, work_bounds
 from mizu_development import author_notices
 from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
@@ -25,8 +25,7 @@ from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, path_present, safe_read, sync_dir, write_json)
 from mizu.fs import now as observed_now
-from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
-                                 _token)
+from mizu.shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords
 from mizu_development.publication import Publication
 from .vcs import SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
@@ -37,6 +36,7 @@ from mizu_development.vcs_poll_policy import (DEFAULT_VCS_POLL_INTERVAL_SECONDS,
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
 
+WRITER = "host.ci"
 KINDS = ("ci", "publication_ci")
 MAX_CHECK_SET_BYTES = 2048
 MAX_CI_WAIT_TARGETS = 16
@@ -902,7 +902,7 @@ def _select(state, store, item, *, sync, persist_notices):
 
 def _page(state, *, persist):
     return state["shared"].delivery_page(
-        state["role"], [row[2] for row in state["selected"]], writer="host.ci" if persist else None)
+        state["role"], [row[2] for row in state["selected"]], writer=WRITER if persist else None)
 
 
 def readiness_events(state):
@@ -1015,7 +1015,7 @@ def shared_store(store):
 
 def _shared_store(root):
     return SharedRecords(root, {"ci.wait": KindPolicy(
-        frozenset({"host.ci"}), _validate_record, maximum=RECORD_BYTES)})
+        frozenset({WRITER}), _validate_record, maximum=RECORD_BYTES)})
 
 
 def _delivery_id(item_id, rev):
@@ -1066,10 +1066,7 @@ def retire_waiter(store, item):
                 continue
             if observed is None or observed[1] is None:
                 continue
-            envelope, computed = observed
-            holder, identity = item["holder"], envelope["id"]
-            entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
-            ci_delivery.retire(shared, entry)
+            wait_delivery.retire(shared, *observed)
 
 
 def _envelope(item, event):
@@ -1083,7 +1080,7 @@ def _envelope(item, event):
     elif "snapshot_relation" in event:
         identity += _SNAPSHOT_RELATION
     return {"schema": 1, "id": identity,
-            "kind": "ci.wait", "created_at": item["updated_at"], "writer": "host.ci",
+            "kind": "ci.wait", "created_at": item["updated_at"], "writer": WRITER,
             "subject": {key: item[key] for key in ("rev", "holder")} | {"work_item": item["id"]},
             "payload": event}
 
@@ -2011,7 +2008,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         if notice:
                             shared = shared_store(store)
                             if _cancel_observation(shared, item) is None:
-                                shared.put(notice, writer="host.ci")
+                                shared.put(notice, writer=WRITER)
                         if exact_empty:
                             absences.remember(item, wait, empty_at)
                             # Recheck this absence within the existing rotating

@@ -363,9 +363,10 @@ class QueueWorkStore(WorkItems):
             if kind in ci_waits.KINDS:
                 ci_waits.retire_waiter(self, item)
             elif kind == proposal_waits.KIND:
-                # Surface cleanup failure: the retained history names this
-                # exact source for retry on the next CAS attempt.
-                proposal_waits.retire_queue_source(self, item)
+                # Never turn a committed transition into a failed CAS. The
+                # validated history names this exact source for retry.
+                with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
+                    proposal_waits.retire_source(self, item)
 
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")

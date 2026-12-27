@@ -1,4 +1,4 @@
-"""Reverse pins for shared CI wait evidence, always under records.lock.
+"""Reverse pins for shared wait evidence, always under records.lock.
 
 A forward settlement is the durable recovery key. Pin before registration,
 release before deleting the terminal settlement. The worker result queue
@@ -8,10 +8,9 @@ from contextlib import suppress
 
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import atomic_write, digest, sync_dir
-from mizu.shared_records import Delivery, RECORD_BYTES, SharedRecords
+from mizu.shared_records import Delivery, RECORD_BYTES, SharedRecords, _token
 
-FAMILY = "ci"
-REFERENCES = "shared-record-receipts/ci-wait-references"
+REFERENCES = "shared-record-receipts/wait-references"
 _INDEXED = b"1\n"
 
 
@@ -37,23 +36,24 @@ def _ensure_index(shared):
     if raw == _INDEXED:
         return
     if raw is not None:
-        raise Denied("Invalid CI delivery reference index")
+        raise Denied("Invalid wait delivery reference index")
     from . import project_config
 
     for row in _registrations(shared.root, Scan(shared.root), deployment=project_config):
         if not isinstance(row, str):
-            for entry in row['manifests'].get(FAMILY, ()):
-                _pin(shared, row['run'], entry['record_id'])
+            for _, entries in _families(row['manifests']):
+                for entry in entries:
+                    _pin(shared, row['run'], entry['record_id'])
     shared._parents(name, create=True)
     atomic_write(shared.root / name, _INDEXED, exclusive=True)
 
 
-def _retire_unpinned(shared, name, entry):
+def _retire_unpinned(shared, name, entry, writer):
     marker = f"{name}/retired"
     binding = entry.ack_token.encode()
     raw = shared._read(marker, len(binding))
     if raw is not None and raw != binding:
-        raise Denied("Retired CI delivery binding mismatch")
+        raise Denied("Retired wait delivery binding mismatch")
     if not shared._parents(f"{name}/entry"):
         # The digest directory is already gone: retirement completed and its
         # removal was the last durable step. Persist the parent once more so a
@@ -89,15 +89,17 @@ def _retire_unpinned(shared, name, entry):
     if retained:
         return
     if raw is not None:
-        shared._retire(entry.record_id, writer="host.ci", role=entry.role,
+        shared._retire(entry.record_id, writer=writer, role=entry.role,
                       expected_digest=entry.record_digest)
         (shared.root / marker).unlink()
     (shared.root / name).rmdir()
     sync_dir((shared.root / name).parent)
 
 
-def retire(shared, entry):
-    """Record a committed waiter supersession, under records.lock."""
+def retire(shared, envelope, computed):
+    """Record source release under records.lock using the exact delivery binding."""
+    holder, identity = envelope["subject"]["holder"], envelope["id"]
+    entry = Delivery(holder, identity, computed, _token(holder, identity, computed))
     _ensure_index(shared)
     name = reference_name(entry.record_id)
     marker = f"{name}/retired"
@@ -105,11 +107,12 @@ def retire(shared, entry):
     if shared._read(marker, len(binding)) is None:
         shared._parents(marker, create=True)
         atomic_write(shared.root / marker, binding, exclusive=True)
-    _retire_unpinned(shared, name, entry)
+    _retire_unpinned(shared, name, entry, envelope["writer"])
 
 
-def _discard_pin(shared, run, entry):
+def _discard_pin(root, run, source, entry):
     """Remove one run pin and complete deferred retirement where unblocked."""
+    shared = source._shared_store(root)
     name = reference_name(entry.record_id)
     if shared._parents(f"{name}/entry"):
         pin = shared.root / name / run
@@ -123,44 +126,41 @@ def _discard_pin(shared, run, entry):
             pass
     # Also replay cleanup when the group is already absent. Its parent may
     # still need a directory flush after an earlier rmdir/sync interruption.
-    _retire_unpinned(shared, name, entry)
+    _retire_unpinned(shared, name, entry, source.WRITER)
+
+
+def _families(manifests):
+    from .work_wait_results import SHARED
+
+    for family, source in SHARED.items():
+        if entries := manifests.get(family):
+            yield source, entries
 
 
 def pin_manifest(root, run, manifests, attempted):
-    entries = manifests.get(FAMILY)
-    if not entries:
-        return
     shared = SharedRecords(root)
-    for entry in entries:
-        raw = shared._read(shared.record_name(entry.record_id), RECORD_BYTES)
-        if raw is None or digest(raw) != entry.record_digest:
-            raise Denied("Missing or changed CI delivery at registration")
-    for entry in entries:
-        # Even a failed directory sync can leave the run pin on disk.
-        attempted.append(entry)
-        _pin(shared, run, entry.record_id)
+    for source, entries in _families(manifests):
+        for entry in entries:
+            raw = shared._read(shared.record_name(entry.record_id), RECORD_BYTES)
+            if raw is None or digest(raw) != entry.record_digest:
+                raise Denied("Missing or changed wait delivery at registration")
+            # Even a failed directory sync can leave the run pin on disk.
+            attempted.append((source, entry))
+            _pin(shared, run, entry.record_id)
 
 
 def rollback(root, run, attempted):
     """Best effort after proven noncommit; supersession retries orphan removal."""
     if not attempted:
         return
-    from .ci_waits import _shared_store
-    shared = _shared_store(root)
-    for entry in attempted:
+    for source, entry in attempted:
         with suppress(Denied, LimitExceeded, OSError, ValueError):
-            _discard_pin(shared, run, entry)
+            _discard_pin(root, run, source, entry)
     with suppress(OSError):
         sync_dir(root / REFERENCES)
 
 
 def release(root, row):
-    entries = row['manifests'].get(FAMILY)
-    if not entries:
-        return
-    from .ci_waits import _shared_store
-
-    shared = _shared_store(root)
-    for raw in entries:
-        entry = Delivery(**raw)
-        _discard_pin(shared, row['run'], entry)
+    for source, entries in _families(row['manifests']):
+        for raw in entries:
+            _discard_pin(root, row['run'], source, Delivery(**raw))

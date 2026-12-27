@@ -213,9 +213,12 @@ class ProposalWaitTests(Fixture):
         delivery_settlement.register(ctx)
         original, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
 
-        opened = self.store.transition(
-            blocked["id"], expected_rev=blocked["rev"], status="open", actor="reviewer",
-            reason="receipt_route_terminal: continue after proposal merge")
+        # A route change cannot turn a frozen direct delivery into an
+        # unpinned queue-only source.
+        with patch.object(work_wait_results, "queue_role", return_value="reviewer"):
+            opened = self.store.transition(
+                blocked["id"], expected_rev=blocked["rev"], status="open", actor="reviewer",
+                reason="receipt_route_terminal: continue after proposal merge")
         retained, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
         self.assertEqual(retained, original)
 
@@ -226,10 +229,12 @@ class ProposalWaitTests(Fixture):
         delivery_settlement.begin(ctx, finish)
         work_wait_results.complete(ctx, "proposal", finish)
         delivery_settlement.succeeded(ctx, "proposal")
+        self.assertTrue(shared.received("reviewer", entry.record_id, entry.record_digest))
         delivery_settlement.finalized(ctx)
         ctx.closed = True
         delivery_settlement.closed(ctx)
-        self.assertTrue(shared.received("reviewer", entry.record_id, entry.record_digest))
+        self.assertIsNone(shared.lookup(entry.record_id))
+        self.assertFalse((shared.root / shared._receipt_name("reviewer", entry.record_id)).exists())
         self.assertEqual(self.store.get(blocked["id"]), opened)
 
         current = self.store.transition(

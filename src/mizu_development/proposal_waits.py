@@ -21,10 +21,11 @@ from mizu_development.publication import Publication
 from mizu.shared_records import RECEIPT_BYTES, KindPolicy, SharedRecords
 from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
-from mizu_development import lifecycle
+from mizu_development import lifecycle, wait_delivery
 from mizu_development import vcs
 from mizu_development import vcs_responses
 
+WRITER = "host.vcs"
 KIND = "proposal_merged"
 FIELDS = {"kind", "publication_id", "proposal_id"}
 _MESSAGE_ID = re.compile("[0-9a-f]{32}\\Z")
@@ -170,14 +171,18 @@ def _validate(subject, payload):
 
 
 def shared_store(store):
-    return SharedRecords(store.root, {"proposal.wait": KindPolicy(
-        frozenset({"host.vcs"}), _validate, maximum=8192)})
+    return _shared_store(store.root)
+
+
+def _shared_store(root):
+    return SharedRecords(root, {"proposal.wait": KindPolicy(
+        frozenset({WRITER}), _validate, maximum=8192)})
 
 
 def _envelope(item):
     subject = {"work_item": item["id"], "rev": item["rev"], "holder": item["holder"]}
     return {"schema": 1, "id": _record_id(item), "kind": "proposal.wait",
-            "created_at": item["updated_at"], "writer": "host.vcs", "subject": subject,
+            "created_at": item["updated_at"], "writer": WRITER, "subject": subject,
             "payload": {**subject, "kind": KIND, "trust": "external-untrusted",
                         "wait": item["wait"], "state": "merged"}}
 
@@ -213,7 +218,7 @@ def observe(project, rows):
                     if has_durable_result(project, item, envelope["payload"]):
                         continue
                 if evidence(store, item) is None:
-                    shared.put(envelope, writer="host.vcs")
+                    shared.put(envelope, writer=WRITER)
                     hint(store.root)
 
 
@@ -244,23 +249,13 @@ def merge_record(store, item):
     return observed
 
 
-def retire_queue_source(store, item):
-    """Retire one queue-only source after result append or exact supersession.
-
-    The caller owns ``records.lock`` and has established that this immutable
-    wait revision no longer needs its source. Direct deliveries retain the
-    shared envelope and receipt under their existing acknowledgement contract.
-    """
-    from .work_wait_results import queue_role
-    role = queue_role(store.queues)
-    if (not role or item.get("holder") != role or item.get("status") not in lifecycle.HOLDING
-            or (item.get("wait") or {}).get("kind") != KIND):
-        return False
+def retire_source(store, item):
+    """Caller holds records.lock after durable queue append or supersession."""
+    if item.get("status") not in lifecycle.HOLDING or (item.get("wait") or {}).get("kind") != KIND:
+        return
     observed = evidence(store, item)
-    if observed is None:
-        return False
-    shared_store(store)._retire(_record_id(item), writer="host.vcs", role=role, expected_digest=observed[1])
-    return True
+    if observed is not None:
+        wait_delivery.retire(shared_store(store), *observed)
 
 
 def _candidates(store, role, *, limit):
@@ -283,7 +278,7 @@ def _candidates(store, role, *, limit):
 
 
 def _events(shared, role, selected, *, persist):
-    return shared.delivery_page(role, [row[1] for row in selected], writer="host.vcs" if persist else None)
+    return shared.delivery_page(role, [row[1] for row in selected], writer=WRITER if persist else None)
 
 
 def delivery(store, role, *, limit=10):

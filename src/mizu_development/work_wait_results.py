@@ -11,7 +11,6 @@ from mizu_development import lifecycle, work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu_development import vcs
 from mizu_development import vcs_responses
-from . import ci_delivery
 from mizu_development import ci_waits, proposal_waits
 from mizu.shared_records import complete_selected, validate_selected
 from mizu.errors import Denied, MizuError
@@ -136,7 +135,7 @@ def shared_events(project, role, *, limit):
         return ci_waits.readiness_events(ci) + proposal_waits.readiness_events(proposals)
 
 
-SHARED = {ci_delivery.FAMILY: ci_waits, "proposal": proposal_waits}
+SHARED = {"ci": ci_waits, "proposal": proposal_waits}
 
 
 def freeze_shared(project, role, *, limit):
@@ -789,7 +788,7 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
                         receipt_lookup=receipt_lookup, clock=clock)
                     if (observation.get("kind") == "proposal_merged" and isinstance(row, dict)
                             and row.get("queue") == QUEUE):
-                        proposal_waits.retire_queue_source(work_store, item)
+                        proposal_waits.retire_source(work_store, item)
                 except (MizuError, OSError, ValueError, TypeError, RecursionError):
                     if on_error is not None:
                         on_error()

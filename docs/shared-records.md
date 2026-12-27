@@ -219,7 +219,7 @@ Keep each kind's existing event-time meaning, including the blocked revision's `
 |---|---|---|---|
 | Receipt- and snapshot-pinned CI wait evidence | `ci_waits` validates terminal evidence and exact receipts; configured non-worker routes may write `ci.wait` SharedRecords, while the worker producer reads validated evidence directly. | Non-worker SharedRecords recipients use explicit source receipts; worker handling uses the separate native result queue. | Wait evidence is capped at 128 KiB; source pages and the existing 1 MiB frame remain bounded. Supersession retires delivery copies, not the source evidence. |
 | Native worker wait results | `QueueWorkStore` and `work_history` own the exact wait revision; the host producer validates CI, publisher and proposal source evidence at append. | The host writes `work_wait_results`, the worker explicitly acknowledges exact message tokens through `finish.ack_events`, and host settlement removes the result and bound ack receipt. | Results are `until_ack` with no age expiry; candidate pages and result appends are bounded per tick, and a history-head-bound cursor resumes work without repeating unchanged scans. |
-| Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | A worker-only envelope is retained through result retries, then retired after the result is durable or its exact wait is superseded; non-worker evidence follows its existing SharedRecords receipt lifecycle. |
+| Proposal merge source evidence | `proposal_waits.observe` writes one exact host-authored `proposal.wait` envelope for a complete endpoint-matching observation and current wait. | Configured non-worker holders use SharedRecords delivery; the worker producer reads the retained envelope internally and delivers only a `work_wait_results` message. | The source is released when its exact result is durable in the worker queue or its wait is superseded. All frozen deliveries must also close before deletion. |
 | Declared host publisher outcomes | `mizu_development.publisher` validates declared `record_kinds` variants; `publisher.cli` is the only authorized writer. | Envelope identity binds the exact snapshot and outcome; no model grant or role route is involved. | Declarations require permanent retention; records are create-only and bounded by the kind declaration. |
 | SharedRecords source acknowledgement receipts | The host store holds `{role, record_id, record_digest, acknowledged_at}` receipts. | Acknowledgement is explicit, role-bound and replay-safe; reading a record never acknowledges it. | Receipt files are bounded to 2 KiB and retained with the records they acknowledge. |
 
@@ -308,10 +308,17 @@ removes recognized uncommitted staging files after a complete bounded scan.
 Backup still validates each persisted registration's exact record and success
 receipt bindings; unresolved receipt effects are never replayed.
 
-### CI delivery retirement
+### Wait delivery retirement
 
 After a work-item revision or exhaustion sidecar commits, the writer retires
-the superseded `ci.wait` deliveries for both `ci` and `publication_ci` waits.
+superseded `ci.wait` and `proposal.wait` deliveries. For proposal merges the
+host checks the complete envelope against the exact historical wait; only a
+current wait needs that observation for readiness. A durable native queue
+result can also release the source. Changing the configured recipient cannot
+release a registered manifest.
+
+For `ci` and `publication_ci` waits, retirement covers exact and descendant
+snapshot results, publication notices and publisher outcome copies.
 Each notice and terminal result is checked separately against its original
 source. A later publisher outcome can suppress new publication notices without
 invalidating the exact receipt binding needed to retire an old notice. Missing
@@ -325,14 +332,13 @@ the writer removes its sole holder acknowledgement receipt, if any, before
 removing the envelope. Acknowledgement alone cannot authorize removal, and stale
 acknowledgement tokens remain invalid even while a manifest pins the envelope.
 Work-item history, exact CI evidence and publication receipts are not removed.
-This includes retirement of delivery copies for exact and descendant snapshots
-and for publisher outcomes. Neither the permanent publisher record nor any
-snapshot hold is released. Proposal delivery has separate ownership. There is no general SharedRecords deletion API.
+Neither the permanent publisher record nor any snapshot hold is released.
+There is no general SharedRecords deletion API.
 
-`mizu_development.ci_delivery` manages host-only reverse references under
-`shared-record-receipts/ci-wait-references/<SHA-256 of record ID>/`. A run-ID
+`mizu_development.wait_delivery` manages host-only reverse references under
+`shared-record-receipts/wait-references/<SHA-256 of record ID>/`. A run-ID
 subdirectory pins one manifest binding; `retired`, if present, stores the exact
-hex acknowledgement token as a supersession witness, not as authority to ack.
+hex acknowledgement token as a source release witness, not as authority to ack.
 Registration writes pins before the forward record; terminal closure releases
 pins before unlinking that durable forward record. The forward record is the
 recovery key for an interrupted manifest close, so it is removed only after
@@ -350,6 +356,12 @@ closing manifest; no historical shared-record sweep occurs. Uncertain, unsafe or
 interrupted updates may retain copies rather than release evidence with an
 unproven lifetime. Archive deletion is operator-owned; restore may reintroduce
 the files captured in an older archive.
+
+For an existing project or restore with a CI-only reverse index, stop all
+writers first. Under `shared-record-receipts`, rename `ci-wait-references`
+to `wait-references` without overwriting an existing directory, then remove
+only its `indexed` marker. Preserve all run pins and pending retirement
+markers. The first source retirement rebuilds coverage for both families.
 
 ## Resolved CI policy
 
