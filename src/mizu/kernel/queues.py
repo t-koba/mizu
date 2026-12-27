@@ -64,7 +64,8 @@ from typing import Any, Callable, Iterator, Mapping
 
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier, path_present,
-                  loads_finite, lock, managed_directory, mkdir, now as clock, rename_exclusive, safe_read,
+                  loads_finite, lock, managed_directory, mkdir, now as clock, rename_exclusive, reuse_owned_locks,
+                  safe_read,
                   safe_read_info, safe_read_stream, sync_dir, unique_object)
 from ..source_refs import parse_source_ref
 
@@ -1998,12 +1999,14 @@ class QueueStore:
         seq = self._stored_head(queue)
         if (path_present(self._body_path(queue, seq + 1))
                 or (not seq and path_present(self.root / self._relative(queue, "operation.json")))):
-            # An unlocked observer can race a completed append. Recheck once,
-            # never chase the writer or expose an unfinished operation.
-            current = self._stored_head(queue)
-            if current <= seq:
-                raise Denied("Queue contains data beyond its published head")
-            return current
+            # The writer publishes the body before the head. Only on this
+            # ambiguous path, let it finish before diagnosing a lost head.
+            guard = self.root / "locks/queues.lock"
+            with contextlib.suppress(FileNotFoundError), reuse_owned_locks([guard]), lock(guard, create=False):
+                current = self._stored_head(queue)
+                if current > seq:
+                    return current
+            raise Denied("Queue contains data beyond its published head")
         return seq
 
     def _body_path(self, queue: str, seq: int) -> Path:
@@ -3207,7 +3210,7 @@ class QueueStore:
         pending message. When requested, append at most one epoch deadline
         for the next possible change to that count: the FIFO barrier or
         earliest independent delayed candidate, regardless of wake grants.
-        Read-only: no lock, delivery, body or index write.
+        Read-only: only a disputed head needs the queue lock.
         """
         return self._scan_pending(queue, actor, newest, now, prefer_unnoticed, deadlines, None)
 
@@ -3289,8 +3292,8 @@ class QueueStore:
         notice never counts as delivery. Besides the queue's ``wake`` list,
         a reply wakes the author of the message it refers to (see ``_wakes``),
         so a thread reaches whoever started it. An undelivered message stays
-        read-pending; it just does not wake again. Read-only: no lock, no
-        delivery, no body or index write. On a negative result optionally
+        read-pending; it just does not wake again. Read-only: only a disputed head
+        needs the queue lock. On a negative result optionally
         append one epoch deadline for rechecking eligibility, including
         FIFO barriers that can hide a later wake.
         """
@@ -3414,8 +3417,8 @@ class QueueStore:
         and the read grant is checked. Retry/cancellation: none. Evidence:
         the message's stored ``deliver_at`` field. Failure: raises ``Denied``
         for an undeclared queue, an invalid actor, a missing read grant or a
-        corrupt ``deliver_at``. Read-only: no lock, no delivery, no body or
-        index write.
+        corrupt ``deliver_at``. Read-only: only a disputed head needs the
+        queue lock.
         """
         return self._scan_wakes(queue, actor, now, due_only=False)[1]
 

@@ -1336,6 +1336,33 @@ class QueueStoreTests(unittest.TestCase):
                 self.assertFalse((root / "wake" / "alpha").exists())
                 self.assertEqual(reduced.append("notes", {}, "role:alpha")["seq"], 1)
 
+    def test_pending_during_append_observes_the_published_head(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        ready, observed = Event(), Event()
+        body = self.root / 'queues/notes/messages/00000000000000000001.json'
+        present = queue_module.path_present
+
+        def publish(path, *args, **kwargs):
+            atomic_write(path, *args, **kwargs)
+            if path == body:
+                ready.set()
+                self.assertTrue(observed.wait(5))
+
+        def probe(path):
+            found = present(path)
+            if path == body and found:
+                observed.set()
+            return found
+
+        with patch.object(queue_module, 'atomic_write', publish), \
+             patch.object(queue_module, 'path_present', probe), ThreadPoolExecutor(1) as pool:
+            append = pool.submit(self.store.append, 'notes', {}, 'host')
+            self.assertTrue(ready.wait(5))
+            rows = self.store.pending('notes', 'role:alpha')['messages']
+            self.assertEqual(rows, [append.result()])
+
     def test_lost_head_cannot_publish_a_suffix_or_reuse_a_sequence(self):
         for _ in range(2):
             self.store.append("notes", {}, "host", now=NOW)
