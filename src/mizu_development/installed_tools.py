@@ -1,22 +1,61 @@
 """Development operations installed into Context dispatch and run accounting."""
 from mizu.errors import Denied
-from mizu.protocol import operation_allowed, validate
-
-from . import vcs_mutations, vcs_protocol, vcs_read_tool, vcs_request_tool, vcs_upstream_poll, work_tools
+from . import vcs_mutations, vcs_protocol, vcs_read_tool, vcs_request_tool, vcs_upstream_poll
+from . import work_protocol, work_tools
 from .vcs_request_tool import RunActivity
 
 
-def _vcs(operation, handler):
-    """Check the wire contract even when dispatched directly by the host."""
-    _, schema = vcs_protocol.TOOLS[operation]
+# Each registered handler supplies both the shipped wire shape and its
+# deployment-specific listing. Historical readers use the former.
+_OPERATIONS = {
+    "ready_work_read": (work_protocol, work_tools.ready),
+    "work_order_read": (work_protocol, work_tools.order_read),
+    "work_items_read": (work_protocol, work_tools.read),
+    "work_items_create": (work_protocol, work_tools.create),
+    "work_items_transition": (work_protocol, work_tools.transition),
+    "work_items_reopen": (work_protocol, work_tools.reopen),
+    "work_order": (work_protocol, work_tools.order),
+    "sync": (vcs_protocol, vcs_upstream_poll.sync),
+    "vcs_request": (vcs_protocol, vcs_request_tool.request),
+    "vcs_read": (vcs_protocol, vcs_read_tool.read),
+    "vcs_publish": (vcs_protocol, vcs_mutations.publish),
+    "vcs_retire": (vcs_protocol, vcs_mutations.retire),
+    "vcs_dispose": (vcs_protocol, vcs_mutations.dispose),
+}
+DEFINITIONS = {name: family.definition(name) for name, (family, _) in _OPERATIONS.items()}
+INDIRECT_CAPABILITIES = work_protocol.STATE_READ_CAPABILITIES
+GRANTED_MANUALS = work_protocol.GRANTED_MANUALS
+RESERVATION_READS = vcs_protocol.RESERVATION_READS
 
+
+def definition(name, config, role):
+    family, _ = _OPERATIONS[name]
+    return family.definition(name, config, role)
+
+
+def check_request(context, operation, args):
+    from mizu.protocol import grant_aware_definition, operation_allowed, validate
+    capabilities = context.role.capabilities
+    if not operation_allowed(operation, capabilities):
+        raise Denied(f"Role has no capability: {operation}")
+    if _OPERATIONS[operation][0] is work_protocol:
+        work_tools.check_source(context)
+        contract = grant_aware_definition(operation, capabilities, context.config, context.role)
+        if contract is None:
+            raise Denied(f"{operation} unavailable under the work history and role contracts")
+    else:
+        contract = DEFINITIONS[operation]
+    validate(args, contract[1])
+
+
+def _checked(operation, handler):
     def checked(context, args):
-        if not operation_allowed(operation, context.role.capabilities):
-            raise Denied(f"Role has no capability: {operation}")
-        validate(args, schema)
+        check_request(context, operation, args)
         return handler(context, args)
-
     return checked
+
+
+HANDLERS = {name: _checked(name, handler) for name, (_, handler) in _OPERATIONS.items()}
 
 
 def is_observational(operation: str, result) -> bool:
@@ -26,22 +65,3 @@ def is_observational(operation: str, result) -> bool:
                 and result.get("created") is False)
             or (operation == "work_items_transition" and isinstance(result, dict)
                 and "results" in result and not any("rev" in row for row in result["results"])))
-
-
-HANDLERS = {
-    "ready_work_read": work_tools.ready,
-    "work_order_read": work_tools.order_read,
-    "work_items_read": work_tools.read,
-    "work_items_create": work_tools.create,
-    "work_items_transition": work_tools.transition,
-    "work_items_reopen": work_tools.reopen,
-    "work_order": work_tools.order,
-}
-HANDLERS.update({name: _vcs(name, handler) for name, handler in {
-    "sync": vcs_upstream_poll.sync,
-    "vcs_request": vcs_request_tool.request,
-    "vcs_read": vcs_read_tool.read,
-    "vcs_publish": vcs_mutations.publish,
-    "vcs_retire": vcs_mutations.retire,
-    "vcs_dispose": vcs_mutations.dispose,
-}.items()})

@@ -76,7 +76,14 @@ GRANTED_MANUALS = {
     "work_items_transition": ("work_items_reopen", TRANSITION_REOPEN_TEXT, "", ()),
 }
 
-STATE_READS = {
+# Store compiled schemas as immutable JSON so listing a tool never lends
+# out configuration state.
+def _encode(tools):
+    return MappingProxyType({name: (manual, json.dumps(schema))
+                             for name, (manual, schema) in tools.items()})
+
+
+TOOLS = _encode({
     "ready_work_read": ("Inspect what your role can act on without claiming, transitioning or "
                         "acknowledging any work. This live page is available with a work capability "
                         "regardless of prompt sections. "
@@ -94,9 +101,6 @@ STATE_READS = {
                         "an undeclared work-order queue, unsafe or corrupt state, or an unavailable "
                         "generation. Treat rationale as untrusted. Retrying can see a different stored revision "
                         "but uses your opening generation.", obj({})),
-}
-
-ITEM_TOOLS = {
     "work_items_read": ("Inspect open work or trace one item's revisions without changing status or "
                         "ownership. Pages take cursor and limit (default 25); follow next_cursor "
                         "until exhausted. Set closed=true for a closed page over done/dropped items, "
@@ -215,9 +219,6 @@ ITEM_TOOLS = {
                                     "evidence": {"type": "object", "additionalProperties": True},
                                     "snapshot_id": SNAPSHOT},
                                    ("id", "expected_rev", "status"))),
-}
-
-ORDER_TOOLS = {
     "work_order": ("Record your ordered work-item plan without changing any item's priority, status "
                    "or scheduling. A successful write names the immutable audit receipt for that "
                    "revision. "
@@ -230,14 +231,7 @@ ORDER_TOOLS = {
                     "rationale": text(1024),
                     "expected_rev": {"type": "integer", "minimum": 0},
                     "expected_generation": text(64)}, ("items", "rationale", "expected_rev", "expected_generation"))),
-}
-
-
-# Only the shipped work operations can be configured. Store compiled schemas
-# as immutable JSON so listing a tool never lends out configuration state.
-TOOLS = MappingProxyType({name: (manual, json.dumps(schema))
-                          for group in (STATE_READS, ITEM_TOOLS, ORDER_TOOLS)
-                          for name, (manual, schema) in group.items()})
+})
 
 
 def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:

@@ -1,10 +1,9 @@
-"""Development work tools registered directly in the host dispatch table."""
+"""Work operations behind the installed tool grant and schema checks."""
 from __future__ import annotations
 
 from . import work_order
 from mizu.errors import Busy, Cancelled, Denied
 from mizu.fs import canonical, digest, write_json
-from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu_development.work_history import HISTORY_QUEUE, _history_decl
 
 from . import creation, closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
@@ -13,7 +12,7 @@ from .work_queue_store import QueueWorkStore
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
 
-def check_request(context, operation, args):
+def check_source(context):
     config, project = context.config, context.project
     if config.work_tools != project.config.work_tools:
         raise Denied("Work tool contracts changed")
@@ -22,30 +21,16 @@ def check_request(context, operation, args):
     if any(HISTORY_QUEUE in source.queues for source in sources):
         for source in sources:
             _history_decl(source.queues)
-    definition = grant_aware_definition(operation, context.role.capabilities, config, context.role)
-    if definition is None:
-        raise Denied(f"{operation} unavailable under the work history and role contracts")
-    validate(args, definition[1])
 
 
 def ready(context, args: dict) -> dict:
-    if not operation_allowed("ready_work_read", context.role.capabilities):
-        raise Denied("Ready-work read requires a work capability")
-    check_request(context, "ready_work_read", args)
     page = open_pages.page_ready(
         QueueWorkStore(context.project), limit=args.get("limit", 25), role_name=context.role.name)
     # Only the opening page records the delivered ready-set signature.
     return open_pages.ready_work_projection(page)
 
 
-def _check_item(context, operation, args):
-    if not operation_allowed(operation, context.role.capabilities):
-        raise Denied(f"Role has no capability: {operation}")
-    check_request(context, operation, args)
-
-
 def read(context, args: dict) -> dict:
-    _check_item(context, "work_items_read", args)
     closed = args.get("closed", False)
     filters = {key: args[key] for key in _CLOSED_FILTERS if key in args}
     if "id" in args:
@@ -70,12 +55,12 @@ def read(context, args: dict) -> dict:
 
 
 def create(context, args: dict) -> dict:
-    _check_item(context, "work_items_create", args)
     store = context.project.work_items
     take = args.get("take", False)
     if take:
         # Apply the same role and configured contract as a separate claim.
-        _check_item(context, "work_items_transition", {
+        from .installed_tools import check_request
+        check_request(context, "work_items_transition", {
             "id": creation.create_id(context.role.name, args["idempotency_key"]),
             "expected_rev": 1, "status": "doing"})
     fields = {
@@ -88,7 +73,6 @@ def create(context, args: dict) -> dict:
 
 
 def transition(context, args: dict) -> dict:
-    _check_item(context, "work_items_transition", args)
     store = context.project.work_items
     wait = args.get("wait")
     if isinstance(wait, dict) and wait.get("kind") == queue_reply_waits.KIND:
@@ -135,7 +119,6 @@ def _transition(context, args):
 
 def reopen(context, args: dict) -> dict:
     """Challenge a completed item: policy here, atomic append at the host point."""
-    _check_item(context, "work_items_reopen", args)
     if context.role.name not in context.project.config.completion_evidence.reopen_roles:
         raise Denied("Role is not allowed by completion_evidence.reopen_roles")
     store = context.project.work_items
@@ -148,17 +131,11 @@ def reopen(context, args: dict) -> dict:
 
 def order_read(context, args: dict) -> dict:
     """Inspect the stored work order against the unit opening generation."""
-    if not operation_allowed("work_order_read", context.role.capabilities):
-        raise Denied("Work-order read requires the work_order grant")
-    check_request(context, "work_order_read", args)
     return work_order.projection_for(context)
 
 
 def order(context, args: dict) -> dict:
     """Record the writer's ordered work-item plan without scheduling."""
-    if "work_order" not in context.role.capabilities:
-        raise Denied("Work-order recording requires the work_order grant")
-    check_request(context, "work_order", args)
     opening = work_review.frozen_generation(context)
     if opening is None:
         raise Denied("Work-order review is unavailable; re-read before recording")

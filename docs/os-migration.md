@@ -180,18 +180,16 @@ Wait grammar, registration, validation and readiness (transferred):
   It hashes and writes the same bounded canonical bytes and checks imported
   publication bindings under the acceptance lock before installation.
 
-- `protocol.py` composes the shipped `mizu_development.work_protocol` and
-  `mizu_development.vcs_protocol` definitions in wire order, including work-order tools, inherited read
-  grants, reopen guidance, CI coverage and finish wait text. The VCS policy identifies
-  paired artifact byte pages that carry their own frame-safe continuation.
-  Both packages use `mizu.tool_schema` constructors; validation stays in the host.
-  The [work tool contracts](configuration.md#work-tool-contracts) can
-  narrow those shapes without changing the history queue declaration.
-
-- The host merges `mizu_development.installed_tools.HANDLERS` into its dispatch
-  table for work items, ready reads, work orders and VCS operations. These handlers check
-  grants and validate the installed schema even on direct calls. The same
-  policy classifies reads and exact creation retries as non-progress.
+- `mizu_development.installed_tools` pairs each operation with its protocol
+  and handler. The host imports one set of shipped wire definitions for
+  historical reads and delegation fences, derives listings under the loaded
+  configuration, and installs grant-checked handlers from the same table.
+  This composition is still statically bound to the development package.
+  Both packages use `mizu.tool_schema` constructors and host validation.
+  Direct dispatch checks the same grants as transport dispatch, including
+  inherited reads and the claim inside creation. The [work tool contracts](configuration.md#work-tool-contracts)
+  narrow the wire shapes without changing the history queue declaration.
+  The development policy classifies reads and exact creation retries as non-progress.
   Reopening also checks the role's
   capability and allowlist; ready reads check work authority and leave the
   opening signature untouched. CI request diagnostics decorate transition

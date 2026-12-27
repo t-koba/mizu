@@ -58,11 +58,15 @@ class StateReadTests(Fixture):
         self.assertFalse(operation_allowed("queues", caps))
         self.assertNotIn("mizu_queues", [tool["name"] for tool in tool_definitions(caps)])
 
-    def test_ready_dispatch_checks_grant_and_uses_authenticated_role(self):
+    def test_direct_dispatch_checks_installed_and_inherited_grants(self):
+        from mizu_development import work_protocol, vcs_protocol
+        ctx = self.reader(capabilities=())
+        for op in work_protocol.TOOLS.keys() | vcs_protocol.TOOLS.keys() | {"report_read"}:
+            with self.subTest(operation=op), self.assertRaisesRegex(Denied, "capability|grant"):
+                ctx.dispatch(op, {})
+
+    def test_ready_dispatch_uses_authenticated_role(self):
         with patch.object(open_pages, "page_ready", wraps=open_pages.page_ready) as page:
-            with self.assertRaisesRegex(Denied, "requires a work capability"):
-                self.reader(capabilities=()).dispatch("ready_work_read", {})
-            page.assert_not_called()
             self.reader(capabilities=("work_items_read",)).dispatch("ready_work_read", {})
             page.assert_called_once_with(ANY, limit=25, role_name="worker")
             self.assertIsInstance(page.call_args.args[0], QueueWorkStore)
