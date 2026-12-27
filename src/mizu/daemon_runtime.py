@@ -16,7 +16,6 @@ from .project import Project
 from .role_admission import should_run, wake_rule_deadline
 from mizu_development.finish import WakeBase
 from . import scoped_pause
-from mizu_development import vcs_poll
 
 
 def _config_stamp(config) -> tuple:
@@ -60,7 +59,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
 
     ``one_shot``, when given, receives the candidates that are one-shot wake
     facts (a due delivery, a check or explicit wait, a pause end). Periodic
-    VCS-poll and probe deadlines are hints to look, not facts that should lift
+    poll and probe deadlines are hints to look, not facts that should lift
     a waiting unit's bound, so they are not included.
     """
     now_mono = time.monotonic()
@@ -167,7 +166,8 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
         # External sources cannot notify the host. Their poll deadline
         # remains independent of snapshot availability.
         try:
-            delay = vcs_poll.next_delay(config, project, now_wall)
+            source = config.poll_source
+            delay = source.next_delay(config, project, now_wall) if source else None
             if delay is not None:
                 candidates.append(now_mono + delay)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
@@ -211,7 +211,6 @@ def daemon(config: Config, name: str, role_name: str) -> None:
         with contextlib.ExitStack() as lock_scope, \
                 lock(config.data / "locks" / f"daemon-{name}-{role_name}.lock", blocking=False):
             lock_scope.enter_context(config.runtime_policy())
-            poll_state: dict = {}
             ordinary_after = 0.0
             policy = None
             delivery_cache: dict = {}
@@ -274,6 +273,10 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                         if project is not None:
                             project.close()
                             project = None
+                        # A reloaded policy can change sources even at the same file stamp.
+                        readiness_memo.clear()
+                        delivery_cache.clear()
+                        poll_state = {}
                         project = Project(config, name)
                     else:
                         project.refresh_settings()
@@ -282,14 +285,15 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     control = project.control()
                     ready = False
                     # An unarmed or paused project has no work: probes, editor
-                    # ingestion, VCS polling and readiness are skipped entirely.
+                    # ingestion, polling and readiness are skipped entirely.
                     if control.get("armed") and not control.get("paused"):
                         probe = service_due(config, name, stop)
                         if probe is not None:
                             print(json.dumps(probe, ensure_ascii=False), flush=True)
                         editor.ingest(project)
-                        for event in vcs_poll.tick(config, project, poll_state, now=time.time()):
-                            print(json.dumps(event, ensure_ascii=False), flush=True)
+                        if source := config.poll_source:
+                            for event in source.tick(config, project, poll_state, now=time.time()):
+                                print(json.dumps(event, ensure_ascii=False), flush=True)
                         if policy == "signals":
                             # Admission reads may scan retained records. A
                             # negative result is reused only while the state

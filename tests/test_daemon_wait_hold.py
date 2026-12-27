@@ -39,6 +39,8 @@ class WaitingHoldTests(Fixture):
         ``vcs_poll`` seeds the periodic VCS-poll deadline, which is not a
         one-shot wake fact.
         """
+        if vcs_poll:
+            self.enable_ci_polling()
         config = dataclasses.replace(
             self.config,
             limits=dataclasses.replace(self.config.limits, cooldown_seconds=5),

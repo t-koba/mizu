@@ -57,6 +57,14 @@ class DriverSettings:
     work_tools: tuple[tuple[str, str, str], ...] = ()
 
     @property
+    def poll_source(self):
+        from .vcs_poll_policy import vcs_poll_enabled
+        if vcs_poll_enabled(self):
+            from . import vcs_poll
+            return vcs_poll
+        return None
+
+    @property
     def workspace_projection(self):
         if self.vcs_declared:
             from . import vcs

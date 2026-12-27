@@ -6,8 +6,8 @@ from mizu.fs import atomic_write, canonical, loads_finite, lock, read_bytes, rea
 from . import ci_waits, work_wait_results
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
 from .ci_polling import poll_ci
-from .vcs_poll_policy import (upstream_fetch_due, vcs_poll_enabled,
-                              vcs_poll_interval, vcs_poll_proposals_enabled)
+from .vcs_poll_policy import (upstream_fetch_due, vcs_poll_interval,
+                              vcs_poll_proposals_enabled)
 from .vcs_poll_state import refresh_poll_state
 from .vcs_proposal_poll import poll_proposals
 from .vcs_upstream_poll import poll_upstream
@@ -18,8 +18,6 @@ POLL_LOCK_NAME = "vcs-poll.lock"
 
 def next_delay(config, project, now: float) -> float | None:
     """Sleep until the earliest active poll, allowing for clock rollback."""
-    if not vcs_poll_enabled(config):
-        return None
     interval = vcs_poll_interval(config)
     try:
         polled = read_json(project.root / POLL_STATE_FILE, {})
@@ -40,8 +38,6 @@ def next_delay(config, project, now: float) -> float | None:
 
 
 def tick(config, project, state: dict, *, now: float) -> list:
-    if not vcs_poll_enabled(config):
-        return []
     return poll_project_vcs(config, project, state, now=now, interval=vcs_poll_interval(config))
 
 

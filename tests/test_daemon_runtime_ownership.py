@@ -624,6 +624,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
         import json
         import tempfile
         from mizu_development.ci_observation import POLL_STATE_FILE
+        self.enable_ci_polling(poll_interval_seconds=300)
         mono, wall = 1000.0, 2000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -646,9 +647,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
                   patch.object(daemon_runtime.time, "time", return_value=wall),
                   patch("mizu.probes.next_deadline", return_value=None),
                   patch.object(daemon_runtime.check_jobs, "deferral", return_value=None),
-                  patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None),
-                  patch.object(vcs_poll, "vcs_poll_enabled", return_value=True),
-                  patch.object(vcs_poll, "vcs_poll_interval", return_value=300.0)):
+                  patch.object(daemon_runtime.queue_facts, "next_delivery_at", return_value=None)):
                 # Never polled: due now (one-second floor).
                 self.assertEqual(daemon_runtime._wake_deadline(
                     self.config, Stub(), "sample", "worker", 0.0), 1001.0)

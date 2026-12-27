@@ -2,7 +2,7 @@
 import dataclasses
 import json
 from contextlib import nullcontext
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 from support import Fixture
 from mizu.errors import ConfigError
@@ -49,8 +49,6 @@ class DaemonProjectTests(Fixture):
               patch("mizu.daemon_runtime.Project", side_effect=construct),
               patch("mizu.daemon_runtime.should_run", side_effect=ready_side_effect,
                     return_value=False) as ready,
-              patch("mizu_development.vcs_poll.vcs_poll_enabled", return_value=True),
-              patch("mizu_development.vcs_poll.vcs_poll_interval", return_value=1),
               patch("mizu_development.vcs_poll.poll_project_vcs", return_value=[]) as poll,
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
@@ -125,12 +123,18 @@ class DaemonProjectTests(Fixture):
                 self.assertEqual(len(events), 2)
                 self.assertTrue(all(event["event"] == "run_deferred" for event in events))
 
-    def test_data_directory_change_still_requires_restart(self):
+    def test_reload_rebinds_polling_and_admission_but_not_data_directory(self):
+        disabled = self.config
+        self.enable_ci_polling()
         changed = dataclasses.replace(self.config, data=self.root / "other-data")
-        projects, ready, poll, output = self.run_polls([self.config, changed])
-        self.assertEqual(len(projects), 1)
-        self.assertEqual(ready.call_count, 1)
-        self.assertEqual(poll.call_count, 1)
+        projects, ready, poll, output = self.run_polls([self.config, disabled, self.config, changed])
+        self.assertEqual(len(projects), 3)
+        self.assertEqual(ready.call_count, 3)
+        first, resumed = poll.call_args_list
+        self.assertIs(first.args[1], projects[0])
+        self.assertIs(resumed.args[1], projects[2])
+        # Only durable shared observations survive disabling the source.
+        self.assertIsNot(first.args[2], resumed.args[2])
         event = json.loads(output.call_args.args[0])
         self.assertEqual(event["event"], "run_deferred")
         self.assertEqual(event["error"], "Changing data_dir requires a daemon restart")

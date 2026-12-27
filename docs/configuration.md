@@ -2886,7 +2886,9 @@ then `verify` and publish. No silent auto-merge runs in the mechanism.
 
 Daemon polling is an explicit opt-in (`poll_enabled = true` plus a
 configured `command` and host-only `wait_driver`); by default the daemon never
-spawns either provider program. Receipt-backed CI status and proposal reads
+schedules a poll deadline or spawns either provider program. A changed
+configuration reopens the project with fresh polling and admission caches;
+shared observations and timestamps remain on disk. Receipt-backed CI status and proposal reads
 use only `wait_driver`, with its configured timeout no greater than
 `poll_status_timeout_seconds`; they never fall back to the generic VCS
 command. Other VCS poll operations retain their existing adapter route.
