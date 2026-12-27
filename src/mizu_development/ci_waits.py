@@ -505,10 +505,10 @@ def _items(store, *, visible_to=None, include_blocked_since=False):
             yield item
 
 
-def _poll_items(store):
+def _poll_items(store, holder=None):
     """Use the complete work-history index, retaining the source-view fallback."""
-    indexed = store.receipt_wait_items(wait_kinds=KINDS)
-    return _items(store) if indexed is None else indexed
+    indexed = store.receipt_wait_items(wait_kinds=KINDS, holder=holder)
+    return _items(store, visible_to=holder) if indexed is None else indexed
 
 
 def _path(store, item):
@@ -1123,7 +1123,7 @@ def _shared_ack_corrupt(store, item):
 def _shared_page(store, role, *, limit=10, persist, persist_notices=True):
     state = readiness_init(store, role, limit=limit)
     # Pure reads must not create or advance the derived receipt-wait index.
-    for item in (_poll_items(store) if persist else _items(store)):
+    for item in (_poll_items(store, role) if persist else _items(store, visible_to=role)):
         if item["holder"] == role:
             _select(state, store, item, sync=persist, persist_notices=persist_notices)
     return _page(state, persist=persist)

@@ -136,8 +136,8 @@ def normalize(store, value, *, stored=False):
     return {**value, **endpoints}
 
 
-def _items(store):
-    for item in store.current_items(statuses=lifecycle.HOLDING):
+def _items(store, holder=None):
+    for item in store.current_items(statuses=lifecycle.HOLDING, wait_kinds=(KIND,), holder=holder):
         if (item.get("wait") or {}).get("kind") == KIND:
             yield item
 
@@ -266,8 +266,8 @@ def retire_queue_source(store, item):
 def _candidates(store, role, *, limit):
     shared = shared_store(store)
     selected = []
-    indexed = store.receipt_wait_items(wait_kinds=(KIND,))
-    items = _items(store) if indexed is None else indexed
+    indexed = store.receipt_wait_items(wait_kinds=(KIND,), holder=role)
+    items = _items(store, role) if indexed is None else indexed
     for item in items:
         if item["holder"] != role:
             continue

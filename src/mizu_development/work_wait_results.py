@@ -814,12 +814,12 @@ def _proposal_observation(store, item: dict) -> dict | None:
     return payload
 
 
-def _direct_wait_items(store):
+def _direct_wait_items(store, role):
     kinds = (*ci_waits.KINDS, proposal_waits.KIND)
-    indexed = store.receipt_wait_items(wait_kinds=kinds)
+    indexed = store.receipt_wait_items(wait_kinds=kinds, holder=role)
     if indexed is not None:
         return indexed
-    return sorted((*ci_waits._items(store), *proposal_waits._items(store)),
+    return sorted(store.current_items(statuses=lifecycle.HOLDING, wait_kinds=kinds, holder=role),
                   key=lambda item: (item["updated_at"], item["id"]))
 
 
@@ -830,7 +830,7 @@ def _mirror_direct_waits(project, *, limit, receipt_lookup, clock, on_error, ite
     store = project.work_items
     if items is None:
         try:
-            items = _direct_wait_items(store)
+            items = _direct_wait_items(store, role)
         except (MizuError, OSError, ValueError, TypeError, RecursionError):
             if on_error is not None:
                 on_error()
@@ -910,13 +910,16 @@ def mirror_page(project, *, cursor=None, limit: int = 10,
     """
     from . import work_current_view
 
-    if queue_role(project.kernel_queues.queues) is None:
+    role = queue_role(project.kernel_queues.queues)
+    if role is None:
         return {"rows": [], "next_cursor": None, "ready": True, "done": True}
     page = work_current_view.receipt_wait_page(project.work_items, cursor=cursor, limit=limit)
     if not page["ready"]:
         return {"rows": [], "next_cursor": page["next_cursor"], "ready": False, "done": False}
     items = []
     for indexed in page["items"]:
+        if indexed["holder"] != role:
+            continue
         item = project.work_items.current(indexed["item"])
         wait = item.get("wait") or {}
         if (item.get("status") in lifecycle.HOLDING

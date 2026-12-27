@@ -123,17 +123,20 @@ class QueueWorkStore(WorkItems):
         return work_rows.projection(item, since, blocked_since, MAX_PROJECTION_BYTES)
 
 
-    def receipt_wait_items(self, *, wait_kinds):
+    def receipt_wait_items(self, *, wait_kinds, holder=None):
         """Stream current receipt waiters from a complete indexed history head.
 
         The sidecar is only an index: its bounded catch-up can return ``None``
         while incomplete so the caller can use the authoritative current view.
-        Every indexed candidate is resolved from its own history chain and
+        The page validates current events before filtering by holder. Every
+        selected candidate is resolved from its own history chain and
         checked against the exact revision, holder, kind and wait digest before
         it is yielded.
         """
         if not isinstance(wait_kinds, (tuple, list)) or not wait_kinds:
             raise Denied("Invalid receipt-wait kind selection")
+        if holder is not None:
+            identifier(holder)
         kinds = tuple(wait_kinds)
         if any(kind not in work_current_view.RECEIPT_WAIT_KINDS for kind in kinds):
             raise Denied("Invalid receipt-wait kind selection")
@@ -147,7 +150,7 @@ class QueueWorkStore(WorkItems):
             nonlocal page
             while True:
                 for entry in page["items"]:
-                    if entry["kind"] not in kinds:
+                    if entry["kind"] not in kinds or (holder is not None and entry["holder"] != holder):
                         continue
                     item = self._head_record(entry["item"], verify_snapshots=True)
                     wait = item.get("wait")

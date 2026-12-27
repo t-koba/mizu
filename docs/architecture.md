@@ -515,7 +515,10 @@ proposal-merge observer use it through `Project.work_items`; it selects current
 candidates but never supplies outcome authority. It catches up sequentially in
 bounded SQLite transactions touching only changed items and the checkpoint.
 Each page seeks by item primary key, revalidates returned rows against their
-source events and checks for superseding revisions. Discovery is pinned to
+source events and checks for superseding revisions. Direct and queued delivery
+filter by that validated holder before replaying full item histories. The stored
+holder, not the role’s current grants, determines whose waits are selected.
+Discovery is pinned to
 `(head_seq, head_id)` and returns no candidates until it reaches that exact
 head; during bounded catch-up the pollers use the authoritative current-item
 view instead. Pruning, gaps, head mismatch or malformed source or index state

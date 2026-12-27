@@ -261,7 +261,7 @@ class ReceiptWaitIndexTests(Fixture):
         with closing(sqlite3.connect(self.index_path())) as db, db:
             db.execute("UPDATE waits SET holder = 'someone-else'")
         with self.assertRaisesRegex(Denied, "Malformed work receipt-wait index"):
-            receipt_wait_page(self.store)
+            ci_waits.delivery(self.store, "worker")  # A forged holder cannot hide this wait.
         self.assertTrue(self.store.audit(repair=True)["repaired"])
         self.assertFalse(self.index_path().exists())
         self.assertEqual(receipt_wait_page(self.store), page)
