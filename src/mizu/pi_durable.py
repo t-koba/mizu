@@ -31,7 +31,7 @@ from .fs import atomic_write, canonical, digest, mkdir, write_json
 from .pi_durable_store import (BACKENDS, RESUME_MODES, complete_run, complete_turn,
                                begin_run, check_grant, grant_digest, latest_opening, load_run,
                                open_store, project_context, prune, prune_generations,
-                               record_turn, retention_candidates, store_path_for)
+                               record_turn, store_path_for)
 from .process import environment, run, stop_note
 from .protocol import tool_definitions
 
@@ -326,11 +326,8 @@ class PiDurableDriver:
                 raise ConfigError("Durable recovery refused: submission identity differs")
             payload["request_id"] = request_id
             reaped = None
-            if policy["retention_days"] is not None:
-                # Reap only other terminal runs: this unit may be continuing
-                # a clean unsealed return. Accounting is reported, not silent.
-                candidates = retention_candidates(conn, retention_days=policy["retention_days"])
-                reaped = prune(conn, [key for key in candidates if key != run_key], dry_run=False)
+            if policy["retention_days"]:
+                reaped = prune(conn, retention_days=policy["retention_days"], current_run=run_key, dry_run=False)
             if context.cancelled():
                 complete_run(conn, run_key, {"cancelled": True}, status="cancelled")
                 context.check_deadlines()

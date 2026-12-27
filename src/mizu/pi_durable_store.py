@@ -21,7 +21,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .errors import AuthorityGrantMismatch, ConfigError
-from .fs import DIGEST, canonical, digest, managed_directory, mkdir
+from .fs import DIGEST, canonical, digest, loads_finite, managed_directory, mkdir, unique_object
 
 BACKENDS = ("sqlite",)
 RESUME_MODES = ("compatible", "fresh")
@@ -56,6 +56,27 @@ _TERMINAL_RUN = ("completed", "interrupted", "cancelled")
 _TERMINAL_TURN = ("completed", "cancelled")
 
 
+# Do not materialize unbounded or non-text results from a damaged store.
+_RESULT = f"""CASE WHEN typeof(result_json)='text'
+             AND length(CAST(result_json AS BLOB)) <= {MAX_PAYLOAD_BYTES}
+             THEN result_json END"""
+
+
+def _settled(state, result, terminal):
+    if state not in terminal or not isinstance(result, str):
+        return False
+    try:
+        return isinstance(loads_finite(result, object_pairs_hook=unique_object), dict)
+    except ValueError:
+        return False
+
+
+def _turns_settled(conn, key=None):
+    query = f"SELECT state, {_RESULT} FROM durable_turns"
+    rows = conn.execute(query) if key is None else conn.execute(query + " WHERE run_key=?", (key,))
+    return all(_settled(state, result, _TERMINAL_TURN) for state, result in rows)
+
+
 def _reader(path: Path):
     """Read the named database including committed WAL entries, without waiting.
 
@@ -76,8 +97,9 @@ def generation_terminal(directory: Path) -> bool:
             return False
         with _reader(directory / "store.sqlite") as conn:
             conn.execute("BEGIN")
-            return (all(status in _TERMINAL_RUN for status, in conn.execute("SELECT status FROM durable_runs"))
-                    and all(state in _TERMINAL_TURN for state, in conn.execute("SELECT state FROM durable_turns")))
+            runs = conn.execute(f"SELECT status, {_RESULT} FROM durable_runs")
+            return (all(_settled(status, result, _TERMINAL_RUN) for status, result in runs)
+                    and _turns_settled(conn))
     except (OSError, ValueError, sqlite3.Error):
         return False
 
@@ -95,7 +117,7 @@ def prune_generations(data_dir: Path, *, project: str, role: str,
     future-valued, or otherwise uninspectable generations are retained
     for the operator;
     time-based reaping stays the separate per-store
-    ``retention_candidates``/``prune`` policy, never this path.
+    ``prune`` policy, never this path.
     Bounds: one session key, older generations only, whole directories;
     symlinks and non-directories are never touched. Trust: local
     operator state only. Failure: a missing role directory is nothing
@@ -170,7 +192,7 @@ def open_store(path: Path) -> sqlite3.Connection:
         payload_json TEXT NOT NULL, result_json TEXT,
         state TEXT NOT NULL,
         UNIQUE(run_key, seq))""")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_run ON durable_turns(run_key)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_age ON durable_runs(updated_at)")
     conn.commit()
     return conn
 
@@ -264,7 +286,7 @@ def complete_turn(conn: sqlite3.Connection, run_key: str, seq: int, result: dict
 
 
 def complete_run(conn: sqlite3.Connection, run_key: str, result: dict, status: str = "completed") -> None:
-    if status not in ("completed", "interrupted", "cancelled"):
+    if status not in _TERMINAL_RUN:
         raise ConfigError("Unknown durable run status")
     conn.execute("UPDATE durable_runs SET status=?, updated_at=?, result_json=? WHERE run_key=?",
                  (status, time.time(), _bounded_json(result), run_key))
@@ -304,59 +326,26 @@ def project_context(conn: sqlite3.Connection, run_key: str) -> dict:
     return summary
 
 
-def retention_candidates(conn: sqlite3.Connection, *, retention_days: int, now: float | None = None) -> list[str]:
-    """Terminal-store candidates older than retention_days.
+def prune(conn: sqlite3.Connection, *, retention_days: int, current_run: str,
+          dry_run: bool = True) -> dict:
+    """Preview or retire settled runs. A preview never authorizes deletion.
 
-    Unfinished, unknown, or otherwise unverifiable runs are always retained;
-    candidates need a known terminal run and turn state plus a recorded,
-    bounded JSON-object result. 0 disables time-based reaping.
+    Apply takes the SQLite writer slot before selecting so a new turn cannot
+    race the age and settlement checks. The caller's own run may be resuming.
     """
-    if not retention_days:
-        return []
-    now = time.time() if now is None else now
-    cutoff = now - retention_days * 86400
-    rows = conn.execute(
-        "SELECT run_key FROM durable_runs "
-        "WHERE status IN ('completed','cancelled','interrupted') "
-        "AND result_json IS NOT NULL AND updated_at < ?", (cutoff,)).fetchall()
-    # Reference protection: unknown/future turn states and incomplete results
-    # remain recovery evidence, just as they do during generation pruning.
-    terminal_placeholders = ",".join("?" for _ in _TERMINAL_TURN)
-    kept = []
-    for (key,) in rows:
-        result_row = conn.execute("SELECT result_json FROM durable_runs WHERE run_key=?", (key,)).fetchone()
-        if result_row is None or not isinstance(result_row[0], str):
-            continue
-        result_json = result_row[0]
-        try:
-            if len(result_json.encode("utf-8")) > MAX_PAYLOAD_BYTES:
-                continue
-            if not isinstance(json.loads(result_json), dict):
-                continue
-        except (UnicodeEncodeError, ValueError, RecursionError):
-            continue
-        unsettled = conn.execute(
-            f"SELECT 1 FROM durable_turns WHERE run_key=? "
-            f"AND (state IS NULL OR state NOT IN ({terminal_placeholders})) LIMIT 1",
-            (key, *_TERMINAL_TURN)).fetchone()
-        if unsettled is None:
-            kept.append(key)
-    return sorted(kept)
-
-
-def prune(conn: sqlite3.Connection, run_keys: list[str], *, dry_run: bool = True) -> dict:
-    """Explicit terminal-store cleanup with dry-run/accounting.
-
-    Dry-run reports candidates and bytes without deleting. Apply deletes
-    only the named terminal candidates.
-    """
-    total_bytes = 0
-    for (payload,) in conn.execute("SELECT result_json FROM durable_runs").fetchall():
-        total_bytes += len((payload or "").encode())
-    if dry_run:
-        return {"dry_run": True, "candidates": sorted(run_keys), "store_bytes": total_bytes}
-    for key in run_keys:
-        conn.execute("DELETE FROM durable_turns WHERE run_key=?", (key,))
-        conn.execute("DELETE FROM durable_runs WHERE run_key=?", (key,))
-    conn.commit()
-    return {"dry_run": False, "removed": sorted(run_keys), "store_bytes": total_bytes}
+    keys = []
+    if retention_days:
+        conn.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        with conn:
+            cutoff = time.time() - retention_days * 86400
+            rows = conn.execute(f"""
+                SELECT run_key, status, {_RESULT} FROM durable_runs
+                WHERE updated_at < ? AND run_key != ?
+            """, (cutoff, current_run))
+            keys = [key for key, status, result in rows
+                    if _settled(status, result, _TERMINAL_RUN) and _turns_settled(conn, key)]
+            if not dry_run:
+                for key in keys:
+                    conn.execute("DELETE FROM durable_turns WHERE run_key=?", (key,))
+                    conn.execute("DELETE FROM durable_runs WHERE run_key=?", (key,))
+    return {"dry_run": dry_run, "candidates" if dry_run else "removed": sorted(keys)}

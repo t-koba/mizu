@@ -1698,9 +1698,13 @@ current dispatch-order counter; the next persistent dispatch starts a reset-dist
 measurement sequence, so retained old and new run evidence cannot be paired together.
 Usage and age rotation bounds still apply to every engine. On first opening a
 rotated persistent pi-durable store, Mizu checks older generations of that
-session in place. Only stores with known terminal run and turn states are
-removed. Inspection reads committed SQLite state, including the write-ahead
-log, without waiting on a busy store. Unverifiable generations are retained.
+session in place. Inspection reads committed SQLite state, including the
+write-ahead log, without waiting on a busy store. Unverifiable generations
+are retained. Both generation cleanup and time-based retention require known
+terminal states and bounded JSON object results for every affected run and
+turn. With `durable_retention_days` enabled, dispatch selects and deletes
+expired runs in one SQLite write transaction, excluding the current run
+even when it is continuing a completed turn.
 
 Request prefix and cache partition (Pi, no configuration key). The request
 prefix is the tool definitions, then the system prompt (fixed preamble, a

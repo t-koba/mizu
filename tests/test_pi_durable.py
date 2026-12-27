@@ -10,8 +10,7 @@ from mizu.errors import AuthorityGrantMismatch, ConfigError, LimitExceeded, Mode
 from mizu.engine_config import rotate_session, rotation_due, session_generation
 from mizu.pi_durable_store import (begin_run, check_grant, complete_run, complete_turn,
                                    grant_digest, load_run, open_store, project_context,
-                                   prune, prune_generations, record_turn, retention_candidates,
-                                   store_path_for)
+                                   prune, prune_generations, record_turn, store_path_for)
 
 
 def successful_dispatch(context, settings, model, *args):
@@ -846,7 +845,10 @@ class PolicyTests(Fixture):
             self.assertIsNone(driver.opening_history(context, directory))
             complete_turn(conn, "next", 1, {}, state="cancelled")
             complete_run(conn, "next", {}, status="cancelled")
-            prune(conn, ["next"], dry_run=False)
+            conn.execute("UPDATE durable_runs SET updated_at=0 WHERE run_key='next'")
+            conn.commit()
+            report = prune(conn, retention_days=1, current_run=context.run_dir.name, dry_run=False)
+            self.assertEqual(report["removed"], ["next"])
             self.assertIsNone(driver.opening_history(context, directory))
         finally:
             conn.close()
@@ -1455,6 +1457,9 @@ class StoreTests(unittest.TestCase):
             old = time.time() - 90 * 86400
             rows = (
                 ("done", "completed", '{"x":1}'),
+                ("current", "completed", '{}'),
+                ("reopened", "completed", '{}'),
+                ("bad-turn", "completed", '{}'),
                 ("active", "active", None),
                 ("unknown-turn", "completed", '{"x":1}'),
                 ("future-turn", "completed", '{"x":1}'),
@@ -1464,21 +1469,21 @@ class StoreTests(unittest.TestCase):
             for key, status, result in rows:
                 conn.execute("INSERT INTO durable_runs(run_key, session_key, project, role, grant_digest, status, created_at, updated_at, result_json) VALUES(?,?,?,?,?,?,?,?,?)",
                              (key, "s", "p", "r", "g", status, old, old, result))
-            for key, state in (("unknown-turn", "unknown"), ("future-turn", "future-pending")):
-                conn.execute("INSERT INTO durable_turns(run_key, seq, kind, payload_json, state) VALUES(?,?,?,?,?)",
-                             (key, 1, "prompt", '{"a":1}', state))
+            for key, state, result in (("unknown-turn", "unknown", '{}'),
+                                       ("future-turn", "future-pending", '{}'),
+                                       ("bad-turn", "completed", None)):
+                conn.execute("INSERT INTO durable_turns(run_key, seq, kind, payload_json, state, result_json) "
+                             "VALUES(?,?,?,?,?,?)", (key, 1, "prompt", '{}', state, result))
             conn.commit()
-            self.assertEqual(retention_candidates(conn, retention_days=0, now=time.time()), [])
-            candidates = retention_candidates(conn, retention_days=31, now=time.time())
-            self.assertEqual(candidates, ["done"])
-            preview = prune(conn, candidates, dry_run=True)
-            self.assertTrue(preview["dry_run"])
-            self.assertEqual(preview["candidates"], ["done"])
-            applied = prune(conn, candidates, dry_run=False)
+            self.assertEqual(prune(conn, retention_days=0, current_run="current")["candidates"], [])
+            preview = prune(conn, retention_days=31, current_run="current")
+            self.assertEqual(preview["candidates"], ["done", "reopened"])
+            record_turn(conn, "reopened", 1, "prompt", {})
+            applied = prune(conn, retention_days=31, current_run="current", dry_run=False)
             self.assertEqual(applied["removed"], ["done"])
-            self.assertIsNone(load_run(conn, "done"))
-            for key in ("active", "unknown-turn", "future-turn", "missing-result", "malformed-result"):
-                self.assertIsNotNone(conn.execute("SELECT 1 FROM durable_runs WHERE run_key=?", (key,)).fetchone())
+            self.assertEqual({key for key, in conn.execute("SELECT run_key FROM durable_runs")},
+                             {row[0] for row in rows} - {"done"})
+            self.assertEqual(load_run(conn, "reopened")["turns"][0]["state"], "started")
             conn.close()
 
 
