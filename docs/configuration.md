@@ -1252,10 +1252,11 @@ This table is the operator-visible subset of those fixed bounds:
 | | `MAX_STARTED_EVIDENCE_BYTES` (`evidence_records.py`) | 64 KiB | Hard ceiling for run metadata used only to authorize retained-evidence reads and to trim the configured queue-observation sample; `file_bytes` may lower it |
 | | `MAX_FRAME` (`fs.py`) | 1 MiB | Maximum JSON-RPC message size across bridge and MCP servers |
 | | `MAX_JSON_DEPTH` (`fs.py`) | 64 | Maximum JSON nesting depth `loads_finite` accepts; a deeper document is refused before it is parsed, so the refusal does not follow a runtime's recursion limit |
-| **Editor search** | `MAX_EDITOR_SEARCH_MATCH_CHARS` (`config.py`) | `READ_PAGE_CHARS` (8,192) | Fixed excerpt ceiling, separate from the configured 1,000-character default |
+| **Editor** | `BUNDLE_METADATA_BYTES` (`editor.py`) | 16 MiB | Per-document frame for snapshot, public-source, changes and history JSON at export and read |
+| | `MAX_EDITOR_SEARCH_MATCH_CHARS` (`config.py`) | `READ_PAGE_CHARS` (8,192) | Fixed excerpt ceiling, separate from the configured 1,000-character default |
 | | `EDITOR_SEARCH_SETTINGS_BYTES` (`editor.py`) | 4 KiB | Bounded strict three-integer settings-file read |
-| | `EDITOR_SEARCH_RESPONSE_BYTES` (`editor.py`) | `MAX_FRAME // 4` (256 KiB) | Canonical result cap reserves MCP structured/text duplication and envelope; exhaustion truncates rather than overflowing |
-| | `EDITOR_SEARCH_SKIPPED_BYTES` (`editor.py`) | `EDITOR_SEARCH_RESPONSE_BYTES // 4` (64 KiB) | Diagnostic path sample cannot consume the match-result reserve |
+| | `EDITOR_RESPONSE_BYTES` (`editor.py`) | `MAX_FRAME // 4` (256 KiB) | Canonical result cap reserves MCP structured/text duplication and envelope; large documents page and search truncates |
+| | `EDITOR_SEARCH_SKIPPED_BYTES` (`editor.py`) | `EDITOR_RESPONSE_BYTES // 4` (64 KiB) | Diagnostic path sample cannot consume the match-result reserve |
 | **VCS artifacts** | `MAX_ARTIFACT_FIELD_NAMES` / `MAX_ARTIFACT_FIELD_NAME_CHARS` (`vcs_reads.py`) | 8 / 32 | Bounds the field identifiers a shape refusal may name; values and arbitrary keys are never echoed |
 | **Tool inputs** | `exec` / `experiment` script | 64 KiB | Sandbox command size (`SCRIPT_MAX`) |
 | **Adapter diagnostics** | `ADAPTER_DIAGNOSTIC_BYTES_MAX` (`process.py`) | 8 KiB | Hard ceiling for any configured model-visible stderr excerpt; per-adapter `diagnostic_bytes` may lower it or disable it |

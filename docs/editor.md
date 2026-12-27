@@ -60,6 +60,17 @@ malformed entries, and a dedicated volume quota is needed for total bytes.
 | `get_changes` | Anchored published diff |
 | `write_message` | Append a bounded `title`/`body` message to the outbox; no control authority |
 
+Export refuses to publish a bundle if any snapshot, public-source, changes or
+history JSON document exceeds the capsule's 16 MiB read bound. `list_files`
+pages by path index; `read_file` verifies the whole file (at most 128 KiB).
+
+`get_changes`, `get_status` and `read_file` normally return the requested
+object. If its canonical JSON exceeds 256 KiB, the response instead contains
+`page`, `offset`, `total_bytes` and `next_offset`. Repeat the same call with
+`offset` set to `next_offset` (UTF-8 bytes) until it is null. Concatenate the
+`page` strings in order and parse once as JSON. This preserves the exported
+values, including any truncation already recorded in the diff.
+
 Search accepts a nonempty literal query up to 1,000 characters. The search limits in
 `[editor]` are captured at export time. Only the host uses `queue`; it is never
 exported. Re-export existing bundles that include it in `editor-search.json`.

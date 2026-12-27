@@ -11,7 +11,7 @@ from support import Fixture
 from mizu.cli import _cmd_editor_export
 from mizu.config import (Editor, MAX_EDITOR_SEARCH_MATCH_CHARS, TOML_INTEGER_MAX, load)
 from mizu import daemon_wake, editor as editor_module
-from mizu.editor import (Capsule, EDITOR_SEARCH_RESPONSE_BYTES, EDITOR_SEARCH_SETTINGS_BYTES,
+from mizu.editor import (Capsule, EDITOR_RESPONSE_BYTES, EDITOR_SEARCH_SETTINGS_BYTES,
                          export, export_public_source, serve)
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, PREVIEW_BYTES, READ_PAGE_CHARS, canonical, digest, lock, read_json, write_json
@@ -243,7 +243,7 @@ read = ["role:worker"]
 
     def test_response_budget_includes_matches_skipped_and_real_mcp_envelope(self):
         policy = Editor(TOML_INTEGER_MAX, TOML_INTEGER_MAX, MAX_EDITOR_SEARCH_MATCH_CHARS)
-        self.assertEqual(EDITOR_SEARCH_RESPONSE_BYTES, MAX_FRAME // 4)
+        self.assertEqual(EDITOR_RESPONSE_BYTES, MAX_FRAME // 4)
         capsule = self.capsule({'a': b'needle\n'}, policy)
         # Control-heavy and multibyte payloads exercise JSON escaping; metadata
         # names are synthetic (no host path-length or filename assumptions).
@@ -257,7 +257,7 @@ read = ["role:worker"]
                 with patch.object(capsule, 'read', return_value=text) as read:
                     result = capsule.call('search_files', {'query': 'needle'})
                 self.assertTrue(result['truncated'])
-                self.assertLessEqual(len(canonical(result)), EDITOR_SEARCH_RESPONSE_BYTES)
+                self.assertLessEqual(len(canonical(result)), EDITOR_RESPONSE_BYTES)
                 rows = result['skipped'] if mode == 'skipped' else result['matches']
                 self.assertGreater(len(rows), 0)
                 self.assertLess(len(rows), len(names))
@@ -283,6 +283,40 @@ read = ["role:worker"]
                 for setting in dataclasses.asdict(policy).values():
                     self.assertIn(str(setting), tool['description'])
                 self.assertEqual(tool['inputSchema']['properties']['query']['maxLength'], 1000)
+
+    def test_large_exported_documents_round_trip_through_mcp(self):
+        store = self.project.snapshots
+        content = '\x01雪' * 30000
+        (self.project.workspace / 'app.py').write_bytes(content.encode())
+        goal = '雪' * 180000
+        store.publish(store.create(store.capture_files(self.project.workspace), goal=goal, state='',
+                                   run=None, outcome='wait', summary='example'))
+        bundle = self.root / 'bundle'
+        with patch.object(editor_module, 'BUNDLE_METADATA_BYTES', 1024):
+            with self.assertRaises(LimitExceeded):
+                export(self.project, bundle)
+        self.assertFalse(bundle.exists())
+        export(self.project, bundle)
+        capsule = Capsule(bundle, self.root / 'outbox')
+        for name, args, key, expected in (
+                ('get_changes', {}, 'changes', read_json(bundle / 'changes.json')),
+                ('get_status', {}, 'goal', goal),
+                ('read_file', {'path': 'app.py'}, 'text', content)):
+            requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize'}]
+            offset = 0
+            while offset is not None:
+                params = {'name': name, 'arguments': dict(args, offset=offset)}
+                requests.append({'jsonrpc': '2.0', 'id': '\x00' * 256, 'method': 'tools/call', 'params': params})
+                end = capsule.call(name, params['arguments'])['next_offset']
+                self.assertTrue(end is None or end > offset)
+                offset = end
+            sink = io.BytesIO()
+            serve(bundle, capsule.outbox, input_stream=io.BytesIO(b''.join(map(canonical, requests))),
+                  output_stream=sink)
+            frames = sink.getvalue().splitlines(keepends=True)[1:]
+            self.assertTrue(all(len(frame) <= MAX_FRAME for frame in frames))
+            result = ''.join(json.loads(frame)['result']['structuredContent']['page'] for frame in frames)
+            self.assertEqual(json.loads(result)[key], expected)
 
     def test_get_changes_bundle_json_refuses_depth_and_nonfinite(self):
         bundle = self.root / 'bundle'
