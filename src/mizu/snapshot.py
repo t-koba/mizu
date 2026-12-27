@@ -43,10 +43,7 @@ def pointer_at(root, *, optional=False):
     return pointer
 
 
-def _validate_record_fields(record: dict) -> None:
-    # Lazy: project_config composition reaches back into this module.
-    from mizu_development import project_config as _codec
-
+def _validate_record_fields(record: dict, codec) -> None:
     if "parent" not in record:
         raise Denied("Missing parent snapshot ID")
     parent = record["parent"]
@@ -63,10 +60,13 @@ def _validate_record_fields(record: dict) -> None:
             or (parent is not None and (not up or up[0] != parent))
             or any(not isinstance(sid, str) or not DIGEST.fullmatch(sid) for sid in up)):
         raise Denied("Invalid snapshot ancestry")
+    if "next_step" in record or "progress" in record:
+        if codec is None:
+            raise Denied("Snapshot validation requires a deployment codec")
     if "next_step" in record:
-        _codec.validate_next_step(record["next_step"])
+        codec.validate_next_step(record["next_step"])
     if "progress" in record:
-        _codec.validate_progress(record["progress"], writer=True)
+        codec.validate_progress(record["progress"], writer=True)
     recorded_finish_effects(record)
 
 
@@ -112,7 +112,7 @@ def open_store(root: Path, config, *, create_dirs: bool = True) -> "Snapshots":
     return Snapshots(root, excludes=config.exclude, max_file=limits.file_bytes,
                      max_bytes=limits.snapshot_bytes, max_files=limits.snapshot_files,
                      history_index=limits.history_index, create_dirs=create_dirs, config=config,
-                     projection=config.workspace_projection)
+                     projection=config.workspace_projection, codec=config.deployment)
 
 
 class SnapshotSelection:
@@ -148,9 +148,10 @@ class SnapshotSelection:
 class Snapshots:
     def __init__(self, root: Path, *, excludes: tuple[str, ...], max_file: int,
                  max_bytes: int, max_files: int, history_index: int = 128,
-                 create_dirs: bool = True, config=None, projection=None):
+                 create_dirs: bool = True, config=None, projection=None, codec=None):
         self.projection = projection
         self.config = config
+        self.codec = codec
         self.root = root
         self.excludes = excludes
         self.max_file, self.max_bytes, self.max_files = max_file, max_bytes, max_files
@@ -431,8 +432,6 @@ class Snapshots:
         (no current pointer); explicit IDs must already exist in this store.
         No pointer moves on creation or failure.
         """
-        from mizu_development import project_config as _codec
-
         if parent is _CURRENT_PARENT or parent is None:
             history = self._history_ids()
             if parent is None and history:
@@ -446,7 +445,9 @@ class Snapshots:
         else:
             ancestry = {"depth": 0, "up": []}
         if progress is not None:
-            _codec.validate_progress(progress, writer=True)
+            if self.codec is None:
+                raise Denied("Snapshot progress requires a deployment codec")
+            self.codec.validate_progress(progress, writer=True)
         if author is not None and (not isinstance(author, str) or ID.fullmatch(author) is None):
             raise Denied("Invalid snapshot author")
         record = {**captured, "created_at": now(), "goal": goal,
@@ -465,7 +466,9 @@ class Snapshots:
         if progress is not None:
             record["progress"] = progress
         if next_step is not None:
-            record["next_step"] = _codec.validate_next_step(next_step)
+            if self.codec is None:
+                raise Denied("Snapshot next_step requires a deployment codec")
+            record["next_step"] = self.codec.validate_next_step(next_step)
         record["id"] = digest(canonical(record))
         write_json(self.root / "snapshots" / f"{record['id']}.json", record, exclusive=True)
         return record
@@ -498,9 +501,9 @@ class Snapshots:
                 self.get(record["parent"])
             if yielded_by is not None:
                 pending, finish = pending.extend(self, record, yielded_by)
-                from mizu_development import project_config as _codec
-
-                _codec.authorize_handoff(self.config.roles.get(record["author"]), record, finish)
+                if self.codec is None:
+                    raise Denied("Snapshot handoff requires a deployment codec")
+                self.codec.authorize_handoff(self.config.roles.get(record["author"]), record, finish)
             metadata = pending.metadata()
             # This pointer is the commit point. The manifest and history exist
             # before they can be visible; keep the existing durability order.
@@ -836,7 +839,7 @@ class Snapshots:
         member-by-member during the stream. Only record fields and host
         path policy remain, validated here without rebuilding any map.
         """
-        _validate_record_fields(record)
+        _validate_record_fields(record, self.codec)
         names = record.get("file_names")
         shas = record.get("file_shas")
         if (not isinstance(names, list) or not isinstance(shas, list)
@@ -852,7 +855,7 @@ class Snapshots:
 
     def _validate_manifest_fields(self, snapshot_id: str, record: dict, *, paths: bool = True) -> dict:
         """Shared structural validation, only after content identity is proven."""
-        _validate_record_fields(record)
+        _validate_record_fields(record, self.codec)
         if not isinstance(record.get("files"), dict):
             raise Denied("Invalid snapshot files")
         if digest(canonical(record["files"])) != record.get("code_digest"):
