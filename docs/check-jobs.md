@@ -59,7 +59,7 @@ reusable execution. Only that owner can read its result and logs.
 ## Opt-in disk-backed experiment scratch
 
 Queued custom experiments accept `scratch_paths`, an array of unique names from
-`sandbox.check_cache_paths`. Both `experiment` (`mode=async`) and
+[persistent paths enabled for experiments](configuration.md#staged-persistent-directories). Both `experiment` (`mode=async`) and
 `check_job` (`action=start` with `script`, `commands` or `batch_name`) expose
 it under the existing grants. Names are configured
 top-level artifact directories, not host paths; duplicate, unconfigured and
@@ -382,11 +382,13 @@ release or restore; acknowledgement is delivery/handling, not an archival
 lookup promise. Frozen source obeys
 the existing snapshot size/file/exclusion bounds. Private source/build trees are
 removed after terminal execution; only bounded evidence is retained. Cleanup
-failures retain the tree until operator recovery confirms container removal. Operators may configure `sandbox.check_cache_paths = ["target"]` to preserve
-incremental compiler artifacts. Entries are unique top-level directory names
-and must be excluded from the source snapshot. Verification jobs use all
-configured cache directories; a queued custom experiment may explicitly select
-a subset through `scratch_paths`. Every job using a cache takes the same project
+failures retain the tree until operator recovery confirms container removal.
+
+The optional [development declaration](../examples/development/persistent.toml)
+preserves incremental artifacts in `target`. Exclude all selected paths from
+source snapshots. The `verify` rule stages the entire group for verification;
+the `experiment` rule permits a queued custom experiment to select a subset
+through `scratch_paths`. Either rule may be omitted independently. Every job using a cache takes the same project
 cache exclusion; unrelated checks can pass a cache-blocked job without consuming
 that cache or bypassing the shared compute bound. One project cache owner moves
 selected directories into the frozen workspace and back after clean completion;

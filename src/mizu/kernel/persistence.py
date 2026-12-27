@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import re
 import shutil
 import stat
 from os import stat_result
@@ -38,7 +39,7 @@ MAX_IDENTITY_KEYS = 32
 MAX_STRING = 255
 MAX_MOUNT_RULES = 64
 MODES = ("ro", "rw")
-_DECLARATION_KEYS = frozenset({"identity_from", "identity_value", "mounts"})
+_DECLARATION_KEYS = frozenset({"identity_from", "identity_value", "mounts", "paths"})
 _MOUNT_KEYS = frozenset({"mode", "when"})
 _STATUS = "status.json"
 
@@ -81,6 +82,12 @@ class PersistentDirectory:
     identity_from: tuple[str, ...]
     identity_value: str | None
     mounts: tuple[MountRule, ...]
+    paths: tuple[str, ...] = ()
+
+    def manifest(self) -> dict:
+        return {"name": self.name, "identity_from": self.identity_from,
+                "identity_value": self.identity_value, "paths": self.paths,
+                "mounts": [{"mode": rule.mode, "when": dict(rule.when)} for rule in self.mounts]}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -149,8 +156,20 @@ def parse_persistent(raw: Any) -> Mapping[str, PersistentDirectory]:
             raise ConfigError(f"{where}.mounts must be a list of at most {MAX_MOUNT_RULES} rules")
         mounts = tuple(_mount(rule, f"{where}.mounts[{index}]")
                        for index, rule in enumerate(raw_mounts))
+        paths = spec.get("paths", [])
+        if (not isinstance(paths, list)
+                or any(not isinstance(path, str) or len(path) > MAX_STRING
+                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", path)
+                       for path in paths) or len(set(map(Path, paths))) != len(paths)):
+            raise ConfigError(f"{where}.paths must be unique top-level directory names")
+        if paths:
+            if any(item.paths for item in result.values()):
+                raise ConfigError("Only one persistent directory may stage paths")
+            if identity_from != ("execution",) or any(
+                    rule.mode != "rw" or set(rule.when) != {"kind"} for rule in mounts):
+                raise ConfigError(f"{where}: staged paths require execution identity and rw rules by kind")
         result[name] = PersistentDirectory(name=name, identity_from=identity_from,
-                                           identity_value=identity_value, mounts=mounts)
+                                           identity_value=identity_value, mounts=mounts, paths=tuple(paths))
     return MappingProxyType(result)
 
 

@@ -27,8 +27,8 @@ class ScratchTests(Fixture):
                  for k, v in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles,
             exclude=(*self.config.exclude, 'target', 'cache'),
-            sandbox=dataclasses.replace(self.config.sandbox,
-                check_cache_paths=('target', 'cache'), check_reuse=True))
+            persistent=self.storage('target', 'cache'),
+            sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
         self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config)
@@ -55,8 +55,7 @@ class ScratchTests(Fixture):
                 check_jobs.submit(ctx, 'compile', scratch_paths=names)
         from mizu.sandbox import scratch_selection
         many = tuple('cache' + str(index) for index in range(33))
-        too_many = dataclasses.replace(self.config, sandbox=dataclasses.replace(
-            self.config.sandbox, check_cache_paths=many))
+        too_many = dataclasses.replace(self.config, persistent=self.storage(*many))
         with self.assertRaises(Denied):
             scratch_selection(too_many, many)
         first = check_jobs.submit(ctx, 'compile')

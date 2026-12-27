@@ -1,0 +1,8 @@
+# Optional: include only when target is excluded from source snapshots.
+[persistent.artifacts]
+identity_from = ["execution"]
+paths = ["target"]
+mounts = [
+    {mode = "rw", when = {kind = "verify"}},
+    {mode = "rw", when = {kind = "experiment"}},
+]

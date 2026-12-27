@@ -975,8 +975,8 @@ observation append path.
 
 ## Declared persistent directories
 
-A `[persistent.<name>]` declaration names a directory without giving it a path
-or purpose. Choose exactly one identity source: a nonempty `identity_from` list
+A `[persistent.<name>]` declaration names a directory without assigning a
+host path. Optional `paths` select [staged child directories](configuration.md#staged-persistent-directories). Choose exactly one identity source: a nonempty `identity_from` list
 whose facts are digested using `fs.canonical` and `fs.digest`, or an explicit
 `identity_value` literal used only where facts cannot be established. Combining
 the two is refused so a literal cannot silently override a declared manifest.

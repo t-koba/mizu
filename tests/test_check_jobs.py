@@ -387,7 +387,7 @@ class JobTests(CheckJobFixture):
         self.config = dataclasses.replace(self.config,
             exclude=(*self.config.exclude, 'target'),
             limits=dataclasses.replace(self.config.limits, parallel_checks=2),
-            sandbox=dataclasses.replace(self.config.sandbox, check_cache_paths=('target',)))
+            persistent=self.storage('target'))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
         ctx, job = self.submit()
@@ -449,7 +449,7 @@ class JobTests(CheckJobFixture):
 
     def test_cache_blocked_verification_does_not_block_independent_check(self):
         self.project.config = dataclasses.replace(self.config,
-            sandbox=dataclasses.replace(self.config.sandbox, check_cache_paths=('target',)))
+            persistent=self.storage('target'))
         self.config = self.project.config
         ctx, verification = self.submit()
         read_job = check_jobs.submit(self.context('reviewer'), 'printf independent', kind='exec')
@@ -648,8 +648,7 @@ class JobTests(CheckJobFixture):
         self.assertTrue(all(not p.exists() for p in stale))
 
     def test_cache_identity_release_requires_bound_current_inputs(self):
-        self.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
-            self.config.sandbox, check_cache_paths=('build',)))
+        self.config = dataclasses.replace(self.config, persistent=self.storage('build'))
         self.project.config = self.config
         matching = self.lifecycle_record(1, cache_input='d' * 64)
         changed = self.lifecycle_record(2, cache_input='e' * 64)
@@ -999,7 +998,7 @@ class JobTests(CheckJobFixture):
         self.assertTrue(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
 
     def test_build_artifacts_reused_without_acceptance_reuse(self):
-        self.config = dataclasses.replace(self.config, exclude=(*self.config.exclude, 'target'), sandbox=dataclasses.replace(self.config.sandbox, check_cache_paths=('target',)))
+        self.config = dataclasses.replace(self.config, exclude=(*self.config.exclude, 'target'), persistent=self.storage('target'))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
         observed = []
@@ -2037,7 +2036,7 @@ class CacheInputTests(CheckJobFixture):
         super().setUp()
         self.config = dataclasses.replace(self.config,
             exclude=(*self.config.exclude, 'target'),
-            sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True, check_cache_paths=('target',)))
+            persistent=self.storage('target'), sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
         self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
@@ -2657,8 +2656,7 @@ class CacheInputTests(CheckJobFixture):
         bound = check_jobs.submit(self.context())
         with check_jobs.cache_guard(self.project):
             pending = check_jobs.submit(self.context(), fresh=True)
-        self.project.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
-            self.config.sandbox, check_cache_paths=()))
+        self.project.config = dataclasses.replace(self.config, persistent={})
         forget_ledger(self.project.root)
         for result in (self.run_job(), self.run_job()):
             self.assertEqual(result['status'], 'refused')
@@ -2813,8 +2811,7 @@ class CacheInputTests(CheckJobFixture):
         raw.update(status='running', cache_input='a' * 64, shared_key='b' * 64)
         write_json(path, raw)
         with check_jobs.cache_guard(self.project):
-            self.project.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
-                self.config.sandbox, check_cache_paths=()))
+            self.project.config = dataclasses.replace(self.config, persistent={})
             self.assertEqual(self.run_job()['status'], 'busy')
         with patch.object(check_jobs, 'cache_input', side_effect=AssertionError('rebound started execution')), \
                 patch.object(check_jobs, 'cleanup'):
@@ -3118,7 +3115,7 @@ class CacheInputTests(CheckJobFixture):
 
     def test_hardlinks_across_configured_trees_are_wholly_contained(self):
         self.config = dataclasses.replace(self.config,
-            sandbox=dataclasses.replace(self.config.sandbox, check_cache_paths=('target', 'objects')))
+            persistent=self.storage('target', 'objects'))
         self.project.config = self.config
         self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
         self.seed()

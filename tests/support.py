@@ -372,6 +372,12 @@ def ci_binding(identity, publication):
 
 
 class Fixture(unittest.TestCase):
+    def storage(self, *paths):
+        from mizu.kernel import parse_persistent
+        return parse_persistent({"artifacts": {
+            "paths": list(paths), "identity_from": ["execution"],
+            "mounts": [{"mode": "rw", "when": {"kind": kind}} for kind in ("verify", "experiment")]}})
+
     def directory_link(self, path, target):
         if os.name == 'nt':
             result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(path), str(target)],

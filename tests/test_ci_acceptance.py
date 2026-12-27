@@ -474,7 +474,7 @@ class CIAcceptanceTests(Fixture):
 
     def test_ci_proof_selection_is_independent_of_local_cache_and_policy(self):
         self.project.config = dataclasses.replace(self.project.config,
-            sandbox=dataclasses.replace(self.project.config.sandbox, check_cache_paths=('target',)))
+            persistent=self.storage('target'))
         self.local = acceptance.scope(self.project)
         # A cache-bound declaration is not silently reinterpreted.
         self.project.settings['ci_acceptance']['acceptance_scope'] = digest(canonical(self.local))

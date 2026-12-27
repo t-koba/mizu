@@ -139,7 +139,7 @@ def read_job(project, job_id):
                  or job.get('acceptance_scope') is not None or job.get('acceptance_receipt_id') is not None
                  or job.get('status') not in ('queued', 'refused', 'cancelled', 'interrupted'))):
         raise InvalidProducer(job_id, 'job_schema')
-    if 'cache_request' in job and not project.config.sandbox.check_cache_paths:
+    if 'cache_request' in job and not project.config.staged_paths('verify'):
         # A different execution may have owned storage. Keep its record
         # readable for refusal, cleanup and audit, never for current reuse.
         from .check_jobs import execution_key
@@ -316,7 +316,7 @@ def _current_scope(project, *, diagnostic=None):
     value = _base_scope(project)
     if value is None:
         return None
-    if project.config.sandbox.check_cache_paths:
+    if project.config.staged_paths('verify'):
         state = {}
         current = cache_input(project, state=state)
         if current is None:

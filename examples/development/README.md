@@ -6,6 +6,9 @@ declarations and role policy text on the kernel
 includes it from its own configuration and changes it freely. The kernel reads
 nothing here specially.
 
+- To preserve `target` between queued checks, exclude it from snapshots and
+  include [persistent.toml](persistent.toml). Omit the experiment rule to
+  keep the group private to verification. See [staging](../../docs/configuration.md#staged-persistent-directories).
 - For a file-only implementation child, enable `[roles.implementer]` and
   `child_defaults.delegate` in the [example config](../../config/config.example.toml).
   Add `delegate` and `delegate_join` to the worker's capabilities. For example,

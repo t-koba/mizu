@@ -22,7 +22,7 @@ from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
-from .kernel.persistence import stage_directories
+from .kernel.persistence import identity_for, stage_directories
 from .ledger import generation as _index_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
@@ -34,13 +34,16 @@ class _SharedCheckCaptureRefused(Exception):
 
 def execution_key(config):
     sandbox = dataclasses.asdict(config.sandbox)
-    # Sharing controls do not change command execution or compiler artifacts.
-    # Keep pre-sharing queued jobs and evidence valid across feature activation.
+    # Sharing and traversal controls do not change execution inputs.
     for key in ('check_reuse', 'check_input_files', 'check_input_bytes'):
         sandbox.pop(key, None)
-    return digest(canonical({'sandbox': sandbox,
-                             'command_seconds': config.limits.command_seconds,
-                             'output_bytes': config.limits.output_bytes}))
+    scope = {'sandbox': sandbox, 'command_seconds': config.limits.command_seconds,
+             'output_bytes': config.limits.output_bytes}
+    staged = config.staged_directory
+    if staged is None:
+        return digest(canonical(scope))
+    scope['staged'] = staged.manifest()
+    return identity_for(staged, {'execution': digest(canonical(scope))})
 
 
 def root(project):
@@ -325,10 +328,10 @@ def cache_guard(project, *, blocking=True, job=None):
     """Cache precedes queue exclusion everywhere; never hash under queue lock."""
     # Recovery owns the recorded resources even after a configuration change.
     if job is None:
-        required = project.config.sandbox.check_cache_paths
+        required = project.config.staged_paths('verify')
     else:
         required = (job.get('scratch_paths') or 'cache_request' in job
-                    or job.get('kind') == 'verify' and project.config.sandbox.check_cache_paths)
+                    or job.get('kind') == 'verify' and project.config.staged_paths('verify'))
     if not required:
         yield
         return
@@ -347,10 +350,11 @@ def cache_input(project, *, diagnostic=None, state=None):
     """Bind command-visible input, including timestamps, under cache_guard."""
     from .kernel.directory_digest import directory_digest
     sandbox = project.config.sandbox
-    if not sandbox.check_cache_paths:
+    paths = project.config.staged_paths('verify')
+    if not paths:
         return None
     base = cache_base(project).relative_to(project.root).as_posix()
-    return directory_digest(project.root, base, sandbox.check_cache_paths,
+    return directory_digest(project.root, base, paths,
                             max_entries=sandbox.check_input_files, max_bytes=sandbox.check_input_bytes,
                             include_mtime=True, diagnostic=diagnostic, state=state)
 
@@ -412,7 +416,7 @@ def recover_cache(project, job, phase, *, state=None):
 
 
 def cache_matches(project, job, current):
-    return (job.get('kind') != 'verify' or not project.config.sandbox.check_cache_paths
+    return (job.get('kind') != 'verify' or not project.config.staged_paths('verify')
             or current is not None and job.get('cache_input') == current)
 
 
@@ -478,7 +482,7 @@ def apply_cache_identity(project, capture, workspace, current):
     entire retained cache is discarded. The returned identity is name ->
     [digest, executable, time], or None when no cache applies.
     """
-    if not project.config.sandbox.check_cache_paths or current is None:
+    if not project.config.staged_paths('verify') or current is None:
         return None
     identity = _read_cache_identity(project)
     removed = (identity is not None
@@ -520,7 +524,7 @@ def apply_cache_identity(project, capture, workspace, current):
 def _retained_output_time(project):
     """Newest modification time in the retained build trees, or None if unbounded."""
     newest, seen = 0, 0
-    for name in project.config.sandbox.check_cache_paths:
+    for name in project.config.staged_paths('verify'):
         tree = cache_base(project) / name
         if not tree.is_dir() or tree.is_symlink():
             continue
@@ -862,7 +866,7 @@ def _release_stale(project, source, execution, env, current, *, protect=frozense
     """A bound submission ends only obsolete reusable candidates' cache lifetime."""
     from .acceptance import _jobs
     from .check_job_index import lifecycle_key
-    if env is None or project.config.sandbox.check_cache_paths and current is None:
+    if env is None or project.config.staged_paths('verify') and current is None:
         return
     keys = sorted(lifecycle_key({'code_digest': source, 'execution': execution,
                                  'environment': env, 'cache_input': cache, 'kind': kind})
@@ -970,7 +974,7 @@ def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _
                         'execution': execution_key(context.config), 'commands': job_commands,
                         'kind': 'verify', 'environment': env, 'fresh': fresh,
                         'input_bounds': env_bounds, 'reuse': project.config.sandbox.check_reuse,
-                        'cache_paths': list(project.config.sandbox.check_cache_paths)}
+                        'cache_paths': list(project.config.staged_paths('verify'))}
     cache_request = digest(canonical(request_identity))
     return _Demand(context=context, project=project, owner=owner, custom=custom,
                    purpose=purpose, job_commands=job_commands, capture=capture,
@@ -1033,7 +1037,7 @@ def _request_slot(demand: _Demand):
                 raise Denied('Invalid check subscription')
             if original.get('cache_binding_pending'):
                 raise Denied('Invalid check subscription')
-            if (original.get('kind') == 'verify' and project.config.sandbox.check_cache_paths
+            if (original.get('kind') == 'verify' and project.config.staged_paths('verify')
                     and 'cache_input' not in original):
                 raise Denied('Invalid check subscription')
             if acceptance._present(project.root, f"check-jobs/{original['id']}/cancel.json"):
@@ -1073,7 +1077,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
     env_bounds = demand.env_bounds
     cache_request = demand.cache_request
     scratch_paths = demand.scratch_paths
-    cache_configured = not custom and bool(project.config.sandbox.check_cache_paths)
+    cache_configured = not custom and bool(project.config.staged_paths('verify'))
     with contextlib.ExitStack() as stack:
         pending_binding = False
         if not custom:
@@ -1443,7 +1447,7 @@ def _valid_result_proof(project, record, job, owner):
                    ('kind', 'code_digest', 'commands', 'execution', 'environment'))):
         return False
     bound = {'commands': job['commands'], 'image': project.config.sandbox.image}
-    if project.config.sandbox.check_cache_paths:
+    if project.config.staged_paths('verify'):
         bound.update(cache_input=execution.get('cache_input'), cache_input_empty=execution.get('cache_input_empty'))
     elif 'cache_input' in execution or 'cache_input_empty' in execution:
         return False
@@ -1893,7 +1897,7 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
     # runs instead of refusing. Unbindable caches are discarded; records
     # without a cache binding still fail closed.
     changed = []
-    cache_configured = job['kind'] == 'verify' and bool(project.config.sandbox.check_cache_paths)
+    cache_configured = job['kind'] == 'verify' and bool(project.config.staged_paths('verify'))
     if job.get('cache_binding_pending') and not cache_configured:
         changed.append(('cache', job.get('cache_request'), None, True))
     if job['kind'] == 'verify' and job.get('inputs_bound_required') and job.get('environment') is None:
@@ -1959,7 +1963,7 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
         scratch_paths = scratch_selection(project.config, job.get('scratch_paths'))
         if scratch_paths and job['kind'] != 'experiment':
             raise Denied('Scratch requires a custom queued experiment')
-        cache_names = project.config.sandbox.check_cache_paths if job['kind'] == 'verify' else scratch_paths
+        cache_names = project.config.staged_paths('verify') if job['kind'] == 'verify' else scratch_paths
         if cache_names:
             if not all(project.snapshots.excluded(name) for name in cache_names):
                 raise Denied('Persistent directories must be excluded from source')
@@ -1991,7 +1995,7 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
                       'stdout': text_preview(r.get('stdout', ''), MAX_CHECK_JOB_TEXT_PREVIEW_CHARS)[0],
                       'stderr': text_preview(r.get('stderr', ''), MAX_CHECK_JOB_TEXT_PREVIEW_CHARS)[0],
                       'evidence': 'check-jobs/' + job['id'] + '/commands/' + r['id'] + '.json'} for r in results]}
-        if job['kind'] == 'verify' and project.config.sandbox.check_cache_paths:
+        if job['kind'] == 'verify' and project.config.staged_paths('verify'):
             record['cache_input'] = job['cache_input']
             record['cache_input_empty'] = job['cache_input_empty']
         write_json(directory / 'result.json', record)
@@ -2024,7 +2028,7 @@ def _execute_publish(project, job, directory, cache, workspace, record):
         # An unfinished check returns its tree as well: a build tool copes
         # with an interruption, while discarding the tree would force a full
         # rebuild next time. Only a completed check rebinds the cache.
-        cache_names = project.config.sandbox.check_cache_paths if job['kind'] == 'verify' else []
+        cache_names = project.config.staged_paths('verify') if job['kind'] == 'verify' else []
         completed = job['status'] == 'completed'
         if cache_names and cache is not None:
             try:

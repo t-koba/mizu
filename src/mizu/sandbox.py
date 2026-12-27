@@ -304,11 +304,12 @@ def scratch_selection(config, paths):
     """Canonical configured top-level names, never caller-selected host paths."""
     if paths is None:
         return ()
+    allowed = config.staged_paths("experiment")
     if (not isinstance(paths, (list, tuple)) or len(paths) > 32
             or any(not isinstance(name, str) or len(name) > 255
-                   or name not in config.sandbox.check_cache_paths for name in paths)
+                   or name not in allowed for name in paths)
             or len(set(paths)) != len(paths)):
-        raise Denied("scratch_paths must be a unique subset of sandbox.check_cache_paths")
+        raise Denied("scratch_paths must be a unique subset of declared experiment paths")
     return tuple(sorted(paths))
 
 class Sandbox:

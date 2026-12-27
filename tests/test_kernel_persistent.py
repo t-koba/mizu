@@ -478,6 +478,30 @@ class ConfigWiring(Fixture):
     def test_absent_persistent_table_is_empty(self):
         self.assertEqual(dict(self.config.persistent), {})
 
+    def test_development_storage_is_opt_in_and_scoped_to_declared_kinds(self):
+        from mizu.check_jobs import execution_key
+        from mizu.sandbox import scratch_selection
+
+        example = (ROOT / "examples/development/persistent.toml").read_text()
+        self.file.write_text(self.file.read_text() + "\n" + example)
+        configured = load(self.file)
+        self.assertEqual(configured.staged_paths("verify"), ("target",))
+        self.assertEqual(scratch_selection(configured, ["target"]), ("target",))
+        self.assertFalse(configured.staged_paths("exec"))
+        raw = tomllib.loads(example)["persistent"]
+        group = raw["artifacts"]
+        group["mounts"] = [{"mode": "rw", "when": {"kind": "verify"}}]
+        restricted = dataclasses.replace(configured, persistent=parse_persistent(raw))
+        self.assertNotEqual(execution_key(restricted), execution_key(configured))
+        with self.assertRaises(Denied):
+            scratch_selection(restricted, ["target"])
+        for bad in ({"paths": ["../other"]}, {"paths": ["same", "same"]},
+                    {"identity_from": ["unknown"]}, {"mounts": [{"mode": "ro", "when": {}}]}):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                parse_persistent({"artifacts": {**group, **bad}})
+        with self.assertRaises(ConfigError):
+            parse_persistent({"one": group, "two": group})
+
     def test_declared_table_is_exposed_on_config(self):
         self.file.write_text(self.file.read_text() + '''
 [persistent.artifact]

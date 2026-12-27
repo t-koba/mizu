@@ -1433,6 +1433,30 @@ unscheduled `on_change` role without decision/work-item subscriptions is still
 woken by published-code changes; see the [scheduling contract](scheduling.md)
 for its persisted cursor and recovery semantics.
 
+## Staged persistent directories
+
+By default no execution stages stored directories. To opt in, include or
+adapt [persistent.toml](../examples/development/persistent.toml). One
+`[persistent.<name>]` declaration can specify nonempty `paths`: unique
+snapshot-excluded top-level directory names (1–255 ASCII letters, digits,
+`_`, `-` or `.`, starting with a letter or digit). The paths share one
+identity and lock so links between trees can be accounted for together.
+Omitted or empty `paths` does not enable staging.
+
+Staging moves directories, so it requires `rw` rules with a single `kind`
+equality. `verify` stages all paths in queued verification; `experiment`
+permits explicit selection in queued custom experiments. Other kinds do
+not stage directories. These rules do not grant execution. Staging requires
+`identity_from = ["execution"]`: the host binds the declaration, sandbox
+settings (except sharing and traversal controls), command deadline and output
+limit. Changing the declaration changes execution identity. The actual input
+contents are bound separately for [verification](check-jobs.md).
+
+Replace the sandbox artifact list with the declaration before loading the
+configuration. Recompute pinned acceptance scopes and run fresh checks:
+the execution key format changes even for a sandbox without storage. Existing
+artifact trees are not imported or deleted automatically.
+
 ## Sandbox
 
 The container interior is always Linux. The runtime must support standard flags (`--user`, `--network`, `--read-only`, `--cap-drop`, resource limits). Rootless Podman runs additionally pass `--userns=keep-id` so `--user <host uid>` keeps the host identity inside the container and the bind-mounted workspace stays readable; Docker has no `keep-id` mode and runs without the flag.
@@ -1453,7 +1477,6 @@ The container interior is always Linux. The runtime must support standard flags 
 | `mounts` | `[]` | Extra read-only host mounts (`{source, target}`); system/harness paths rejected |
 | `env` | `{}` | Extra environment variables; runtime vars (`HOME`, `TMPDIR`, `PATH`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPYCACHEPREFIX`), process-startup hijack vars (`NODE_OPTIONS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PYTHONPATH`, `BASH_ENV`) and tokens matching `(^|_)(KEY|SECRET|TOKEN)(_|$)` rejected (`HF_TOKEN`, `PUBLIC_KEY_PATH` rejected; `MONKEY_PATH`, `TOKENIZERS_*` allowed) |
 | `mode` | `"rootless"` | `"rootless"` (default) or `"single"` (Linux hosts lacking subordinate ID delegation) |
-| `check_cache_paths` | `[]` | Unique top-level artifact directories excluded from snapshots and preserved between checks (for example `target`). Verification uses all configured paths; a queued custom experiment may explicitly select a subset as `/work/<name>` scratch. Trees move into frozen jobs and back without per-job cache copies; the live writer tree is never touched. Verification binds their pre-execution contents/absence, and refuses changed or unbound cache inputs; while the cache is owned, eligible local receipts remain usable by execution-start class, verification requests queue unbound and cache-aware joins return busy for retry (see [check jobs](check-jobs.md)) |
 | `check_reuse` | `false` | Share matching check executions and evidence across roles. Matching source, command kind/list, execution environment, observed dependency inputs and verification cache inputs coalesce queued or running checks and reuse completed passing results; changed dependencies invalidate reuse, and unbound dependency evidence is refused rather than accepted. See [check jobs](check-jobs.md) |
 | `check_input_files`, `check_input_bytes` | `250000`, `8589934592` | Bounds on dependency traversal and, separately, verification cache traversal (1-1099511627776 each). Entries include directories, absent configured cache names and each hardlink name. Over-bound dependencies disable sharing; over-bound configured verification caches are refused before queueing. Custom checks without those caches can still run |
 

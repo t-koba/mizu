@@ -423,6 +423,7 @@ session_max_cost_usd = 0         # Restart a resumed persistent session once est
 session_max_age_seconds = 0      # Restart a resumed persistent session once wall-clock conversation lifetime reaches N seconds (recorded created_at surviving same-id saves; file mtimes never apply; 0 disables).
 free_disk_mb = 1024
 
+# No persistent paths by default. For optional staging see examples/development/persistent.toml.
 [sandbox]
 executable = "podman"             # Trusted container runtime: podman or docker (Podman/Desktop on macOS/Windows).
 image = ""                        # Local sha256:<64 hex> from build-sandbox.sh, or registry@sha256:...
@@ -430,7 +431,6 @@ network = "none"                  # Policy-selected container network. `none` pr
 memory_mb = 2048
 cpus = 2
 pids = 256
-check_cache_paths = []         # Excluded top-level artifact dirs preserved between checks; queued custom experiments may opt in per call; the live writer tree is never touched.
 check_reuse = false            # Share matching check executions and evidence across roles (docs/check-jobs.md).
 check_input_files = 250000    # Bound on the dependency inputs one check may compare for reuse (1-1099511627776).
 check_input_bytes = 8589934592 # Bound on the bytes of those inputs (1-1099511627776).

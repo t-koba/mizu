@@ -255,8 +255,7 @@ class BatchScratchTests(BatchFixture):
         self.config = dataclasses.replace(
             self.config,
             exclude=(*self.config.exclude, "target"),
-            sandbox=dataclasses.replace(self.config.sandbox,
-                                        check_cache_paths=("target",)))
+            persistent=self.storage("target"))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
 

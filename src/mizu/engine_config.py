@@ -203,6 +203,9 @@ def child_authority_digest(config, role, *, spend_role, settings, policy,
                             ('web', 'vcs', 'materialize', 'exclude',
                              'record_kinds')},
         }
+        staged = config.staged_directory
+        if staged is not None:
+            identity['staged'] = staged.manifest()
         encoded = canonical(identity)
         if len(encoded) > 1048576:
             raise ValueError

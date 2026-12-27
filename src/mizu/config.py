@@ -705,7 +705,6 @@ class Sandbox:
     memory_mb: int = 2048
     cpus: int = 2
     pids: int = 256
-    check_cache_paths: tuple[str, ...] = ()
     check_reuse: bool = False
     check_input_files: int = 250000
     check_input_bytes: int = 8589934592
@@ -1303,6 +1302,17 @@ class Config:
     def __post_init__(self):
         object.__setattr__(self, "tzinfo", resolve_timezone(self.timezone))
 
+    @property
+    def staged_directory(self):
+        return next((item for item in self.persistent.values() if item.paths), None)
+
+    def staged_paths(self, kind: str) -> tuple[str, ...]:
+        from .kernel.persistence import mount_mode
+        item = self.staged_directory
+        if item is not None and mount_mode(item, {"kind": kind}) == "rw":
+            return item.paths
+        return ()
+
     def lock_policy(self):
         """Scope this config's lock deadline and retry cadence.
 
@@ -1479,10 +1489,6 @@ def _sandbox(data: dict) -> Sandbox:
         if key in sb:
             number(sb[key], "sandbox." + key, 1, MAX_CHECK_INPUT_BOUND)
     sb["check_reuse"] = boolean(sb.get("check_reuse", False), "sandbox.check_reuse")
-    cache_paths = strings(sb.get("check_cache_paths", []), "sandbox.check_cache_paths")
-    if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", p) for p in cache_paths) or len(set(cache_paths)) != len(cache_paths):
-        raise ConfigError("sandbox.check_cache_paths must be unique top-level artifact directories")
-    sb["check_cache_paths"] = cache_paths
     raw_mounts = sb.get("mounts", [])
     if not isinstance(raw_mounts, list):
         raise ConfigError("sandbox.mounts must be an array of tables")

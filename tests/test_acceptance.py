@@ -22,11 +22,12 @@ class AcceptanceTests(Fixture):
         self.configure(reuse=True)
         FakeSandbox.calls = []
 
-    def configure(self, *, reuse=True, detached=True, **sandbox):
+    def configure(self, *, reuse=True, detached=True, persistent=None, **sandbox):
         roles = {k: dataclasses.replace(v, capabilities=tuple(c for c in v.capabilities if c != 'check_job') +
                                         (('check_job',) if detached else ()))
                  for k, v in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles,
+            persistent=self.config.persistent if persistent is None else persistent,
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=reuse, **sandbox))
         self.project.config = self.config
 
@@ -667,7 +668,7 @@ class AcceptanceTests(Fixture):
         self.assertEqual(acceptance.audit(self.project.root), 0)
 
     def test_finalization_race_cancel_after_command_and_before_cleanup(self):
-        self.configure(check_cache_paths=('build',))
+        self.configure(persistent=self.storage('build'))
         ctx = self.context()
         # Use a configured excluded build directory, not a source mutation.
         ctx.project.snapshots.excludes += ('build',)
@@ -1066,7 +1067,7 @@ class AcceptanceTests(Fixture):
                          {**proof, 'applicability': 'unassessed'})
 
     def configure_cache(self):
-        self.configure(check_cache_paths=('target',))
+        self.configure(persistent=self.storage('target'))
         self.config = dataclasses.replace(self.config, exclude=(*self.config.exclude, 'target'))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude

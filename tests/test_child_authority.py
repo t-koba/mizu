@@ -47,6 +47,8 @@ class ChildAuthorityTests(Fixture):
 
     def test_role_workspace_grants_policy_goal_and_adapter_mutations(self):
         baseline = self.identity()
+        self.assertNotEqual(baseline, self.identity(config=dataclasses.replace(
+            self.config, persistent=self.storage('data'))))
         for field, value in (
                 ('workspace', 'none'), ('capabilities', ('finish',)),
                 ('name', 'other-child'), ('persistent_exec', not self.role.persistent_exec)):
