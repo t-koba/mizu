@@ -213,8 +213,9 @@ def service_due(config, project_name, stop, *, resolve=None, reload_config=None,
     """Service one due project contribution before a daemon's readiness gate.
 
     Any daemon for the project may service it; _service still revalidates the
-    stored sponsor and role and uses their locks, budget and exact target. A
-    persisted intent plus an obligation lock prevents duplicate spending. An
+    stored sponsor and role and uses their authority, budget and exact target.
+    It runs in its own disposable workspace without sponsor role or workspace
+    locks. A persisted intent plus an obligation lock prevents duplicate spending. An
     abandoned intent is settled as unknown only after the live ceiling; its
     next attempt waits a full probe interval. Terminal success is never replayed
     after a crash to guess whether recovery was applied.
