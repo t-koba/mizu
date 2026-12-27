@@ -248,31 +248,23 @@ def _day(record, changed, tz: dt.tzinfo):
         return dt.datetime.fromtimestamp(changed, tz).date().isoformat()
 
 
-def usage_views(model):
-    """Split explicitly attributed observations without assigning invocation counts to models.
+_UNATTRIBUTED = ("unknown", "unknown")
 
-    Only current observation objects attribute usage to a provider/model.
-    Admissions occupy the unknown/unknown bucket; token-only views never
-    multiply admission totals.
-    """
-    observations = model.get("usage_observations")
-    if not isinstance(observations, list):
-        return []
+
+def _usage_views(source):
+    """Group only explicit observations. Admissions always have their own bucket."""
+    observations = source.get("usage_observations")
     views = {}
-    for observation in observations:
-        if not isinstance(observation, dict):
-            continue
-        identity = tuple(observation.get(k) if isinstance(observation.get(k), str) and observation[k] else "unknown"
-                         for k in ("provider", "model"))
-        view = views.setdefault(identity, {**model, "provider": identity[0], "model": identity[1],
-                                          "usage": [], "requests": 0, "requests_known": False,
-                                          "admission_only": False})
-        view["usage"].append(observation.get("usage"))
-    admission = views.setdefault(("unknown", "unknown"),
-        {**model, "provider": "unknown", "model": "unknown", "usage": [],
-         "admission_only": bool(observations)})
-    admission.update(requests=model.get("requests", 0), requests_known=model.get("requests_known", True))
-    return list(views.values())
+    if isinstance(observations, list):
+        for observation in observations:
+            if not isinstance(observation, dict):
+                views.setdefault(_UNATTRIBUTED, []).append(None)
+                continue
+            identity = tuple(value if isinstance(value, str) and value else "unknown"
+                             for value in (observation.get("provider"), observation.get("model")))
+            views.setdefault(identity, []).append(observation.get("usage"))
+    views.setdefault(_UNATTRIBUTED, [])
+    return views
 
 
 def summarize(project) -> dict:
@@ -285,44 +277,37 @@ def summarize(project) -> dict:
     truncated = len(candidates) > policy.runs_scanned
     groups, entries = {}, []
     scanned = skipped = unknown_shapes = entry_count = 0
-    run_count = unknown_usage_runs = unknown_request_runs = 0
+    unknown_usage_runs = unknown_request_runs = 0
     for changed, run_id in candidates[:policy.runs_scanned]:
-        views = []
         for name in RUN_RECORDS:
             try:
                 record = _run_record(project.root, run_id, name)
-                if record is None:
-                    continue
-                if isinstance(record.get("model"), dict):
-                    run_count += 1
-                    source = record["model"]
-                    unknown_request_runs += source.get("requests_known", True) is False
-                    observations = source.get("usage_observations")
-                    usages = ([item.get("usage") if isinstance(item, dict) else item
-                               for item in observations]
-                              if isinstance(observations, list) else [])
-                    known = isinstance(usages, list) and bool(usages) and source.get("usage_known", True)
-                    unknown_usage_runs += not (known and all(
-                        not normalize(item, str(source.get("engine", "unknown")),
-                                      unknown_keys=policy.unknown_keys)["unknown_shape"]
-                        for item in usages))
-                    views = usage_views(source)
-                else:
-                    continue
-                scanned += 1
-                break  # One canonical model record per run, even after an error rewrite.
-            except (OSError, ValueError, TypeError, AttributeError, MizuError):
+            except (OSError, ValueError, MizuError):
                 skipped += 1
-        if not views:
+                continue
+            if record is not None and isinstance(record.get("model"), dict):
+                break  # One canonical model record per run, even after an error rewrite.
+        else:
             continue
+        scanned += 1
+        source = record["model"]
+        count = source.get("requests")
+        valid = type(count) is int and count >= 0
+        requests_known = valid and source.get("requests_known", True) is True
+        unknown_request_runs += not requests_known
+        engine = str(source.get("engine", "unknown"))
+        unit = source.get("request_unit", "unknown")
+        views = _usage_views(source)
+        run_known = True
         day = _day(record, changed, tz)
         try:
             started = _run_record(project.root, run_id, "started.json")
         except (OSError, ValueError, MizuError):
             skipped += 1
             started = None
-        for model in views:
-            provider, model_id, engine = (str(model.get(k, "unknown")) for k in ("provider", "model", "engine"))
+        for (provider, model_id), usages in views.items():
+            admission = (provider, model_id) == _UNATTRIBUTED
+            requests = count if admission and valid else 0
             key = (day, provider, model_id)
             group = groups.setdefault(key, {"day": day, "provider": provider, "model": model_id,
                                           "engines": [], "runs": 0, "requests": 0,
@@ -331,27 +316,20 @@ def summarize(project) -> dict:
             if engine not in group["engines"]:
                 group["engines"].append(engine)
                 group["engines"].sort()
-            unit = model.get("request_unit", "unknown")
-            requests = model.get("requests", 0)
-            requests = requests if type(requests) is int and requests >= 0 else 0
             entry = {"run": run_id, "role": record.get("role", "unknown"),
                      "day": day, "finished_at": record.get("finished_at"), "started_at": started.get("started_at") if started else None,
                      "status": record.get("status", "unknown"), "engine": engine, "provider": provider,
                      "model": model_id, "requests": requests, "request_unit": unit,
                      **dict.fromkeys(_FIELDS, 0), "unknown_shapes": 0}
             group["runs"] += 1
-            entry["requests_known"] = model.get("requests_known",True) is not False
-            if not entry["requests_known"]:group["unknown_request_runs"] += 1
+            entry["requests_known"] = admission and requests_known
+            group["unknown_request_runs"] += not entry["requests_known"]
             group["requests"] += requests
             group["request_units"][str(unit)] = group["request_units"].get(str(unit), 0) + requests
-            usages = model.get("usage")
-            parts = ([normalize(item, engine, unknown_keys=policy.unknown_keys)
-                      for item in usages] if isinstance(usages, list) else [])
-            known = model.get("admission_only", False) or (bool(parts) and model.get("usage_known", True) and not any(p["unknown_shape"] for p in parts))
-            entry["usage_known"] = bool(known)
-            if not known:
-                group["unknown_usage_runs"] += 1
-            for part in parts:
+            # An empty admission-only bucket has no token claim to invalidate.
+            known = len(views) > 1 if not usages else source.get("usage_known", True) is True
+            for item in usages:
+                part = normalize(item, engine, unknown_keys=policy.unknown_keys)
                 for field in _FIELDS:
                     group[field] += part[field]
                     entry[field] += part[field]
@@ -361,6 +339,10 @@ def summarize(project) -> dict:
                     group["unknown_shapes"] += 1
                     entry["unknown_shapes"] += 1
                     unknown_shapes += 1
+                    known = False
+            entry["usage_known"] = known
+            group["unknown_usage_runs"] += not known
+            run_known &= known
             entry_count += 1
             key = (record_time(entry.get("finished_at")), entry["run"])
             value = (*key, entry_count, entry)
@@ -368,10 +350,11 @@ def summarize(project) -> dict:
                 heapq.heappush(entries, value)
             elif key > entries[0][:2]:
                 heapq.heapreplace(entries, value)
+        unknown_usage_runs += not run_known
     recent = [e[3] for e in sorted(entries)]
     ordered = sorted(groups.values(), key=lambda g: (g["day"], g["provider"], g["model"]))
-    totals = {field: sum(g[field] for g in ordered) for field in ("runs", "requests", *_FIELDS, "unknown_usage_runs", "unknown_request_runs")}
-    totals.update(runs=run_count, unknown_usage_runs=unknown_usage_runs, unknown_request_runs=unknown_request_runs)
+    totals = {field: sum(g[field] for g in ordered) for field in ("requests", *_FIELDS)}
+    totals.update(runs=scanned, unknown_usage_runs=unknown_usage_runs, unknown_request_runs=unknown_request_runs)
     affinity = _collect_cache_affinity(project.root, candidates, policy, project.config.dispatch_evidence)
     return {"project": project.name, "groups": ordered, "totals": totals,
             "recent_entries": recent, "entries_truncated": entry_count > policy.recent_entries,

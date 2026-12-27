@@ -110,7 +110,7 @@ class UsageTests(Fixture):
         self.assertEqual(facts["unknown_shapes"], 1)
 
     def test_skips_incomplete_and_malformed_without_raising(self):
-        self.write_run("d" * 32, finished_at="2026-09-03T00:00:00+00:00", status="interrupted")
+        self.write_run("d" * 32, finished_at="2026-09-03T00:00:00+00:00", status="interrupted", requests=None)
         self.write_run("e" * 32, finished_at="2026-09-03T00:00:00+00:00",
                        usage=[{"input_tokens": 9, "output_tokens": 1}])
         run_dir = self.project.root / "runs" / ("f" * 32)
@@ -119,6 +119,7 @@ class UsageTests(Fixture):
         facts = summarize(self.project)
         self.assertEqual(facts["totals"]["input_tokens"], 9)
         self.assertEqual(facts["scanned_records"], 2)
+        self.assertEqual(facts["totals"]["unknown_request_runs"], 1)
 
     def test_parent_consultation_cannot_duplicate_child_usage(self):
         run_dir = self.project.root / "runs" / ("g" * 32)

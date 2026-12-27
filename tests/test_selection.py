@@ -1477,11 +1477,11 @@ class AttributionTests(Fixture):
         aggregate_only = self.project.root/'runs'/'aggregate-only'
         write_json(aggregate_only/'result.json', {'run': 'aggregate-only', 'status': 'completed',
             'finished_at': '2026-10-03T00:02:00+00:00', 'model': {
-                'engine': 'claude', 'provider': 'virtual', 'model': 'router', 'requests': 0,
+                'engine': 'claude', 'provider': 'virtual', 'model': 'router', 'requests': 1,
                 'usage_known': True, 'usage': [{'input_tokens': 999}]}})
         summary = summarize(self.project)
         self.assertEqual(summary['totals']['runs'], 3)
-        self.assertEqual(summary['totals']['requests'], 5)
+        self.assertEqual(summary['totals']['requests'], 6)
         self.assertEqual(summary['totals']['input_tokens'], 35)
         self.assertEqual(summary['totals']['unknown_request_runs'], 0)
         self.assertEqual(summary['totals']['unknown_usage_runs'], 2)
@@ -1490,4 +1490,4 @@ class AttributionTests(Fixture):
         self.assertEqual(groups['provider-a', 'free']['input_tokens'], 10)
         self.assertEqual(groups['provider-b', 'paid']['input_tokens'], 20)
         self.assertEqual(groups['unknown', 'unknown']['input_tokens'], 5)
-        self.assertEqual(groups['unknown', 'unknown']['requests'], 5)
+        self.assertEqual(groups['unknown', 'unknown']['requests'], 6)
