@@ -799,9 +799,7 @@ async function runOnce(cfg) {
       }
     }
     return { durable_result: true, ...settlementFields(settled),
-      // Per-request hooks rewrite only the request they name; they never
-      // move stored entries, so they do not weaken head certification.
-      openingHead: cfg.observeOpening && finishCalled
+      openingHead: cfg.observeOpening && finishCalled && !customHooks
         ? await openingHead(harness, root, settled, context) : null,
       finish_called: finishCalled, sealed,
       requests, observed: observations,
