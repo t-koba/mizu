@@ -2423,12 +2423,11 @@ class Publication:
                         policy: EvidenceBounds | None = None) -> ReceiptKeyObservation:
         """Create a lazy, call-local observation of the writer-owned key index.
 
-        No I/O happens here. The first answer loads the index, compares the
-        receipt-directory stamp once and checks every indexed receipt's
-        SHA-256 against its bounded no-follow byte read; later keys reuse that
-        one bounded observation. The result is owned by the caller and is never
-        kept on the module or on a project/store object: each poll or other
-        coherent observation builds a fresh one.
+        No I/O happens here. The first answer reads the bounded index and
+        compares its receipt-directory stamp. Receipt bytes are opened only
+        when an exact key is selected, then checked against the SHA-256 pinned
+        by that index. The result belongs to the caller and is never retained
+        on the module or project/store object.
         """
         return ReceiptKeyObservation(
             project_root, policy if policy is not None else EvidenceBounds())
@@ -2445,13 +2444,13 @@ class Publication:
         fresh inventory is used for this call. It must belong to the same
         project root and policy, or the key is refused.
         Bounds: on a fresh observation the writer-owned index is one bounded
-        fixed-path read; every indexed receipt is read once with its create-only
-        bound and the receipt directory stamp is compared before any key is
-        resolved. A supplied observation answers all its keys from those
-        reads. The byte read checked against
-        the index digest is passed to receipt validation, whose process-local
-        reuse is keyed by those exact bytes; no metadata witness authorizes
-        validation reuse.
+        fixed-path read and its directory stamp is checked. Only records for
+        the requested key are read, with their create-only bound, and each
+        byte string must match the SHA-256 pinned by the index. An ambiguous
+        key remains unresolved after its records are validated. A supplied
+        observation shares those exact reads. The bytes pass to receipt validation,
+        whose process-local reuse is keyed by those bytes; no metadata witness
+        authorizes validation reuse.
         A stale, incomplete or corrupt inventory is not proof of absence.
         """
         policy = policy if policy is not None else EvidenceBounds()
@@ -2499,17 +2498,15 @@ class Publication:
 class ReceiptKeyObservation:
     """One bounded, call-local answer set for writer-indexed receipt keys.
 
-    The first answer reads the current schema index once, pins its
-    directory stamp and checks the SHA-256 of every indexed receipt against
-    one bounded no-follow read of its bytes. Later answers resolve distinct
-    (branch, code_digest) keys from those same bytes with the ordinary
-    candidate validation. Only the bytes of unambiguous candidates are
-    retained during discovery; GC requests the complete inventory, including
-    ambiguous keys. Bounds are the one ``KEY_INDEX_BYTES`` index artifact,
-    whose byte capacity bounds the receipt
-    inventory, and ``RECORD_BYTES`` per receipt; no record-count bound is
-    applied. Only a missing index requires a bounded name probe. The
-    observation dies with the call that owns it.
+    The first answer reads the current schema index once and checks its
+    receipt-directory stamp. Index entries pin each record's SHA-256, so
+    discovery can compare generations and branch keys without opening every
+    receipt. Records for a selected key are read lazily and must match their
+    digests before validation; ambiguous keys remain unresolved, and complete
+    retention walks validate every entry.
+    Bounds are one ``KEY_INDEX_BYTES`` index artifact and ``RECORD_BYTES`` per
+    receipt; no record-count bound is applied. Only a missing index requires a
+    bounded name probe. The observation dies with the call that owns it.
     """
 
     def __init__(self, project_root, policy, *, all_receipts=False):
@@ -2519,6 +2516,7 @@ class ReceiptKeyObservation:
         self._error = None
         self._generation = None
         self._keys = {}
+        self._entries = {}
         self._observed = {}
         self._all_receipts = all_receipts
         self._validated = {}
@@ -2544,28 +2542,18 @@ class ReceiptKeyObservation:
             if index["incomplete"]:
                 raise Denied("Publication evidence scan incomplete")
             self._generation = digest(canonical(index))
+            self._entries = {
+                entry["publication_id"]: (entry["kind"], entry["sha256"])
+                for entry in index["entries"]
+            }
             for key in index["keys"]:
                 self._keys.setdefault(
                     (key["branch"], key["code_digest"]), []).extend(key["publication_ids"])
-            candidates = set()
             for (branch, code_digest), ids in self._keys.items():
-                if self._all_receipts or len(ids) == 1:
-                    self._branch_keys.setdefault(branch, []).append((code_digest, ids))
-                    candidates.update(ids)
-            for entry in index["entries"]:
-                name = _receipt_file_name(entry["publication_id"], entry["kind"])
-                try:
-                    raw = safe_read(store.root, name, RECORD_BYTES)
-                except FileNotFoundError as exc:
-                    raise Denied("Publication evidence changed") from exc
-                sha = digest(raw)
-                if sha != entry["sha256"]:
-                    raise Denied("Publication evidence changed")
-                if entry["publication_id"] in candidates:
-                    self._observed[entry["publication_id"]] = {entry["kind"]: (raw, sha)}
+                self._branch_keys.setdefault(branch, []).append((code_digest, ids))
 
     def generation(self):
-        """Head of the validated key index; ``None`` means no index exists."""
+        """Index-only change token, not proof that receipt bytes are unchanged."""
         self._load()
         return self._generation
 
@@ -2574,33 +2562,62 @@ class ReceiptKeyObservation:
         self._load()
         for code, ids in self._branch_keys.get(branch, ()):
             if len(ids) == 1:
-                observed = self._observed[ids[0]]
-                yield code, (ids[0], next(iter(observed.values()))[1])
+                entry = self._entries.get(ids[0])
+                if entry is None:
+                    raise Denied("Publication key index receipt mismatch")
+                yield code, (ids[0], entry[1])
+
+    def _validate_key_receipts(self, branch, code_digest, ids):
+        for publication_id in ids:
+            receipt = self._receipt(publication_id)
+            if receipt["code_digest"] != code_digest or receipt["branch"] != branch:
+                raise Denied("Publication key index receipt mismatch")
 
     def resolve_digest(self, code_digest) -> str | None:
-        """A single publication across all branches, including ambiguous keys."""
+        """Resolve only one publication across all branches."""
         self._load()
         branches = [branch for branch, code in self._keys if code == code_digest]
-        return self.resolve(branches[0], code_digest) if len(branches) == 1 else None
+        if len(branches) != 1:
+            for branch in branches:
+                self._validate_key_receipts(branch, code_digest,
+                                            self._keys[(branch, code_digest)])
+            return None
+        return self.resolve(branches[0], code_digest)
 
     def resolve(self, branch, code_digest) -> str | None:
         """Resolve one exact key from this observation's pinned inventory."""
         self._load()
         ids = self._keys.get((branch, code_digest), ())
-        if len(ids) != 1:
-            return None
-        publication_id = ids[0]
-        receipt = self._receipt(publication_id)
-        if receipt["code_digest"] != code_digest or receipt["branch"] != branch:
-            return None
-        return publication_id
+        if ids:
+            self._validate_key_receipts(branch, code_digest, ids)
+        return ids[0] if len(ids) == 1 else None
+
+    def _observe_receipt(self, publication_id):
+        """Read one indexed record and pin the exact bytes for validation."""
+        observed = self._observed.get(publication_id)
+        if observed is not None:
+            return observed
+        entry = self._entries.get(publication_id)
+        if entry is None:
+            raise Denied("Publication evidence changed")
+        kind, expected_sha = entry
+        store = Publication._receipt_store_for_id(self.root, publication_id)
+        name = _receipt_file_name(publication_id, kind)
+        try:
+            raw = safe_read(store.root, name, RECORD_BYTES)
+        except FileNotFoundError as exc:
+            raise Denied("Publication evidence changed") from exc
+        sha = digest(raw)
+        if sha != expected_sha:
+            raise Denied("Publication evidence changed")
+        observed = {kind: (raw, sha)}
+        self._observed[publication_id] = observed
+        return observed
 
     def _receipt(self, publication_id):
         if publication_id in self._validated:
             return self._validated[publication_id]
-        observed = self._observed.get(publication_id)
-        if observed is None:
-            raise Denied("Publication evidence changed")
+        observed = self._observe_receipt(publication_id)
         store = Publication._receipt_store_for_id(self.root, publication_id)
         receipt = Publication._validated_receipt(store, publication_id, observed=observed)
         # Discovery can revisit each key for several waiters and passes.
@@ -2623,12 +2640,16 @@ class ReceiptKeyObservation:
             receipts, error = [], None
             for code_digest, ids in self._branch_keys.get(branch, ()):
                 if len(ids) != 1:
+                    try:
+                        self._validate_key_receipts(branch, code_digest, ids)
+                    except (Denied, LimitExceeded, OSError, ValueError) as exc:
+                        error = error or exc.with_traceback(None)
                     continue
                 try:
                     # Only snapshot-bound receipts carry this member. Leave
                     # unmarked receipts on the existing on-demand validation
                     # path. Escaped names and UTF-16/32 need the full parser.
-                    observed = self._observed[ids[0]]
+                    observed = self._observe_receipt(ids[0])
                     raw, _ = next(iter(observed.values()))
                     if b'"snapshot_id"' not in raw and b"\\u" not in raw and b"\0" not in raw:
                         continue

@@ -585,6 +585,43 @@ class ChangePublicationSafetyTests(CiWaitFixture):
         self.assertEqual(call.kwargs["policy"], self.store.publication_evidence)
         self.assertIsInstance(call.kwargs["observation"], publication.ReceiptKeyObservation)
 
+    def test_unchanged_poll_does_not_read_receipts_on_unrelated_branches(self):
+        self.block()
+        target = Publication.record_external(
+            self.project.root, branch="published", published_sha=SHA,
+            approval="operator", code_digest=self.snapshot["code_digest"],
+            snapshot_id=self.snapshot["id"],
+            projection=public_source_identity(self.snapshot["files"]),
+            snapshots=self.project.snapshots)
+        unrelated = [
+            Publication.record_external(
+                self.project.root, branch=f"archived-{index}",
+                published_sha=f"{index + 1:040x}", approval="operator",
+                code_digest=f"{index + 1:064x}",
+                projection=public_source_identity({}))
+            for index in range(23)
+        ]
+        unrelated_names = {
+            publication._receipt_file_name(receipt["publication_id"], "external")
+            for receipt in unrelated
+        }
+        target_name = publication._receipt_file_name(target["publication_id"], "external")
+        self.assertEqual(len(unrelated_names), 23)
+        self.subjects = []
+        warm, _ = self.poll(self.rows("pending"))
+        self.assertTrue(warm["ok"], warm)
+        receipt_dir = self.project.root / "evidence" / "publications"
+        with patch.object(publication, "safe_read", wraps=publication.safe_read) as reads:
+            result, reader = self.poll(self.rows("pending"))
+        self.assertTrue(result["ok"], result)
+        reader.assert_not_called()
+        opened = {
+            call.args[1] for call in reads.call_args_list
+            if len(call.args) >= 2 and str(call.args[0]) == str(receipt_dir)
+        }
+        self.assertTrue(unrelated_names.isdisjoint(opened), opened & unrelated_names)
+        self.assertLessEqual(opened & (unrelated_names | {target_name}), {target_name})
+
     def test_new_descendant_after_empty_page_is_enrolled(self):
         item = self.block()
         self.receipt_for()
