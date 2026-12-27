@@ -130,7 +130,8 @@ def broker_grant(context: Context) -> dict:
 
 
 def _grant_session(saved, generation, key):
-    if not isinstance(saved, dict) or not isinstance(saved.get("id"), str) or not saved["id"]:
+    if (not isinstance(saved, dict) or saved.get("generation") != generation
+            or not isinstance(saved.get("id"), str) or not saved["id"]):
         return None
     return digest(canonical({"id": saved["id"], "created_at": saved.get("created_at"),
                              "generation": generation, "key": key}))
@@ -144,12 +145,11 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
     This record is replaced with the existing prompt cursor after settlement.
     """
     try:
-        from .engine_config import read_session, session_generation
+        from .engine_config import read_session
         attempt = context._dispatch_evidence["attempts"][-1]
         session = attempt["session"]
         if (attempt["status"] != "returned" or session["unknown_reason"] is not None
-                or session["key"] != directory.name
-                or session["generation"] != session_generation(directory)):
+                or session["key"] != directory.name):
             return None
         identity = _grant_session(read_session(directory / "session.json"), session["generation"], directory.name)
         if identity is not None:
@@ -468,7 +468,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     missing record otherwise takes the full prompt.
     """
     from .engine_config import (effective, read_prompt_state, rotate_session,
-                                rotation_due, session_generation, session_record)
+                                rotation_due, session_record)
     context.opening_baseline = None
     if getattr(context, "ephemeral", False):
         return prompt_for(context), "full", "", None, None
@@ -521,7 +521,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
 
     try:
         last = read_prompt_state(session_dir)
-        if last and last["generation"] != session_generation(session_dir):
+        if last and last["generation"] != saved["generation"]:
             last = None
     except (ConfigError, Denied, LimitExceeded, OSError, TypeError, ValueError):
         last = None

@@ -1633,7 +1633,7 @@ class RotationTransitionTests(unittest.TestCase):
         directory = Path(root) / "sess"
         directory.mkdir(parents=True)
         (directory / "session.json").write_text(json.dumps(
-            {"id": "s", "usage": {}, "created_at": time.time()}))
+            {"id": "s", "usage": {}, "created_at": time.time(), "generation": 0}))
         run = Path(root) / "run"
         run.mkdir()
         return directory, run

@@ -9,6 +9,7 @@ import time
 from types import SimpleNamespace
 
 from . import platform
+from .engine_config import session_generation
 from .fs import _same_file, atomic_write, canonical, digest, loads_finite, now, safe_read, unique_object, write_json
 from .usage import DISPATCH_ATTEMPT_SCHEMA, attempt_usage
 
@@ -35,20 +36,6 @@ def _optional_read(directory, name, maximum):
     except FileNotFoundError:
         return None
     return safe_read(directory, name, maximum)
-
-
-def _generation(directory):
-    # Observation must not turn an unsafe/special generation file into a
-    # blocking read. Match session_generation's schema, not its physical path.
-    raw = _optional_read(directory, "generation.json", 128)
-    if raw is None:
-        return 0
-    value = loads_finite(raw, object_pairs_hook=unique_object)
-    if (not isinstance(value, dict) or set(value) != {"generation"}
-            or type(value["generation"]) is not int or not 0 <= value["generation"] <= 2**31
-            or canonical(value) != raw):
-        raise ValueError("Invalid observed session generation")
-    return value["generation"]
 
 
 class AdmissionSource:
@@ -138,7 +125,7 @@ class AdmissionSource:
                     except FileNotFoundError:
                         continue
                     raise ValueError("Pi family identity unresolved at admission")
-            session.update(key=value["key"], generation=_generation(directory), unknown_reason=None)
+            session.update(key=value["key"], generation=session_generation(directory), unknown_reason=None)
         return result
 
 
@@ -187,7 +174,7 @@ def _dispatch_reservation(directory, generation, *, reserve=True):
         os.lseek(fd, 0, os.SEEK_SET)
         if not locked or info.st_size != 2 or os.read(fd, 2) != b"00":
             raise ValueError("Unsafe dispatch order witness")
-        if _generation(directory) != generation:
+        if session_generation(directory) != generation:
             raise ValueError("Session generation changed")
         raw = _optional_read(directory, "dispatch-order.json", 256)
         if raw is None:
@@ -217,7 +204,7 @@ def _dispatch_reservation(directory, generation, *, reserve=True):
                    {"generation": generation, "ordinal": ordinal, "sequence_id": sequence_id})
         os.lseek(fd, 0, os.SEEK_SET)
         final_info = os.fstat(fd)
-        if (os.read(fd, 2) != b"00" or _generation(directory) != generation
+        if (os.read(fd, 2) != b"00" or session_generation(directory) != generation
                 or not _regular(final_info) or not _same_file(final_info, path.lstat())):
             raise ValueError("Dispatch order became uncertain")
         return ordinal, sequence_id
@@ -275,13 +262,13 @@ def capture_projection(context, profile, mode, key, rotation, directory):
     try:
         context._dispatch_projection = {
             "profile": profile, "mode": mode, "key": key,
-            "generation": _generation(directory) if directory else None,
+            "generation": session_generation(directory) if directory else None,
             "rotation": _text((rotation or {}).get("reason"))}
     except Exception:
         context._dispatch_projection = None
 
 
-def selected_session(context, profile, settings, path):
+def selected_session(context, profile, settings, path, generation):
     """Observe session_record during a physical execute, not during a peek.
 
     This attests only the local content-bound selection, not provider state.
@@ -297,11 +284,8 @@ def selected_session(context, profile, settings, path):
             return
         record = getattr(context, "_active_dispatch_evidence", None)
         if record is None:
-            if dispatching and persistent:
-                try:
-                    _dispatch_ordinal(path.parent, _generation(path.parent))
-                except Exception:
-                    _dispatch_ordinal(path.parent, None, reserve=False)
+            if persistent:
+                _dispatch_ordinal(path.parent, generation)
             return
         projection = getattr(context, "_dispatch_projection", None)
         reason = None
@@ -309,44 +293,34 @@ def selected_session(context, profile, settings, path):
             reason = "selected_profile_mismatch"
         elif projection and projection["profile"] != profile:
             reason = "prompt_profile_mismatch"
-        elif getattr(context, "ephemeral", False) or settings.get("session") != "persistent":
+        elif not persistent:
             reason = "nonpersistent_session"
         elif not projection:
             reason = "prompt_projection_unavailable"
+        elif projection["key"] != path.parent.name or projection["generation"] != generation:
+            reason = "prompt_session_mismatch"
         else:
-            generation = _generation(path.parent)
-            if (projection["key"] != path.parent.name
-                    or projection["generation"] != generation):
-                reason = "prompt_session_mismatch"
-            else:
-                previous = record["session"]
-                if previous["key"] is not None and (previous["key"], previous["generation"]) != (path.parent.name, generation):
-                    reason = "selected_session_changed"
-                from .unit_prompts import broker_grant
-                record["broker_grant"] = broker_grant(context)
-                record["session"] = {"key": path.parent.name, "generation": generation,
-                                     "prompt_mode": ("continuation" if context.turn_continuation else projection["mode"]),
-                                     "rotation": (None if context.turn_continuation else projection["rotation"]), "unknown_reason": None}
+            previous = record["session"]
+            if previous["key"] is not None and (previous["key"], previous["generation"]) != (path.parent.name, generation):
+                reason = "selected_session_changed"
+            from .unit_prompts import broker_grant
+            record["broker_grant"] = broker_grant(context)
+            record["session"] = {"key": path.parent.name, "generation": generation,
+                                 "prompt_mode": ("continuation" if context.turn_continuation else projection["mode"]),
+                                 "rotation": (None if context.turn_continuation else projection["rotation"]), "unknown_reason": None}
         if reason:
             record["session"] = _unknown(reason)
-            if dispatching and persistent:
-                try:
-                    # Consume a real sequence position even though attribution
-                    # is rejected; if this run file disappears, the later gap
-                    # prevents it from being bridged.
-                    _record_dispatch_sequence(record, path.parent, _generation(path.parent))
-                except Exception:
-                    _record_dispatch_sequence(record, path.parent, None, reserve=False)
-        elif dispatching and persistent and record["session"]["key"] is not None:
-            if record.get("dispatch_ordinal") is None:
-                _record_dispatch_sequence(record, path.parent, generation)
+        # Even rejected attribution must consume a sequence position so a
+        # missing run cannot be bridged. Reservation rechecks the marker.
+        if persistent and (reason or record.get("dispatch_ordinal") is None):
+            _record_dispatch_sequence(record, path.parent, generation)
         _save(context)
     except Exception:
         # Even an unavailable observation must not leave future ordinals free
         # to bridge this call once its unknown/missing run record is evicted.
         if (getattr(context, "_dispatch_in_progress", False) and persistent):
             try:
-                _dispatch_ordinal(path.parent, _generation(path.parent))
+                _dispatch_ordinal(path.parent, generation)
             except Exception:
                 _dispatch_ordinal(path.parent, None, reserve=False)
         # Measurement must never make a session selection fail.

@@ -1358,14 +1358,15 @@ pi-durable identity, prompts and execution paths are unchanged.
 
 Rotation is operator policy via `[limits] session_max_tokens`,
 `session_max_cost_usd`, and `session_max_age_seconds` (0 disables each).
-Mizu validates its internal `session.json` (`id`, `usage`, `created_at`)
-before resume or replacement. Conversation lifetime runs from `created_at`,
-not file modification times or external engine metadata. A due rotation
-removes `session.json` so the next dispatch mints a fresh
-provider session while the published snapshot and composed system context reload
-unchanged, recording the reason in `rotation.json` and the mode/key in
-`prompt_projection.json` (ADR-028). Rotation also bumps the session
-`generation` counter (native engines ignore it): a pi-durable persistent
+Mizu validates `session.json` (`id`, `usage`, `created_at`, `generation`;
+256 KiB) against `generation.json` (128 bytes; absent means zero). Neither
+accepts links or duplicate keys. Session age starts at `created_at`, not file
+modification time. Rotation commits the next generation before removing the
+saved ID. Even after an interrupted removal, an older record supplies neither
+resume ID nor usage; a record ahead of the marker refuses dispatch. The next
+unit starts fresh with the same published snapshot and policy. `rotation.json`
+records the reason and `prompt_projection.json` the mode/key (ADR-028).
+A pi-durable persistent
 session keeps one conversation store per generation, so rotation starts a
 fresh conversation and retires the abandoned generation stores, while an
 undisturbed retry reuses its generation and resumes the active run.

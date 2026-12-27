@@ -58,8 +58,8 @@ class PiReselectionTests(Fixture):
         a, _ = self.record(context, 'primary')
         b, _ = self.record(context, 'alternate')
         save_session(a, 'unrelated-history', {'tokens': 99})
-        save_session(b, 'entry-history', {'tokens': 7})
         write_json(b.parent / 'generation.json', {'generation': 3})
+        save_session(b, 'entry-history', {'tokens': 7})
         before_a, before_b = a.read_bytes(), b.read_bytes()
         self.spec['reselection_interval_seconds'] = 10
         context = self.bound()

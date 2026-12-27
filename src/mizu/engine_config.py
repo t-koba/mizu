@@ -7,7 +7,8 @@ from pathlib import Path
 
 from .errors import ConfigError, Denied, LimitExceeded
 from .config import role_policy_text
-from .fs import DIGEST, canonical, digest, mkdir, read_json, write_json
+from .fs import (DIGEST, canonical, digest, loads_finite, managed_directory, path_present,
+                 read_json, safe_read_managed, unique_object, write_json)
 
 
 MAX_RESOURCE_BYTES = 64 * 1024 * 1024
@@ -369,42 +370,82 @@ def conversation_identity(context, settings):
 
 
 MAX_SESSION_BYTES = 256 * 1024
+# Fixed marker envelope shared with dispatch evidence.
+GENERATION_BYTES = 128
+MAX_GENERATION = 2**31
+
+
+def _generation_number(value):
+    return type(value) is int and 0 <= value <= MAX_GENERATION
+
+
+def _session_file(path, maximum):
+    raw = safe_read_managed(path.parent, path.name, maximum)
+    return loads_finite(raw, object_pairs_hook=unique_object)
+
+
+def session_generation(session_dir) -> int:
+    """Only an absent marker means zero. Admission reads this same small fact."""
+    path = Path(session_dir) / 'generation.json'
+    try:
+        if not path_present(path):
+            return 0
+        marker = _session_file(path, GENERATION_BYTES)
+    except (OSError, Denied, LimitExceeded, ValueError, RecursionError) as exc:
+        raise ConfigError('Invalid session generation') from exc
+    if (not isinstance(marker, dict) or set(marker) != {'generation'}
+            or not _generation_number(marker['generation'])):
+        raise ConfigError('Invalid session generation')
+    return marker['generation']
 
 
 def _validate_session(record):
     created = record.get('created_at') if isinstance(record, dict) else None
     if (type(created) not in (int, float) or created < 0 or not math.isfinite(created)
-            or set(record) != {'id', 'usage', 'created_at'}
+            or set(record) != {'id', 'usage', 'created_at', 'generation'}
+            or not _generation_number(record['generation'])
             or not isinstance(record['id'], str) or not 0 < len(record['id']) <= 4096
             or not isinstance(record['usage'], dict) or len(canonical(record)) > MAX_SESSION_BYTES):
         raise ConfigError('Invalid session record')
     return record
 
 
-def read_session(path):
-    """Return a validated conversation, or None only for a missing file."""
-    missing = object()
+def _session_state(path):
+    """The marker commits rotation even if unlinking the old session failed."""
+    generation = session_generation(path.parent)
     try:
-        record = read_json(path, missing, max_bytes=MAX_SESSION_BYTES)
-        return None if record is missing else _validate_session(record)
-    except (OSError, Denied, LimitExceeded, ValueError, OverflowError) as exc:
+        if not path_present(path):
+            return generation, None
+        record = _validate_session(_session_file(path, MAX_SESSION_BYTES))
+    except (OSError, Denied, LimitExceeded, ValueError, OverflowError, RecursionError) as exc:
         raise ConfigError('Invalid session record') from exc
+    if record['generation'] > generation:
+        raise ConfigError('Session generation advanced beyond its marker')
+    return generation, record if record['generation'] == generation else None
+
+
+def read_session(path):
+    return _session_state(path)[1]
 
 
 def session_record(context, profile, settings):
     identity = conversation_identity(context, settings)
     key = digest(canonical(identity))
     persistent = settings['session'] == 'persistent' and not context.ephemeral
-    directory = context.run_dir.parents[1] / 'sessions' / context.role.name / key if persistent else context.run_dir / 'session'
+    root = context.run_dir.parents[1] if persistent else context.run_dir
+    relative = f'sessions/{context.role.name}' if persistent else 'session'
+    managed_directory(root, relative, create=True)
+    directory = root / relative / key if persistent else root / relative
     from .pi_reselection import family_directory
     directory = family_directory(context, profile, settings, identity, directory)
-    mkdir(directory)
+    if persistent:
+        managed_directory(root / relative, directory.name, create=True)
     path = directory / 'session.json'
-    record = read_session(path)
+    generation, record = _session_state(path)
     # A dispatch observer only: peeks have no active record. It must never
     # affect identity, rotation, resume validation, or model execution.
     from .dispatch_evidence import selected_session
-    selected_session(context, profile, settings, path)
+    selected_session(context, profile, settings, path, generation)
     return path, record
 
 
@@ -414,7 +455,7 @@ def reset_role_sessions(config, project, role_name: str) -> dict:
     """
     import shutil
     from .admission import role_exclusion, session_exclusion
-    from .fs import ID, lock, managed_directory
+    from .fs import ID, lock
     from .pi_durable_store import _safe_name
     from .run_activity import active_pointer
 
@@ -438,31 +479,6 @@ def reset_role_sessions(config, project, role_name: str) -> dict:
         for path in targets:
             shutil.rmtree(path)
         return receipt
-
-
-def session_generation(session_dir) -> int:
-    """Conversation generation of a persistent session key directory.
-
-    Schema: ``generation.json`` holds ``{"generation": N}``; a missing
-    file is generation zero (pre-rotation sessions keep their existing
-    store). Trust: local operator state, written atomically by rotation
-    alongside ``session.json``. Failure: malformed records raise
-    ``ConfigError`` rather than silently resuming an older generation.
-    """
-    _missing = object()
-    try:
-        record = read_json(Path(session_dir) / "generation.json", _missing)
-    except (OSError, ValueError) as exc:
-        raise ConfigError("Invalid session generation; "
-                          "resume cannot be replaced with a new conversation") from exc
-    if record is _missing:
-        return 0
-    if (not isinstance(record, dict) or set(record) != {"generation"}
-            or type(record.get("generation")) is not int
-            or not 0 <= record["generation"] <= 2 ** 31):
-        raise ConfigError("Invalid session generation; "
-                          "resume cannot be replaced with a new conversation")
-    return record["generation"]
 
 
 #: Persistent-session rotation: usage totals are read from the saved
@@ -582,36 +598,15 @@ def rotation_due(limits, saved):
 
 
 def rotate_session(path, run_dir, reason):
-    """Restart a persistent session, keeping the published snapshot.
-
-    Schema: bumps the session ``generation.json`` before removing
-    ``session.json`` so the next dispatch mints a fresh provider session
-    under the same content-bound key directory; writes ``rotation.json``
-    evidence into the current run directory. The published snapshot and
-    composed policy reload on the next unit (callers reuse the exact
-    published snapshot id). Retry/cancellation: the generation bump
-    lands first, so any crash or failure resolves toward the fresh
-    conversation, never a silent resume of the prior one: a failed bump
-    changes nothing (the error propagates and the next dispatch retries
-    the due rotation), while a failure after the bump already points the
-    next dispatch at the new generation; the rotation evidence is
-    written last. Failure: missing session files are tolerated; other
-    I/O errors propagate.
-    """
+    """Commit a new conversation generation, retire the old record, then log."""
     from .fs import now, write_json
-    key = path.parent.name if hasattr(path, "parent") else ""
-    if hasattr(path, "parent"):
-        generation = session_generation(path.parent)
-        write_json(path.parent / "generation.json", {"generation": generation + 1})
-    else:
-        generation = None
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    record = {"rotated": True, "reason": reason, "session_key": key, "created_at": now()}
-    if generation is not None:
-        record["generation"] = generation + 1
+    generation = session_generation(path.parent) + 1
+    if generation > MAX_GENERATION:
+        raise ConfigError('Session generation exhausted')
+    write_json(path.parent / "generation.json", {"generation": generation})
+    path.unlink(missing_ok=True)
+    record = {"rotated": True, "reason": reason, "session_key": path.parent.name,
+              "generation": generation, "created_at": now()}
     write_json(run_dir / "rotation.json", record)
     return record
 
@@ -632,15 +627,14 @@ def read_prompt_state(directory):
     may be absent or present as optional current evidence.
     """
     try:
-        record = read_json(directory / "prompt_state.json", None, max_bytes=PROMPT_STATE_BYTES)
-    except (OSError, ValueError, Denied, LimitExceeded):
+        record = _session_file(directory / "prompt_state.json", PROMPT_STATE_BYTES)
+    except (OSError, ValueError, Denied, LimitExceeded, RecursionError):
         return None
     if (not isinstance(record, dict) or not _PROMPT_STATE_REQUIRED <= set(record)
             or set(record) - (_PROMPT_STATE_REQUIRED | _PROMPT_STATE_OPTIONAL)
             or type(record.get("schema")) is not int or record["schema"] != PROMPT_STATE_SCHEMA
             or not isinstance(record["snapshot"], str) or not DIGEST.fullmatch(record["snapshot"])
-            or type(record["generation"]) is not int
-            or not 0 <= record["generation"] <= 2 ** 31
+            or not _generation_number(record["generation"])
             or not isinstance(record["created_at"], str) or len(record["created_at"]) > 64
             or not isinstance(record["note_snapshot"], (str, type(None)))
             or (record["note_snapshot"] is not None
@@ -679,7 +673,7 @@ def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
     propagates to the caller.
     """
     from .fs import now, write_json
-    if type(generation) is not int:
+    if not _generation_number(generation):
         raise ConfigError('Invalid session generation')
     record = {"schema": PROMPT_STATE_SCHEMA, "snapshot": snapshot,
               "generation": generation, "created_at": now(), "note_snapshot": note_snapshot}
@@ -702,9 +696,10 @@ def pi_session_tokens(saved, dispatch_usage):
 
 def save_session(path, identifier, usage):
     """Preserve the first save's epoch time until rotation or an ID change."""
-    prior = read_session(path)
+    generation, prior = _session_state(path)
     created = prior['created_at'] if prior and prior['id'] == identifier else time.time()
-    write_json(path, _validate_session({'id': identifier, 'usage': usage, 'created_at': created}))
+    write_json(path, _validate_session({'id': identifier, 'usage': usage, 'created_at': created,
+                                        'generation': generation}))
 
 
 def mizu_server(bridge):

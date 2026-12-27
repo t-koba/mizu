@@ -60,7 +60,7 @@ class SessionGenerationTests(unittest.TestCase):
                    b'{"generation": true}', b'{"generation": false}',
                    b'{"generation": 1.0}', b'{"generation": "1"}',
                    b'{"generation": -1}', b'{"generation": 2147483649}',
-                   b"{corrupt")
+                   b'{"generation":3,"generation":0}', b'{"generation":0}' + b" " * 128, b"{corrupt")
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / "generation.json"
             for content in records:
@@ -374,9 +374,10 @@ class SessionDeltaTests(Fixture):
         ctx = self.context("worker")
         settings = effective(self.config, ctx.role, ctx.role.profile)
         path, _ = session_record(ctx, ctx.role.profile, settings)
-        base = {"id": "test-session", "usage": {}}
+        base = {"id": "test-session", "usage": {}, "generation": 0}
         invalid = [json.dumps({**base, "created_at": value}) for value in (False, -1, "0", 10**400)]
-        for raw in ("null", "{", json.dumps(base), *invalid):
+        duplicate = '{"id":"old","id":"new","generation":0,"usage":{},"created_at":0}'
+        for raw in ("null", "{", json.dumps(base), duplicate, *invalid):
             with self.subTest(raw=raw):
                 path.write_text(raw)
                 with self.assertRaises(ConfigError):
@@ -388,7 +389,7 @@ class SessionDeltaTests(Fixture):
         from mizu.runtime import session_prompt
         raw = json.dumps({**base, "created_at": 0})
         path.write_text(raw)
-        with patch("mizu.engine_config.read_json", side_effect=PermissionError):
+        with patch("mizu.engine_config.safe_read_managed", side_effect=PermissionError):
             with self.assertRaises(ConfigError):
                 session_prompt(ctx, ctx.role, ctx.run_dir)
             with self.assertRaises(ConfigError):
@@ -553,6 +554,15 @@ class RotationFailureTests(Fixture):
             with self.assertRaises(OSError):
                 Engine(config, driver=capture).run(project, "worker")
         self.assertEqual(capture.prompts, [])
+        # The old ID must not resume even if the age policy is later disabled.
+        from mizu.engine_config import read_session
+        self.assertTrue(path.exists())
+        self.assertIsNone(read_session(path))
+        save_session(path, "replacement", {})
+        self.assertEqual(read_session(path)["generation"], 1)
+        (path.parent / "generation.json").unlink()
+        with self.assertRaises(ConfigError):
+            read_session(path)
 
 
 class SessionTotalsTests(unittest.TestCase):

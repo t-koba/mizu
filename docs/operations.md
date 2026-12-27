@@ -488,6 +488,17 @@ mizu storage demo --apply                   # 未参照マニフェストと孤�
 
 ### Upgrading data from older deployments
 
+With workers stopped and a backup, bind each retained
+`sessions/<role>/<key>/session.json` to its conversation generation before
+startup. For a confirmed current session, atomically rewrite the object with
+`generation` equal to the adjacent `generation.json` integer (zero only if
+absent), preserving `id`, `usage` and `created_at`. For Pi durable, check the
+stored `pi-durable:<key>` ID, including its `-gN` suffix for nonzero N.
+Never assign a newer generation to an old ID. If a rotation was interrupted
+or ownership is uncertain, set the saved session file aside outside the data
+tree rather than adopting it; preserve the generation marker and any durable
+recovery stores. Repair ambiguous markers before restart.
+
 Role-to-role information belongs in declared [queues](kernel.md#queues).
 There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records externally
