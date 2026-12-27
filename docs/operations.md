@@ -1239,25 +1239,33 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
 
 ### Waiting on one publication's CI
 
-A blocked work item can use `wait = {kind:"ci", publication_id, checks}` through
-`work_items_transition`. Obtain `publication_id` from a completed publication
-receipt; do not guess a SHA from the current branch head. Supply 1–64 unique exact
-provider check-run names (1–256 characters each; the serialized set is at most 2048
-UTF-8 bytes), such as `Offline checks / durable-contract`. These are not workflow names
-like `Offline checks` passed to `mizu_vcs_request.workflows`.
-Automatic VCS polling and its trusted adapter must be enabled before
-registration; run the polling daemon to observe results. When a writer requests
-dispatched CI, include its work item in `mizu_vcs_request.covered` to bind the
-wait to the exact request batch. Ensure the status adapter reports independent
+Use `work_items_transition` to add `wait = {kind:"ci", publication_id, checks}`
+to a blocked item when a completed publication receipt already exists, such as
+for CI dispatched outside this request or an uncovered request. Obtain the
+`publication_id` from that receipt; do not guess a SHA from the current branch
+head. Supply 1–64 unique exact provider check-run names (1–256 characters each;
+the serialized set is at most 2048 UTF-8 bytes), such as
+`Offline checks / durable-contract`. These are not workflow names like
+`Offline checks` passed to `mizu_vcs_request.workflows`.
+
+For a new `mizu_vcs_request` that should cover work, leave the item open or doing
+at the supplied revision and include it in `covered`; do not block it first with
+`ci` or `publication_ci`. Mizu preflights the blocked transition before provider
+dispatch and, when a run is recorded, creates a request-bound `ci` wait with the
+exact publication, checks and batch identity. A pre-dispatch refusal or a batch in which every requested workflow is
+proven `not_dispatched` creates no wait. Automatic VCS polling and its
+trusted adapter must be enabled; run the polling daemon to observe results. Ensure
+the status adapter reports independent
 `runs` observations: even green checks cannot settle the batch until every
 dispatched run is reported completed at the pinned SHA. A failed run overrides
 green checks. Use a timed wait while pending; registering a waiter does not
 permit bare parking under the default policy. The poller settles dispatched runs
 even without coverage. Missing checks after completion fail covered waits.
-Before the receipt exists, use `{kind:"publication_ci", snapshot_id, checks}`
-with a retained published snapshot and a configured nonempty `vcs.ci_branch`.
-The host pins its immutable digest and branch, requires a unique complete
-validated receipt match, then observes only its exact SHA. Missing, ambiguous or
+When no new covered request is being made, use `{kind:"publication_ci", snapshot_id, checks}`
+with a retained published snapshot and a configured nonempty `vcs.ci_branch` to
+wait for its first matching receipt. The host pins its immutable digest and
+branch, requires a unique complete validated receipt match, then observes only
+its exact SHA. Missing, ambiguous or
 corrupt receipt evidence, and explicitly partial or mismatched status evidence,
 stays pending; refusal/supersession is not inferred. The publisher may instead
 report an exact terminal outcome through the explicitly declared

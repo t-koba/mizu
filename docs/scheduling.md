@@ -792,17 +792,24 @@ product's own publish receipt or one recorded afterwards by an operator-run
 publisher; both validate through the same path, and neither is inferred from a
 branch head. Retired stored object waits do not accept either CI wait.
 
-When `mizu_vcs_request` is called with `covered`, Mizu binds each accepted wait
-to that exact deterministic request-batch ID (64 lowercase hex). This binding
-is host-added, not a model-supplied `work_items_transition` field. It ties the
-wait and its retained terminal result to every workflow run and covered check
-in that dispatch batch. An unbound wait observes only its own checks.
+For a new `mizu_vcs_request` with `covered`, keep each work item open or doing
+at the supplied revision; do not pre-register a blocked `ci` or `publication_ci`
+wait. Mizu preflights the blocked transition before dispatch and, after a run is
+recorded, binds the resulting wait to that exact deterministic request-batch ID
+(64 lowercase hex). This binding is host-added, not a model-supplied
+`work_items_transition` field. It ties the wait and its retained terminal result
+to every workflow run and covered check in that dispatch batch. If dispatch is refused or every requested workflow is proven
+`not_dispatched`, no wait is registered. Use a
+direct `ci` wait for an existing completed receipt instead. An unbound wait
+observes only its own checks.
 An active waiter does not authorize bare parking. Under the default writer
 policy, every dispatched run needs retained terminal evidence, even without
 coverage or when other workflows were proven `not_dispatched`.
 Use a timed wait while results are pending. Finish does not poll the adapter.
 
-Before a publication receipt exists, register the independent snapshot-bound form:
+For an independently arriving CI receipt, use the snapshot-bound form before
+a publication receipt exists. Do not pre-register this form for a new covered
+`mizu_vcs_request`; leave its item active for the request to bind after dispatch:
 
 ```json
 {"kind":"publication_ci","snapshot_id":"<64 lowercase hex retained published snapshot ID>","checks":["Offline checks / unit","Offline checks / lint"]}
