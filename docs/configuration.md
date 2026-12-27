@@ -2301,7 +2301,10 @@ environment/credentials, image and mount bytes, remote grants, atomic
 launch-input use, concurrent external-runner model-slot accounting and durable
 descendant/container quiescence remain integration blockers for an external
 runner; see [the binding contract](child-authority.md).
-The closed runtime policy in [the access contract](async-delegation-gates.toml) stays in force: reserved
+The host fences workspace access independently of deployment grants. The
+shipped policy (`mizu_development.installed_tools`) selects non-tree parent
+operations; the [access matrix](async-delegation-gates.toml) documents the
+result and is not a runtime input. Reserved
 parents deny live-tree operations (including ordinary finish), while declared
 control-plane access and the exact-id `mizu_delegate_join` wait remain available.
 Focused fake-driver tests cover lease

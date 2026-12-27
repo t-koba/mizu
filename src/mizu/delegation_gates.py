@@ -7,44 +7,15 @@ view is never accepted from tool arguments. The private admitted-parent
 handoff refreshes it under the Context dispatch mutex; ordinary access checks
 do not look up durable state. This gate alone is not workspace exclusion.
 """
-from pathlib import Path
-import tomllib
+from .delegation_jobs import RESERVED_STATES
+from .errors import Denied
+from .fs import DIGEST
+from .protocol import DEFINITIONS, DRIVER_CALL_OPERATION, child_definition, validate
 
-from .errors import Denied, LimitExceeded
-from .fs import DIGEST, safe_read
-from .protocol import DEFINITIONS, child_definition, validate
-
-POLICY_PATH = Path(__file__).resolve().parents[2] / "docs" / "async-delegation-gates.toml"
-POLICY_MAX_BYTES = 65536
-
-
-def _policy(deployment=None):
-    """Load only for a held/unknown reservation; missing/bad policy is denial."""
-    if deployment is None:
-        raise Denied("Reservation access policy is unavailable or malformed")
-    reads = deployment.reservation_reads()
-    try:
-        raw = safe_read(POLICY_PATH.parent, POLICY_PATH.name, POLICY_MAX_BYTES)
-        policy = tomllib.loads(raw.decode("utf-8"))
-        if (type(policy["version"]) is not int or policy["version"] != 1
-                or policy["status"] != "pre-integration-gates"
-                or policy["runner_integration_allowed"] is not False):
-            raise ValueError
-        for key in ("reserved_statuses", "parent_control_plane", "parent_transport", "parent_snapshot_only"):
-            if (not isinstance(policy[key], list) or not policy[key]
-                    or any(not isinstance(item, str) or not item for item in policy[key])):
-                raise ValueError
-        rules = policy["parameterized"]
-        if not isinstance(rules, dict) or rules.keys() != reads.keys():
-            raise ValueError
-        unconditional = set(policy["parent_control_plane"] + policy["parent_transport"])
-        for name, rule in rules.items():
-            if (name in unconditional or rule["default"] != "deny" or not isinstance(rule["allow"], list)
-                    or not reads[name].issuperset(rule["allow"])):
-                raise ValueError
-        return policy
-    except (OSError, ValueError, KeyError, TypeError, LimitExceeded):
-        raise Denied("Reservation access policy is unavailable or malformed") from None
+# Transport cannot invoke native tools. A deployment may select only these
+# non-tree host operations and its own registered handlers during the loan.
+_TRANSPORT = frozenset({"_hello", "_budget", "_model_usage", "_request_done"})
+_NON_TREE = frozenset({"fetch", "probe", "search", "result_read", "research_read", "research"})
 
 
 def check_access(view, role_name, snapshot, operation, arguments, deployment=None):
@@ -52,11 +23,12 @@ def check_access(view, role_name, snapshot, operation, arguments, deployment=Non
         if operation == "child" and isinstance(arguments, dict) and "source_snapshot" in arguments:
             raise Denied("Consultation source_snapshot requires a trusted reservation")
         return  # No policy I/O or change to ordinary authorization.
-    policy = _policy(deployment)
+    if deployment is None:
+        raise Denied("Reservation access policy is unavailable")
     if (not isinstance(view, dict) or not isinstance(view.get("id"), str)
             or not DIGEST.fullmatch(view["id"]) or view.get("owner") != role_name
             or not isinstance(view.get("status"), str)
-            or view["status"] not in policy["reserved_statuses"]
+            or view["status"] not in RESERVED_STATES
             or not isinstance(view.get("request"), dict)):
         raise Denied("Reservation state is unknown or belongs to another role")
     source = view["request"].get("source_snapshot")
@@ -64,21 +36,18 @@ def check_access(view, role_name, snapshot, operation, arguments, deployment=Non
         raise Denied("Reservation source snapshot is unknown")
     if not isinstance(operation, str) or not isinstance(arguments, dict):
         raise Denied("Invalid reserved operation")
-    if operation in policy["parent_transport"]:
+    if operation in _TRANSPORT:
         return
-    if operation in policy["parent_control_plane"]:
+    if operation == "diff" and isinstance(snapshot, dict) and snapshot.get("id") == source:
         return
-    if (operation == "diff" and operation in policy["parent_snapshot_only"]
-            and isinstance(snapshot, dict) and snapshot.get("id") == source):
-        return
-    if operation == "child" and operation in policy["parent_snapshot_only"]:
+    if operation == "child":
         validate(arguments, child_definition(("consult",))[1])
         if arguments.get("source_snapshot") == source:
             return
-    if operation in policy["parameterized"]:
-        # Direct dispatch must reject malformed parameters too, before handlers.
-        validate(arguments, deployment.tool_definitions()[operation][1])
-        if arguments.get("op") in policy["parameterized"][operation]["allow"]:
+    # A deployment name collision cannot reclassify a host or bridge call.
+    if operation in _NON_TREE or (operation not in DEFINITIONS and operation != DRIVER_CALL_OPERATION
+                                  and not operation.startswith("_") and operation in deployment.tool_handlers()):
+        if deployment.reservation_allows(operation, arguments):
             return
     if operation == "delegate_join":
         # Only the exact reserved job; the ledger, not the model, owns the result.

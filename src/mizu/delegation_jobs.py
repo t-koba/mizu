@@ -112,7 +112,8 @@ MAX_RESULT_BYTES = 128 * 1024
 MAX_STATE_BYTES = (128 + 640 * MAX_JOBS + MAX_BINDING_BYTES
                    + MAX_REQUEST_BYTES + 6 * MAX_RESULT_BYTES)
 MAX_TASK_BYTES = 65536
-_STATES = {'queued', 'running', 'cancel-requested', 'terminal'}
+RESERVED_STATES = frozenset({'queued', 'running', 'cancel-requested'})
+_STATES = RESERVED_STATES | {'terminal'}
 _OUTCOMES = {'succeeded', 'failed', 'cancelled'}
 _FIELDS = {'owner', 'key', 'request_digest', 'status', 'token', 'run_id', 'execution',
            'request', 'result', 'result_digest', 'binding', 'intent'}
@@ -877,7 +878,7 @@ class DelegationJobs:
             job = self._runner(state, job_id, token)
             if job['status'] == 'terminal':
                 raise Denied('Delegation reservation is terminal; no fence to commit')
-            if job['status'] not in {'queued', 'running', 'cancel-requested'}:
+            if job['status'] not in RESERVED_STATES:
                 raise Denied('Delegation reservation is not active; no fence to commit')
             if job['status'] != 'cancel-requested':
                 job['status'] = 'cancel-requested'

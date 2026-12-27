@@ -1,5 +1,5 @@
-# Runtime-loaded parent-access policy and remaining integration contract.
-# Loaded only for a trusted injected reservation view, never for ordinary calls.
+# Conformance matrix for the shipped deployment and remaining integration contract.
+# Tests check dispatch against this inventory. Runtime authorization never reads docs.
 # Context gates plus admission/maintenance fences are partial; an external
 # runner stays disabled until every entrypoint is gated and
 # authority/quiescence evidence passes. The only enabled child substrate is
@@ -45,7 +45,7 @@ parent_denied = [
   "work_items_reopen",
   "files", "read", "edit", "command_evidence_read", "experiment_evidence_read",
   # Private exact-input history is not part of the reserved parent's read surface.
-  "input_history_list", "input_history_read",
+  "input_history_list", "input_history_read", "snapshot_note_read",
   "exec", "experiment", "verify", "check_job", "sync", "vcs_publish",
   "vcs_request", "vcs_retire", "vcs_dispose", "materialize",
   "driver_call",

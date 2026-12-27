@@ -25,7 +25,20 @@ _OPERATIONS = {
 DEFINITIONS = {name: family.definition(name) for name, (family, _) in _OPERATIONS.items()}
 INDIRECT_CAPABILITIES = work_protocol.STATE_READ_CAPABILITIES
 GRANTED_MANUALS = work_protocol.GRANTED_MANUALS
-RESERVATION_READS = vcs_protocol.RESERVATION_READS
+_CONTROL_PLANE = frozenset({
+    "fetch", "probe", "search", "result_read", "research_read", "research",
+    "work_items_read", "work_items_create", "work_items_transition", "work_order",
+})
+
+
+def reservation_allows(operation, arguments):
+    if operation == "vcs_read":
+        # Direct dispatch also validates before the first handler side effect.
+        from mizu.protocol import validate
+
+        validate(arguments, DEFINITIONS[operation][1])
+        return arguments.get("op") in vcs_protocol.RESERVATION_READS
+    return operation in _CONTROL_PLANE
 
 
 def definition(name, config, role):

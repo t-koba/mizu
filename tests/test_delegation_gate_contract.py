@@ -2,6 +2,7 @@
 import dataclasses
 import json
 import tomllib
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import Fixture, bind_delegation_fixture, seed_terminal_delegation_fixture
@@ -10,7 +11,7 @@ from mizu.errors import Denied
 from mizu.runtime import Context, Engine
 
 
-MATRIX_PATH = delegation_gates.POLICY_PATH
+MATRIX_PATH = Path(__file__).resolve().parents[1] / "docs" / "async-delegation-gates.toml"
 with MATRIX_PATH.open("rb") as source:
     MATRIX = tomllib.load(source)
 
@@ -55,7 +56,6 @@ class DelegationGateContractTests(Fixture):
             "parent_control_plane", "parent_snapshot_only", "parent_exact_job_wait",
             "parent_denied") for operation in MATRIX[category]]
         classified.extend(MATRIX["parameterized"])
-        classified.append("snapshot_note_read")
         self.assertEqual(len(classified), len(set(classified)))
         self.assertEqual(set(classified), set(Context._DISPATCH)
                          | set(self.ctx.config.deployment.tool_handlers()))
@@ -293,11 +293,12 @@ class DelegationGateContractTests(Fixture):
                      {"op": "status", "unrecognized": True}, {"op": "status", "sha": []}, []):
             self.assert_refused_without_effects("vcs_read", args)
 
-    def test_reserved_read_cannot_be_widened_by_conflicting_or_unsafe_policy(self):
-        for change in ({"parent_control_plane": ["vcs_read"]},
-                       {"parameterized": {"vcs_read": {"default": "deny", "allow": ["acquire"]}}}):
-            with patch("mizu.delegation_gates.tomllib.loads", return_value={**MATRIX, **change}):
-                self.assert_refused_without_effects("vcs_read", {"op": "acquire"})
+    def test_deployment_cannot_open_host_workspace_or_native_tools(self):
+        deployment = self.ctx.config.deployment
+        with (patch.object(deployment, "reservation_allows", return_value=True),
+              patch.object(deployment, "tool_handlers", return_value={"files": Mock(), "_engine_tool": Mock()})):
+            self.assert_refused_without_effects("files", {})
+            self.assert_refused_without_effects("_engine_tool", {"name": "Read", "invocation_id": "native-1"})
 
     def test_live_tree_consult_finish_native_and_unclassified_deny(self):
         self.ctx.request_child = Mock(side_effect=AssertionError("child callback"))
@@ -322,28 +323,6 @@ class DelegationGateContractTests(Fixture):
                 with self.subTest(view=view, operation=operation):
                     self.assert_refused_without_effects(operation, {"op": "status"} if operation == "vcs_read" else {})
             self.assert_refused_without_effects("_engine_tool", {"name": "Read", "invocation_id": "native-1"})
-
-    def test_policy_is_fail_closed_and_loaded_only_when_gate_is_present(self):
-        for error in (FileNotFoundError(), PermissionError(), ValueError(),
-                      Denied("unsafe policy")):
-            with patch("mizu.delegation_gates.safe_read", side_effect=error) as read_policy:
-                self.assert_refused_without_effects("work_items_read", {})
-                self.assertTrue(read_policy.called)
-                self.ctx._reservation_view = None
-                read_policy.reset_mock()
-                self.assertIsInstance(self.ctx.handle("files", {}), dict)
-                self.assertEqual(self.ctx.handle("_engine_tool", {
-                    "name": "Read", "invocation_id": "native-1"}), {"allowed": True})
-                self.assertIsInstance(self.ctx.dispatch("diff", {}), dict)
-                read_policy.assert_not_called()
-                self.ctx._reservation_view = self.view
-        for change in ({"parent_control_plane": "files"}, {"parent_control_plane": [None]},
-                       {"parameterized": {}}, {"reserved_statuses": []},
-                       {"parent_transport": []},
-                       {"runner_integration_allowed": True}, {"version": 0},
-                       {"version": 2}, {"version": True}, {"version": 1.0}):
-            with patch("mizu.delegation_gates.tomllib.loads", return_value={**MATRIX, **change}):
-                self.assert_refused_without_effects("work_items_read", {})
 
     def test_absent_gate_keeps_native_grants_and_normal_handlers(self):
         ctx = self.context()
@@ -379,37 +358,3 @@ class DelegationGateContractTests(Fixture):
         self.ctx._reservation_view = store.reservation()
         self.assertIsNone(self.ctx._reservation_view)
         self.assertIsInstance(self.ctx.handle("files", {}), dict)
-
-    def test_runner_integration_stays_disabled_while_inventory_has_unknowns(self):
-        self.assertEqual(MATRIX["status"], "pre-integration-gates")
-        self.assertFalse(MATRIX["runner_integration_allowed"])
-        self.assertTrue(MATRIX["entrypoints"]["not_yet_proven"])
-        entrypoints = MATRIX["entrypoints"]
-        for name in ("Context._engine_tool before native adapter execution",
-                     "Engine.run continuation workspace comparison capture after admission",
-                     "Engine.request_child parent.workspace capture",
-                     "check_jobs.available source capture",
-                     "configured MCP containers mounted at context.workspace"):
-            with self.subTest(entrypoint=name):
-                self.assertIn(name, entrypoints["parent_live_tree_gates"])
-        self.assertIn("Project.initialize source capture when source resolves under a managed project workspace",
-                      entrypoints["external_workspace_entrypoints"])
-        self.assertIn("actively reserved workspace", entrypoints["external_workspace_action"])
-        self.assertTrue(entrypoints["reservation_exclusion"])
-        self.assertIn("storage.maintain_automatic_prune snapshot/run retention",
-                      entrypoints["reservation_exclusion"])
-        self.assertIn("probes.service_due role/workspace lock",
-                      entrypoints["reservation_exclusion"])
-        self.assertTrue(entrypoints["quiescence_required"])
-        self.assertIn("Refuse every live-tree call", entrypoints["parent_live_tree_action"])
-        self.assertIn("before any workspace access", entrypoints["reservation_exclusion_action"])
-        self.assertIn("uncertain proof never releases it", entrypoints["quiescence_release_rule"])
-        authority = MATRIX["child_authority"]
-        self.assertIn("effective role grants and tool limits", authority["required_bindings"])
-        self.assertTrue(any("writable container identities" in item for item in authority["required_bindings"]))
-        self.assertIn("Refuse launch", authority["mismatch_action"])
-        lifecycle = MATRIX["observed_lifecycle"]
-        self.assertIn("not descendant", lifecycle["driver_channel"])
-        self.assertIn("supervisor-death reaper", lifecycle["mcp_containers"])
-        self.assertIn("does not import", lifecycle["job_store"])
-        self.assertIn("setsid descendant survive", lifecycle["process_group_experiment"])

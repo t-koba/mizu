@@ -159,11 +159,11 @@ def prompt_sections():
     return PROMPT_SECTIONS
 
 
-def reservation_reads():
-    """Deployment reservation reads for host protocol composition."""
+def reservation_allows(operation, arguments):
+    """Parent control-plane access during a live workspace loan; never a grant."""
     from . import installed_tools
 
-    return installed_tools.RESERVATION_READS
+    return installed_tools.reservation_allows(operation, arguments)
 
 
 def tool_definitions():

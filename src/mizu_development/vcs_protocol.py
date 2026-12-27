@@ -13,8 +13,7 @@ COVERED = array(obj({"id": ITEM_ID,
                      "checks": array(text(256), 64)}, ("id", "rev", "checks")), MAX_COVERED_ITEMS)
 
 # Only these suboperations have been admitted without live workspace access.
-# Deployment policy may select a subset while the child holds the workspace.
-RESERVATION_READS = {"vcs_read": frozenset({"status", "publications", "ci_requests", "ci_costs"})}
+RESERVATION_READS = frozenset({"status", "publications", "ci_requests", "ci_costs"})
 
 
 def definition(name, config=None, role=None):
