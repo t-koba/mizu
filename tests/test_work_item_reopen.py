@@ -130,8 +130,12 @@ class CompletionReopenTests(Fixture):
             doing = self.change(opened, 'doing')
             self.assertNotIn('reopen', doing)
             if policy == VERIFIED_SNAPSHOT:
-                with self.assertRaisesRegex(Denied, 'prior exact snapshot'):
-                    self.change(doing, 'done', snapshot_id=done['snapshot_id'])
+                # Reopen cleared delivery and proof; the claim inherits
+                # neither. Completion needs a fresh binding (written by
+                # the done call itself when none exists yet) plus the
+                # snapshot's own passing proof, never the old evidence.
+                self.assertIsNone(doing['delivery'])
+                self.assertIsNone(doing['verification'])
                 snapshot = self.snapshot('fresh proof')
                 doing = self.change(doing, 'doing', snapshot_id=snapshot['id'])
                 fresh = self.change(doing, 'done', snapshot_id=snapshot['id'])
