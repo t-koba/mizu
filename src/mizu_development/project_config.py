@@ -62,6 +62,21 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def add_cli_commands(sub):
+    """Deployment CLI subcommands for host parser construction."""
+    from . import publication_cli, work_cli
+
+    publication_cli.add_commands(sub)
+    work_cli.add_commands(sub)
+
+
+def deployment_observations(root, directory, template):
+    """Deployment observation bindings for host configuration setup."""
+    from .deployment import observations
+
+    return observations(root, directory, template)
+
+
 def ci_receipt_schema():
     """Deployment CI receipt schema version for host acceptance checks."""
     return ci_acceptance.RECEIPT_SCHEMA

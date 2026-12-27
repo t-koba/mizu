@@ -191,9 +191,8 @@ def parser() -> argparse.ArgumentParser:
     _session_commands(sub)
     _probe_commands(sub)
     _host_commands(sub)
-    from mizu_development import publication_cli, work_cli
-    publication_cli.add_commands(sub)
-    work_cli.add_commands(sub)
+    from mizu_development import project_config
+    project_config.add_cli_commands(sub)
     _editor_commands(sub)
     _storage_commands(sub)
     return cli
@@ -204,7 +203,7 @@ def configure(file: Path, pi_command: str | None) -> dict:
     if file.exists():
         return {"config": str(file), "status": "unchanged", "note": "Existing settings and policies are never overwritten"}
     mkdir(file.parent)
-    from mizu_development.deployment import observations
+    from mizu_development import project_config
     text = (ROOT / "config/config.example.toml").read_text(encoding="utf-8")
     if pi_command:
         argv = json.loads(pi_command)
@@ -215,7 +214,7 @@ def configure(file: Path, pi_command: str | None) -> dict:
         target = file.parent / "policies" / policy.name
         if not target.exists():
             atomic_write(target, policy.read_bytes(), exclusive=True)
-    text = observations(ROOT, file.parent, text)
+    text = project_config.deployment_observations(ROOT, file.parent, text)
     atomic_write(file, text.encode(), exclusive=True)
     credentials = file.parent / "credentials.env"
     if not credentials.exists():
