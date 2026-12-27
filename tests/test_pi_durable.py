@@ -10,8 +10,15 @@ from mizu.engine_config import effective
 from mizu.errors import AuthorityGrantMismatch, ConfigError, LimitExceeded, ModelFailure, ProtocolError
 from mizu.engine_config import rotate_session, rotation_due, session_generation
 from mizu.pi_durable_store import (begin_run, check_grant, complete_run, complete_turn,
-                                   grant_digest, open_store, project_context,
+                                   grant_digest, open_store as _open_store, project_context,
                                    prune, prune_generations, record_turn, store_path_for)
+
+
+def open_store(path):
+    """Open a test-local database under its existing temporary directory."""
+    from pathlib import Path
+    path = Path(path)
+    return _open_store(path.parent, path.name)
 
 
 def load_run(conn, run_key: str) -> dict | None:
@@ -1476,6 +1483,38 @@ class StoreTests(unittest.TestCase):
             projection = project_context(conn, "r1")
             self.assertEqual(projection["turns"], 1)
             conn.close()
+
+    def test_durable_sqlite_rejects_linked_database_and_wal_sidecar(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from mizu.errors import Denied
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            name = "durable/project/worker/session/store.sqlite"
+            path = root / name
+            conn = _open_store(root, name)
+            conn.close()
+            alias = root / "outside.sqlite"
+            try:
+                os.link(path, alias)
+            except OSError as exc:
+                self.skipTest(f"hard links unavailable: {exc}")
+            with self.assertRaises(Denied):
+                _open_store(root, name)
+            alias.unlink()
+
+            sidecar = Path(str(path) + "-wal")
+            target = root / "outside-wal"
+            target.write_bytes(b"outside")
+            try:
+                sidecar.symlink_to(target)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(Denied):
+                _open_store(root, name)
+            self.assertEqual(target.read_bytes(), b"outside")
 
     def test_path_alone_never_authorizes_resume(self):
         import tempfile

@@ -1041,6 +1041,39 @@ def managed_directory(root: Path, name: str, *, create=False) -> bool:
     return True
 
 
+def prepare_sqlite_path(root: Path, name: str) -> Path:
+    """Create managed parents and reject linked SQLite files before opening.
+
+    SQLite owns the database and its journal/WAL sidecars; each existing entry
+    must be a single-link regular file. This is a pre-open path check, not a
+    pin against concurrent privileged filesystem changes.
+    """
+    parts = relative_parts(name)
+    parent = "/".join(parts[:-1])
+    root = Path(root)
+    if parent:
+        managed_directory(root, parent, create=True)
+    else:
+        try:
+            info = root.lstat()
+        except OSError as exc:
+            raise Denied("Unsafe or unavailable SQLite directory") from exc
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise Denied("Unsafe SQLite directory")
+    path = root.joinpath(*parts)
+    for candidate in (path, *(Path(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm"))):
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Denied("Unsafe or unavailable SQLite file") from exc
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & 0x400):
+            raise Denied("Unsafe SQLite file")
+    return path
+
+
 def read_managed_json(root: Path, name: str, maximum: int) -> Any:
     """Decode one bounded managed record, rejecting ambiguous object keys."""
     return loads_finite(safe_read_managed(root, name, maximum), object_pairs_hook=unique_object)

@@ -27,7 +27,7 @@ from .engine_config import (adapter_digest, effective, pi_session_tokens,
                              validate_compaction_summary_instructions)
 from .errors import RequestYieldExceeded
 from .errors import Cancelled, ConfigError, LimitExceeded, ProtocolError, ModelFailure, RunDeadlineExceeded, DeadlineWrapUp, DrainYieldExceeded
-from .fs import atomic_write, canonical, digest, mkdir, write_json
+from .fs import atomic_write, canonical, digest, mkdir, prepare_sqlite_path, write_json
 from .pi_durable_store import (BACKENDS, RESUME_MODES, complete_run, complete_turn,
                                begin_run, check_grant, grant_digest, last_prompt, latest_opening,
                                open_store, project_context, prune, prune_generations,
@@ -255,8 +255,13 @@ class PiDurableDriver:
         project_name = getattr(getattr(context, "project", None), "name", "unknown")
         model = self.config.model(profile)
         grant = grant_for(settings, authority, model, context.goal)
-        store_path = (context.run_dir / 'durable.sqlite' if getattr(context, 'recovery_probe', False)
-                      else store_path_for(self.config.data, project_name, context.role.name, session_key))
+        store_root = self.config.data
+        if getattr(context, 'recovery_probe', False):
+            store_name = (context.run_dir.relative_to(store_root) / 'durable.sqlite').as_posix()
+        else:
+            store_path = store_path_for(store_root, project_name, context.role.name, session_key)
+            store_name = store_path.relative_to(store_root).as_posix()
+        store_path = prepare_sqlite_path(store_root, store_name)
         pruned_generations = []
         if generation and not store_path.exists():
             # First dispatch after rotation: retire the abandoned
@@ -265,7 +270,7 @@ class PiDurableDriver:
             pruned_generations = prune_generations(
                 self.config.data, project=project_name, role=context.role.name,
                 base_key=base_key, generation=generation)
-        conn = open_store(store_path)
+        conn = open_store(store_root, store_name)
         seq = None
         # Permission is host-only and process-local. Persisted rows alone never
         # authorize a new turn, including in fresh mode. Selector ordinals still

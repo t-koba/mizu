@@ -6,8 +6,10 @@ compatible session identity under data_dir. Every policy choice
 this module only enforces the configured bounds and refuses to revive
 obsolete authority.
 
-Trust: local operator state only, never model input. Failure: refuses
-(resume mismatch, unknown completion) rather than guessing.
+Trust: local operator state only, never model input. Managed directories and
+single-link SQLite files/sidecars are checked before open; this does not pin
+against concurrent privileged path changes. Failure: refuses (resume mismatch,
+unknown completion) rather than guessing.
 """
 from __future__ import annotations
 
@@ -20,7 +22,8 @@ from contextlib import closing
 from pathlib import Path
 
 from .errors import AuthorityGrantMismatch, ConfigError
-from .fs import DIGEST, canonical, digest, loads_finite, managed_directory, mkdir, unique_object
+from .fs import (DIGEST, canonical, digest, loads_finite, managed_directory,
+                 prepare_sqlite_path, unique_object)
 
 BACKENDS = ("sqlite",)
 RESUME_MODES = ("compatible", "fresh")
@@ -193,8 +196,8 @@ def grant_digest(*, policy_text: str, capabilities: tuple, model: dict,
     }))
 
 
-def open_store(path: Path) -> sqlite3.Connection:
-    mkdir(path.parent)
+def open_store(root: Path, name: str) -> sqlite3.Connection:
+    path = prepare_sqlite_path(root, name)
     conn = sqlite3.connect(str(path))
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("""CREATE TABLE IF NOT EXISTS durable_runs (

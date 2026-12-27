@@ -360,7 +360,8 @@ class DrainYieldTests(Fixture):
         third = engine.run(self.project, "worker")
         self.assertEqual(third["status"], "completed")
         self.assertEqual(read_json(dispatches[-1][0].run_dir / "prompt_projection.json")["prompt_mode"], "full")
-        conn = open_store(dispatches[0][2])
+        store_path = dispatches[0][2]
+        conn = open_store(store_path.parent, store_path.name)
         try:
             result, = conn.execute("SELECT result_json FROM durable_runs WHERE run_key=?", (first["run"],)).fetchone()
             self.assertTrue(json.loads(result)["sealed"])

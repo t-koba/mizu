@@ -3,7 +3,9 @@
 Mechanism only: indexed host-owned storage plus two model-facing read tools
 gated by one explicit capability. Policy (which role holds the capability,
 what the model should do with recalled content) lives in operator
-configuration and role policy text, never here.
+configuration and role policy text, never here. SQLite directories, database
+files and existing journal/WAL sidecars are checked before open; local state is
+operator-owned, and pre-open checks do not pin against privileged path changes.
 
 Coverage boundary (exact, Mizu-owned only):
 - ``prompt``: the final Mizu unit prompt string passed through the common
@@ -130,7 +132,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import Denied
-from .fs import MCP_RESULT_BYTES, canonical, digest, identifier, mkdir, now
+from .fs import MCP_RESULT_BYTES, canonical, digest, identifier, now, prepare_sqlite_path
 
 #: Explicit per-role opt-in capability and grant name.
 CAPABILITY = "input_history"
@@ -368,9 +370,8 @@ def _source(source) -> dict:
 
 
 def _connect(project, role_name: str):
-    directory = history_dir(project, role_name)
-    mkdir(directory)
-    path = directory / INDEX_FILENAME
+    path = prepare_sqlite_path(
+        project.root, f"sessions/{role_name}/{DIRECTORY}/{INDEX_FILENAME}")
     # sqlite3 creates the file on connect; keep host-owned private bits best-effort.
     db = sqlite3.connect(str(path), timeout=5.0, isolation_level=None, check_same_thread=False)
     try:

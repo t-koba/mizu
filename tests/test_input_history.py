@@ -41,6 +41,36 @@ class InputHistoryTests(Fixture):
             page = ctx.handle("input_history_read", {
                 "id": record_id, "offset": page["next_offset"], "limit": 8192})
 
+    def test_sqlite_history_rejects_linked_session_directory_and_database(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        sessions = self.project.root / "sessions"
+        sessions.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory() as td:
+            outside = Path(td) / "outside"
+            outside.mkdir()
+            role_dir = sessions / "worker"
+            self.directory_link(role_dir, outside)
+            with self.assertRaises(Denied):
+                input_history._connect(self.project, "worker")
+            self.assertFalse((outside / input_history.DIRECTORY).exists())
+            role_dir.unlink()
+
+            history_dir = input_history.history_dir(self.project, "worker")
+            history_dir.mkdir(parents=True)
+            target = Path(td) / "outside.sqlite"
+            target.write_bytes(b"not a history database")
+            db_path = history_dir / input_history.INDEX_FILENAME
+            try:
+                os.link(target, db_path)
+            except OSError as exc:
+                self.skipTest(f"hard links unavailable: {exc}")
+            with self.assertRaises(Denied):
+                input_history._connect(self.project, "worker")
+            self.assertEqual(target.read_bytes(), b"not a history database")
+
     def test_context_batch_is_exact_and_reuses_a_full_durability_wal_handle(self):
         ctx = self.ctx()
         with patch.object(input_history, "_connect", wraps=input_history._connect) as connect:
