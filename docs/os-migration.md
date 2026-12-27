@@ -238,12 +238,16 @@ Wait grammar, registration, validation and readiness (transferred):
   retains record persistence and revision checks. Under the record lock,
   `work_review.plan_eligible` checks holder visibility and local wait evidence.
 
-- `mizu_development.finish` records the pending author notice count and bounded
+- `mizu_development.finish_protocol` describes the configured effects,
+  parking and handoff rules and checks the declared handoff and review before
+  sealing. The host validates the wire schema, check ownership, acknowledgements
+  and writer verification, then pins the effective outcome even under a bound.
+  `mizu_development.finish` records the pending author notice count and bounded
   writer inventory through `mizu_development.progress`. Only a writer without
   a seal observation falls back to a one-row probe; an unknown inventory is
   not retried. Observers keep the opening ready-set signature, while a
-  complete empty writer page resets it. The host validates the handoff between
-  the author queue and inventory reads and computes generic progress signals;
+  complete empty writer page resets it. The policy validates the handoff parent between
+  the author queue and inventory reads. The host computes generic progress signals;
   the codec validates stored records (schemas 1–9). `Project.status()` uses
   the policy’s snapshot-only idle diagnostic.
 

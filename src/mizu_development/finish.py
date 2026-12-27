@@ -18,7 +18,7 @@ from mizu.fs import canonical, digest
 from mizu.wake_evidence import (OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cursor,
                                 _wake_generation_digest, observed)
 
-from . import open_pages
+from . import finish_protocol, open_pages
 from .work_bounds import MAX_PAGE_ROWS
 from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
@@ -265,7 +265,7 @@ def _publisher_facts(context, finished):
     effects = finished["finish_effects"]
     if "next_step" in finished and effects["continuation"]:
         if not valid_parent(context.project, context.snapshot.get("id")):
-            raise Denied(context._handoff_refusal("published parent snapshot is missing or malformed"))
+            raise Denied(finish_protocol.handoff_refusal(context, "published parent snapshot is missing or malformed"))
     _record_ready_inventory(context)
     if effects["waiting"]:
         _record_parking_facts(context, finished)

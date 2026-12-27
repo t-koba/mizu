@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 from . import check_jobs, failure_events
-from mizu_development import reviews
+from mizu_development import finish_protocol
 from .config import BOUND_OUTCOME, outcome_effects
 from .errors import Denied, LimitExceeded
 from .fs import now, write_json
-from .protocol import _writer_continuation_contract, finish_definition, validate
+from .protocol import finish_definition, validate
 from .shared_records import ack_handle
-from mizu_development.progress import carries_handoff, validate_next_step
 
 
 def _resolve_ack_handles(context, selections, delivered) -> list[str]:
@@ -50,11 +49,6 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
 
 
 class ContextFinishMixin:
-    def _handoff_refusal(self, reason: str) -> str:
-        """Name the invalid handoff and the resolved finish-effect contract."""
-        return (f"Next-step handoff unavailable: {reason}. "
-                + _writer_continuation_contract(self.role.finish_outcomes, self.config, self.role))
-
     def _op_finish(self, args: dict) -> dict:
         _, schema = finish_definition(self.role.finish_outcomes, config=self.config, role=self.role)
         validate(args, schema)
@@ -68,13 +62,7 @@ class ContextFinishMixin:
             return self._seal(answer)
         effects = outcome_effects(self.config, self.role)
         seal = BOUND_OUTCOME if self.bound_hit is not None else args["outcome"]
-        # The declared outcome requires the step. A host-imposed bound can
-        # change which effects apply, but cannot invent a declaration.
-        if "next_step" in args:
-            validate_next_step(args["next_step"])
-        elif carries_handoff(self.role, (args["outcome"],), effects):
-            raise Denied(self._handoff_refusal("no next_step was given"))
-        receipt = reviews.finish(self, args)
+        receipt = finish_protocol.validate_declaration(self, args, effects)
         raw_handles = args.get("ack_events", [])
         routed_failures = {event["ack_token"]: event
                            for event in getattr(self, "failure_events", ())}

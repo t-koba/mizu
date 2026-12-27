@@ -4,7 +4,7 @@ from unittest.mock import ANY, patch
 
 from mizu.config import outcome_effects
 from mizu.errors import Denied
-from mizu.protocol import _writer_continuation_contract
+from mizu_development.finish_protocol import effect_contract
 from mizu.runtime import Engine
 from mizu_development.progress import progress_projection, validate_progress
 from mizu_development.finish import writer_progress
@@ -49,7 +49,7 @@ class UnitFinishTests(Fixture):
                 caps = ("finish", "work_items_transition") if manages else ("finish",)
                 ctx.role = dataclasses.replace(ctx.role, capabilities=caps)
                 ctx.config = dataclasses.replace(self.config, roles={**self.config.roles, name: ctx.role})
-                contract = _writer_continuation_contract(ctx.role.finish_outcomes, ctx.config, ctx.role)
+                contract = effect_contract(ctx.role.finish_outcomes, ctx.config, ctx.role)
                 self.assertEqual("finish-only wait" in contract, manages)
                 ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
                                 "summary": "Nothing new", "state": "Idle"})
@@ -138,7 +138,7 @@ class UnitFinishTests(Fixture):
             {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
         self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
-        text = _writer_continuation_contract(("continue",), self.project.config, changed)
+        text = effect_contract(("continue",), self.project.config, changed)
         self.assertIn("Finish effects: continue=[progress, no_progress, idle, waiting]", text)
         self.assertNotIn("next_step carries the continuation handoff.", text)
 

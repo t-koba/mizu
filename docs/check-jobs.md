@@ -196,7 +196,8 @@ return the same kind of output; a queued or failed job cannot pass acceptance.
 There is no in-unit wait option on `result`, and no sandbox `sleep`: to pause
 without polling, follow the returned wait recipe and finish with
 `outcome=wait, wait_for_check=<id>`. That ends the unit, releases its model slot
-and lets completion wake the role.
+and lets completion wake the role. The subscription must belong to this role,
+but it can come from an earlier unit.
 
 Both managed engines, Pi and pi-durable, can deliver an owned result into the
 unit that is already running: when a job reaches a terminal state after that

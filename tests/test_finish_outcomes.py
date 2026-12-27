@@ -3,8 +3,8 @@ from dataclasses import replace
 
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.protocol import (DEFINITIONS, _writer_continuation_contract,
-                           finish_definition, tool_definitions)
+from mizu.protocol import DEFINITIONS, finish_definition, tool_definitions
+from mizu_development.finish_protocol import effect_contract
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture, ScriptDriver
 from mizu.runtime import Engine
@@ -51,7 +51,7 @@ class FinishOutcomeTests(Fixture):
                          {"type": "string", "minLength": 1, "maxLength": 4096,
                           "description": "Recorded with the finish; applies no handoff here."})
         self.assertNotIn("next_step", finish["inputSchema"]["required"])
-        contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        contract = effect_contract(role.finish_outcomes, self.config, role)
         self.assertIn("\n\n" + contract + "\n\n", finish["description"])
         for advice in ("Use outcome=wait with wait_seconds=N", "Use outcome=wait with wait_for_check=<id>",
                        "For a writable role, outcome=done requires successful verification."):
@@ -74,7 +74,7 @@ class FinishOutcomeTests(Fixture):
         role = self.config.roles["consult"]
         checker = replace(role, capabilities=(*role.capabilities, "check_job"))
         [finish] = [t for t in tool_definitions(("finish",), role=checker, config=self.config) if t["operation"] == "finish"]
-        self.assertIn("wait_for_check selects a check job owned by this unit.",
+        self.assertIn("wait_for_check selects your check subscription, including one from an earlier unit.",
                       finish["description"])
         fields = finish["inputSchema"]["properties"]
         self.assertIn("release_checks", fields)

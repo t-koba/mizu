@@ -3,93 +3,15 @@ from __future__ import annotations
 
 import re
 
-from mizu_development import installed_tools, reviews, work_protocol
-from mizu_development.progress import carries_handoff, manages_work, parking_role
+from mizu_development import finish_protocol, installed_tools
 from .input_history import SOURCE_SCHEMA
-from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
+from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Role,
                      CHILD_REQUESTS, outcome_effects)
 from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .tool_schema import array, obj, text
 from .kernel.queue_query import MAX_CURSOR_CHARS as QUEUE_QUERY_CURSOR_CHARS, MAX_ROWS as QUEUE_QUERY_ROWS
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX
-
-
-#: Mechanism facts advertised for each scheduler effect, in fixed order. Which
-#: outcomes are positive comes from ``config.outcome_effects``; this table only
-#: names the effect and states what the scheduler does with it.
-_FINISH_EFFECTS = (
-    ("progress", "counts as progress for dispatch"),
-    ("no_progress", "is subject to same-input continuation and recovery"),
-    ("continuation", "admits another unit through handoff or allowance"),
-    ("idle", "is eligible for the idle-with-open-work diagnostic"),
-    ("waiting", "parks this unit"),
-    ("terminal", "closes the objective"),
-)
-#: Fixed upper bound for the derived contract, independent of configuration.
-MAX_FINISH_EFFECT_CONTRACT_CHARS = 2048
-
-
-def _wait_seconds_limit(config, name: str) -> int:
-    """Resolve one bounded configured wait setting for the derived contract."""
-    fallback = getattr(Limits(), name)
-    try:
-        value = getattr(config.limits, name)
-    except (AttributeError, TypeError):
-        return fallback
-    return value if type(value) is int and 1 <= value <= MAX_WAIT_SECONDS else fallback
-
-
-def _wait_deadline_fact(config, role, *, field: bool) -> str:
-    default = _wait_seconds_limit(config, "default_wait_seconds")
-    maximum = _wait_seconds_limit(config, "maximum_wait_seconds")
-    prefix = "Sets" if field else "wait_seconds sets"
-    text = f"{prefix} a wake deadline of at most {maximum} seconds when explicitly supplied. "
-    if role is None or "check_job" in role.capabilities:
-        text += f"A check wait defaults to {default} seconds. "
-    if role is None or manages_work(parking_role(config, role)):
-        text += f"A finish-only wait without acknowledgements or a check is capped at {default} seconds. "
-    return text + "A bare wait parks for a wake and never parks on a default delay."
-
-
-def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | None = None,
-                                  role: Role | None = None) -> str:
-    """State the resolved scheduler effects of the available finish outcomes."""
-    effects = outcome_effects(config, role)
-    writer = role is None or getattr(role, "workspace", None) == "write"
-    positive = {name: getattr(effects, name) for name, _ in _FINISH_EFFECTS}
-    parts = ["Finish effects: " + "; ".join(
-        f"{outcome}=[{', '.join(name for name, _ in _FINISH_EFFECTS if outcome in positive[name])}]"
-        for outcome in outcomes) + "."]
-    used = {name for name, names in positive.items()
-            if any(outcome in names for outcome in outcomes)}
-    if used:
-        parts.append("; ".join(f"{name}: {meaning}" for name, meaning in _FINISH_EFFECTS
-                               if name in used) + ".")
-    terminal = [outcome for outcome in outcomes if outcome in effects.terminal]
-    if terminal:
-        names = ", ".join(terminal)
-        parts.append(f"{names} close{'s' if len(terminal) == 1 else ''} this objective: a continuation, changed goal, operator wake, "
-                     "observer ready-work change, check result or receipt-pinned wait, or pending queue "
-                     "message can still admit another unit; otherwise it ignores ordinary routed "
-                     "events, general checks, wait deadlines and progress.")
-        if writer:
-            parts.append(f"Writable units accept {names} only after configured verification passes.")
-    if "waiting" in used:
-        parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake.")
-        parts.append(_wait_deadline_fact(config, role, field=False))
-        if "check_job" in (getattr(role, "capabilities", ()) or ()):
-            parts.append("wait_for_check selects a check job owned by this unit.")
-    if "continuation" in used:
-        parts.append("next_step carries the continuation handoff."
-                     if carries_handoff(role, outcomes, effects)
-                     else "next_step is recorded but applies no handoff here.")
-    if writer and "continuation" in used:
-        parts.append("An immediate writer handoff requires a configured continuation "
-                     "outcome and a structurally valid next_step; progress signals and "
-                     "repeating the same step do not gate it. Automatic self-continuations "
-                     "are paced by the declared daemon-spacing bound.")
-    return " ".join(parts)[:MAX_FINISH_EFFECT_CONTRACT_CHARS]
 
 
 #: MCP protocol versions accepted by the capsule and bridge servers.
@@ -192,32 +114,31 @@ def finish_definition(outcomes: tuple[str, ...], *,
     effects = outcome_effects(config, role)
     can_wait = any(outcome in effects.waiting for outcome in outcomes)
     checks = role is None or "check_job" in role.capabilities
-    extra_text, extra_fields = reviews.finish_contract(config, role, can_wait=can_wait)
+    extra_text, extra_fields = finish_protocol.contract(config, role, can_wait)
     description = (
         "End this work unit and release its model slot and workspace lock. A successful seal ends tool access.\n\n"
-        + _writer_continuation_contract(outcomes, config, role)
+        + finish_protocol.effect_contract(outcomes, config, role)
         + "\n\n"
         + ("Use release_checks to cancel obsolete check subscriptions on a successful finish; "
            "other subscribers are unaffected. " if checks else "")
         + "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
         "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
-        + work_protocol.finish_contract(config, role, can_wait)
         + "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."
-        + extra_text)
+        + ("\n\n" + extra_text.strip() if extra_text else ""))
     properties = {
         "outcome": {"type": "string", "enum": list(outcomes)},
         "summary": text(12000), "state": text(32000),
         **extra_fields,
         "wait_for_check": {**text(64), "minLength": 1, "description": (
-            "Selects a check job owned by this unit; requires check_job.")},
+            "Selects a check subscription owned by this role; requires check_job.")},
         "release_checks": array(text(64), 32),
         "ack_events": array(text(64), 512),
         "wait_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS,
-                         "description": _wait_deadline_fact(config, role, field=True)},
+                         "description": finish_protocol.deadline_fact(config, role, field=True)},
         "next_step": {**text(4096), "minLength": 1,
                       "description": ("Carries the continuation handoff."
-                                      if carries_handoff(role, outcomes, effects)
+                                      if finish_protocol.carries_handoff(role, outcomes, effects)
                                       else "Recorded with the finish; applies no handoff here.")},
         "next_profile": text(63), "next_reason": text(256),
     }

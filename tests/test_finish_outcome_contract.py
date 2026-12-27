@@ -5,8 +5,8 @@ from dataclasses import replace
 
 from mizu.config import Limits, load, outcome_effects
 from mizu_development.scheduling import evaluate_daemon
-from mizu.protocol import (MAX_FINISH_EFFECT_CONTRACT_CHARS,
-                           _writer_continuation_contract, tool_definitions)
+from mizu.protocol import tool_definitions
+from mizu_development.finish_protocol import MAX_FINISH_EFFECT_CONTRACT_CHARS, effect_contract
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture
 
@@ -57,7 +57,7 @@ class FinishOutcomeContractTests(Fixture):
         for phrase in ADVICE + DEPLOYMENT_WORDS:
             self.assertNotIn(phrase, text)
         self.assertLessEqual(len(text), MAX_FINISH_EFFECT_CONTRACT_CHARS)
-        self.assertEqual(text, _writer_continuation_contract(role.finish_outcomes, config, role))
+        self.assertEqual(text, effect_contract(role.finish_outcomes, config, role))
 
     def test_limits_effects_are_described_exactly(self):
         role = self.configure(
@@ -67,7 +67,7 @@ class FinishOutcomeContractTests(Fixture):
                      'idle = ["wait"]\n'
                      'waiting = ["continue"]\n'))
         writer = replace(role, workspace="write", capabilities=(*role.capabilities, "check_job"))
-        text = _writer_continuation_contract(writer.finish_outcomes, self.config, writer)
+        text = effect_contract(writer.finish_outcomes, self.config, writer)
         self.assert_resolved(text, self.config, writer)
         self.assertIn(DONE_WAKE_FACT, text)
         self.assertNotIn("done is terminal; only an operator can reopen.", text)
@@ -80,7 +80,7 @@ class FinishOutcomeContractTests(Fixture):
     def test_done_wake_facts_match_scheduler_gate(self):
         """The done description names the facts that actually gate re-admission."""
         role = replace(self.config.roles["consult"], workspace="write")
-        contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        contract = effect_contract(role.finish_outcomes, self.config, role)
         base = dict(effects={"terminal": True, "continuation": True},
                     goal_changed=False, operator_woke=False,
                     consumer_wake="", wait_due=False, messages_due=False,
@@ -102,7 +102,7 @@ class FinishOutcomeContractTests(Fixture):
                           'outcome_effects = { no_progress = [], '
                           'continuation = ["blocked"], idle = ["blocked"], '
                           'waiting = ["wait"] }\n'))
-        text = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        text = effect_contract(role.finish_outcomes, self.config, role)
         self.assert_resolved(text, self.config, role)
         self.assertEqual(described(text)["done"], {"terminal"})
         self.assertNotIn("47 seconds", text)
@@ -118,20 +118,20 @@ class FinishOutcomeContractTests(Fixture):
         for workspace, expected in (("write", True), ("read", False)):
             with self.subTest(workspace=workspace):
                 role = replace(self.config.roles["consult"], workspace=workspace)
-                text = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+                text = effect_contract(role.finish_outcomes, self.config, role)
                 self.assert_resolved(text, self.config, role)
                 self.assertEqual(fact in text, expected)
 
     def test_wait_facts_track_capability_and_availability(self):
         role = self.config.roles["consult"]
-        fact = "wait_for_check selects a check job owned by this unit."
-        self.assertNotIn(fact, _writer_continuation_contract(
+        fact = "wait_for_check selects your check subscription, including one from an earlier unit."
+        self.assertNotIn(fact, effect_contract(
             role.finish_outcomes, self.config, role))
         checker = replace(role, capabilities=(*role.capabilities, "check_job"))
-        self.assertIn(fact, _writer_continuation_contract(
+        self.assertIn(fact, effect_contract(
             checker.finish_outcomes, self.config, checker))
         no_wait = replace(checker, finish_outcomes=("blocked", "done"))
-        text = _writer_continuation_contract(no_wait.finish_outcomes, self.config, no_wait)
+        text = effect_contract(no_wait.finish_outcomes, self.config, no_wait)
         self.assertNotIn(fact, text)
         self.assertNotIn("wait_seconds", text)
 
@@ -140,15 +140,15 @@ class FinishOutcomeContractTests(Fixture):
         recorded = "next_step is recorded but applies no handoff here."
         role = self.config.roles["consult"]
         writer = replace(role, workspace="write")
-        self.assertIn(fact, _writer_continuation_contract(
+        self.assertIn(fact, effect_contract(
             writer.finish_outcomes, self.config, writer))
-        reader_text = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        reader_text = effect_contract(role.finish_outcomes, self.config, role)
         self.assertNotIn(fact, reader_text)
         self.assertIn(recorded, reader_text)
         for outcomes in (("done",), ("blocked",), ("wait",)):
             with self.subTest(outcomes=outcomes):
                 limited = replace(writer, finish_outcomes=outcomes)
-                text = _writer_continuation_contract(
+                text = effect_contract(
                     limited.finish_outcomes, self.config, limited)
                 self.assertNotIn(fact, text)
 
@@ -171,20 +171,20 @@ class FinishOutcomeContractTests(Fixture):
     def test_next_step_handoff_is_independent_of_progress_policy_and_spaced(self):
         role = self.configure(limits='progress_signals = ["code"]\n')
         writer = replace(role, workspace="write")
-        contract = _writer_continuation_contract(
+        contract = effect_contract(
             writer.finish_outcomes, self.config, writer)
         for fact in ("structurally valid next_step", "progress signals and repeating the same step do not gate it",
                      "paced by the declared daemon-spacing bound"):
             self.assertIn(fact, contract)
         narrowed = replace(writer, progress_signals=("state",))
-        self.assertEqual(contract, _writer_continuation_contract(
+        self.assertEqual(contract, effect_contract(
             narrowed.finish_outcomes, self.config, narrowed))
-        self.assertNotIn("immediate writer handoff", _writer_continuation_contract(
+        self.assertNotIn("immediate writer handoff", effect_contract(
             role.finish_outcomes, self.config, role))
 
     def test_only_tool_description_carries_derived_effects(self):
         role = self.configure(effects='waiting = ["blocked"]\n')
-        contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
+        contract = effect_contract(role.finish_outcomes, self.config, role)
         [finish] = [t for t in tool_definitions(("finish",), role=role, config=self.config) if t["operation"] == "finish"]
         self.assertEqual(finish["description"].count(contract), 1)
         ctx = self.context("consult")

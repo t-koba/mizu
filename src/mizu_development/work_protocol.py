@@ -10,19 +10,7 @@ from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
 from .creation import MAX_ORIGIN_CHARS
-from .progress import bare_wait_policy, parking_role
 from mizu.source_refs import MAX_SOURCE_REFS, SOURCE_REF_PATTERN
-
-
-def finish_contract(config, role, can_wait) -> str:
-    receipts = FINISH_WAIT_TEXT if config is None or HISTORY_QUEUE in config.queues else ""
-    policy = bare_wait_policy(parking_role(config, role)) if can_wait else None
-    if policy is None:
-        return receipts
-    requirement = "complete" if policy == "allow" else "complete and empty (including unheld items)"
-    return (f"Bare wait requires a {requirement} ready inventory, no approved publication "
-            "awaiting harvest and complete terminal evidence for dispatched CI on this code. "
-            "A bare wait specifies neither a deadline nor a check.\n\n" + receipts)
 
 
 SOURCE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 97, "maxLength": 97,
@@ -56,12 +44,6 @@ SNAPSHOT = {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-
 BATCH_TEXT = (" Use also for one decision on multiple distinct items. Each additional id/expected_rev "
               "inherits all fields except an optional snapshot_id override. Results are independent, "
               "primary first; re-read errors or uncertain writes before retrying.")
-
-FINISH_WAIT_TEXT = (
-    "CI/proposal waits: success records receipts only for selected tokens; bounds and check waits suppress "
-    "receipts. Acknowledgement checks frozen record digests, not later item changes, and never transitions "
-    "items. New deliveries recheck blocked revision, holder and publication evidence or exact merge. "
-    "Validated CI snapshot_relation is exact or strict_descendant (names observed_snapshot).\n\n")
 
 TRANSITION_REOPEN_TEXT = " Use work_items_reopen for done-to-open."
 
