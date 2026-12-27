@@ -145,11 +145,10 @@ def read_job(project, job_id):
         from .check_jobs import execution_key
         if job['execution'] == execution_key(project.config):
             raise InvalidProducer(job_id, 'job_schema')
-    scratch = job.get('scratch_paths', [])
     staged = job.get('staged_paths', [])
     from .kernel.persistence import valid_staged_paths
-    if (not valid_staged_paths(scratch) or not valid_staged_paths(staged)
-            or (scratch or staged) and (job.get('kind') != 'experiment' or job.get('shared_job')
+    if ('scratch_paths' in job or not valid_staged_paths(staged)
+            or staged and (job.get('kind') != 'experiment' or job.get('shared_job')
                             or job.get('shared_key') is not None or job.get('acceptance_scope') is not None)):
         raise InvalidProducer(job_id, 'job_schema')
     try:

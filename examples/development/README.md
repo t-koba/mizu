@@ -178,6 +178,12 @@ above, keeping only paths excluded from snapshots. For each project, confirm
 that its old `check-cache/` contains only disposable artifacts, then remove
 that directory including obsolete execution keys. Do not copy old keys into
 `staged/`: the new identity includes the declaration, and the runner never
-scans for unreferenced siblings. Leave `check-jobs/` and acceptance evidence
+scans for unreferenced siblings.
+
+With services still stopped, for each retained terminal experiment under
+`check-jobs/<id>/`, rename the top-level `scratch_paths` field in `job.json`
+to `staged_paths` without changing its value. Skip records without that field;
+stop on a collision or unfinished job. Use atomic replacement. The index
+rebuilds on upgrade. Leave command records, results and acceptance evidence
 alone. Recompute pinned acceptance scopes and run fresh checks after restart;
 the first staged job populates the new storage.

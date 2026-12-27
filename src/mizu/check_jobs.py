@@ -22,7 +22,7 @@ from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
-from .kernel.persistence import discard_staged, identity_for, select_staged, stage_directories
+from .kernel.persistence import InvalidStagedEntry, discard_staged, identity_for, select_staged, stage_directories
 from .ledger import generation as _index_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
@@ -398,13 +398,17 @@ def recover_cache(project, job, phase, *, state=None):
     current = cache_input(project, diagnostic=diagnostic, state=state)
     if current is not None:
         return current
+    return _reset_unbound(project, job, diagnostic, state)
+
+
+def _reset_unbound(project, job, diagnostic, state=None):
     job.setdefault('cache_diagnostics', []).append(diagnostic)
     try:
         reset_cache(project)
         current = cache_input(project, state=state)
         if current is None:
             raise Denied('Clean cache cannot be bound')
-        return current if phase == 'input' else None
+        return current if diagnostic['phase'] == 'input' else None
     except Denied:
         diagnostic['reason'] = 'reset_failed'
         raise Denied('Configured check cache reset failed') from None
@@ -625,7 +629,7 @@ def keep_cache_identity(project, directory, record):
 
 
 def reusable(job):
-    return (not job.get('cache_binding_pending') and not job.get('scratch_paths') and not job.get('staged_paths') and not job.get('shared_job') and not job.get('detached')
+    return (not job.get('cache_binding_pending') and not job.get('staged_paths') and not job.get('shared_job') and not job.get('detached')
             and (job.get('status') in ('queued', 'running')
                  or job.get('status') == 'completed' and job.get('passed')))
 
@@ -1266,7 +1270,7 @@ def summary(job, project, *, viewer=None):
                   if isinstance(job[key], str) else job[key])
             for key in ('id', 'role', 'run', 'kind', 'code_digest', 'status',
                         'created_at', 'finished_at', 'passed', 'error', 'shared_job',
-                        'purpose', 'replaced_by', 'scratch_paths', 'staged_paths', 'cache_diagnostics')
+                        'purpose', 'replaced_by', 'staged_paths', 'cache_diagnostics')
             if key in job
         },
     }
@@ -2035,11 +2039,23 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
                 error=('Container cleanup requires recovery: ' + str(cleanup_exc))
                 [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
             )
-    _execute_publish(project, job, directory, staged_cache, workspace, record)
+    _execute_publish(project, job, directory, staged_cache, record)
     return workspace, results, record
 
 
-def _execute_publish(project, job, directory, cache, workspace, record):
+def _return_cache(project, job, directory, cache, names, completed):
+    try:
+        stage_directories(project.root, directory / 'input', cache, names, create_missing=False)
+    except InvalidStagedEntry as exc:
+        # Nothing moved. Discard the invalid output with the private workspace;
+        # only a successful reset permits acceptance.
+        return _reset_unbound(project, job, {'phase': 'output', 'reason': 'unsafe_entry',
+                                             'path': str(exc)})
+    if completed:
+        return recover_cache(project, job, 'output')
+
+
+def _execute_publish(project, job, directory, cache, record):
     if job['status'] != 'cleanup_failed':
         # Move only configured, snapshot-excluded build trees after sandbox
         # cleanup. They are compiler inputs, never evidence of a passing check.
@@ -2050,14 +2066,9 @@ def _execute_publish(project, job, directory, cache, workspace, record):
         completed = job['status'] == 'completed'
         if cache_names and cache is not None:
             try:
-                mkdir(cache)
-                for name in cache_names:
-                    artifact = workspace / name
-                    if project.snapshots.excluded(name) and (artifact.exists() or artifact.is_symlink()):
-                        artifact.replace(cache / name)
+                output = _return_cache(project, job, directory, cache, cache_names, completed)
                 if completed:
-                    # Output is informational; only bindable artifacts persist.
-                    record['cache_output'] = recover_cache(project, job, 'output')
+                    record['cache_output'] = output
             except (OSError, Denied):
                 if completed:
                     job.update(status='refused', passed=False,

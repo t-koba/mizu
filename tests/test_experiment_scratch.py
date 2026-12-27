@@ -332,7 +332,7 @@ class ScratchTests(Fixture):
         job = self.submit()
         path = check_jobs.root(self.project) / job['id'] / 'job.json'
         record = read_json(path)
-        for changes in [{'staged_paths': 'target'}, {'staged_paths': ['target', 'target']},
+        for changes in [{'scratch_paths': ['target']}, {'staged_paths': 'target'}, {'staged_paths': ['target', 'target']},
                         {'staged_paths': [False]}, {'staged_paths': ['name' + str(i) for i in range(33)]},
                         {'staged_paths': ['x' * 256]}, {'kind': 'verify'},
                         {'shared_key': 'a' * 64}, {'acceptance_scope': {}}]:

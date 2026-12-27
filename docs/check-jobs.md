@@ -634,7 +634,9 @@ to match the executing job. Subscribers use that job's run, not their own.
 Import checks current source, commands, execution environment and grants;
 it neither compares the live cache nor requires a retained acceptance scope
 (which may exceed retention bounds). After
-artifacts are staged back, `cache_output` records their fingerprint separately;
+the same directory preflight used for staging inputs, the runner moves outputs
+back and records their fingerprint separately in `cache_output`. A linked or
+non-directory output root prevents the whole transfer and triggers a reset;
 an unbindable output is reported as null and discarded before returning, without
 changing the pass result when discard succeeds. Commands may create arbitrary
 cache artifacts, but only safely bindable artifacts persist for reuse. Failed

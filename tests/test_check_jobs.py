@@ -2150,17 +2150,15 @@ class CacheInputTests(CheckJobFixture):
 
     def test_an_interrupted_check_keeps_diagnostics_on_the_job(self):
         self.seed('previous')
-        workspace = self.root / 'workspace'
-        workspace.mkdir()
+        directory = check_jobs.root(self.project) / 'job-1'
+        workspace = directory / 'input'
+        workspace.mkdir(parents=True)
         self.cache.replace(workspace / 'target')
-        directory = self.root / 'job-1'
-        directory.mkdir()
         diagnostics = [{'phase': 'input', 'reason': 'unstable'}]
         job = {'id': 'job-1', 'kind': 'verify', 'status': 'interrupted',
                'cache_diagnostics': list(diagnostics)}
         # An interrupted job may have no result record yet.
-        check_jobs._execute_publish(self.project, job, directory, self.cache.parent,
-                                    workspace, None)
+        check_jobs._execute_publish(self.project, job, directory, self.cache.parent, None)
         self.assertEqual(job['cache_diagnostics'], diagnostics)
         self.assertEqual((self.cache / 'object').read_text(), 'previous')
         self.assertFalse((directory / 'result.json').exists())
@@ -2367,18 +2365,16 @@ class CacheInputTests(CheckJobFixture):
 
     def _publish_completed(self, record):
         self.seed('one')
-        workspace = self.root / 'workspace'
-        workspace.mkdir()
+        directory = check_jobs.root(self.project) / 'job-1'
+        workspace = directory / 'input'
+        workspace.mkdir(parents=True)
         self.cache.replace(workspace / 'target')
         (workspace / 'target' / 'object').write_text('built')
         os.utime(workspace / 'target' / 'object', ns=(7_000_000_000, 7_000_000_000))
-        directory = self.root / 'job-1'
-        directory.mkdir()
         files = {'kept.py': [fs.digest(b'kept'), 0, 1_000_000_000]}
         (directory / check_jobs.PENDING_IDENTITY_NAME).write_bytes(fs.canonical({'files': files}))
         job = {'id': 'job-1', 'kind': 'verify', 'status': 'completed'}
-        check_jobs._execute_publish(self.project, job, directory, self.cache.parent,
-                                    workspace, record)
+        check_jobs._execute_publish(self.project, job, directory, self.cache.parent, record)
         return directory, files
 
     def test_a_completed_check_keeps_the_source_identity(self):
@@ -3391,6 +3387,7 @@ class CacheInputTests(CheckJobFixture):
         self.assertFalse(self.cache.is_symlink())
         self.assertNotEqual(self.fingerprint(), input_cache)
         self.assertTrue(check_jobs.result(ctx, first['id'])['accepted_for_current_source'])
+        self.seed()
         second = check_jobs.submit(ctx, fresh=True)
         real_reset = check_jobs.reset_cache
         def failed_reset(project):
@@ -3410,7 +3407,9 @@ class CacheInputTests(CheckJobFixture):
         self.assertFalse(check_jobs.result(ctx, second['id'])['result']['passed'])
         self.assertEqual((outside / 'keep').read_text(), 'unchanged')
 
-        # A staging error must not leave partially collected, unsafe artifacts.
+        # Only real directories reach rename. Fail after one actual transfer
+        # to check that partially collected artifacts are discarded.
+        self.seed()
         third = check_jobs.submit(ctx, fresh=True)
         real_replace = Path.replace
         def failed_move(source, target):
@@ -3419,7 +3418,7 @@ class CacheInputTests(CheckJobFixture):
                 raise PermissionError(str(outside))
             return result
         with patch.object(Path, 'replace', failed_move):
-            result = self.run_job(Compiler)
+            result = self.run_job()
         self.assertEqual(result['status'], 'refused')
         self.assertFalse(self.cache.exists())
         self.assertFalse(check_jobs.result(ctx, third['id'])['accepted_for_current_source'])

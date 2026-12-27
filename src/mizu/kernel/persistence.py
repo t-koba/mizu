@@ -352,6 +352,10 @@ def discard_staged(root: Path, group: Path, children: tuple[str, ...] | None) ->
                     discard(name)
 
 
+class InvalidStagedEntry(Denied):
+    """The selected source leaf exists but is not a real directory."""
+
+
 def stage_directories(root: Path, source: Path, destination: Path, names: tuple[str, ...], *,
                       create_missing: bool) -> None:
     """Move a selection between disjoint, quiescent trees under host exclusion.
@@ -375,7 +379,10 @@ def stage_directories(root: Path, source: Path, destination: Path, names: tuple[
         if target in moves or fs.path_present(target):
             raise Denied("Directory destination is occupied")
         previous = source / name
-        moves[target] = previous if _path_info(previous, stat.S_IFDIR, missing_ok=True) else None
+        try:
+            moves[target] = previous if _path_info(previous, stat.S_IFDIR, missing_ok=True) else None
+        except Denied as exc:
+            raise InvalidStagedEntry(name) from exc
     fs.mkdir(destination)
     for target, previous in moves.items():
         if previous is not None:
