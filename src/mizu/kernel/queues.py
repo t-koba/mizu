@@ -2,7 +2,7 @@
 
 Layout under the project root:
   queues/<queue>/messages/<seq:020d>.json  immutable messages, create-only
-  queues/<queue>/head.json                 last assigned sequence (derived)
+  queues/<queue>/head.json                 published sequence boundary
   queues/<queue>/delivery/<seq:020d>/<principal>.json  create-only delivery facts
   queues/<queue>/prompt_notice/<seq:020d>/<principal>.json  retrieval notice for a handed prompt-budget stub
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
@@ -1421,7 +1421,7 @@ class QueueStore:
             if no_recovery:
                 # Recovery of a pending append may write delivery facts.
                 intent = self.root / self._relative("intent.json")
-                if intent.exists() or intent.is_symlink():
+                if path_present(intent):
                     raise Busy("Queue mutation awaits recovery")
             else:
                 self._recover()
@@ -1835,11 +1835,7 @@ class QueueStore:
         directory = base / queue
         if not self._retire_directory(directory):
             return
-        error = "Incomplete retained queue history"
-        stored = self._optional_record(self._relative(queue, "head.json"), error)
-        head = stored.get("seq") if stored is not None else 0
-        if type(head) is not int or not 0 <= head <= INTEGER_LIMIT:
-            raise Denied(error)
+        head = self._head(queue)
         prefix = self._retention(queue, head).seq
         return head, prefix
 
@@ -1999,11 +1995,16 @@ class QueueStore:
         return stored["seq"]
 
     def _head(self, queue: str) -> int:
+        """Never infer publication from a body. Only locked intent replay can advance it."""
         seq = self._stored_head(queue)
-        # The head is derived: a crash after a message file and before the head
-        # moves forward must not open a gap in the per-queue sequence.
-        while (self.root / self._relative(queue, "messages", f"{seq + 1:020d}.json")).exists():
-            seq += 1
+        if (path_present(self._body_path(queue, seq + 1))
+                or (not seq and path_present(self.root / self._relative(queue, "operation.json")))):
+            # An unlocked observer can race a completed append. Recheck once,
+            # never chase the writer or expose an unfinished operation.
+            current = self._stored_head(queue)
+            if current <= seq:
+                raise Denied("Queue contains data beyond its published head")
+            return current
         return seq
 
     def _body_path(self, queue: str, seq: int) -> Path:
@@ -2488,7 +2489,7 @@ class QueueStore:
             self._touch_wake(principal)
 
     def _publish(self, message: dict, stamp: dt.datetime, operation: dict, *,
-                 id_generated: bool) -> None:
+                 id_generated: bool, head: int) -> None:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
         path = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
         declaration = self.queues.get(queue)
@@ -2506,7 +2507,7 @@ class QueueStore:
         path = self.root / self._relative("ids", message_id + ".json")
         self._write_once(path, pointer)
         self._index_message(declaration, message, append=True)
-        if seq > self._stored_head(queue):
+        if seq > head:
             atomic_write(self.root / self._relative(queue, "head.json"), canonical({"seq": seq}))
         if citing:
             self._update_citations(declaration, message, before, append=True)
@@ -2602,10 +2603,14 @@ class QueueStore:
         if kind == "remove":
             self._recover_remove(intent)
         else:
+            head = self._stored_head(queue)
+            if seq != head + 1 and not (seq == head and path_present(self._body_path(queue, seq))
+                                        and operation["operation"] == self._operation_state(queue)["head"]):
+                raise Denied("Queue append intent does not follow its published head")
             self._prepare_publish(message)
             self._commit_operation(operation, message)
             self._publish(message, _instant(clock(), "now"), operation,
-                          id_generated=not caller)
+                          id_generated=not caller, head=head)
         self._unlink_synced(path)
 
     def _replacement(self, declaration: Queue, replaces: str | None, actor: str) -> dict | None:
@@ -3178,13 +3183,13 @@ class QueueStore:
             raise Denied(f"limit must be from 1 to {PAGE_MAX}")
         if cursor is not None and (type(cursor) is not int or cursor < 0):
             raise Denied("cursor must be a nonnegative sequence")
-        if cursor is not None and cursor > self._head(declaration.name):
-            raise Denied("cursor is beyond the queue head")
         _delivery_unit(unit, optional=True)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
-            remaining = self._maintain_operations(declaration, stamp)
             head = self._head(declaration.name)
+            if cursor is not None and cursor > head:
+                raise Denied("cursor is beyond the queue head")
+            remaining = self._maintain_operations(declaration, stamp)
             seq = (cursor if cursor is not None
                    else max(self._retained(declaration.name), 0))
             # An explicit cursor pages history: delivered rows are returned.
@@ -3437,9 +3442,9 @@ class QueueStore:
         declaration = self._grant(queue, actor, write=False)
         _delivery_seq(seq)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        if seq > self._head(declaration.name):
-            raise Denied("delivery sequence is beyond the queue head")
         with self._locked():
+            if seq > self._head(declaration.name):
+                raise Denied("delivery sequence is beyond the queue head")
             message = self._message(declaration.name, seq)
             if message is None:
                 raise Denied("No message to deliver")

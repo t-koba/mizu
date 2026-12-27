@@ -215,17 +215,22 @@ class Project(ProjectSettings):
         store = self.kernel_queues
         result = {}
         for name, queue in self.config.queues.items():
-            row = {"head": store._head(name)}
-            if allows(queue.read, "operator"):
-                try:
+            row = {"head": None}
+            readable = allows(queue.read, "operator")
+            try:
+                row["head"] = store._head(name)
+                if readable:
                     facts = store.pending(name, "operator", newest=0)
                     row.update(operator_due=facts["count"], operator_due_more=facts["more"],
                                operator_due_status="current")
-                except (MizuError, OSError, ValueError, TypeError) as exc:
-                    detail = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
+            except (MizuError, OSError, ValueError, TypeError) as exc:
+                detail = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
+                error = detail[:256] or type(exc).__name__
+                if row["head"] is None:
+                    row["head_error"] = error
+                if readable:
                     row.update(operator_due=None, operator_due_more=None,
-                               operator_due_status="unavailable",
-                               operator_due_error=detail[:256] or type(exc).__name__)
+                               operator_due_status="unavailable", operator_due_error=error)
             result[name] = row
         return result
 

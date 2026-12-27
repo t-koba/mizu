@@ -1336,6 +1336,28 @@ class QueueStoreTests(unittest.TestCase):
                 self.assertFalse((root / "wake" / "alpha").exists())
                 self.assertEqual(reduced.append("notes", {}, "role:alpha")["seq"], 1)
 
+    def test_lost_head_cannot_publish_a_suffix_or_reuse_a_sequence(self):
+        for _ in range(2):
+            self.store.append("notes", {}, "host", now=NOW)
+        (self.root / "queues/notes/head.json").unlink()
+        with self.assertRaises(Denied):
+            self.store.pending("notes", "role:alpha", now=NOW)
+        with self.assertRaises(Denied):
+            self.store.append("notes", {}, "host", now=NOW)
+        self.assertFalse((self.root / "queues/intent.json").exists())
+
+    def test_recovery_refuses_an_append_intent_that_skips_a_sequence(self):
+        first = self.store.append("notes", {}, "host", now=NOW)
+        message = dict(first, seq=3, id="a" * 32)
+        operation = self.store._new_operation(message, dt.datetime.fromisoformat(NOW), caller=True)
+        intent = self.root / "queues/intent.json"
+        atomic_write(intent, canonical({"message": message, "operation": operation, "id_generated": False}))
+        with self.assertRaises(Denied):
+            self.store.read("notes", "role:alpha")
+        self.assertTrue(intent.exists())
+        self.assertEqual(self.store._stored_head("notes"), 1)
+        self.assertFalse(self.store._body_path("notes", 3).exists())
+
     def test_interrupted_append_is_completed_on_recovery(self):
         first = self.store.append("notes", {}, "role:alpha")
         message = dict(first)
@@ -1362,6 +1384,9 @@ class QueueStoreTests(unittest.TestCase):
         atomic_write(self.root / "queues" / "notes" / "operation.json",
                      canonical({"head": 2, "floor": 0, "at": message["at"]}))
         resumed = QueueStore(self.root, self.queues)
+        with self.assertRaises(Denied):
+            resumed.pending("notes", "role:alpha")
+        self.assertTrue(intent.exists())
         page = resumed.read("notes", "role:alpha", cursor=0)
         self.assertEqual(page["head"], 2)
         self.assertEqual([m["id"] for m in page["messages"]], [first["id"], message["id"]])

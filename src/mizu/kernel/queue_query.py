@@ -863,10 +863,7 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
     # expired facts do not stay query-visible; it records no delivery or wake.
     query_now = _instant(now(), "now")
     with store._locked(no_recovery=True):
-        head = store._stored_head(queue)
-        unpublished = store.root / store._relative(queue, "messages", f"{head + 1:020d}.json")
-        if unpublished.exists() or unpublished.is_symlink():
-            raise Denied("Queue contains a message beyond its published head")
+        head = store._head(queue)
         if not inspect_retained:
             try:
                 remaining = store._maintain_operations(declaration, query_now)

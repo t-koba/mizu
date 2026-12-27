@@ -89,6 +89,11 @@ class QueueTools(QueueToolsFixture):
             row = project.queue_status()["notes"]
         self.assertEqual((row["operator_due_status"], row["operator_due"]), ("unavailable", None))
         self.assertEqual(row["operator_due_error"], "Corrupt retained queue boundary")
+        (project.root / "queues/notes/head.json").unlink()
+        row = project.queue_status()["notes"]
+        self.assertIsNone(row["head"])
+        self.assertTrue(row["head_error"])
+        self.assertEqual(row["operator_due_status"], "unavailable")
 
     def delivery_unit(self, queue, seq, actor="role:worker"):
         path = (self.project.root / "queues" / queue / "delivery" / f"{seq:020d}"

@@ -345,6 +345,13 @@ its policy meaning, and the source check and append are atomic.
 
 ### Delivery
 
+- The published head sets the message sequence boundary. A body at the next
+  position cannot advance it by itself. A read-only scan that finds such a
+  body rechecks the head once and refuses an unpublished suffix. Under the
+  queue lock, recovery completes an interrupted append at the next position
+  or replays the same operation at the published head; it cannot skip ahead.
+  Status reports an unavailable boundary as `head: null` with `head_error`,
+  not as an empty queue.
 - Each reader principal has one create-only delivery fact per delivered
   message (`queues/<queue>/delivery/<seq:020d>/<principal>.json`, with `unit`
   and `at`). Only a missing record means no fact. Readers reject null or
