@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime as dt
+import importlib
 import os
 import re
 import sys
@@ -1987,9 +1988,27 @@ def _validate_effects(config: Config, roles: dict) -> None:
 
 
 def shipped_deployment():
-    """Release-owned schema used for bootstrap and unconfigured tool listings."""
-    from mizu_development import project_config
-    return project_config
+    """Deployment module selected for bootstrap and unconfigured listings.
+
+    The operator selects it with ``MIZU_DEPLOYMENT``, a dotted module path
+    exposing the deployment interface configuration loading requires; the
+    shipped development deployment is the default. Selection fails closed
+    when the module cannot be loaded or lacks that interface.
+    """
+    name = os.environ.get("MIZU_DEPLOYMENT", "mizu_development.project_config")
+    if not name.strip():
+        raise ConfigError("MIZU_DEPLOYMENT is empty")
+    try:
+        deployment = importlib.import_module(name.strip())
+    except ImportError as error:
+        raise ConfigError(f"Deployment module {name!r} cannot be loaded: {error}") from error
+    required = ("ROOT_KEYS", "CAPABILITIES", "Role", "Config", "record_kinds",
+                "parse_queue_consumers", "driver_config")
+    missing = [attr for attr in required if not hasattr(deployment, attr)]
+    if missing:
+        raise ConfigError(f"Deployment module {name!r} lacks required interface: "
+                          f"{', '.join(sorted(missing))}")
+    return deployment
 
 
 def load(file: Path) -> Config:

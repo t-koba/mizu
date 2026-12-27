@@ -10,6 +10,18 @@ Environment substitution reads the controller process environment, not
 `ConfigError`); there are no implicit defaults so a missing export cannot
 silently change grants or paths. Prefer literal model aliases for systemd services.
 
+## Deployment selection
+
+Bootstrap and unconfigured listings load the deployment module named by
+`MIZU_DEPLOYMENT` (a dotted module path); unset, it defaults to the shipped
+development deployment, `mizu_development.project_config`. Selection fails
+closed when the module cannot be loaded or lacks the interface configuration
+loading requires (`ROOT_KEYS`, `CAPABILITIES`, `Role`, `Config`,
+`record_kinds`, `parse_queue_consumers`, `driver_config`). Project
+configuration cannot select the deployment: it is resolved before the
+deployment schema that validates the file exists, so it stays operator
+process configuration, not project policy.
+
 ## Shipped queues
 
 Alongside `work_history` and the [resolution and acknowledgement queues](#work-item-wait-resolution),

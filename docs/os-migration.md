@@ -184,8 +184,12 @@ Wait grammar, registration, validation and readiness (transferred):
   and handler. The host uses the loaded deployment for historical
   reads, delegation fences, tool listings and grant-checked handlers.
   Importing the runtime does not load development policy. Configuration
-  loading, CLI bootstrap and unconfigured listings select the same shipped
-  deployment through `config.shipped_deployment()`.
+  loading, CLI bootstrap and unconfigured listings select the deployment
+  through `config.shipped_deployment()`: the module named by
+  `MIZU_DEPLOYMENT` when set, otherwise the shipped development deployment.
+  Selection fails closed on an unloadable module or one lacking the
+  interface configuration loading requires. No host module imports the
+  development package statically.
   Both packages use `mizu.tool_schema` constructors and host validation.
   Direct dispatch checks the same grants as transport dispatch, including
   inherited reads and the claim inside creation. The [work tool contracts](configuration.md#work-tool-contracts)
@@ -652,7 +656,7 @@ only host grants and settings; loading a project composes the development
 schema, including its child grant classifications. Unclassified grants do
 not pass to children.
 
-The migration is incomplete outside the kernel. The host still chooses
-`mizu_development.project_config` in code, and host modules still contain
-workflow concepts. Deployment selection and removal of that vocabulary
-remain necessary to meet the criteria above.
+The migration is incomplete outside the kernel. Deployment selection is
+operator configuration (`MIZU_DEPLOYMENT`, defaulting to the shipped
+development deployment), but host modules still contain workflow concepts.
+Removal of that vocabulary remains necessary to meet the criteria above.
