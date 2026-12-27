@@ -415,6 +415,11 @@ class QueueWorkStore(WorkItems):
         deployment contract. Inline evidence, delivery and snapshot proof
         are independent requirements. A doing-to-doing snapshot_id binds
         delivery; done must match it when both delivery and proof are required.
+        A done call from doing with no binding yet first appends that
+        doing-to-doing binding revision, then the done revision, in this one
+        call; an existing binding is never replaced implicitly, so a done
+        snapshot differing from it is still refused. If the second append
+        fails, the binding revision stands and a retry of done succeeds.
         Binding, snapshot-only proof and published waits validate retained
         membership under publication.lock then the project record lock.
         Completion copies valid embedded proof or pins an independently
@@ -425,6 +430,13 @@ class QueueWorkStore(WorkItems):
         transitions never carry wait-resolution proof; automatic reopening
         lives only in the shipped development wait policy.
         """
+        if status == "done" and snapshot_id is not None and wait is None:
+            sequenced = self._bind_then_done(
+                item_id, expected_rev, actor=actor, reason=reason,
+                snapshot_id=snapshot_id, scope=scope,
+                source_refs=source_refs, evidence=evidence)
+            if sequenced is not None:
+                return sequenced
         build, publication, retirement = lifecycle.manual(
             self, item_id, status=status, actor=actor, reason=reason, wait=wait,
             snapshot_id=snapshot_id, scope=scope,
@@ -433,6 +445,35 @@ class QueueWorkStore(WorkItems):
         return self._transition_cas(
             item_id, expected_rev, build, publication=publication,
             retirement=retirement)
+
+    def _bind_then_done(self, item_id, expected_rev, *, actor, reason, snapshot_id,
+                        scope, source_refs, evidence):
+        """Whether this done call should first append its binding revision.
+
+        Only from doing with no delivery yet, at the caller's expected
+        revision, under a contract requiring both delivery and snapshot.
+        Returns the done record when sequencing applies, else None so the
+        ordinary path raises the precise refusal.
+        """
+        config = self.completion_evidence
+        contract = config.policies.get(config.for_actor(actor))
+        if contract is None:
+            return None
+        rule = contract.for_status("doing")
+        if not (rule.require_delivery and rule.require_snapshot):
+            return None
+        try:
+            current = self.get(item_id)
+        except Denied:
+            return None
+        if (current.get("status") != "doing" or current.get("rev") != expected_rev
+                or current.get("delivery") is not None):
+            return None
+        self.transition(item_id, expected_rev=expected_rev, status="doing",
+                        actor=actor, snapshot_id=snapshot_id)
+        return self.transition(item_id, expected_rev=expected_rev + 1, status="done",
+                               actor=actor, reason=reason, snapshot_id=snapshot_id,
+                               scope=scope, source_refs=source_refs, evidence=evidence)
 
 
 

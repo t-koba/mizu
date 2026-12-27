@@ -127,7 +127,8 @@ class WorkItemTests(Fixture):
         with patch.object(self.store.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
             with self.assertRaisesRegex(Denied, "snapshot unavailable"):
                 self.change("done", expected_rev=5, snapshot_id=current_snapshot["id"])
-            get.assert_called_once_with(historical["id"])
+            self.assertTrue(get.call_args_list)
+            self.assertTrue(all(c.args[0] == historical["id"] for c in get.call_args_list))
         self.assertEqual(self.store.get(self.item_id), blocked)
         self.assertNotIn(6, self.ordinals())
 
@@ -329,15 +330,18 @@ class WorkItemTests(Fixture):
         self.assertEqual(completed["delivered_tree"], snapshot["code_digest"])
         self.assertEqual(self.store.get(self.item_id)["delivered_tree"], presented)
 
-    def test_done_refuses_a_snapshot_without_a_delivery_binding(self):
+    def test_done_binds_snapshot_in_same_call_without_prior_binding(self):
         self.change("doing", reason="Start the work item")
         snapshot = self.snapshot("valid")
-        # Moving the workspace does not establish an item delivery binding.
+        # Moving the workspace does not establish an item delivery binding;
+        # the done call itself appends the doing-to-doing binding revision.
         (self.project.workspace / "app.py").write_bytes(b"VALUE = 3\n")
-        with self.assertRaises(Denied):
-            self.change("done", expected_rev=2, snapshot_id=snapshot["id"])
-        self.assertEqual(self.store.get(self.item_id)["status"], "doing")
-        self.assertEqual(self.ordinals(), [1, 2])
+        completed = self.change("done", expected_rev=2, snapshot_id=snapshot["id"])
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["rev"], 4)
+        self.assertEqual(completed["delivery"]["binding_rev"], 3)
+        self.assertEqual(completed["delivered_tree"], snapshot["code_digest"])
+        self.assertEqual(self.ordinals(), [1, 2, 3, 4])
 
     def test_done_accepts_an_older_published_snapshot_carrying_the_same_tree(self):
         self.change("doing", reason="Start the work item")

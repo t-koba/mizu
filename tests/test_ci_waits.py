@@ -184,18 +184,13 @@ class CiWaitTests(CiWaitFixture):
             self.assertEqual(check_ready.call_count, 1)
             self.assertEqual(wait_due.call_count, expected_calls)
 
-    def test_admission_wait_probe_requires_configured_transition_grant(self):
+    def test_admission_wait_probe_wakes_holder_without_transition_grant(self):
         from mizu.role_admission import _role_event_kinds_due
-        # Reviewer is configured without work_items_transition: admission
-        # never probes shared wait events for it, due wait or not.
+        # Reviewer is configured without work_items_transition, but holding
+        # is a recorded fact: a due shared wait still wakes it.
         with patch("mizu_development.work_wait_results.shared_events",
                    return_value=[{"id": "due"}]) as probe:
-            self.assertNotIn("wait", _role_event_kinds_due(self.project, "reviewer"))
-            probe.assert_not_called()
-        # The configured transition holder still probes.
-        with patch("mizu_development.work_wait_results.shared_events",
-                   return_value=[{"id": "due"}]) as probe:
-            self.assertIn("wait", _role_event_kinds_due(self.project, "worker"))
+            self.assertIn("wait", _role_event_kinds_due(self.project, "reviewer"))
             probe.assert_called_once()
 
 
@@ -2076,7 +2071,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                 return result
         self.fail('No terminal candidate observed within bounded rotation')
 
-    def test_descendant_evidence_is_frozen_and_completion_requires_explicit_binding(self):
+    def test_descendant_evidence_is_frozen_and_completion_binds_in_one_call(self):
         item = self.block()
         child = self.descendant('verified child', verified=True)
         receipt = self.publish_descendant(child)
@@ -2102,16 +2097,13 @@ class PublicationCiWaitTests(CiWaitFixture):
         opened = self.store.transition(item['id'], expected_rev=item['rev'], status='open', actor='worker',
                                        reason='receipt_route_terminal: validate delivery before closing')
         doing = self.store.transition(item['id'], expected_rev=opened['rev'], status='doing', actor='worker')
-        with self.assertRaisesRegex(Denied, 'prior exact snapshot'):
-            self.store.transition(item['id'], expected_rev=doing['rev'], status='done', actor='worker',
-                                  snapshot_id=child['id'])
-        bound = self.store.transition(item['id'], expected_rev=doing['rev'], status='doing', actor='worker',
-                                      snapshot_id=child['id'])
-        self.assertEqual(bound['scope'], doing['scope'])
-        self.assertEqual(bound['delivery']['snapshot_id'], child['id'])
-        done = self.store.transition(item['id'], expected_rev=bound['rev'], status='done', actor='worker',
+        done = self.store.transition(item['id'], expected_rev=doing['rev'], status='done', actor='worker',
                                      snapshot_id=child['id'])
         self.assertEqual(done['status'], 'done')
+        self.assertEqual(done['rev'], doing['rev'] + 2)
+        self.assertEqual(done['scope'], doing['scope'])
+        self.assertEqual(done['delivery']['snapshot_id'], child['id'])
+        self.assertEqual(done['delivery']['binding_rev'], doing['rev'] + 1)
 
 
     def test_disabled_descendants_preserve_exact_resolution_and_evidence_shape(self):

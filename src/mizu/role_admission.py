@@ -24,13 +24,13 @@ if TYPE_CHECKING:
 
 
 def _wait_due(project, role):
-    """Only a configured transition holder can settle a due wait.
+    """Probe shared wait events for this role as a possible wait holder.
 
-    Roles without the configured grant never probe shared wait events in
-    admission; a unit admitted for another reason still freezes any
-    historical-holder delivery at dispatch.
+    Holding is a recorded fact, not a configured grant: a due wait wakes
+    its holder into an opening delivery even when the holder's role has no
+    work_items_transition grant.
     """
-    if role is None or "work_items_transition" not in role.capabilities:
+    if role is None:
         return False
     source = project.config.wait_source
     return source is not None and bool(source.shared_events(project, role.name, limit=1))

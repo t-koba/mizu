@@ -447,8 +447,7 @@ ready work, and retained work-item CI wait evidence (including
 snapshot-bound waits resolved to an exact receipt/SHA) for the current blocked
 holder before the saved outcome; inbox generations, routed
 decision/terminal work-item events, queue messages (including CI wake
-observations), due waits (probed only for roles configured with
-`work_items_transition`), and wait expiry then precede progress self-admission.
+observations), due waits, and wait expiry then precede progress self-admission.
 Ready work is role-scoped: a named role needs
 `work_items_transition` and may claim an unheld `open` item or continue its own
 held `doing`/due `blocked` item. Other roles’ held work does not wake it. This
@@ -602,7 +601,7 @@ binding), and `verification_scope` (null except for retained acceptance).
 A delivery holds exactly `snapshot_id`, `code_digest` and `binding_rev`. Every subsequent revision inherits it, unless an explicit later doing-to-doing revision binds a new snapshot. A scope change keeps the old binding as history; scope never gates binding or completion. The schema cannot disappear; removing a binding's fields
 cannot turn that same-status event into a legacy no-op. Unmarked transitions are refused.
 
-Under the example deployment’s `verified_snapshot_v1` contract, new completion requires a prior binding with exactly its `snapshot_id` (scope is never compared for gating),
+Under the example deployment’s `verified_snapshot_v1` contract, new completion requires a binding with exactly its `snapshot_id` (scope is never compared for gating); a done call from `doing` with no binding yet appends that doing-to-doing binding revision first, in the same call, while an existing different binding still refuses,
 and revalidates its immutable manifest. It does not capture or compare the live
 workspace, nor require that an already-bound snapshot remain in the moving
 history. `delivered_tree` is the bound snapshot code digest. Ordinary
@@ -889,7 +888,7 @@ The separately granted `work_items_transition` operation exposes only
 `Project.work_items.transition`: required `id`, positive `expected_rev`, and
 status (`open`, `doing`, `blocked`, `done`, `dropped`), with optional nonempty
 reason (1–4000 characters), structured wait, scope, and 64-character lowercase digest `snapshot_id` (status-dependent: delivery binding on `doing`,
-exact prior binding on `done` under the default contract), and optional inline
+exact binding on `done` under the default contract (appended in the same call from `doing` when none exists)), and optional inline
 `evidence` for configured holder attestation. The configured worker
 example role alone holds this grant; `work_items_read` does not imply it, and
 consultation/delegation roles are explicitly forbidden from holding it. The

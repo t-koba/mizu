@@ -54,21 +54,28 @@ class RetainedDeliveryTests(Fixture):
         return {"source": "retained_acceptance", "receipt_id": rid, "passed": True,
                 "code_digest": snapshot["code_digest"]}, bound
 
-    def test_done_requires_an_earlier_explicit_binding(self):
+    def test_done_binds_then_completes_in_one_call_from_doing(self):
         snapshot = self.snapshot()
-        with self.assertRaises(Denied):
-            self.step("done", snapshot_id=snapshot["id"])
-        self.bind(snapshot)
         completed = self.step("done", snapshot_id=snapshot["id"])
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["rev"], 4)
         self.assertEqual(completed["delivered_tree"], snapshot["code_digest"])
         self.assertEqual(completed["delivery"]["binding_rev"], 3)
+        self.assertEqual(completed["delivery"]["snapshot_id"], snapshot["id"])
+
+    def test_done_with_unpublished_snapshot_appends_no_binding(self):
+        unpublished = self.snapshot(publish=False)
+        with self.assertRaises(Denied):
+            self.step("done", snapshot_id=unpublished["id"])
+        self.assertEqual(self.store.get(self.item["id"])["rev"], 2)
+        self.assertIsNone(self.store.get(self.item["id"])["delivery"])
 
     def test_binding_requires_retained_snapshot_and_doing_status(self):
         unpublished = self.snapshot(publish=False)
         with self.assertRaises(Denied):
             self.bind(unpublished)
         snapshot = self.snapshot()
-        for status in ("open", "blocked", "done", "dropped"):
+        for status in ("open", "blocked", "dropped"):
             with self.subTest(status=status), self.assertRaises(Denied):
                 self.step(status, snapshot_id=snapshot["id"])
         bound = self.step("doing", snapshot_id=snapshot["id"], scope="Different")
