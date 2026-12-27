@@ -1721,7 +1721,11 @@ session directory and transcript. A resumed session keeps the id of its file.
 For a durable work unit, dispatch checks the submission sequence and reads
 only the last prompt payload for recovery, not earlier turns. An in-process
 continuation requires a contiguous sequence ending at the host's previous
-request ID. The persisted grant must exactly equal the current
+request ID. Replay must match the recorded project, role and session key;
+a repeated turn number also requires the same kind and payload. Durable
+payloads and results are bounded to 256 KiB per JSON object. Duplicate
+fields and nonfinite numbers invalidate the record for replay or opening
+reuse. The persisted grant must exactly equal the current
 configured authority (minus effort-only live keys, which ride the live conversation)
 even when the host narrows a continuation's turn role. A mid-run authority
 change does not fail the unit: the next turn's resume refusal ends it as a

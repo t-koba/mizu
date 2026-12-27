@@ -849,10 +849,28 @@ class PolicyTests(Fixture):
         self.assertTrue(duplicate["durable"]["duplicate"])
         self.assertEqual(len(calls), 1)
 
-        # A later interruption, even once retired, cannot reveal the older
-        # settlement as current again.
         conn = open_store(Path(first["durable"]["store"]))
         try:
+            # Neither a mismatched owner nor ambiguous completion evidence
+            # can restore a seal or justify suppressing a fresh opening.
+            update = "UPDATE durable_runs SET session_key=?, result_json=?"
+            valid = (record["session_key"], json.dumps(record["result"]))
+            for bad in (("elsewhere", valid[1]), (valid[0], '{"sealed":false,"sealed":true,"finish":{}}'),
+                        (valid[0], None)):
+                conn.execute(update, bad)
+                conn.commit()
+                context.finished = None
+                with self.assertRaises(ConfigError):
+                    driver.execute(context, "work", profile=profile)
+                self.assertIsNone(context.finished)
+                self.assertIsNone(driver.opening_history(context, directory))
+                self.assertEqual(len(calls), 1)
+            conn.execute(update, valid)
+            conn.commit()
+            self.assertEqual(driver.opening_history(context, directory), first["opening_identity"])
+
+            # A later interruption, even once retired, cannot reveal the older
+            # settlement as current again.
             begin_run(conn, run_key="next", session_key=directory.name, project="p", role="r", grant="g")
             record_turn(conn, "next", 1, "prompt", {})
             self.assertIsNone(driver.opening_history(context, directory))
@@ -1442,6 +1460,8 @@ class StoreTests(unittest.TestCase):
             record_turn(conn, "r1", 1, "prompt", {"text": "hello"})
             dup = record_turn(conn, "r1", 1, "prompt", {"text": "hello"})
             self.assertTrue(dup["duplicate"])
+            with self.assertRaises(ConfigError):
+                record_turn(conn, "r1", 1, "prompt", {"text": "changed"})
             complete_turn(conn, "r1", 1, {"ok": True})
             complete_run(conn, "r1", {"engine": "pi-durable"})
             conn.close()

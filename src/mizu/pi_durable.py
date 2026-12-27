@@ -193,8 +193,7 @@ class PiDurableDriver:
     def opening_history(self, context, directory):
         """Opaque identity of the latest intact opening in this rotation."""
         key = _session_key(directory.name, session_generation(directory))
-        return latest_opening(store_path_for(self.config.data, context.project.name,
-                                             context.role.name, key), key)
+        return latest_opening(self.config.data, context.project.name, context.role.name, key)
 
     def preflight_prompt(self, prompt: str) -> bytes:
         """Refuse an invalid prompt before any opening handoff credit."""

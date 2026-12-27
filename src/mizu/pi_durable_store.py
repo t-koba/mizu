@@ -11,7 +11,6 @@ Trust: local operator state only, never model input. Failure: refuses
 """
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import sqlite3
@@ -55,18 +54,37 @@ _TERMINAL_RUN = ("completed", "interrupted", "cancelled")
 _TERMINAL_TURN = ("completed", "cancelled")
 
 
-# Do not materialize unbounded or non-text results from a damaged store.
-_RESULT = f"""CASE WHEN typeof(result_json)='text'
-             AND length(CAST(result_json AS BLOB)) <= {MAX_PAYLOAD_BYTES}
-             THEN result_json END"""
+def _column(name):
+    # Only internal SQL column names. Keep SQL NULL distinct from invalid or
+    # oversized data, without loading the latter into the host process.
+    return f"""CASE WHEN {name} IS NULL THEN NULL
+               WHEN typeof({name})='text' AND length(CAST({name} AS BLOB)) <= {MAX_PAYLOAD_BYTES}
+               THEN {name} ELSE '' END"""
+
+
+_RESULT = _column("result_json")
+_PAYLOAD = _column("payload_json")
+
+
+def _object(raw):
+    if raw is None:
+        raise ConfigError("Missing durable JSON object")
+    try:
+        value = loads_finite(raw, object_pairs_hook=unique_object)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("Invalid durable JSON object") from exc
+    if not isinstance(value, dict):
+        raise ConfigError("Invalid durable JSON object")
+    return value
 
 
 def _settled(state, result, terminal):
-    if state not in terminal or not isinstance(result, str):
+    if state not in terminal:
         return False
     try:
-        return isinstance(loads_finite(result, object_pairs_hook=unique_object), dict)
-    except ValueError:
+        _object(result)
+        return True
+    except ConfigError:
         return False
 
 
@@ -196,7 +214,7 @@ def open_store(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def latest_opening(path: Path, session_key: str) -> str | None:
+def latest_opening(data_dir: Path, project: str, role: str, session_key: str) -> str | None:
     """Read the last issued turn, not the last *surviving* successful turn.
 
     The autoincrement watermark survives retention. An interrupted, pruned or
@@ -204,43 +222,51 @@ def latest_opening(path: Path, session_key: str) -> str | None:
     Missing or uncertain evidence is never grounds to suppress prompt content.
     """
     try:
-        with _reader(path) as conn:
-            row = conn.execute("""
-                SELECT t.result_json FROM durable_turns t JOIN durable_runs r USING(run_key)
+        with _reader(store_path_for(data_dir, project, role, session_key)) as conn:
+            row = conn.execute(f"""
+                SELECT {_column('t.result_json')}, {_column('r.result_json')}
+                FROM durable_turns t JOIN durable_runs r USING(run_key)
                 WHERE t.id=(SELECT seq FROM sqlite_sequence WHERE name='durable_turns')
                 AND t.seq=1 AND t.kind='prompt' AND t.state='completed'
-                AND r.status='completed' AND r.session_key=?
-                AND length(CAST(t.result_json AS BLOB))<=?
-            """, (session_key, MAX_PAYLOAD_BYTES)).fetchone()
-        if row:
-            result = json.loads(row[0])
-            if isinstance(result, dict) and result.get("engine") == "pi-durable":
-                identity = result.get("opening_identity")
-                if isinstance(identity, str) and DIGEST.fullmatch(identity):
-                    return identity
-    except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
+                AND r.status='completed' AND r.session_key=? AND r.project=? AND r.role=?
+            """, (session_key, project, role)).fetchone()
+        if row and _object(row[1]).get("sealed") is True:
+            result = _object(row[0])
+            identity = result.get("opening_identity")
+            if result.get("engine") == "pi-durable" and isinstance(identity, str) and DIGEST.fullmatch(identity):
+                return identity
+    except (OSError, sqlite3.Error, ValueError, ConfigError):
         pass
     return None
 
 
 def _bounded_json(value: dict) -> str:
-    raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
-    if len(raw.encode()) > MAX_PAYLOAD_BYTES:
+    try:
+        raw = canonical(value)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ConfigError("Invalid durable JSON object") from exc
+    if len(raw) > MAX_PAYLOAD_BYTES:
         raise ConfigError("Durable turn payload exceeds byte bound")
-    return raw
+    _object(raw)  # Enforce the same depth and shape as replay.
+    return raw.decode()
 
 
 def begin_run(conn: sqlite3.Connection, *, run_key: str, session_key: str,
               project: str, role: str, grant: str) -> dict:
     """Idempotent run creation: duplicate submission returns the saved row."""
     now = time.time()
-    row = conn.execute("SELECT run_key, status, grant_digest, result_json FROM durable_runs WHERE run_key=?",
-                       (run_key,)).fetchone()
+    row = conn.execute(f"""SELECT session_key, project, role, grant_digest, status, {_RESULT}
+                          FROM durable_runs WHERE run_key=?""", (run_key,)).fetchone()
     if row is not None:
-        if row[2] != grant:
+        if row[:3] != (session_key, project, role):
+            raise ConfigError("Durable resume refused: persisted session, project or role differs")
+        if row[3] != grant:
             raise AuthorityGrantMismatch("Durable resume refused: current authority differs from persisted grant")
-        return {"run_key": row[0], "status": row[1], "resumed": True,
-                "result": json.loads(row[3]) if row[3] else None}
+        status, raw = row[4:]
+        if status not in (*_TERMINAL_RUN, "active"):
+            raise ConfigError("Unknown durable run status")
+        return {"run_key": run_key, "status": status, "resumed": True,
+                "result": None if status == "active" and raw is None else _object(raw)}
     conn.execute("INSERT INTO durable_runs(run_key, session_key, project, role, grant_digest, status, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
                  (run_key, session_key, project, role, grant, "active", now, now))
     conn.commit()
@@ -261,15 +287,18 @@ def record_turn(conn: sqlite3.Connection, run_key: str, seq: int, kind: str, pay
         raise ConfigError("Unknown durable turn kind")
     if type(seq) is not int or seq < 1:
         raise ConfigError("Durable sequence must be a positive integer")
-    existing = conn.execute("SELECT payload_json, result_json, state FROM durable_turns WHERE run_key=? AND seq=?",
-                            (run_key, seq)).fetchone()
+    encoded = _bounded_json(payload)
+    existing = conn.execute(f"""SELECT kind, {_PAYLOAD}, {_RESULT}, state FROM durable_turns
+                               WHERE run_key=? AND seq=?""", (run_key, seq)).fetchone()
     if existing is not None:
-        return {"duplicate": True, "payload": json.loads(existing[0]),
-                "result": json.loads(existing[1]) if existing[1] else None,
-                "state": existing[2]}
+        saved = _object(existing[1])
+        if existing[0] != kind or canonical(saved) != encoded.encode():
+            raise ConfigError("Durable turn conflicts with persisted submission")
+        result = None if existing[3] == "started" and existing[2] is None else _object(existing[2])
+        return {"duplicate": True, "payload": saved, "result": result, "state": existing[3]}
     conn.execute("INSERT INTO durable_turns(run_key, seq, kind, payload_json, state) VALUES(?,?,?,?,?)",
-                 (run_key, seq, kind, _bounded_json(payload), "started"))
-    conn.execute("UPDATE durable_runs SET updated_at=?, status='active' WHERE run_key=?", (time.time(), run_key))
+                 (run_key, seq, kind, encoded, "started"))
+    conn.execute("UPDATE durable_runs SET updated_at=?, status='active', result_json=NULL WHERE run_key=?", (time.time(), run_key))
     conn.commit()
     return {"duplicate": False, "state": "started"}
 
@@ -307,18 +336,11 @@ def last_prompt(conn: sqlite3.Connection, run_key: str) -> dict | None:
     # UNIQUE(run_key, seq) plus integer range 1..count rules out gaps.
     if first != 1 or last != count or integers != count:
         raise ConfigError("Durable submission sequence is incomplete")
-    row = conn.execute("""
-        SELECT state, payload_json FROM durable_turns
-        WHERE run_key=? AND seq=? AND kind='prompt' AND typeof(payload_json)='text'
-        AND length(CAST(payload_json AS BLOB))<=?""", (run_key, last, MAX_PAYLOAD_BYTES)).fetchone()
-    if row is not None:
-        try:
-            payload = loads_finite(row[1], object_pairs_hook=unique_object)
-        except ValueError as exc:
-            raise ConfigError("Invalid durable prompt") from exc
-        if isinstance(payload, dict):
-            return {"seq": last, "state": row[0], "payload": payload}
-    raise ConfigError("Invalid durable prompt")
+    row = conn.execute(f"""SELECT state, {_PAYLOAD} FROM durable_turns
+                          WHERE run_key=? AND seq=? AND kind='prompt'""", (run_key, last)).fetchone()
+    if row is None:
+        raise ConfigError("Invalid durable prompt")
+    return {"seq": last, "state": row[0], "payload": _object(row[1])}
 
 
 def project_context(conn: sqlite3.Connection, run_key: str) -> dict:
