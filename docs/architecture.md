@@ -1151,8 +1151,9 @@ every opaque provider HTTP subcall.
 The waiting caller lends its execution slot to synchronous calls, even with
 `parallel_runs = 1`. For isolated drafts every additional editor occupies a
 separate execution slot. With `async_mode=true` every editor holds its own
-slot while the writer continues; the writer joins by job id before it can
-finish. All editors share the writer’s spend, but only the
+slot while the writer continues. The writer joins by job id before normal
+finish. At a run bound, join is unavailable. Bounded finish or parent failure
+cancels and drains unjoined editors and discards even completed results. All editors share the writer’s spend, but only the
 writer can integrate their returned edits into its workspace. An asynchronous
 delegate runs concurrently
 with its caller and therefore holds a separate slot and its own role lock

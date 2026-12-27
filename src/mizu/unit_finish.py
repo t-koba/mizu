@@ -139,11 +139,8 @@ class ContextFinishMixin:
     def _seal(self, fields):
         self.close_exec()
         finished = {**fields, "recorded_at": now()}
+        if self._pending_drafts:
+            self.abandon_drafts()
         write_json(self.run_dir / "finish-intent.json", finished)
         self.finished = finished
-        if self._pending_drafts and self.draft_abandoner is not None:
-            # A seal (only reachable with pending drafts on the bounded path)
-            # abandons them: editors drain in the background and their edits
-            # are never delivered.
-            self.draft_abandoner(self)
         return {"sealed": True}

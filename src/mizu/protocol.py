@@ -192,8 +192,8 @@ def child_schema(modes, asynchronous):
 
 def child_definition(capabilities, config=None, role=None):
     modes = [name for name in CHILD_REQUESTS if name in capabilities]
-    asynchronous = "delegate_join" in capabilities or "draft" in capabilities
-    schema = child_schema(modes, asynchronous)
+    asynchronous = "delegate_join" in capabilities
+    schema = child_schema(modes, asynchronous or "draft" in capabilities)
     schema["properties"]["mode"] = {"type": "string", "enum": modes}
     schema["required"].append("mode")
     parts = ["Run a self-contained request in a child unit. Nested calls are disabled."]
@@ -205,9 +205,10 @@ def child_definition(capabilities, config=None, role=None):
         elif name == "draft":
             parts.append("draft: up to eight roles edit private copies of the same input with shared spend. "
                          "Returns ordered answers with edits for explicit mizu_edit replay and conflict paths. "
-                         "No live changes. Each concurrent role after the first needs a free slot. "
-                         "async_mode=true starts without waiting and returns a job id for mizu_draft_join; "
-                         "join before finishing.")
+                         "No live changes. Synchronous calls borrow your slot for the first editor. "
+                         "async_mode=true needs one free slot per editor and returns a job id. "
+                         "Use mizu_draft_join before normal finish. At a bound join is unavailable; "
+                         "bounded finish cancels editors and discards all unjoined results.")
         else:
             parts.append("delegate: one role shares your live workspace and spend, without VCS mutation."
                          + (DELEGATE_ASYNC_TEXT if asynchronous else " Delegation is synchronous."))
@@ -332,7 +333,8 @@ DEFINITIONS = {
     "draft_join": ("Join one asynchronous draft fan-out by its exact job id. Waits for its editors, "
                    "then returns the same ordered answers, edits and conflict paths as a synchronous "
                    "draft. The job is single-use and exists only in the starting unit: join it before "
-                   "finishing. Edits are proposals; replay selected ones explicitly with mizu_edit.",
+                   "normal finish. At a bound join is unavailable and finishing discards even completed "
+                   "unjoined results. Edits are proposals; replay selected ones explicitly with mizu_edit.",
                    obj({"job_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}, ("job_id",))),
     "report": ("Stage a Markdown report as your unit's artifact; staging does not publish it. "
                "Follow the role's structure and length policy. The host attaches recorded evidence "

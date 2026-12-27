@@ -7,7 +7,7 @@ import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from . import platform
 from .admission import admission
@@ -59,6 +59,15 @@ def _capture_input(parent: Context, kind: str):
     return store.create(store.capture_files(parent.workspace), goal=parent.goal,
                         state=parent.snapshot["state"], run=parent.run_dir.name,
                         outcome="wait", summary=f"{kind} input")
+
+
+class _Draft(NamedTuple):
+    task: str
+    snapshot: str
+    roles: list[str]
+    futures: list
+    cancel: threading.Event
+    resources: contextlib.ExitStack
 
 
 def _draft_response(snapshot, roles, results):
@@ -198,121 +207,46 @@ class EngineCollaborationMixin:
         return {"snapshot": snap["id"], "roles": [r.name for r in roles], "answers": results}
 
     def _start_draft(self, parent, mode, roles, task):
-        """Launch editors on private copies without waiting; the join owns delivery.
-
-        In-process only: threads and slot leases die with this Engine. The
-        caller cannot finish while a job is pending. A job whose parent
-        closed first is dropped when its editors end; the child run records
-        remain evidence, but their edits are never returned unjoined.
-        """
-        project = parent.project
-        with contextlib.ExitStack() as acquired:
+        """The caller owns the editors and leases until join or cancellation."""
+        with contextlib.ExitStack() as resources:
             for _ in roles:
-                acquired.enter_context(admission(self.config, stop=parent.stop,
-                                                  check=lambda: self._check_admission(project)))
+                resources.enter_context(admission(self.config, stop=parent.stop,
+                    check=lambda: self._check_admission(parent.project)))
             snap = _capture_input(parent, mode.label)
-            job_id = uuid.uuid4().hex
-            job = {"id": job_id, "parent": parent, "task": task,
-                   "snapshot": snap["id"], "roles": [role.name for role in roles],
-                   "replies": [None] * len(roles), "remaining": len(roles),
-                   "done": threading.Event(), "lock": threading.Lock(),
-                   "abandoned": False, "cleaned": False,
-                   "slots": acquired.pop_all()}
-            with self._draft_lock:
-                self._draft_jobs[job_id] = job
-            parent._pending_drafts.add(job_id)
-            try:
-                for index, role in enumerate(roles):
-                    threading.Thread(target=self._run_async_draft,
-                                     args=(job, index, parent, role, task, snap, mode),
-                                     daemon=True).start()
-            except BaseException:
-                with self._draft_lock:
-                    self._draft_jobs.pop(job_id, None)
-                parent._pending_drafts.discard(job_id)
-                job["slots"].close()
-                raise
-            return {"job_id": job_id, "snapshot": snap["id"],
-                    "roles": job["roles"], "status": "running"}
-
-    def _run_async_draft(self, job, index, parent, role, task, snap, mode):
-        run_dir = None
-        try:
-            run_dir = fresh_directory(parent.project)
+            cancel = threading.Event()
 
             @self.config.runtime_policy()
-            def execute():
-                return self._run_child(parent, role, task, snap, run_dir, mode)
+            def execute(role):
+                return self._run_child(parent, role, task, snap, fresh_directory(parent.project),
+                                       mode, draft_cancel=cancel)
 
-            job["replies"][index] = contextvars.Context().run(execute)
-        except Exception as exc:
-            identity = (child_identity(parent, run_dir, role.name, role.profile, snap["id"])
-                        if run_dir is not None else
-                        {"run": "unknown", "role": role.name, "profile": role.profile,
-                         "snapshot": snap["id"]})
-            job["replies"][index] = child_reply({**identity, "status": "interrupted",
-                                                  "error": str(exc)})
-        finally:
-            with job["lock"]:
-                job["remaining"] -= 1
-                last = job["remaining"] == 0
-                if last:
-                    job["done"].set()
-                    job["abandoned"] = (job["abandoned"] or parent.closed
-                                        or parent.finished is not None)
-            if last and job["abandoned"]:
-                self._finish_draft_job(job)
+            # LIFO: even partial submission failure signals cancellation, drains
+            # every started editor, then releases the admission slots.
+            pool = resources.enter_context(ThreadPoolExecutor(max_workers=len(roles)))
+            resources.callback(cancel.set)
+            futures = [pool.submit(contextvars.Context().run, execute, role) for role in roles]
+            job_id = uuid.uuid4().hex
+            names = [role.name for role in roles]
+            parent._pending_drafts[job_id] = _Draft(task, snap["id"], names, futures,
+                                                    cancel, resources.pop_all())
+            return {"job_id": job_id, "snapshot": snap["id"], "roles": names, "status": "running"}
 
     def join_draft(self, parent, job_id):
-        """Wait for one pending draft fan-out and deliver its ordered result."""
         from .runtime import Denied
 
         with parent.mutex:
-            with self._draft_lock:
-                job = self._draft_jobs.get(job_id)
-            if job is None or job["parent"] is not parent:
+            job = parent._pending_drafts.pop(job_id, None)
+            if job is None:
                 raise Denied("Unknown draft job")
-            job["done"].wait()
-            results = deliver_children(parent, job["task"], job["replies"])
+            with job.resources:
+                replies = [future.result() for future in job.futures]
+            results = deliver_children(parent, job.task, replies)
             for result in results:
                 observe_child(parent, result)
-            response = _draft_response(job["snapshot"], job["roles"], results)
-            self._finish_draft_job(job)
-            return response
+            return _draft_response(job.snapshot, job.roles, results)
 
-    def _finish_draft_job(self, job):
-        """Release one joined or abandoned job's pending mark and slots, once."""
-        with job["lock"]:
-            if job["cleaned"]:
-                return
-            job["cleaned"] = True
-        parent = job["parent"]
-        with parent.mutex:
-            parent._pending_drafts.discard(job["id"])
-        with self._draft_lock:
-            self._draft_jobs.pop(job["id"], None)
-        job["slots"].close()
-
-    def abandon_drafts(self, parent):
-        """Mark every pending job of a sealing parent abandoned."""
-        with parent.mutex:
-            pending = tuple(parent._pending_drafts)
-        for job_id in pending:
-            self._abandon_draft(parent, job_id)
-
-    def _abandon_draft(self, parent, job_id):
-        """Mark a job abandoned at parent seal/teardown; finish it when editors end."""
-        with self._draft_lock:
-            job = self._draft_jobs.get(job_id)
-        if job is None or job["parent"] is not parent:
-            return
-        with job["lock"]:
-            job["abandoned"] = True
-            last = job["remaining"] == 0
-        if last:
-            self._finish_draft_job(job)
-
-    def _run_child(self, parent, role, task, snap, run_dir, mode, *, identity=None, context_sink=None):
+    def _run_child(self, parent, role, task, snap, run_dir, mode, *, identity=None, context_sink=None,
+                   draft_cancel=None):
         """Execute one admitted child. Only the live-tree caller lends write authority."""
         from .runtime import (AuthorityGrantMismatch, Cancelled, Denied,
                               DrainYieldExceeded, RequestYieldExceeded,
@@ -347,6 +281,9 @@ class EngineCollaborationMixin:
                           stop=parent.stop, goal=parent.goal, spend_from=parent if live or mode.draft else None)
             if mode.draft:
                 ctx.draft_edits = []
+                ctx.draft_cancel = draft_cancel
+                if ctx.host_cancelled():
+                    raise Cancelled("Draft cancelled before launch")
             ctx.ephemeral = True
             ctx.parent_run = parent.run_dir.name
             ctx.dispatch_class = mode.grant

@@ -2101,8 +2101,8 @@ listing it in `project.roles` neither grants nor restricts incoming calls.
 
 `mizu_child` requires a `mode` matching a caller grant (`consult` for
 read-only answers, `draft` for private edits or `delegate` for live execution). There is no blanket
-child grant. Only `consult` accepts `source_snapshot` and only `delegate`
-with `delegate_join` accepts `async_mode`. All modes take a nonblank `request` of at most 8,000 characters and a `roles` array of distinct targets (one for live execution, one to eight for isolated execution). Omit the array only when the caller has a `child_defaults` entry for that mode. Replies do not echo the request; the parent run retains it with the ordered child references.
+child grant. Only `consult` accepts `source_snapshot` and both `draft` and
+`delegate` (the latter with `delegate_join`) accept `async_mode`. All modes take a nonblank `request` of at most 8,000 characters and a `roles` array of distinct targets (one for live execution, one to eight for isolated execution). Omit the array only when the caller has a `child_defaults` entry for that mode. Replies do not echo the request; the parent run retains it with the ordered child references.
 
 Each child unit runs the named role as configured — its own fixed `profile` or a bounded selector preview on the caller’s admitted snapshot (the exact reserved source during a workspace loan, never an unpublished file capture or a later publication) with no routing consumption and no classifier inference — with one profile per child and no in-child reselection. The `delegate` capability names one-shot implementation children: a role holding it hands a self-contained `request` to one target (default from the configured `child_defaults.delegate`, fail-closed when unset) that works in the caller's live workspace while the caller waits holding its workspace lock, so exactly one writer touches the tree. The child takes grants, profile or selector, and policy from the delegate role's own configuration, never vcs-mutating or `delegate` grants (refused at delegation time); the mechanism ensures a terminal `finish` seal (idempotent when the configured role already carries `finish` for its own top-level runs) that returns its summary to the caller, and verification and publication stay with the caller. The child's normal requests, tools, and daily budget count against the caller's unit. Caller and child share atomic per-run spend accounting, including native tools and both wrap-up shares; daily admission refusals do not debit per-run allowances. Request and tool invocation identities remain local to each context. The child's wall and logical-request deadlines belong to the child's own role/Context, never `min(child,parent)`. Delegated children share only the configured aggregate portion of the wrap-up allowance (`delegate_wrap_up_requests` and `delegate_wrap_up_tools`, each clamped to the spend role's effective `wrap_up_requests`/`wrap_up_tools` total minus one); unused child share is available to the root, while the root always retains at least one request and wrap-up tool for its seal. These child shares aggregate across repeated delegations and do not enlarge the total allowance. Consultation units are independent and unaffected. Nested delegation and consultation stay disabled so no spend escapes. Consultations likewise use their answering roles' own deadlines. An already admitted synchronous child/join drains even if the parent's wall expires: parent transport cleanup waits rather than cancelling the child. Explicit operator stop, pause/unarm/authority revocation, and child-local timeout still cancel their intended scope. After the join, an expired finite parent receives no further inference allowance; neither its wall nor any enclosing query/turn request deadline is renewed. The `consult` capability names the mode (bounded child units on the same snapshot, answers returned unranked); role and profile names are operator configuration — avoid naming a role or profile `consult` when that overload confuses review, since the capability, role, profile, and `child_defaults.consult` key are distinct.
 
@@ -2172,19 +2172,18 @@ and wrap-up allowances as for delegation. The first borrows the waiting
 caller’s slot; each additional concurrent role requires another
 `parallel_runs` slot. Contention returns `Busy` before capture or launch.
 
-With `async_mode=true` the start returns a job id immediately and the caller
-may continue working while every editor holds its own slot. `mizu_draft_join`
-with that exact id waits for the editors and returns the same result as the
-synchronous call; the job is single-use. The caller cannot finish while a
-draft job is pending, and a checkpoint seal waits for the join. Async draft
-jobs are in-process only: a process restart loses the job (the join is then
-refused as unknown and no edits are returned), while the child run records
-remain as evidence. No recovery is needed for these jobs: they never mutate
-the live tree or hold a workspace loan, so a restarted process simply abandons
-the job and a fresh start recaptures the current input. Drafts cannot start
-during a live workspace loan, and a
-pending join waits until handback. Retrying a failed or interrupted draft
-starts fresh and cannot replay changes into the workspace.
+With `async_mode=true` the caller can continue working. Every editor needs
+its own free slot, held until join or abandonment. Pass the returned job id
+once to `mizu_draft_join` in the same unit to wait for the ordered result.
+Neither start nor join is available during a live workspace loan.
+
+Join before finishing. Pending drafts prevent normal finish and checkpoint
+sealing. At a run bound, joining is unavailable: bounded finish cancels and
+drains all unjoined editors and discards their results, even if already
+complete. Parent failure also cancels and drains them before settlement.
+Jobs exist only in process. After a restart the old id is unknown; child
+records may remain as evidence but no edits are returned. There is no live
+workspace loan to recover. Retrying captures fresh input.
 
 The result contains `snapshot`, `roles`, ordered `answers` and `conflicts`
 (sorted paths edited by multiple returned drafts, even for disjoint lines).

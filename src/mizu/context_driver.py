@@ -1,6 +1,8 @@
 """Context execution lifecycle: exec session, driver checkpoints and cancellation."""
 from __future__ import annotations
 
+import contextlib
+
 from .drivers import DriverCheckpoint
 from .errors import Denied
 
@@ -111,6 +113,14 @@ class ContextDriverMixin:
             self._checkpoint_unit = checkpoint.unit
             self.driver_checkpoint = None
 
+    def abandon_drafts(self):
+        # Only the parent mutates the job table, under its dispatch mutex.
+        with self.mutex, contextlib.ExitStack() as cleanup:
+            for job in self._pending_drafts.values():
+                job.cancel.set()
+                cleanup.callback(job.resources.close)
+            self._pending_drafts.clear()
+
     def wait_for_joins(self):
         # Explicit stop is shared with children; still drain their cleanup
         # before releasing the parent's workspace lock.
@@ -128,6 +138,8 @@ class ContextDriverMixin:
 
     def host_cancelled(self) -> bool:
         """Explicit host cancellation, distinct from the adapter run deadline."""
+        if self.draft_cancel is not None and self.draft_cancel.is_set():
+            return True
         control = self.project.control()
         return self.stop.is_set() or self.closed or not control.get("armed") or control.get("paused")
 

@@ -128,7 +128,7 @@ quiescence_release_rule = "Keep the reservation through cancellation, supervisor
 # Child edits are non-idempotent filesystem patches without per-edit durable
 # dedup identity, so a fresh owner cannot tell whether the last edit landed;
 # a fence alone cannot make a relaunch safe.
-inprocess_async = "Opt-in mizu_child mode=delegate async_mode=true plus mizu_delegate_join with the exact job id. Child roles are restricted to file edits (no exec/verify/materialize/MCP/native tools/delegation/consultation). External runner handback paths remain refused. Opt-in mizu_child mode=draft async_mode=true plus mizu_draft_join starts isolated editors in-process without a workspace loan; every editor holds a slot, the caller must join before finishing, and neither start nor join is available during a loan. Draft jobs do not survive process restart."
+inprocess_async = "Opt-in mizu_child mode=delegate async_mode=true plus mizu_delegate_join with the exact job id. Child roles are restricted to file edits (no exec/verify/materialize/MCP/native tools/delegation/consultation). External runner handback paths remain refused. Opt-in mizu_child mode=draft async_mode=true plus mizu_draft_join starts isolated editors in-process without a workspace loan; every editor holds a slot, the caller must join before normal finish, and neither start nor join is available during a loan. At a run bound joining is unavailable. Bounded finish or parent failure cancels and drains editors and discards all unjoined results. Draft jobs do not survive process restart."
 
 # Inventory gaps that must be closed before runner integration or a pilot.
 not_yet_proven = [

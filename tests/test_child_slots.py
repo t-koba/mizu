@@ -336,7 +336,7 @@ capabilities = ["read", "edit", "finish"]
         Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
         self.assertEqual(live.read_text(), "VALUE = left\n")
 
-    def test_async_draft_runs_while_caller_continues_and_joins_by_job(self):
+    def draft_config(self):
         from mizu.config import load
 
         text = self.file.read_text().replace('"queues", "consult",', '"queues", "consult", "draft", "edit",', 1)
@@ -351,7 +351,10 @@ capabilities = ["read", "edit", "finish"]
 '''
         self.file.write_text(text)
         loaded = load(self.file)
-        config = dataclasses.replace(loaded, limits=dataclasses.replace(loaded.limits, parallel_runs=3))
+        return dataclasses.replace(loaded, limits=dataclasses.replace(loaded.limits, parallel_runs=3))
+
+    def test_async_draft_runs_while_caller_continues_and_joins_by_job(self):
+        config = self.draft_config()
         release = threading.Event()
         both_started = threading.Event()
         copies = []
@@ -403,48 +406,47 @@ capabilities = ["read", "edit", "finish"]
         self.assertEqual(live.read_text(), "VALUE = left\n")
 
     def test_bounded_seal_abandons_pending_async_drafts(self):
-        from mizu.config import load
+        self.check_abandonment(bounded=True)
 
-        text = self.file.read_text().replace('"queues", "consult",', '"queues", "consult", "draft", "edit",', 1)
-        for name in ("left", "right"):
-            text += f'''
-[roles.{name}]
-child_modes = ["draft"]
-profile = "alternate"
-policy = "policies/shared.md"
-workspace = "read"
-capabilities = ["read", "edit", "finish"]
-'''
-        self.file.write_text(text)
-        loaded = load(self.file)
-        config = dataclasses.replace(loaded, limits=dataclasses.replace(loaded.limits, parallel_runs=3))
-        release = threading.Event()
-        engine = None
+    def test_parent_failure_drains_async_drafts(self):
+        self.check_abandonment(bounded=False)
+
+    def check_abandonment(self, bounded):
+        config = self.draft_config()
+        started = threading.Barrier(3, timeout=5)
+        cancelled = []
 
         def work(ctx, *_):
             if ctx.role.name != "worker":
-                self.assertTrue(release.wait(timeout=10))
+                started.wait()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if ctx.host_cancelled():
+                        cancelled.append(ctx.workspace)
+                        return
+                    time.sleep(.01)
                 return
-            started = ctx.handle("child", {"mode": "draft", "roles": ["left", "right"],
-                                           "request": "Suggest", "async_mode": True})
-            self.assertEqual(started["status"], "running")
+            ctx.handle("child", {"mode": "draft", "roles": ["left", "right"],
+                                 "request": "Suggest", "async_mode": True})
+            started.wait()
+            if not bounded:
+                raise RuntimeError("writer failed")
             ctx.bound_hit = "requests"
-            try:
-                sealed = ctx.handle("finish", {"outcome": "continue", "summary": "bound with drafts",
-                                               "next_step": "Inspect the abandoned draft records.",
-                                               "state": "Now: bound.\nNext: none.\nTasks: none\nBlocking: none"})
-            finally:
-                release.set()
-            self.assertEqual(sealed, {"sealed": True})
+            self.assertEqual(ctx.handle("finish", FINISH), {"sealed": True})
             self.assertEqual(ctx.finished["bound"], "requests")
+            self.assertEqual(len(cancelled), 2)
 
         engine = Engine(config, driver=ScriptDriver(work))
-        engine.run(self.project, "worker")
-        for _ in range(100):
-            if not engine._draft_jobs:
-                break
-            threading.Event().wait(0.05)
-        self.assertFalse(engine._draft_jobs)
+        if bounded:
+            engine.run(self.project, "worker")
+        else:
+            with self.assertRaisesRegex(RuntimeError, "writer failed"):
+                engine.run(self.project, "worker")
+        self.assertEqual(len(cancelled), 2)
+        self.assertFalse(any(path.exists() for path in cancelled))
+        with slot(config), slot(config), slot(config):
+            self.assertFalse(engine.stop.is_set())
+
 
     def test_consult_fanout_stays_bounded_when_all_global_slots_are_held(self):
         config = self.configured(parallel_runs=2, parallel_consults=2)
