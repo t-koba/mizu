@@ -257,6 +257,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self._checkpoint_unit = None
         self._checkpoint_engine = None
         self.request_sequences: set[tuple[int, int]] = set()
+        self.invocation_usage: dict[tuple[str, int], list[dict]] = {}
         self.runtime_usage: dict[tuple[int, int], dict] = {}
         self.runtime_models: dict[tuple[int, int], dict] = {}
         # IDs returned by _check_steer whose durable submission the adapter has

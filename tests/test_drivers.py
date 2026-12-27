@@ -858,9 +858,10 @@ class SyntheticEngineTests(Fixture):
                     # session deltas; the resumed fake adds no new tokens.
                     self.assertEqual(model['requests'],2)
                     self.assertTrue(model['usage_known'])
-                    self.assertEqual(len(model['usage']),2)
-                    self.assertEqual(sum(item.get('inputTokens', item.get('input_tokens', 0)) for item in model['usage']),10)
-                    self.assertEqual(sum(item.get('outputTokens', item.get('output_tokens', 0)) for item in model['usage']),5)
+                    from mizu.usage import normalize
+                    parts = [normalize(obs['usage'], engine) for obs in model['usage_observations']]
+                    self.assertEqual(sum(part['input_tokens'] for part in parts), 10)
+                    self.assertEqual(sum(part['output_tokens'] for part in parts), 5)
 
     def test_pi_resumes_a_normal_unsealed_turn_with_work_capable_followup(self):
         from mizu.runtime import Engine

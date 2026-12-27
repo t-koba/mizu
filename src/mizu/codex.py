@@ -7,8 +7,7 @@ import time
 from pathlib import Path
 
 from .bridge import Bridge
-from .drivers import (ERROR_TAIL_CHARS, admit_invocation, begin_invocation_evidence,
-                      finish_invocation_evidence, record_invocation_evidence)
+from .drivers import ERROR_TAIL_CHARS, admit_invocation, invocation_evidence
 from .engine_channel import Channel
 from .config import system_context_text
 from .engine_config import effective, connected_servers, mizu_server, session_record, save_session
@@ -76,10 +75,9 @@ class CodexDriver:
         sequence = 0
         postponed = []
         started = time.monotonic()
-        context.model_evidence = {'profile': profile, 'engine': 'codex', **self.config.model(profile),
-                                  'request_unit': 'turn', 'requests': 0, 'usage': [],
-                                  'usage_known': False, 'usage_observations': []}
-        dispatch_evidence = begin_invocation_evidence(context, 'codex')
+        context.model_evidence = {'profile': profile, **self.config.model(profile),
+                                  'engine': 'codex', 'request_unit': 'turn'}
+        invocation_evidence(context)
         home = path.parent / 'home'
         mkdir(home)
         cwd = context.run_dir / 'controller'
@@ -288,11 +286,7 @@ class CodexDriver:
                 current_usage = [{
                     'input_tokens': delta['inputTokens'], 'output_tokens': delta['outputTokens'],
                     'cached_input_tokens': delta['cachedInputTokens'], 'reasoning_output_tokens': delta['reasoningOutputTokens']}] if usage.known else []
-                record_invocation_evidence(
-                    context, 'codex', dispatch_evidence, usage=current_usage,
-                    usage_known=usage.known,
-                    observations=[{'provider': None, 'model': None, 'usage': value} for value in current_usage])
-                finish_invocation_evidence(context, 'codex', dispatch_evidence)
+                invocation_evidence(context, current_usage)
         if channel.quiescent:
             context.complete_driver_checkpoint('codex', 'turn')
         if getattr(context, 'recovery_probe', False):
