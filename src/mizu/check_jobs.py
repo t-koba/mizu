@@ -99,8 +99,6 @@ MAX_COMMAND_EVIDENCE_ID_HEX_CHARS = 32
 MAX_COMMAND_EVIDENCE_LIST_ROWS = 32
 _COMMAND_EVIDENCE_ID = re.compile(
     rf'[a-f0-9]{{{MAX_COMMAND_EVIDENCE_ID_HEX_CHARS}}}\Z')
-#: Bound transient memory while hashing one frozen check input.
-CHECK_INPUT_HASH_CHUNK_BYTES = MEBIBYTE_BYTES
 #: Canonical JSON escapes control characters; allow expansion plus a record envelope.
 COMMAND_EVIDENCE_OUTPUT_MULTIPLIER = 8
 COMMAND_EVIDENCE_ENVELOPE_BYTES = MEBIBYTE_BYTES
@@ -338,161 +336,16 @@ def cache_guard(project, *, blocking=True):
         guard.__exit__(None, None, None)
 
 
-def _entry_stamp(info):
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
-            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _observed_entry(project, relative, observed):
-    path = project.root
-    for part in relative.parts:
-        path /= part
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            observed.setdefault(path, None)
-            return None
-        if (stat.S_ISLNK(info.st_mode)
-                or getattr(info, 'st_file_attributes', 0) & 0x400
-                or path != project.root / relative and not stat.S_ISDIR(info.st_mode)):
-            raise Denied('Unsafe build cache path')
-        observed.setdefault(path, _entry_stamp(info))
-    return info
-
-
-@contextlib.contextmanager
-def _pinned_open(project, relative, directory, observed):
-    from . import platform
-    # Pin every component on POSIX. The portable fallback checks named
-    # components before/after use, like safe_read's documented fallback.
-    if platform.HAS_OPENAT and platform.HAS_DIR_FD:
-        fd = os.open(project.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            for index, part in enumerate(relative.parts):
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                if directory or index < len(relative.parts) - 1:
-                    flags |= os.O_DIRECTORY
-                child = os.open(part, flags, dir_fd=fd)
-                os.close(fd)
-                fd = child
-            yield fd
-        finally:
-            os.close(fd)
-    else:
-        _observed_entry(project, relative, observed)
-        yield project.root / relative
-        _observed_entry(project, relative, observed)
-
-
 def cache_input(project, *, diagnostic=None, state=None):
-    """Fingerprint configured pre-execution trees while holding cache_guard.
-
-    None means unbound, never empty. Count directories and absent names as
-    entries too, and stream file bytes within the existing dependency bounds.
-    Permissions and mtimes participate as command-visible inputs; inode/ctime
-    only detect concurrent edits. Moving an otherwise unchanged tree into/out
-    of a workspace must not change its identity. Hardlinks are bound only when
-    every name of their inode is found inside these trees. Bind their topology
-    by a deterministic relative name, not by a host inode number. Each name
-    still counts against both traversal and byte bounds. On failure, diagnostic
-    optionally receives a bounded reason and safe cache-relative path. On a
-    successful traversal, state (when supplied) receives the execution-input
-    emptiness classification from those same validated entries.
-    """
-    from .fs import _same_file
-    names = project.config.sandbox.check_cache_paths
-    if not names:
-        return None  # Preserve scopes/identities for no-cache configurations.
-    base = Path('check-cache') / execution_key(project.config)
-    configured = {base / name for name in names}
-    observed, entries, hardlinks = {}, {}, {}
-    total = 0
-
-
-    def unbound(reason='unstable', relative=None):
-        if diagnostic is not None:
-            diagnostic['reason'] = reason
-            path = relative.relative_to(base).as_posix() if relative is not None else ''
-            # Cache names are untrusted command output, not host diagnostics.
-            if (path and len(path) <= 256 and all(part not in ('.', '..') for part in path.split('/'))
-                    and re.fullmatch(r'[A-Za-z0-9_. /-]+', path)):
-                diagnostic['path'] = path
+    """Bind command-visible input, including timestamps, under cache_guard."""
+    from .kernel.directory_digest import directory_digest
+    sandbox = project.config.sandbox
+    if not sandbox.check_cache_paths:
         return None
-
-    try:
-        pending = [base / name for name in reversed(names)]
-        while pending:
-            relative = pending.pop()
-            if len(entries) >= project.config.sandbox.check_input_files:
-                return unbound('entry_limit', relative)
-            info = _observed_entry(project, relative, observed)
-            key = relative.relative_to(base).as_posix()
-            if info is None:
-                entries[key] = {'absent': True}
-                continue
-            value = {'mode': stat.S_IMODE(info.st_mode), 'mtime_ns': info.st_mtime_ns}
-            if stat.S_ISDIR(info.st_mode):
-                children = []
-                with _pinned_open(project, relative, True, observed) as node, os.scandir(node) as listing:
-                    if isinstance(node, int) and not _same_file(info, os.fstat(node)):
-                        return unbound(relative=relative)
-                    for child in listing:
-                        if len(entries) + len(pending) + len(children) + 1 >= project.config.sandbox.check_input_files:
-                            return unbound('entry_limit', relative)
-                        children.append(child.name)
-                children.sort()
-                value['children'] = children
-                pending.extend(relative / name for name in reversed(children))
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink >= 1 and relative not in configured:
-                total += info.st_size
-                if total > project.config.sandbox.check_input_bytes:
-                    return unbound('byte_limit', relative)
-                with _pinned_open(project, relative, False, observed) as node:
-                    stream = os.fdopen(os.dup(node), 'rb') if isinstance(node, int) else node.open('rb')
-                    with stream:
-                        before = os.fstat(stream.fileno())
-                        if not stat.S_ISREG(before.st_mode) or not _same_file(info, before):
-                            return unbound(relative=relative)
-                        hasher, remaining = hashlib.sha256(), info.st_size
-                        while remaining:
-                            data = stream.read(min(remaining, CHECK_INPUT_HASH_CHUNK_BYTES))
-                            if not data:
-                                return unbound(relative=relative)
-                            remaining -= len(data)
-                            hasher.update(data)
-                        if stream.read(1) or _entry_stamp(os.fstat(stream.fileno())) != _entry_stamp(before):
-                            return unbound(relative=relative)
-                        value['digest'] = hasher.hexdigest()
-                if info.st_nlink > 1:
-                    if not info.st_ino:
-                        return unbound(relative=relative)  # No trustworthy identity for link accounting.
-                    identity = (info.st_dev, info.st_ino)
-                    prior, members = hardlinks.setdefault(identity, (_entry_stamp(info), []))
-                    if prior != _entry_stamp(info):
-                        return unbound(relative=relative)
-                    members.append(key)
-            else:
-                return unbound('unsafe_entry', relative)
-            entries[key] = value
-        for prior, members in hardlinks.values():
-            if len(members) != prior[3]:  # st_nlink includes names outside our trees.
-                return unbound('unsafe_entry', base / min(members))
-            first = min(members)
-            for key in members:
-                entries[key]['hardlink'] = first
-        for path, before in observed.items():
-            try:
-                after = _entry_stamp(path.lstat())
-            except FileNotFoundError:
-                after = None
-            if after != before:
-                return unbound(relative=relative)
-        if state is not None:
-            state['empty'] = all(value.get('absent') or value.get('children') == []
-                                 for value in entries.values())
-        return digest(canonical({'names': list(names), 'entries': entries}))
-    except (OSError, Denied, ValueError, UnicodeError):
-        return unbound('unsafe_or_unreadable', relative)
+    base = cache_base(project).relative_to(project.root).as_posix()
+    return directory_digest(project.root, base, sandbox.check_cache_paths,
+                            max_entries=sandbox.check_input_files, max_bytes=sandbox.check_input_bytes,
+                            include_mtime=True, diagnostic=diagnostic, state=state)
 
 
 def reset_cache(project):

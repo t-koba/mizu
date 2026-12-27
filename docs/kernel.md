@@ -988,6 +988,17 @@ allows up to 64 declarations, 32 identity facts, and 64 rules per declaration
 with up to 32 equalities each. Fact strings and literal identities are bounded
 to 255 characters.
 
+For a content fact, `mizu.kernel.directory_digest.directory_digest` takes a
+trusted root, relative base and ordered tuple of distinct child directory names.
+Hold exclusion throughout capture. Supply `max_entries`, `max_bytes` and
+`include_mtime` explicitly. The digest binds absence, names, directory listings,
+permissions, file contents and internal hardlink topology. Each alias counts
+against both bounds. Timestamps always participate in stability checks, even
+when omitted from the digest. Invalid arguments raise `Denied`; unsafe,
+changing, unreadable or over-budget inputs return `None`, never an empty-tree
+proof. Check input evidence includes mtimes regardless of which facts a
+persistent declaration uses for compatibility.
+
 Mount rules are ordered equalities over execution facts: the first rule whose
 equalities all match grants its `ro` or `rw` mode. The kernel API is
 `with access_persistent(root, declaration, facts, execution_facts) as access:`.

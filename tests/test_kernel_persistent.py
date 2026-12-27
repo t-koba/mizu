@@ -119,12 +119,23 @@ class IdentityFacts(unittest.TestCase):
         self.assertEqual(len(self.expected), 64)
 
     def test_mtime_changes_identity_only_when_selected(self):
-        before, after = ({**self.facts, "input_mtime_ns": stamp}
-                         for stamp in ("1700000000000000000", "1700000060000000000"))
-        self.assertEqual(identity_for(self.declaration, before), identity_for(self.declaration, after))
-        selected = dataclasses.replace(
-            self.declaration, identity_from=(*self.declaration.identity_from, "input_mtime_ns"))
-        self.assertNotEqual(identity_for(selected, before), identity_for(selected, after))
+        from mizu.kernel.directory_digest import directory_digest
+
+        def fingerprint(timestamps):
+            return directory_digest(root, "inputs", ("data",), max_entries=2,
+                                    max_bytes=3, include_mtime=timestamps)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "inputs/data/file"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"one")
+            content, timed = fingerprint(False), fingerprint(True)
+            os.utime(source, (1700000000, 1700000000))
+            self.assertEqual(fingerprint(False), content)
+            self.assertNotEqual(fingerprint(True), timed)
+            source.write_bytes(b"two")
+            self.assertNotEqual(fingerprint(False), content)
 
     def test_override_returns_configured_literal(self):
         declaration = parse_persistent(DECLARATIONS)["fixed"]
