@@ -57,8 +57,11 @@ before switching over or pruning. The runtime reads only the current names.
 `mizu status PROJECT` / `Project.status()` includes `finish_only_unit_rate`.
 Its `window` gives UTC `start`, `end`, `seconds: 86400` and
 `bounds: "[start,end)"`: the rolling prior 24 hours, including the start and
-excluding the observation instant. Membership uses each result's `finished_at`,
-not directory order or modification time. The helper accepts an explicit
+excluding the observation instant. The scan enumerates retained directory metadata, keeping only the newest
+candidates changed since the start (publishing a result updates its directory)
+and including unreadable metadata for inspection. Within that selection,
+membership uses each result's `finished_at`, not directory order. Restored or
+externally backdated directories with older timestamps can be missed. The helper accepts an explicit
 timezone-aware `as_of` for deterministic observations/tests.
 
 For every configured role, `roles` reports `finish_only_units` (numerator),
@@ -83,8 +86,9 @@ with `rate: null`. Counts in those states are observed lower bounds only, not
 a complete ratio. An unattributable record or incomplete inventory affects all
 roles; a problem attributable to one role does not affect the others.
 
-The read-only scan examines at most 512 retained run entries, at most 64 KiB per
-JSON file and an 8 MiB aggregate read allowance. Successful reads charge their
+The read-only scan inspects files in at most `usage.finish_rate_runs_scanned`
+recent run directories (default 512), with at most 64 KiB per JSON file and
+an 8 MiB aggregate read allowance. Successful reads charge their
 actual bytes; a refused/unstable read charges its entire allowance (up to
 64 KiB). There are at most two file attempts per entry (`result.json` plus its
 `started.json`); the scan and byte ceilings are unchanged. Activity maps allow at

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from support import Fixture
 from mizu.fs import write_json
-from mizu.run_health import finish_only_rates, MAX_RATE_FILE_BYTES
+from mizu.run_health import finish_only_activity, finish_only_rates, MAX_RATE_FILE_BYTES
 
 
 AS_OF = dt.datetime(2026, 10, 28, 12, tzinfo=dt.timezone.utc)
@@ -117,9 +117,12 @@ class FinishOnlyRateTests(Fixture):
                   (("truncated", True), ("counts_truncated", True), ("incomplete", True),
                    ("open_model_requests", 1), ("counts", {"tool_call:finish": True}),
                    ("counts", {"tool_call:finish": -1}),
+                   ("counts", {"model_request": 1}), ("counts", {"tool_call:finish": 0}),
                    ("counts", {**{f"tool_call:op{i}": 1 for i in range(128)}, "tool_call:finish": 1}))]
         for activity in cases:
             with self.subTest(activity=activity):
+                if activity and not activity.get("open_model_requests"):
+                    self.assertFalse(finish_only_activity(activity))
                 self.record(activity=activity)
                 worker = self.worker()
                 self.assertEqual(worker["status"], "incomplete")

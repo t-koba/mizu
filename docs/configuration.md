@@ -1101,7 +1101,7 @@ unknown_keys = 20
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `runs_scanned` | 5000 | 1–`MAX_USAGE_RUNS_SCANNED` | Maximum physical runs whose report records are read after selecting newest-first by mtime/name; selecting still enumerates eligible run directories, and one extra candidate detects `truncated` |
-| `finish_rate_runs_scanned` | 512 | 1–`MAX_USAGE_RUNS_SCANNED` | Maximum run-directory entries examined by the read-only 24-hour finish-only status rate; one extra entry detects incomplete coverage, and the separate 64 KiB/8 MiB fixed safety caps bound content reads |
+| `finish_rate_runs_scanned` | 512 | 1–`MAX_USAGE_RUNS_SCANNED` | Maximum recent run directories selected for content reads by the 24-hour finish-only status rate; directory metadata is enumerated to find the newest, one extra candidate detects incomplete coverage, and the separate 64 KiB/8 MiB fixed safety caps bound content reads |
 | `recent_entries` | 200 | 1–`MAX_USAGE_POLICY_COUNT` | Recent summary entries retained by finish time/run identity; `entries_truncated` compares the full selected-entry count |
 | `cache_affinity_runs` | 200 | 0–`MAX_USAGE_POLICY_COUNT` | Dispatch-evidence run window, also bounded by `runs_scanned`; `runs_truncated` compares the candidate list with this window |
 | `cache_affinity_rows` | 200 | 0–`MAX_USAGE_POLICY_COUNT` | Maximum converted/retained newest-first attempt rows; selected records are scanned within `[dispatch_evidence].max_attempts` for eligible-attempt `total`; `truncated` marks omitted rows or attempts |

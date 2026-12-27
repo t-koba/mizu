@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import heapq
 import os
 from typing import NamedTuple
 
@@ -454,23 +455,27 @@ def record_deferred_unit(project, role_name):
                        {**health, MISSING_FINISH_COUNT_FACT: 0, "updated_at": now()})
 
 
-def finish_only_activity(activity) -> bool:
-    """Whether an activity summary has no tool call other than finish.
-
-    ``counts`` names each tool operation as ``tool_call:<operation>``; engine
-    native calls and model requests are not tools. This is the same bounded
-    fact the status finish-only rate uses. Malformed input is not finish-only,
-    so it never advances a rotation streak. Never raises.
-    """
-    counts = activity.get("counts") if isinstance(activity, dict) else None
-    if not isinstance(counts, dict):
-        return False
+def _finish_only(activity) -> bool | None:
+    """Classify complete tool counts; missing finish evidence is not a negative."""
+    if (not isinstance(activity, dict) or type(activity.get("schema")) is not int or activity["schema"] != 1
+            or any(activity.get(key, False) is not False for key in ("truncated", "counts_truncated", "incomplete"))):
+        return None
+    counts = activity.get("counts")
+    if not isinstance(counts, dict) or not 0 < len(counts) <= 128:
+        return None
+    other = False
     for key, value in counts.items():
-        if not isinstance(key, str) or type(value) is not int or value < 0:
-            return False
-        if key.startswith("tool_call:") and key != "tool_call:finish" and value > 0:
-            return False
-    return True
+        if (not isinstance(key, str) or not 0 < len(key) <= 128 or not key.isprintable()
+                or type(value) is not int or not 0 <= value <= 2**63 - 1):
+            return None
+        if key.startswith("tool_call:") and key != "tool_call:finish" and value:
+            other = True
+    return not other if counts.get("tool_call:finish") else None
+
+
+def finish_only_activity(activity) -> bool:
+    """Live activity may still have an open request; only positive evidence counts."""
+    return _finish_only(activity) is True
 
 
 def record_sealed_unit(project, role_name, run_id, activity, *, at=None):
@@ -494,13 +499,10 @@ def finish_only_rates(project, *, as_of=None) -> dict:
     Counts are observed lower bounds when status is unknown/incomplete; only
     complete coverage with a nonempty denominator yields a numeric rate.
     """
-    import datetime as dt
-    import os
     import stat
-    from pathlib import Path
 
     from .errors import Denied, LimitExceeded
-    from .fs import ID, loads_finite, safe_read, unique_object
+    from .fs import loads_finite, safe_read, unique_object
 
     end = as_of if as_of is not None else dt.datetime.now(dt.timezone.utc)
     if end.tzinfo is None or end.utcoffset() is None:
@@ -548,48 +550,32 @@ def finish_only_rates(project, *, as_of=None) -> dict:
             raise ValueError("not an object")
         return value
 
-    def activity_valid(activity):
-        if not isinstance(activity, dict) or type(activity.get("schema")) is not int or activity["schema"] != 1:
-            return False
-        if any(activity.get(key) is not False for key in
-               ("truncated", "counts_truncated", "incomplete") if key in activity):
-            return False
-        if type(activity.get("open_model_requests")) is not int or activity["open_model_requests"] != 0:
-            return False
-        counts = activity.get("counts")
-        return (isinstance(counts, dict) and 0 < len(counts) <= 128
-                and all(isinstance(key, str) and 0 < len(key) <= 128 and key.isprintable()
-                        and type(value) is int and 0 <= value <= 2**63 - 1
-                        for key, value in counts.items())
-                and counts.get("tool_call:finish", 0) > 0)
+    def recent(entries):
+        # Publishing a result updates its run directory. Filter old metadata
+        # before retaining candidates; unreadable entries must not disappear.
+        cutoff = start.timestamp()
+        for entry in entries:
+            try:
+                changed = entry.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                changed = float("inf")
+            if changed >= cutoff:
+                yield changed, entry.name
 
     try:
         runs = project.root / "runs"
         if not real_dir(runs):
             raise OSError("unsafe runs directory")
-        with os.scandir(runs) as scanned_entries:
-            # Newest first by directory change time, which a run advances when
-            # it writes its result: an entry last changed before the window
-            # cannot have finished inside it, so the bound covers the recent
-            # runs rather than an arbitrary sample.
-            entries = []
-            for entry in scanned_entries:
-                try:
-                    entries.append((entry.stat(follow_symlinks=False).st_mtime, entry))
-                except OSError:
-                    entries.append((float("inf"), entry))
-            entries.sort(key=lambda pair: pair[0], reverse=True)
-        for changed, entry in entries:
-            if changed < start.timestamp():
-                break
+        with os.scandir(runs) as entries:
+            newest = heapq.nlargest(rate_run_limit + 1, recent(entries))
+        for _, name in newest:
             if scanned >= rate_run_limit or used_bytes >= MAX_RATE_BYTES:
                 issue("scan_limit")
                 break
             scanned += 1
-            if not real_dir(Path(entry.path)):
+            if not real_dir(runs / name):
                 issue("unsafe_run_entry")
                 continue
-            name = entry.name
             if not ID.fullmatch(name):
                 issue("invalid_identity")
                 continue
@@ -678,11 +664,14 @@ def finish_only_rates(project, *, as_of=None) -> dict:
                 continue
             row = roles[role]
             row["completed_units"] += 1
-            if (any(record.get(key) is not False for key in ("truncated", "incomplete") if key in record)
-                    or not activity_valid(record.get("activity"))):
+            activity = record.get("activity")
+            only_finish = _finish_only(activity)
+            if (only_finish is None or type(activity.get("open_model_requests")) is not int
+                    or activity["open_model_requests"] != 0
+                    or any(record.get(key, False) is not False for key in ("truncated", "incomplete"))):
                 issue("incomplete_activity", role)
                 continue
-            if finish_only_activity(record["activity"]):
+            if only_finish:
                 row["finish_only_units"] += 1
     except OSError:
         issue("unavailable_runs")
