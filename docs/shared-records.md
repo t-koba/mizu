@@ -132,13 +132,18 @@ Publication alone never closes a wait.
 
 ## Descendant CI proofs
 
-For candidate selection the poller keeps compact snapshot facts (identity,
-code digest and ancestry) and proven distances in memory between scans of
-the same project. Each complete scan replaces the previous set with just
-what it used. These facts describe immutable IDs, not current availability.
-Receipt resolution remains local to a tick. Before committing evidence the
-poller checks the current waiter, manifests and publication again without
-the selection memo; audit and recovery likewise validate retained contents.
+The poller shares one in-memory target index per branch and waited snapshot.
+It checks the receipt inventory (including receipt bytes) on every scan. If
+that generation and the snapshot history pointer are unchanged, ordinary
+polling goes directly to the rotating status window. A changed generation
+produces one branch delta: only newly eligible candidates need ancestry
+proofs per anchor. Proven siblings remain excluded; uncertain proofs retry.
+An invalidation page can require the full target set for enrollment. An
+anchor leaves the index when no longer visited in a completed scan.
+
+This index selects work only. The poller checks the current waiter, manifests
+and publication again before committing evidence. Restarting or changing
+configuration discards the index; audit and recovery check retained contents.
 
 For exact snapshot-bearing receipts beyond one lift window, the poll writer
 keeps one host-only, checksummed checkpoint per item revision and receipt under

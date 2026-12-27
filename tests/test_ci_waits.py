@@ -2136,12 +2136,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         new_sha = "e" * 40
         snapshots = self.store.snapshots
         expected_lists = {(self.snapshot["code_digest"], "published"): 1,
-                          (children[0]["code_digest"], "published"): 1,
-                          (future["code_digest"], "published"): 1}
+                          (children[0]["code_digest"], "published"): 1}
 
         for tick in range(2):
             if tick:
                 receipt = self.publish_descendant(future, sha=new_sha)
+                expected_lists[future["code_digest"], "published"] = 1
             adapter = Mock(side_effect=lambda settings, op, params: {
                 "checks": self.rows("pending", sha=params["sha"])})
             with (patch.object(Publication, "receipt_for_key",
@@ -2154,8 +2154,8 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual({call.args[2]["sha"] for call in adapter.call_args_list},
                              {SHA, new_sha} if tick else {SHA})
             # All waiters share a single proof per distinct descendant. A
-            # late receipt changes key resolution, not immutable ancestry.
-            self.assertEqual(walks.call_count, 0 if tick else len(children) + 1)
+            # late receipt needs only the newly eligible proof.
+            self.assertEqual(walks.call_count, 1 if tick else len(children))
             self.assertEqual(dict(Counter((call.args[2], call.args[1])
                                           for call in lookups.call_args_list)), expected_lists)
             self.assertTrue(all(ci_waits._read(self.store, item) is None for item in items))
@@ -2651,11 +2651,12 @@ class PublicationCiWaitTests(CiWaitFixture):
                 ci_waits._candidate_wait(self.store, item['wait'], four['id'])
             with self.assertRaises(Denied):
                 ci_waits._candidate_wait(self.store, item['wait'], self.snapshot['id'])
-            with patch.object(snapshots, '_history_ids', return_value=[four['id']]):
+            with patch.object(snapshots, '_history_at', return_value=[four['id']]):
                 result, adapter = self.poll()
                 self.assertEqual(result['observed'], 0)
                 adapter.assert_not_called()
-            with patch.object(snapshots, '_history_ids', return_value=[three['id']]):
+            self.descendant('move rolling history')
+            with patch.object(snapshots, '_history_at', return_value=[three['id']]):
                 self.poll_until_observed()
             self.assertEqual(self.delivery_context().wait_events[0]['observed_snapshot']['snapshot_id'], three['id'])
         # Three edges must land at two before jumping to the root. Losing that
@@ -2681,31 +2682,39 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.store, {**item, 'wait': child_wait}, True, newest_first=True)), candidates)
 
     def test_repeat_selection_reuses_snapshot_proofs_not_publication_results(self):
-        self.block()
         snapshots = self.project.snapshots
-        child = self.descendant('published')
-        self.external_snapshot_receipt(child)
+        anchor = self.descendant('wait')
+        self.block(wait={**self.wait, 'snapshot_id': anchor['id']})
+        sibling = self.descendant('sibling', parent=self.snapshot['id'], publish=False)
+        self.external_snapshot_receipt(sibling, sha='1' * 40)
+        children = [self.descendant(str(i)) for i in range(3)]
+        for i, child in enumerate(children):
+            self.external_snapshot_receipt(child, sha=str(i + 2) * 40)
 
-        def selected():
+        def selected(cursor=()):
             errors = []
             ids = [candidate for _, candidate, _ in ci_waits._poll_candidates(
-                self.store, True, errors, 10)]
+                self.store, True, errors, 1, cursor=cursor)]
             self.assertEqual(errors, [])
             return ids
 
-        self.assertEqual(selected(), [child['id']])
-        with patch.object(snapshots, 'get', wraps=snapshots.get) as reads, \
-                patch.object(snapshots, 'binding', wraps=snapshots.binding) as bindings:
-            self.assertEqual(selected(), [child['id']])
+        self.assertEqual(selected(), [children[0]['id']])
+        with (patch.object(snapshots, 'get', wraps=snapshots.get) as reads,
+              patch.object(snapshots, '_walk_ancestry', wraps=snapshots._walk_ancestry) as walks,
+              patch.object(snapshots, '_history_at', wraps=snapshots._history_at) as histories):
+            self.assertEqual(selected(('published', '2' * 40)), [children[1]['id']])
             reads.assert_not_called()
-            # Work history independently validates the original wait pin.
-            self.assertTrue(all(call.args == (self.snapshot['id'],) for call in bindings.call_args_list))
-        newer = self.descendant('pending')
-        with patch.object(snapshots, 'get', wraps=snapshots.get) as reads:
-            self.assertEqual(selected(), [child['id']])
-            reads.assert_called_once_with(newer['id'])
+            walks.assert_not_called()
+            histories.assert_not_called()
+        newer = self.descendant('new publication')
         self.external_snapshot_receipt(newer, sha='e' * 40)
-        self.assertEqual(selected(), [child['id'], newer['id']])
+        with (patch.object(snapshots, 'get', wraps=snapshots.get) as reads,
+              patch.object(snapshots, '_walk_ancestry', wraps=snapshots._walk_ancestry) as walks):
+            self.assertEqual(selected(('published', '4' * 40)), [newer['id']])
+            reads.assert_called_once_with(newer['id'])
+            self.assertEqual(walks.call_count, 1)
+        self.external_snapshot_receipt(newer, sha='f' * 40)
+        self.assertEqual(selected(('published', '4' * 40)), [children[0]['id']])
 
     def test_candidate_discovery_reads_linear_manifests_in_any_history_order(self):
         item = self.block()
@@ -2943,7 +2952,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         with patch.object(Publication, "_validated_receipt",
                           side_effect=Denied("candidate refused")) as validations:
             result, adapter = self.poll()
-        self.assertEqual(validations.call_count, 1)
+        self.assertTrue(validations.called)
         self.assertFalse(result["ok"])
         self.assertEqual(result["observed"], 0)
         adapter.assert_not_called()

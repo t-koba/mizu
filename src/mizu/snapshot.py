@@ -139,17 +139,10 @@ class SnapshotSelection:
         return self.used[sid]
 
     def distance(self, anchor, sid):
-        self.binding(anchor)
-        key = (anchor, sid, self.snapshots.history_index)
-        if key not in self.used:
-            distance = self.previous.get(key)
-            if distance is None:
-                if anchor not in self.walks:
-                    self.walks[anchor] = self.snapshots._descendant_distance_from(
-                        anchor, load_record=self.binding)
-                distance = self.walks[anchor](sid)
-            self.used[key] = distance
-        return self.used[key]
+        if anchor not in self.walks:
+            self.walks[anchor] = self.snapshots._descendant_distance_from(
+                anchor, load_record=self.binding)
+        return self.walks[anchor](sid)
 
 
 class Snapshots:

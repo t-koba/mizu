@@ -2481,6 +2481,14 @@ class ReceiptKeyObservation:
         self._load()
         return self._generation
 
+    def unique_heads(self, branch):
+        """Byte identities for incremental discovery, not a validated receipt."""
+        self._load()
+        for code, ids in self._branch_keys.get(branch, ()):
+            if len(ids) == 1:
+                observed = self._observed[ids[0]]
+                yield code, (ids[0], next(iter(observed.values()))[1])
+
     def resolve_digest(self, code_digest) -> str | None:
         """A single publication across all branches, including ambiguous keys."""
         self._load()
