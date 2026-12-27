@@ -77,9 +77,8 @@ The measurement is a bounded read of the development fixture:
 ```sh
 PYTHONPATH=src:tests:src python3 - <<'PY'
 import json
-from support import Fixture
+from support import Fixture, TOOL_DEFINITIONS
 import mizu.unit_prompts as unit_prompts
-from mizu import protocol
 
 fixture = Fixture(methodName="runTest")
 fixture.setUp()
@@ -87,7 +86,7 @@ try:
     sizes = {
         name: len(json.dumps(definition, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":")).encode())
-        for name, definition in protocol.DEFINITIONS.items()
+        for name, definition in TOOL_DEFINITIONS.items()
     }
     for role in ("worker", "reviewer", "reporter", "consult"):
         prompt = unit_prompts.prompt_for(fixture.context(role))

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .errors import Denied
-from .protocol import DEFINITIONS, operation_allowed
+from .protocol import FINISH_PROSE_LIMITS, operation_allowed
 from .report import previous as _previous_report
 
 
@@ -16,7 +16,7 @@ class ContextGrantReadToolsMixin:
             return {"snapshot": "", "state": ""}
         snapshot = record.get("id")
         note = record.get("state")
-        maximum = DEFINITIONS["finish"][1]["properties"]["state"]["maxLength"]
+        maximum = FINISH_PROSE_LIMITS["state"]
         return {"snapshot": snapshot if isinstance(snapshot, str) else "",
                 "state": note[:maximum] if isinstance(note, str) else ""}
 

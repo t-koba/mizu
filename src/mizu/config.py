@@ -1986,9 +1986,15 @@ def _validate_effects(config: Config, roles: dict) -> None:
                 raise ConfigError(f"{scope}.outcome_effects.terminal conflicts with {effect}: {sorted(overlap)}")
 
 
+def shipped_deployment():
+    """Release-owned schema used for bootstrap and unconfigured tool listings."""
+    from mizu_development import project_config
+    return project_config
+
+
 def load(file: Path) -> Config:
     file = file.expanduser().resolve()
-    from mizu_development import project_config
+    project_config = shipped_deployment()
     data, input_files = _load_merged(file, project_config.ROOT_KEYS)
     kinds = project_config.record_kinds(data.get("record_kinds", {}))
     environments = _environments(data, file)

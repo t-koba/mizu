@@ -860,8 +860,8 @@ class ConfigTests(Fixture):
 
     def test_wait_bounds_match_protocol(self):
         from mizu.config import MAX_WAIT_SECONDS
-        from mizu.protocol import DEFINITIONS
-        self.assertEqual(DEFINITIONS["finish"][1]["properties"]["wait_seconds"]["maximum"], MAX_WAIT_SECONDS)
+        from support import TOOL_DEFINITIONS
+        self.assertEqual(TOOL_DEFINITIONS["finish"][1]["properties"]["wait_seconds"]["maximum"], MAX_WAIT_SECONDS)
         self.file.write_text(self.file.read_text().replace("maximum_wait_seconds = 86400", "maximum_wait_seconds = 86401"))
         with self.assertRaises(ConfigError):
             load(self.file)

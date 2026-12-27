@@ -22,7 +22,7 @@ from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
-from .protocol import DEFINITIONS, definitions, tool_definitions
+from .protocol import FINISH_PROSE_LIMITS, operation_names, tool_definitions
 from .report import previous as _previous_report
 from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
 
@@ -167,7 +167,7 @@ def _prior_grant(last, saved, directory, deployment):
             return None
         identity = _grant_session(saved, last["generation"], directory.name)
         prior = last["broker_grant"]
-        available = definitions(deployment)
+        available = operation_names(deployment)
         tools, bound, wrapped = prior["tools"], prior["bound"], prior["wrap_up"]
         if (identity is None or set(prior) != {"session", "tools", "bound", "wrap_up"}
                 or prior["session"] != identity or type(wrapped) is not bool
@@ -342,15 +342,14 @@ def _previous_state(context: Context, cursor) -> dict | None:
     snapshot = context.snapshot
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("summary"), str):
         return None
-    properties = DEFINITIONS["finish"][1]["properties"]
     prose = {}
-    for field in ("summary", "state"):
+    for field, limit in FINISH_PROSE_LIMITS.items():
         if field not in snapshot:
             continue
         value = snapshot[field]
         if not isinstance(value, str):
             return None
-        prose[field] = value[:properties[field]["maxLength"]]
+        prose[field] = value[:limit]
     return prose or None
 
 

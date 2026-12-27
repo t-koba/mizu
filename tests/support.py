@@ -30,15 +30,15 @@ def default_config_tree() -> Path:
 sys.path.insert(0, str(ROOT / "src"))
 from mizu.cli import configure
 from mizu.errors import Denied
-from mizu.config import load
+from mizu.config import FINISH_OUTCOMES, load
 from mizu.fs import canonical, mkdir
 from mizu.process import run
 from mizu.project import initialize
 from mizu.runtime import Context
-from mizu.protocol import definitions
+from mizu.protocol import DEFINITIONS, finish_definition
 from mizu_development import project_config
 
-TOOL_DEFINITIONS = definitions(project_config)
+TOOL_DEFINITIONS = {**DEFINITIONS, **project_config.tool_definitions(), "finish": finish_definition(FINISH_OUTCOMES)}
 
 
 def external_wait(project):

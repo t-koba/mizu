@@ -5,7 +5,7 @@ import time
 from unittest.mock import patch
 import unittest
 
-from support import ScriptDriver
+from support import TOOL_DEFINITIONS, ScriptDriver
 from test_vcs_publish import (PublishFixture, PUSH_OK, adapter_settings, approve,
                               current_digest, make_context, with_caps)
 from mizu import storage, storage_runs
@@ -13,7 +13,7 @@ from mizu_development import reviews
 from mizu.config import load
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, read_json, write_json
-from mizu.protocol import DEFINITIONS, tool_definitions
+from mizu.protocol import tool_definitions
 from mizu_development.publication import Publication
 from mizu.runtime import Engine
 from mizu.unit_prompts import prompt_for, prompt_delta_for
@@ -509,7 +509,7 @@ class ReviewVerdictTests(PublishFixture):
         self.assertNotIn("review_verdict", finish["inputSchema"]["properties"])
         self.assertNotIn("A summary cannot approve", finish["description"])
         # Without a bound role/config the full manual and unscoped schema remain.
-        self.assertEqual(tool_definitions(("finish",))[0]["inputSchema"], DEFINITIONS["finish"][1])
+        self.assertEqual(tool_definitions(("finish",))[0]["inputSchema"], TOOL_DEFINITIONS["finish"][1])
         open_config = dataclasses.replace(self.config, publication=dataclasses.replace(
             self.config.publication, reviewers=(), required_approvals=0))
         [finish] = [t for t in tool_definitions(("finish",), role=reviewer, config=open_config)

@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import re
 
-from mizu_development import project_config
 from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Role,
-                     CHILD_REQUESTS, outcome_effects)
+                     CHILD_REQUESTS, outcome_effects, shipped_deployment)
 from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .tool_schema import array, obj, text
@@ -104,14 +103,21 @@ EVIDENCE_READ_FIELDS = {"run": text(32), "evidence_id": text(32),
                         "limit": {"type": "integer", "minimum": 1, "maximum": READ_PAGE_CHARS}}
 
 
+FINISH_PROSE_LIMITS = {"summary": 12000, "state": 32000}
+
+
+def _deployment(config):
+    return shipped_deployment() if config is None else config.deployment
+
+
 def finish_definition(outcomes: tuple[str, ...], *,
                       config: Config | None = None, role: Role | None = None) -> tuple[str, dict]:
     """Build the same seal contract for advertisement and dispatch."""
     if not outcomes:
         return ("End this child unit and return your summary to the caller. This does not publish, "
                 "schedule another unit or release the caller's workspace. A successful seal ends tool access.",
-                obj({"summary": text(12000)}, ("summary",)))
-    deployment = getattr(config, "deployment", None) or project_config
+                obj({"summary": text(FINISH_PROSE_LIMITS["summary"])}, ("summary",)))
+    deployment = _deployment(config)
     effects = outcome_effects(config, role)
     can_wait = any(outcome in effects.waiting for outcome in outcomes)
     checks = role is None or "check_job" in role.capabilities
@@ -129,7 +135,7 @@ def finish_definition(outcomes: tuple[str, ...], *,
         + ("\n\n" + extra_text.strip() if extra_text else ""))
     properties = {
         "outcome": {"type": "string", "enum": list(outcomes)},
-        "summary": text(12000), "state": text(32000),
+        **{name: text(limit) for name, limit in FINISH_PROSE_LIMITS.items()},
         **extra_fields,
         "wait_for_check": {**text(64), "minLength": 1, "description": (
             "Selects a check subscription owned by this role; requires check_job.")},
@@ -173,10 +179,6 @@ EXPERIMENT_NARROW_TEXT = "The experiment runs directly in this call."
 VERIFY_QUEUED_TEXT = (
     " Returns immediately with a check_job subscription on frozen inputs, "
     "which may reuse a matching result.")
-
-def reservation_reads(deployment):
-    return deployment.reservation_reads()
-
 
 def child_schema(modes, asynchronous):
     fields = {"request": text(8000), "roles": {
@@ -453,7 +455,6 @@ DEFINITIONS = {
                      "named in its wake list that already received the message is woken; "
                      "readers that did not receive it get no wake.",
                      obj({"id": KERNEL_ID_SCHEMA}, ("id",))),
-    "finish": finish_definition(FINISH_OUTCOMES),
 }
 
 
@@ -514,9 +515,10 @@ GRANTED_MANUALS = {
 
 def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict] | None:
     """Return the effective wire contract, or None for an unavailable operation."""
-    if name == "finish" and role is not None:
-        return finish_definition(role.finish_outcomes, config=config, role=role)
-    deployment = getattr(config, "deployment", None) or project_config
+    if name == "finish":
+        outcomes = role.finish_outcomes if role is not None else FINISH_OUTCOMES
+        return finish_definition(outcomes, config=config, role=role)
+    deployment = _deployment(config)
     definition = (deployment.tool_definition(name, config, role) if deployment.has_tool_definition(name)
                   else DEFINITIONS[name])
     if definition is None:
@@ -532,8 +534,8 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
     return description.replace(text, replacement, 1), {**schema, "properties": properties}
 
 
-def definitions(deployment):
-    return deployment.tool_definitions() | DEFINITIONS
+def operation_names(deployment):
+    return DEFINITIONS.keys() | deployment.tool_definitions().keys() | {"finish"}
 
 
 def operation_allowed(operation: str, capabilities, deployment=None) -> bool:
@@ -541,7 +543,7 @@ def operation_allowed(operation: str, capabilities, deployment=None) -> bool:
         return "driver_tools" in set(capabilities or ())
     if operation in UNGATED_READ_OPS:
         return True
-    if operation in DEFINITIONS:
+    if operation == "finish" or operation in DEFINITIONS:
         gates = HOST_INDIRECT.get(operation)
     elif deployment is not None and deployment.has_tool_definition(operation):
         gates = deployment.indirect_capabilities().get(operation)
@@ -553,8 +555,8 @@ def operation_allowed(operation: str, capabilities, deployment=None) -> bool:
 def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
                      config: Config | None = None) -> list[dict]:
     granted = set(capabilities)
-    deployment = getattr(config, "deployment", None) or project_config
-    available = definitions(deployment)
+    deployment = _deployment(config)
+    available = operation_names(deployment)
     operations = [name for name in capabilities if name in available]
     operations += [name for name in UNGATED_READ_OPS if name not in operations and name in available]
     indirect = ("child", *deployment.indirect_capabilities(), *_HOST_STATE_READ_CAPABILITIES, *KERNEL_CAPABILITIES)

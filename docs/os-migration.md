@@ -79,8 +79,8 @@ Transferred (shipped runtime, authoritative):
 Wait grammar, registration, validation and readiness (transferred):
 
 - Packaging and installation include
-  `src/mizu_development` alongside `src/mizu`. The host statically imports
-  the shipped `waits` policy from the release, not a project workspace.
+  `src/mizu_development` alongside `src/mizu`. The deployment loads its `waits`
+  policy from the release, not a project workspace.
   `waits.KINDS` is the single kind list for the tool schema, fresh
   registration and stored validation; `waits.TOOL_HELP` describes the
   subscribed snapshot kinds. `published_waits.TABLE` remains only the
@@ -181,10 +181,11 @@ Wait grammar, registration, validation and readiness (transferred):
   publication bindings under the acceptance lock before installation.
 
 - `mizu_development.installed_tools` pairs each operation with its protocol
-  and handler. The host imports one set of shipped wire definitions for
-  historical reads and delegation fences, derives listings under the loaded
-  configuration, and installs grant-checked handlers from the same table.
-  This composition is still statically bound to the development package.
+  and handler. The host uses the loaded deployment for historical
+  reads, delegation fences, tool listings and grant-checked handlers.
+  Importing the runtime does not load development policy. Configuration
+  loading, CLI bootstrap and unconfigured listings select the same shipped
+  deployment through `config.shipped_deployment()`.
   Both packages use `mizu.tool_schema` constructors and host validation.
   Direct dispatch checks the same grants as transport dispatch, including
   inherited reads and the claim inside creation. The [work tool contracts](configuration.md#work-tool-contracts)

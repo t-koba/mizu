@@ -12,7 +12,7 @@ import tomllib
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, safe_read
-from .protocol import child_definition, definitions, reservation_reads, validate
+from .protocol import DEFINITIONS, child_definition, validate
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "docs" / "async-delegation-gates.toml"
 POLICY_MAX_BYTES = 65536
@@ -22,7 +22,7 @@ def _policy(deployment=None):
     """Load only for a held/unknown reservation; missing/bad policy is denial."""
     if deployment is None:
         raise Denied("Reservation access policy is unavailable or malformed")
-    reads = reservation_reads(deployment)
+    reads = deployment.reservation_reads()
     try:
         raw = safe_read(POLICY_PATH.parent, POLICY_PATH.name, POLICY_MAX_BYTES)
         policy = tomllib.loads(raw.decode("utf-8"))
@@ -77,12 +77,12 @@ def check_access(view, role_name, snapshot, operation, arguments, deployment=Non
             return
     if operation in policy["parameterized"]:
         # Direct dispatch must reject malformed parameters too, before handlers.
-        validate(arguments, definitions(deployment)[operation][1])
+        validate(arguments, deployment.tool_definitions()[operation][1])
         if arguments.get("op") in policy["parameterized"][operation]["allow"]:
             return
     if operation == "delegate_join":
         # Only the exact reserved job; the ledger, not the model, owns the result.
-        validate(arguments, definitions(deployment)[operation][1])
+        validate(arguments, DEFINITIONS[operation][1])
         if arguments["job_id"] == view["id"]:
             return
     # finish has no exact-job wait; missing/mismatched snapshot inputs deny.

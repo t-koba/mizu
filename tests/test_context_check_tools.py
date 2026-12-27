@@ -6,7 +6,7 @@ queued-verify branch) with the trusted Context and its arguments.
 import unittest
 from unittest.mock import Mock, patch
 
-from mizu.protocol import DEFINITIONS
+from support import TOOL_DEFINITIONS
 from mizu.runtime import Context
 
 
@@ -43,13 +43,13 @@ class ContextCheckToolsTests(unittest.TestCase):
         self.assertEqual(result, {'status': 'queued'})
 
     def test_check_job_schema_has_no_in_unit_wait(self):
-        description, schema = DEFINITIONS['check_job']
+        description, schema = TOOL_DEFINITIONS['check_job']
         self.assertNotIn('wait_seconds', schema['properties'])
         self.assertNotIn('wait_seconds', description)
         self.assertNotIn('waits up to', description)
         # Detached waiting is a finish decision, not an in-unit block:
         # its fields stay on the finish contract.
-        finish_schema = DEFINITIONS['finish'][1]['properties']
+        finish_schema = TOOL_DEFINITIONS['finish'][1]['properties']
         self.assertIn('wait_for_check', finish_schema)
         self.assertIn('wait_seconds', finish_schema)
 

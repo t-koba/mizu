@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from . import platform as _platform
-from .config import load
+from .config import load, shipped_deployment
 from .errors import ConfigError, Denied, MizuError
 from .fs import atomic_write, mkdir, lock
 
@@ -191,8 +191,7 @@ def parser() -> argparse.ArgumentParser:
     _session_commands(sub)
     _probe_commands(sub)
     _host_commands(sub)
-    from mizu_development import project_config
-    project_config.add_cli_commands(sub)
+    shipped_deployment().add_cli_commands(sub)
     _editor_commands(sub)
     _storage_commands(sub)
     return cli
@@ -203,7 +202,6 @@ def configure(file: Path, pi_command: str | None) -> dict:
     if file.exists():
         return {"config": str(file), "status": "unchanged", "note": "Existing settings and policies are never overwritten"}
     mkdir(file.parent)
-    from mizu_development import project_config
     text = (ROOT / "config/config.example.toml").read_text(encoding="utf-8")
     if pi_command:
         argv = json.loads(pi_command)
@@ -214,7 +212,7 @@ def configure(file: Path, pi_command: str | None) -> dict:
         target = file.parent / "policies" / policy.name
         if not target.exists():
             atomic_write(target, policy.read_bytes(), exclusive=True)
-    text = project_config.deployment_observations(ROOT, file.parent, text)
+    text = shipped_deployment().deployment_observations(ROOT, file.parent, text)
     atomic_write(file, text.encode(), exclusive=True)
     credentials = file.parent / "credentials.env"
     if not credentials.exists():

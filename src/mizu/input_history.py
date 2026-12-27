@@ -17,7 +17,7 @@ Coverage boundary (exact, Mizu-owned only):
   transcripts/summaries, credentials, environment, bridge tokens/config and
   adapter-private paths are never captured.
 - ``tool``: the final model-facing result object of a declared Mizu tool
-  (``protocol.definitions(config.deployment)`` plus the single generic ``driver_call`` tool,
+  (``protocol.operation_names(config.deployment)`` plus the single generic ``driver_call`` tool,
   exposed only when the role holds a configured driver grant) handled
   on the common Bridge (``Context._handle``), after ``tool_results.bounded``
   paging, serialized as canonical JSON. Hidden host protocol operations
@@ -1082,8 +1082,8 @@ def capture_tool(context, operation: str, result) -> str | None:
             return None
         if not isinstance(operation, str) or operation in SKIP_OPS:
             return None
-        from .protocol import DRIVER_CALL_OPERATION, definitions
-        if operation != DRIVER_CALL_OPERATION and operation not in definitions(context.config.deployment):
+        from .protocol import DRIVER_CALL_OPERATION, operation_names
+        if operation != DRIVER_CALL_OPERATION and operation not in operation_names(context.config.deployment):
             return None
         body = canonical(result).decode("utf-8")
         if not body:

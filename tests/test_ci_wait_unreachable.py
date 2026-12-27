@@ -11,8 +11,7 @@ from mizu_development.ci_requests import CiRequests, request_id
 from mizu.errors import Busy, Denied
 from mizu.fs import lock, write_json
 from mizu.project import Project
-from mizu.protocol import definitions
-from mizu_development import project_config
+from support import TOOL_DEFINITIONS
 from mizu_development.waits import ci_wait_identity
 from mizu_development import open_pages
 from support import ci_binding
@@ -72,7 +71,7 @@ class ReachabilityValidatorTests(TestCase):
         self.assertEqual(vcs_reads.CI_REACHABILITY_OP, "ci_reachable")
         self.assertNotIn(vcs_reads.CI_REACHABILITY_OP, vcs_reads.READ_OPS)
         self.assertNotIn(vcs_reads.CI_REACHABILITY_OP,
-                         definitions(project_config)["vcs_read"][1]["properties"]["op"]["enum"])
+                         TOOL_DEFINITIONS["vcs_read"][1]["properties"]["op"]["enum"])
 
 
 class UnreachableCiWaitTests(CiWaitFixture):

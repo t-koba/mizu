@@ -3,10 +3,10 @@ from dataclasses import replace
 
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.protocol import DEFINITIONS, finish_definition, tool_definitions
+from mizu.protocol import finish_definition, tool_definitions
 from mizu_development.finish_protocol import effect_contract
 from mizu.unit_prompts import prompt_delta_for, prompt_for
-from support import Fixture, ScriptDriver
+from support import TOOL_DEFINITIONS, Fixture, ScriptDriver
 from mizu.runtime import Engine
 
 DONE_WAKE_FACT = (
@@ -114,7 +114,7 @@ class FinishOutcomeTests(Fixture):
     def test_default_descriptions_state_effects_not_refusals(self):
         role = self.config.roles["consult"]
         reader, _ = finish_definition(role.finish_outcomes, role=role, config=self.config)
-        description, _ = DEFINITIONS["finish"]
+        description, _ = TOOL_DEFINITIONS["finish"]
         self.assertIn("wait_seconds sets a wake deadline", reader)
         self.assertIn("wait_seconds sets a wake deadline", description)
         self.assertIn("next_step is recorded but applies no handoff here.", reader)
