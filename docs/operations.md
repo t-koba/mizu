@@ -1768,7 +1768,8 @@ those same `dispatch-attempts.json` files: at most the 200 most recently modifie
 run directories are scanned (`runs_scanned`, with `runs_truncated` marking a
 larger candidate set). Each file uses the current `[dispatch_evidence]` byte
 cap and only its newest `max_attempts` attempts are scanned, even for older
-records; attempt-cap omissions set `truncated`. Symlinks are refused; malformed or unreadable files are counted as
+records. Attempts dropped by the writer or omitted by the reader set
+`truncated`, even if the file retains no attempts. Symlinks are refused; malformed or unreadable files are counted as
 `cache_affinity.skipped_records` without failing the command. `total` counts
 eligible attempt rows within these caps; at most 200 are returned by default, with
 `truncated` marking omitted rows. Each row keeps only
@@ -1777,7 +1778,7 @@ run id, role, execution-attempt index, start/end timestamps, engine, the dispatc
 `provider`/`model` pair, `model_attribution_unknown`, the local
 session key/generation and prompt mode when the key is a 64-character lowercase
 hex digest and the generation is a nonnegative exact integer (otherwise null),
-usage status, raw input/cache-read/cache-write token counts, the derived
+usage status, input/cache-read/cache-write counts (null for unknown status), the derived
 `prompt_input_tokens`, and `cache_read_share_of_input`. The denominator follows
 the built-in engine usage contracts: Pi/pi-durable and Claude sum mutually
 exclusive uncached-input, cache-read, and cache-write buckets; Codex input counts

@@ -19,11 +19,11 @@ from collections import Counter, defaultdict
 
 from . import platform
 from .config import MAX_QUEUE_OBSERVATIONS
-from .dispatch_evidence import DISPATCH_ATTEMPT_SCHEMA, MAX_ORDINAL, _sequence_id
+from .dispatch_evidence import MAX_ORDINAL, _sequence_id
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .errors import LimitExceeded, MizuError
 from .fs import canonical, loads_finite, safe_read, unique_object
-from .usage import cache_read_share, prompt_input_tokens
+from .usage import dispatch_cache, valid_dispatch_envelope
 
 SPARSE_BELOW = 5
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
@@ -77,11 +77,7 @@ def _attempt(raw, file_index):
             row["group"] = (*row["sequence"], provider, model)
     engine = raw.get("engine")
     row["engine"] = engine if isinstance(engine, str) else None
-    usage = raw.get("usage")
-    if isinstance(usage, dict) and usage.get("status") in ("known", "partial"):
-        denominator = prompt_input_tokens(row["engine"], usage.get("input_tokens"),
-                                         usage.get("cache_read_tokens"), usage.get("cache_write_tokens"))
-        row["share"] = cache_read_share(denominator, usage.get("cache_read_tokens"))
+    row["share"] = dispatch_cache(row["engine"], raw.get("usage"))["cache_read_share_of_input"]
     row["reason"] = (
         "unknown_session" if row["sequence"] is None else
         "invalid_interval" if row["start"] is None or row["end"] is None or row["end"] <= row["start"] else
@@ -188,15 +184,10 @@ def _initial_outcome(attempts, name, admission_id, identity):
         return None, "mismatched_identity"
     if row.get("status") not in ("returned", "raised"):
         return None, "unfinished_dispatch"
-    usage = row.get("usage")
-    if not isinstance(usage, dict) or usage.get("status") not in ("known", "partial"):
+    cache = dispatch_cache(row["engine"], row.get("usage"))
+    if cache["cache_read_share_of_input"] is None:
         return None, "unknown_denominator"
-    denominator = prompt_input_tokens(row["engine"], usage.get("input_tokens"),
-                                     usage.get("cache_read_tokens"), usage.get("cache_write_tokens"))
-    cached = usage.get("cache_read_tokens")
-    if cache_read_share(denominator, cached) is None:
-        return None, "unknown_denominator"
-    return (cached, denominator), None
+    return (cache["cache_read_tokens"], cache["prompt_input_tokens"]), None
 
 
 def _sequence_state(project, sequence, rows):
@@ -356,13 +347,7 @@ def summarize(project):
             if expired():
                 break
             record = loads_finite(raw, object_pairs_hook=unique_object)
-            if (not isinstance(record, dict)
-                    or set(record) != {"schema", "attempts", "dropped_attempts"}
-                    or type(record["schema"]) is not int
-                    or record["schema"] != DISPATCH_ATTEMPT_SCHEMA
-                    or not isinstance(record["attempts"], list)
-                    or type(record["dropped_attempts"]) is not int
-                    or not 0 <= record["dropped_attempts"] <= 2**63 - 1
+            if (not valid_dispatch_envelope(record)
                     or any(not isinstance(row, dict)
                            or "dispatch_ordinal" not in row
                            or "dispatch_sequence_id" not in row

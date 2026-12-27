@@ -17,7 +17,6 @@ from .errors import MizuError
 from .fs import loads_finite, path_present, safe_read_managed, unique_object
 
 _SESSION_KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
-_CACHE_STATUSES = ("known", "partial", "unknown")
 DISPATCH_ATTEMPT_SCHEMA = 2
 #: Fixed safety ceiling for stored runtime usage-key labels; not a sample count.
 MAX_ATTEMPT_USAGE_KEY_CHARS = 256
@@ -125,6 +124,27 @@ def cache_read_share(prompt_input, cache_read_tokens):
     return cache_read_tokens / prompt_input
 
 
+def valid_dispatch_envelope(record):
+    """Check the writer's envelope before each reader applies its own window."""
+    return (isinstance(record, dict) and set(record) == {"schema", "attempts", "dropped_attempts"}
+            and type(record["schema"]) is int and record["schema"] == DISPATCH_ATTEMPT_SCHEMA
+            and isinstance(record["attempts"], list) and type(record["dropped_attempts"]) is int
+            and 0 <= record["dropped_attempts"] <= 2**63 - 1)
+
+
+def dispatch_cache(engine, usage):
+    """Only known or partial observations can establish prompt and cache counts."""
+    if not isinstance(usage, dict) or usage.get("status") not in ("known", "partial"):
+        usage = {}
+    counts = {}
+    for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens"):
+        value = usage.get(key)
+        counts[key] = value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+    prompt = prompt_input_tokens(engine, **counts)
+    return {**counts, "usage_status": usage.get("status", "unknown"), "prompt_input_tokens": prompt,
+            "cache_read_share_of_input": cache_read_share(prompt, counts["cache_read_tokens"])}
+
+
 def _affinity_row(run_id: str, attempt: dict):
     """Whitelisted shadow row; never copies native session IDs, arbitrary model lists, or payloads."""
     role = attempt.get("role")
@@ -155,29 +175,13 @@ def _affinity_row(run_id: str, attempt: dict):
                     and isinstance(raw_model, str) and 0 < len(raw_model) <= 256):
                 provider, model = raw_provider, raw_model
                 model_attribution_unknown = False
-    usage = attempt.get("usage")
-    if isinstance(usage, dict):
-        status = usage.get("status")
-        usage_status = status if status in _CACHE_STATUSES else "unknown"
-        raw_input, raw_cache, raw_write = (usage.get("input_tokens"),
-                                           usage.get("cache_read_tokens"),
-                                           usage.get("cache_write_tokens"))
-        input_tokens = raw_input if type(raw_input) is int and 0 <= raw_input <= 2**63 - 1 else None
-        cache_read = raw_cache if type(raw_cache) is int and 0 <= raw_cache <= 2**63 - 1 else None
-        cache_write = raw_write if type(raw_write) is int and 0 <= raw_write <= 2**63 - 1 else None
-    else:
-        usage_status, input_tokens, cache_read, cache_write = "unknown", None, None, None
-    prompt_input = prompt_input_tokens(engine, input_tokens, cache_read, cache_write)
     return {"run": run_id, "role": role,
             "execution_attempt": attempt.get("execution_attempt"),
             "started_at": started, "ended_at": ended, "engine": engine,
             "profile": profile, "provider": provider, "model": model,
             "model_attribution_unknown": model_attribution_unknown,
             "session_key": session_key, "session_generation": session_generation,
-            "prompt_mode": prompt_mode, "usage_status": usage_status,
-            "input_tokens": input_tokens, "cache_read_tokens": cache_read,
-            "cache_write_tokens": cache_write, "prompt_input_tokens": prompt_input,
-            "cache_read_share_of_input": cache_read_share(prompt_input, cache_read)}
+            "prompt_mode": prompt_mode, **dispatch_cache(engine, attempt.get("usage"))}
 
 
 def _run_record(root, run, name, maximum=RUN_BYTES):
@@ -201,17 +205,13 @@ def _collect_cache_affinity(root, candidates, policy: Usage, dispatch: DispatchE
             record = _run_record(root, run, "dispatch-attempts.json", dispatch.max_bytes)
             if record is None:
                 continue
-            if (set(record) != {"schema", "dropped_attempts", "attempts"}
-                    or type(record["schema"]) is not int or record["schema"] != DISPATCH_ATTEMPT_SCHEMA
-                    or type(record["dropped_attempts"]) is not int
-                    or not 0 <= record["dropped_attempts"] <= 2**63 - 1
-                    or not isinstance(record["attempts"], list)):
+            if not valid_dispatch_envelope(record):
                 skipped += 1
                 continue
             attempts = record["attempts"]
             # File order is oldest-first; newest attempt first preserves
             # most-recent-first ordering without extra timestamp reads.
-            attempt_truncated |= len(attempts) > dispatch.max_attempts
+            attempt_truncated |= record["dropped_attempts"] > 0 or len(attempts) > dispatch.max_attempts
             for attempt in reversed(attempts[-dispatch.max_attempts:]):
                 if (not isinstance(attempt, dict)
                         or "dispatch_ordinal" not in attempt

@@ -252,7 +252,8 @@ class CacheAffinityTests(Fixture):
                        self.attempt(5, input_tokens=10, cache_read=None, cache_write=None,
                                     engine="codex"),
                        self.attempt(6, input_tokens=10, cache_read=-1, cache_write=None,
-                                    engine="codex") ]})
+                                    engine="codex"),
+                       self.attempt(7, status="unknown")]})
         facts = summarize(self.project)
         rows = {r["execution_attempt"]: r for r in facts["cache_affinity"]["attempts"]}
         self.assertEqual(rows[0]["prompt_input_tokens"], 100)
@@ -270,6 +271,7 @@ class CacheAffinityTests(Fixture):
         self.assertEqual(rows[6]["prompt_input_tokens"], 10)
         self.assertIsNone(rows[6]["cache_read_tokens"])
         self.assertIsNone(rows[6]["cache_read_share_of_input"])
+        self.assertIsNone(rows[7]["cache_read_share_of_input"])
 
     def test_invalid_and_unknown_identity(self):
         run_dir = self.write_usage_run("b" * 32)
@@ -427,6 +429,10 @@ class CacheAffinityTests(Fixture):
             self.project.config = dataclasses.replace(self.project.config,
                 dispatch_evidence=DispatchEvidence(max_attempts=count, max_bytes=size - 1))
             self.assertEqual(summarize(self.project)["cache_affinity"]["skipped_records"], 1)
+
+        # The writer can evict even the last attempt to fit its byte budget.
+        write_json(target, {"schema": 2, "dropped_attempts": 1, "attempts": []})
+        self.assertTrue(summarize(self.project)["cache_affinity"]["truncated"])
 
     def test_bounded_truncated_most_recent_first(self):
         import os
