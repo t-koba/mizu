@@ -22,6 +22,12 @@ configuration cannot select the deployment: it is resolved before the
 deployment schema that validates the file exists, so it stays operator
 process configuration, not project policy.
 
+A leading `--deployment=MODULE` argument overrides the environment before
+command discovery and applies to reloads in that process. Generated services
+include this argument for the deployment used to render them, including the
+default. The module must be installed and importable in the service context.
+Regenerate service definitions when changing deployment.
+
 ## Shipped queues
 
 Alongside `work_history` and the [resolution and acknowledgement queues](#work-item-wait-resolution),

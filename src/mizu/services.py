@@ -85,6 +85,12 @@ def _xml(value: str) -> str:
     return _escape(value)
 
 
+def _command(config: Config, executable: Path) -> list[str]:
+    """Service managers need not inherit the rendering process's environment."""
+    return [str(executable), f"--deployment={config.deployment.__name__}",
+            "--config", str(config.file)]
+
+
 def _scheduled_roles(config: Config, project: Project, executable: Path):
     """Yield (name, role, base, args) for roles with a schedule.
 
@@ -97,7 +103,7 @@ def _scheduled_roles(config: Config, project: Project, executable: Path):
         if not (role.daemon or role.interval_seconds or role.calendar):
             continue
         base = _role_base(project, name)
-        args = [str(executable.resolve()), "--config", str(config.file),
+        args = [*_command(config, executable),
                 "daemon" if role.daemon else "run", project.name, "--role", name]
         if not role.daemon:
             args.append("--service")
@@ -190,7 +196,7 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
     result = {}
     watches = event_watches(config, project)
     for name, role, base, args in _scheduled_roles(config, project, executable):
-        cleanup = [str(executable.resolve()), "--config", str(config.file),
+        cleanup = [*_command(config, executable),
                    "cleanup", project.name, "--role", name]
         service = ["[Unit]", f"Description=Mizu {project.name} / {name}", "After=network-online.target",
                    "", "[Service]", "Type=exec", "UMask=0077", "KillMode=control-group", "Delegate=yes",
@@ -213,7 +219,7 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
         result[base + ".timer"] = "\n".join(timer) + "\n"
     if any("check_job" in config.roles[name].capabilities for name in project.roles):
         base = check_runner_base(project.name)
-        argv = [str(executable.resolve()), "--config", str(config.file), "check-jobs", project.name]
+        argv = [*_command(config, executable), "check-jobs", project.name]
         result[base + ".service"] = "\n".join([
             "[Unit]", f"Description=Mizu {project.name} sandbox checks", "StartLimitIntervalSec=0",
             "", "[Service]", "Type=oneshot", "UMask=0077", "Delegate=yes", "KillMode=control-group",
@@ -233,10 +239,10 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
     # rendering cannot miss a later fix in one copy.
     for name in sorted(watches):
         base = _role_base(project, name)
-        cleanup = [str(executable.resolve()), "--config", str(config.file),
+        cleanup = [*_command(config, executable),
                    "cleanup", project.name, "--role", name]
         event_base = base + "-event"
-        event_args = [str(executable.resolve()), "--config", str(config.file),
+        event_args = [*_command(config, executable),
                       "run", project.name, "--role", name, "--event", "--service"]
         event_service = ["[Unit]", f"Description=Mizu event dispatch for {project.name} / {name}", "After=network-online.target",
                    "StartLimitIntervalSec=0",
@@ -269,7 +275,7 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
             # rule-only route lets queue thresholds bypass that cadence without
             # admitting ordinary queue/code/wait events on every path change.
             rule_base = base + "-wake-rule-event"
-            rule_args = [str(executable.resolve()), "--config", str(config.file),
+            rule_args = [*_command(config, executable),
                          "run", project.name, "--role", name, "--event",
                          "--wake-rule-only", "--service"]
             rule_service = ["[Unit]", f"Description=Mizu wake-rule dispatch for {project.name} / {name}",
@@ -301,8 +307,6 @@ def _plist_args(args: list[str]) -> str:
 
 def _render_launchd(config: Config, project: Project, executable: Path) -> dict[str, str]:
     result = {}
-    entry = executable.resolve()
-    resolved = str(entry)
     watches = event_watches(config, project)
     for name, role, base, args in _scheduled_roles(config, project, executable):
         body = [f"  <key>Label</key><string>{base}</string>",
@@ -327,7 +331,7 @@ def _render_launchd(config: Config, project: Project, executable: Path) -> dict[
     for name in sorted(watches):
         base = _role_base(project, name)
         event_base = base + "-event"
-        event_args = [resolved, "--config", str(config.file),
+        event_args = [*_command(config, executable),
                       "run", project.name, "--role", name, "--event", "--service"]
         event_body = [f"  <key>Label</key><string>{event_base}</string>",
                       "  <key>ProgramArguments</key>", "  <array>",
@@ -351,7 +355,7 @@ def _render_launchd(config: Config, project: Project, executable: Path) -> dict[
                                '\n</dict>\n</plist>\n')
         if role.event_batch_seconds is not None and role.wake_rules:
             rule_base = base + "-wake-rule-event"
-            rule_args = [resolved, "--config", str(config.file), "run", project.name,
+            rule_args = [*_command(config, executable), "run", project.name,
                          "--role", name, "--event", "--wake-rule-only", "--service"]
             rule_body = [f"  <key>Label</key><string>{rule_base}</string>",
                          "  <key>ProgramArguments</key>", "  <array>",
@@ -386,15 +390,12 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
     # bounded poll task below invoking ``mizu run --event``; admission still
     # exits cheaply with no-event/unchanged when nothing is due.
     result = {}
-    entry = executable.resolve()
-    if entry.suffix.lower() in (".cmd", ".bat"):
-        entry = entry.with_suffix("")
-        if not entry.is_file():
+    if executable.suffix.lower() in (".cmd", ".bat"):
+        executable = executable.with_suffix("")
+        if not executable.is_file():
             raise Denied("Windows service needs the Mizu Python entry point beside its command wrapper")
-    resolved = str(entry)
     zone_suffix = "+00:00" if config.timezone == "UTC" else ""
     for name, role, base, args in _scheduled_roles(config, project, executable):
-        args[0] = resolved  # Use the Python entry point, not a command wrapper.
         # Task Scheduler starts a real executable; mizu is a Python script.
         command, arguments = _xml(sys.executable), _windows_arguments(args)
         if role.daemon:
@@ -443,7 +444,7 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
             poll = role.event_batch_seconds
         base = _role_base(project, name)
         event_base = base + "-event"
-        event_args = [resolved, "--config", str(config.file),
+        event_args = [*_command(config, executable),
                       "run", project.name, "--role", name, "--event", "--service"]
         command, arguments = _xml(sys.executable), _windows_arguments(event_args)
         trigger = (f"<TimeTrigger><StartBoundary>2026-01-01T00:00:00{zone_suffix}</StartBoundary>"
@@ -466,7 +467,7 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
         if role.event_batch_seconds is not None and role.wake_rules:
             rule_poll = role_event_poll_seconds(role)
             rule_base = _role_base(project, name) + "-wake-rule-event"
-            rule_args = [resolved, "--config", str(config.file), "run", project.name,
+            rule_args = [*_command(config, executable), "run", project.name,
                          "--role", name, "--event", "--wake-rule-only", "--service"]
             rule_command, rule_arguments = _xml(sys.executable), _windows_arguments(rule_args)
             rule_trigger = (f"<TimeTrigger><StartBoundary>2026-01-01T00:00:00{zone_suffix}</StartBoundary>"
@@ -491,6 +492,7 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
 def render(config: Config, project: Project, executable: Path, *, system: str | None = None) -> dict[str, str]:
     """Render service definitions for one platform. `system=` selects the
     spelling explicitly so tests cover all three on any host."""
+    executable = executable.resolve()
     name = system or _platform.SYSTEM
     if name in ("macos", "windows") and any(config.roles[r].calendar for r in project.roles):
         supported = ("local", "UTC") if name == "windows" else ("local",)

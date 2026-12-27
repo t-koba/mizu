@@ -620,6 +620,13 @@ class ServiceRendererTests(unittest.TestCase):
         self.assertEqual(worker["Label"], "mizu-3-svc-worker")
         self.assertTrue(worker["KeepAlive"])
         self.assertIn("daemon", worker["ProgramArguments"])
+        # A service must discover the configured commands even when the
+        # service manager has a different deployment in its environment.
+        import subprocess
+        result = subprocess.run([sys.executable, *worker["ProgramArguments"], "--help"],
+                                env=dict(os.environ, MIZU_DEPLOYMENT="unavailable.module"),
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
         reporter = plistlib.loads(units["mizu-3-svc-reporter.plist"].encode())
         self.assertTrue(any("Hour" in entry for entry in reporter["StartCalendarInterval"]))
         # The reporter may write and read a queue, so a reply to it wakes via

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import json
+import os
 import signal
 import sys
 import threading
@@ -183,6 +184,7 @@ def _storage_commands(sub) -> None:
 
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="mizu", description="Small mechanisms. Explicit policies. Autonomous work.")
+    cli.epilog = "A leading --deployment=MODULE overrides MIZU_DEPLOYMENT before command discovery."
     cli.add_argument("--version", action="version", version="mizu " + __version__)
     cli.add_argument("--config", type=Path, default=_platform.default_config_file(), help="Private config file (default: platform config dir)")
     sub = cli.add_subparsers(dest="command", required=True)
@@ -579,7 +581,15 @@ def _emit_json(value, stream, *, indent=None) -> None:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    # Only a leading bootstrap argument can select code to import. Never
+    # search command operands, which can contain arbitrary project data.
+    pinned = argv and argv[0].startswith("--deployment=")
+    previous = os.environ.get("MIZU_DEPLOYMENT")
     try:
+        if pinned:
+            os.environ["MIZU_DEPLOYMENT"] = argv[0].partition("=")[2]
+            argv = argv[1:]
         _platform.set_umask()
         args = parser().parse_args(argv)
         result = execute(args)
@@ -591,3 +601,9 @@ def main(argv=None) -> int:
     except (MizuError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         _emit_json({"error": str(exc), "type": type(exc).__name__}, sys.stderr)
         return getattr(exc, "code", 1)
+    finally:
+        if pinned:
+            if previous is None:
+                os.environ.pop("MIZU_DEPLOYMENT", None)
+            else:
+                os.environ["MIZU_DEPLOYMENT"] = previous
