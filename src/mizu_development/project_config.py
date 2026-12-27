@@ -2,6 +2,8 @@
 import dataclasses
 import sys
 
+from . import ci_delivery as delivery_pins
+
 from mizu import config as host
 from . import ci_acceptance, consumers, driver_config, lineage, published_waits, wait_resolutions
 
@@ -90,13 +92,6 @@ def no_progress_recovery_due(record, config, role_name=None):
     from .progress import no_progress_recovery_due as due
 
     return due(record, config, role_name)
-
-
-def ci_shared_store(root):
-    """Deployment CI shared-record store for host pin mechanism."""
-    from .ci_waits import _shared_store
-
-    return _shared_store(root)
 
 
 def prompt_sections():

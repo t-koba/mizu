@@ -311,7 +311,7 @@ Work-item history, exact CI evidence and publication receipts are not removed.
 Snapshot-bound delivery, proposal delivery and declared host outcomes are not
 eligible for this release path. There is no general SharedRecords deletion API.
 
-`mizu.ci_delivery` manages host-only reverse references under
+`mizu_development.ci_delivery` manages host-only reverse references under
 `shared-record-receipts/ci-wait-references/<SHA-256 of record ID>/`. A run-ID
 subdirectory pins one manifest binding; `retired`, if present, stores the exact
 hex acknowledgement token as a supersession witness, not as authority to ack.

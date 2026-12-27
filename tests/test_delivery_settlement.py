@@ -77,7 +77,8 @@ class DeliverySettlementTests(Fixture):
     def test_success_binds_all_exact_manifests_and_cleans_only_after_close(self):
         original = settlement.cleanup
         seen = []
-        def cleanup(root, run, **kwargs):
+        def cleanup(project, run):
+            root = project.root
             row = settlement._read(root, run)
             self.assertTrue(self.contexts[0].closed)
             self.assertTrue(settlement.terminal(row))
@@ -89,7 +90,7 @@ class DeliverySettlementTests(Fixture):
             with self.assertRaises(Denied):
                 settlement._write(root, row)
             seen.append(run)
-            original(root, run, **kwargs)
+            original(project, run)
         with patch.object(settlement, 'cleanup', side_effect=cleanup):
             result = self.run_role()
         self.assertEqual(seen, [result['run']])
@@ -143,8 +144,8 @@ class DeliverySettlementTests(Fixture):
         row = settlement._read(self.project.root, result['run'])
         self.assertTrue(settlement.terminal(row))
         self.assertEqual(self.inventory(), (set(), [result['run']], []))
-        settlement.cleanup(self.project.root, result['run'])
-        settlement.cleanup(self.project.root, result['run'])
+        settlement.cleanup(self.project, result['run'])
+        settlement.cleanup(self.project, result['run'])
         self.assertEqual(self.inventory(), (set(), [], []))
 
 
@@ -327,7 +328,7 @@ class DeliverySettlementTests(Fixture):
         self.assertFalse(row['closed'])
         self.assertTrue(row['finalized'])
         (self.project.root / 'active' / 'reviewer.json').unlink(missing_ok=True)
-        settlement.cleanup(self.project.root, run)
+        settlement.cleanup(self.project, run)
         self.assert_retained(run)
 
 

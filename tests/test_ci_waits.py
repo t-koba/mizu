@@ -13,7 +13,7 @@ from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, for
                      with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement
 from mizu_development import vcs
-from mizu import ci_delivery
+from mizu_development import ci_delivery
 from mizu_development import author_notices
 from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu_development.driver_config import EvidenceBounds
@@ -1074,14 +1074,14 @@ class CiWaitTests(CiWaitFixture):
         self.assertTrue(pin.is_dir())
         self.assertTrue(record.is_file() and receipt.is_file())
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            delivery_settlement.cleanup(self.project.root, live.run_dir.name)
+            delivery_settlement.cleanup(self.project, live.run_dir.name)
         self.assertFalse(settlement_path.exists())
         self.assertFalse(pin.exists())
         self.assertFalse(record.exists())
         self.assertFalse(receipt.exists())
         # A second replay after durable release is a no-op.
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
-            delivery_settlement.cleanup(self.project.root, live.run_dir.name)
+            delivery_settlement.cleanup(self.project, live.run_dir.name)
         self.assertFalse(settlement_path.exists())
         with self.assertRaises(Denied):
             self.acknowledge_delivery(live)
@@ -1114,7 +1114,7 @@ class CiWaitTests(CiWaitFixture):
             return original_sync(path)
 
         with patch.object(ci_delivery, "sync_dir", side_effect=observe_retry_sync):
-            delivery_settlement.cleanup(self.project.root, live.run_dir.name)
+            delivery_settlement.cleanup(self.project, live.run_dir.name)
         self.assertEqual(replayed, [ref_parent])
         self.assertFalse(settlement_path.exists())
         self.assertFalse(group.exists())

@@ -11,7 +11,6 @@ from dataclasses import asdict
 import re
 import stat
 
-from . import ci_delivery as pins
 from . import message_acks
 from .errors import Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, digest, identifier,
@@ -146,6 +145,7 @@ def register(context):
         SharedRecords._manifest(context.role.name, entries)
     row = _registration(context, manifests)
     root = context.project.root
+    pins = context.project.config.deployment.delivery_pins
     _path(root, row['run'])
     with lock(root / "locks" / "records.lock"):
         run = row['run']
@@ -265,8 +265,9 @@ def terminal(row):
                     for state in effects.values()))
 
 
-def cleanup(root, run, *, project=None):
+def cleanup(project, run):
     """Exact idempotent replay after the durable terminal boundary only."""
+    root = project.root
     path = _path(root, run)
     with lock(root / "locks" / "records.lock"):
         try:
@@ -275,8 +276,6 @@ def cleanup(root, run, *, project=None):
             return
         row = _read(root, run)
         if _pending_messages(row):
-            if project is None or project.root != root:
-                raise Denied('Message acknowledgement replay needs the matching project')
             # Confirm the closed success boundary before making an append
             # visible. A partially applied batch retries exact operation IDs.
             sync_dir(path.parent)
@@ -289,7 +288,7 @@ def cleanup(root, run, *, project=None):
             # Backup checks each persisted forward registration, including
             # terminal leftovers, so release stays covered until it is gone.
             sync_dir(path.parent)
-            pins.release(root, row)
+            project.config.deployment.delivery_pins.release(root, row)
             # The release above is durably complete (per-pin and retirement
             # directory syncs); only then remove the recovery record.
             path.unlink()
@@ -306,7 +305,7 @@ def closed(context):
     if row is not None:
         row['closed'] = True
         _write(context.project.root, row)
-        cleanup(context.project.root, row['run'], project=context.project)
+        cleanup(context.project, row['run'])
 
 
 def _registrations(root, scan):
@@ -411,16 +410,17 @@ def backup_preflight(root, scan):
                 if shared_records._bytes(receipt, shared_records.RECEIPT_BYTES) != receipt_raw:
                     raise Denied("Backup refused: noncanonical settlement success receipt")
 
-def recover(root, settled, temporary, *, project=None):
+def recover(project, settled, temporary):
     """Under maintenance exclusions, replay closed message appends and terminal cleanup, and abandon temps.
 
     atomic_write renames, never links, its temporary. A leftover .new- file is
     not a committed registration or update; it cannot authorize dispatch. Its
     bytes/shape were charged and checked by inventory before any cleanup.
     """
+    root = project.root
     with reuse_owned_locks((root / "locks" / "records.lock",)):
         for run in settled:
-            cleanup(root, run, project=project)
+            cleanup(project, run)
     for name in temporary:
         (root / DIRECTORY / name).unlink()
     if temporary:

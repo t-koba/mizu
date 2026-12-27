@@ -597,8 +597,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         # projection cleanup below walks only what remains and never needs the
         # whole retiring set in memory.
         if apply:
-            delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
-                                        project=project)
+            delivery_settlement.recover(project, settled_deliveries, settlement_temps)
             try:
                 if run_plan["complete"]:
                     storage_runs.archive_sources(project, run_plan)

@@ -427,7 +427,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
             with self.assertRaisesRegex(Denied, "route changed"):
                 delivery_settlement.closed(self.ctx)
         self.assertEqual(self.queues.pending(QUEUE, WORKER)["count"], 1)
-        delivery_settlement.cleanup(self.project.root, self.ctx.run_dir.name, project=self.project)
+        delivery_settlement.cleanup(self.project, self.ctx.run_dir.name)
 
         result = self.queues.message(row["id"], "host")
         ack = self.queues.message(token[:32], "host")
