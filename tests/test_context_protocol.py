@@ -92,6 +92,17 @@ class ProtocolOwnerTests(Fixture):
             owner.assert_called_once()
             self.assertIsInstance(owner.call_args.args[0], context_protocol.ProtocolInputs)
 
+    def test_usage_never_extends_an_incomplete_tail(self):
+        ctx = self.context()
+        ctx.handle("_model_usage", {"sequence": 1, "usage": {"input": 3}})
+        journal = ctx.run_dir / "runtime-usage.jsonl"
+        with journal.open("ab") as stream:
+            stream.write(b'{')
+        with self.assertRaises(Denied):
+            ctx.handle("_model_usage", {"sequence": 2, "usage": {"input": 4}})
+        self.assertTrue(journal.read_bytes().endswith(b'{'))
+        self.assertEqual(len(ctx.runtime_usage), 1)
+
     def test_owner_still_accounts_usage_grants_delivery_and_request_budget(self):
         ctx = self.context()
         self.assertEqual(ctx.handle("_hello", {}), {})
@@ -100,7 +111,11 @@ class ProtocolOwnerTests(Fixture):
             {"recorded": True})
         self.assertEqual(ctx.runtime_usage[(ctx.execution_attempt, 1)], {"input_tokens": 3})
         self.assertEqual(ctx.runtime_models[(ctx.execution_attempt, 1)], {"id": "m"})
-        self.assertTrue((ctx.run_dir / "runtime-usage.json").exists())
+        journal = ctx.run_dir / "runtime-usage.jsonl"
+        ctx.handle("_model_usage", {"sequence": 1, "usage": {"input_tokens": 3}, "model": {"id": "m"}})
+        with self.assertRaises(Denied):
+            ctx.handle("_model_usage", {"sequence": 1, "usage": {"input_tokens": 4}})
+        self.assertEqual(len(journal.read_bytes().splitlines()), 1)
 
         ctx.role = dataclasses.replace(ctx.role, capabilities=("check_job",))
         jobs = [{"id": "job-1", "state": "blocked", "next_step": "wait"}]

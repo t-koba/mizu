@@ -954,7 +954,7 @@ class SelectionTests(SelectionFixture):
         self.assertEqual(seen, [('primary', 0, 1, 1), ('alternate', 1, 2, 2)])
         context = driver.calls[1][0]
         self.assertEqual(set(context.runtime_usage), {(1, 2), (2, 2)})
-        observations = json.loads((context.run_dir / 'runtime-usage.json').read_text())['observations']
+        observations = [json.loads(line) for line in (context.run_dir / 'runtime-usage.jsonl').read_bytes().splitlines()]
         self.assertEqual([(item['execution_attempt'], item['sequence']) for item in observations],
                          [(1, 2), (2, 2)])
         dispatches = read_json(context.run_dir / 'dispatch-attempts.json')['attempts']

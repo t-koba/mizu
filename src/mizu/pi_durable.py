@@ -505,7 +505,7 @@ def _runtime_evidence(context, model, thinking_level, *, execution_attempt=None)
     """Host-recorded per-request evidence, like the pi engine.
 
     Schema: reads ``context.runtime_usage`` (``_model_usage`` reports also
-    persisted in ``runtime-usage.json``) plus ``context.runtime_models``
+    persisted in ``runtime-usage.jsonl``) plus ``context.runtime_models``
     identity. Returns None when no
     per-request usage was reported, so callers fall back to the
     launcher-aggregated document. Trust: local host evidence only.

@@ -344,6 +344,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         """Compose one host call's inputs from live gate and state holders."""
         config, spend_role = self.config, self.spend_role or self.role
         fields = context_protocol.Fields(
+            usage_tail=_state_field(self, "_usage_tail"),
             request_failure_pending=_state_field(self, "request_failure_pending"),
             check_steer_seen=_state_field(self, "check_steer_seen", ()),
             check_steer_pending=_state_field(self, "_check_steer_pending"),
@@ -402,7 +403,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             engine_tool_invocations=self.engine_tool_invocations,
             request_sequences=self.request_sequences,
             hello=self.hello,
-            usage_path=self.run_dir / "runtime-usage.json",
+            usage_path=self.run_dir / "runtime-usage.jsonl",
             admission_path=self.run_dir / "admission.json",
             run_name=self.run_dir.name,
             project=self.project,

@@ -13,12 +13,14 @@ Bounds: the caller's existing run limits and evidence ceilings, never values
 chosen from model input. Trust: arguments are untrusted and validated exactly
 as before; host state and policy come only from the caller. Retry: a recorded
 invocation identity is idempotent; refused admissions are not cached.
-Evidence: retained usage, admission and engine-tool records keep their existing
-paths and shapes. Failure: the same typed Mizu errors as the inline handlers.
+Evidence: one run-local usage journal and admission and engine-tool records.
+Failure: protocol refusals and journal I/O errors propagate to the caller.
 """
 from __future__ import annotations
 
 import dataclasses
+import os
+import stat
 import threading
 from pathlib import Path
 from typing import Callable
@@ -28,7 +30,7 @@ from .budget import Budget
 from .errors import (Busy, DeadlineWrapUp, Denied, DrainYieldExceeded,
                      InfraExceeded, LimitExceeded, MizuError, ModelFailure,
                      ProtocolError, RequestYieldExceeded, RunDeadlineExceeded)
-from .fs import canonical
+from .fs import canonical, sync_dir
 
 
 #: Infrastructure waits defer (Busy locks/slots, InfraExceeded daily-budget
@@ -104,6 +106,7 @@ class Field:
 @dataclasses.dataclass(frozen=True)
 class Fields:
     """The scalar Context state a host operation may read or transition."""
+    usage_tail: Field
     request_failure_pending: Field
     check_steer_seen: Field
     check_steer_pending: Field
@@ -246,22 +249,52 @@ def _hello(inputs: ProtocolInputs) -> dict:
     return {}
 
 
+def _append_usage(state: State, line: bytes) -> None:
+    """One writer under the context mutex. Never append beyond an uncertain tail."""
+    tail = state.fields.usage_tail.get()
+    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if tail is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    elif state.usage_path.is_symlink():
+        raise Denied("Unexpected usage journal link")
+    fd = os.open(state.usage_path, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or tail is not None and (info.st_dev, info.st_ino, info.st_size) != tail):
+            raise Denied("Unexpected usage journal change")
+        if os.write(fd, line) != len(line):
+            raise Denied("Incomplete usage observation")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if tail is None:
+        sync_dir(state.usage_path.parent)
+    state.fields.usage_tail.set((info.st_dev, info.st_ino, info.st_size + len(line)))
+
+
 def _model_usage(inputs: ProtocolInputs) -> dict:
     arguments, state = inputs.arguments, inputs.state
     sequence = arguments.get("sequence")
     usage = arguments.get("usage")
     if type(sequence) is not int or sequence < 1 or not isinstance(usage, dict):
         raise Denied("Invalid runtime usage")
-    if len(canonical(arguments)) > 65536 or len(state.runtime_usage) >= 4096:
+    if len(canonical(arguments)) > 65536:
         raise LimitExceeded("Runtime usage evidence bound exceeded")
     key = (inputs.execution_attempt, sequence)
-    state.runtime_usage.setdefault(key, usage)
-    if isinstance(arguments.get("model"), dict):
-        state.runtime_models.setdefault(key, arguments["model"])
-    state.hooks.write_json(state.usage_path, {"observations": [
-        {"execution_attempt": attempt, "sequence": seq, "usage": value,
-         "model": state.runtime_models.get((attempt, seq))}
-        for (attempt, seq), value in state.runtime_usage.items()]})
+    model = arguments.get("model") if isinstance(arguments.get("model"), dict) else None
+    if key in state.runtime_usage:
+        if canonical([usage, model]) != canonical([state.runtime_usage[key], state.runtime_models.get(key)]):
+            raise Denied("Conflicting runtime usage report")
+        return {"recorded": True}
+    if len(state.runtime_usage) >= 4096:
+        raise LimitExceeded("Runtime usage evidence bound exceeded")
+    _append_usage(state, canonical({"execution_attempt": inputs.execution_attempt, "sequence": sequence,
+                                    "usage": usage, "model": model}))
+    state.runtime_usage[key] = usage
+    if model is not None:
+        state.runtime_models[key] = model
     return {"recorded": True}
 
 

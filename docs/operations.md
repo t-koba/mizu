@@ -1750,7 +1750,16 @@ measurement log is compressed/dropped by `mizu prune` according to
 writes a start before calling the driver, updates local session
 selection when observed, and settles timing/attempt-only facts in `finally`.
 A crash can leave `started` without an end; later observations may still exist in
-`runtime-usage.json`, joined by attempt. Pi-durable marks managed summary
+`runtime-usage.jsonl`, retained with the run. Each complete newline-terminated
+JSON object contains `execution_attempt`, `sequence`, `usage` and nullable `model`.
+The host appends and flushes each observation before acknowledging it. Read only
+complete lines: a failed append or crash can leave an incomplete final line or
+an unacknowledged observation. The live writer refuses an unexpected file identity
+or length; it never resumes a journal from an earlier context. Repeating an
+attempt/sequence with identical usage and model is a no-op; conflicts are refused.
+For offline conversion of retained runs, write each element of the former
+`runtime-usage.json` observations array as one compact JSON line in order, verify
+the new journal and remove the old file. Pi-durable marks managed summary
 requests with `model.purpose: "summary"` (not SDK-native retries). For Pi usage
 counters the cached share of input is `cacheRead / (input + cacheRead + cacheWrite)`
 when the denominator is positive. Each `_model_usage` bridge frame is

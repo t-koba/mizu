@@ -105,7 +105,7 @@ class DispatchEvidenceTests(Fixture):
         def select(context, *_):
             session_record(context, context.role.profile,
                            effective(context.config, context.role, context.role.profile))
-        with patch.object(evidence, "write_json", side_effect=OSError("synthetic")):
+        with patch.object(evidence, "atomic_write", side_effect=OSError("synthetic")):
             result = Engine(self.config)._execute(ctx, ScriptDriver(select), "work")
         self.assertIn("requests", result)
         ctx = self.context()
@@ -113,7 +113,7 @@ class DispatchEvidenceTests(Fixture):
         class Driver:
             def execute(self, *_):
                 raise error
-        with patch.object(evidence, "write_json", side_effect=OSError("synthetic")):
+        with patch.object(evidence, "atomic_write", side_effect=OSError("synthetic")):
             with self.assertRaises(ModelFailure) as caught:
                 Engine(self.config)._execute(ctx, Driver(), "work")
         self.assertIs(caught.exception, error)

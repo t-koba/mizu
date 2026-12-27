@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 
 from . import platform
-from .fs import _same_file, canonical, digest, loads_finite, now, safe_read, unique_object, write_json
+from .fs import _same_file, atomic_write, canonical, digest, loads_finite, now, safe_read, unique_object, write_json
 from .usage import DISPATCH_ATTEMPT_SCHEMA, attempt_usage
 
 #: Fixed safety ceiling for persisted text labels; not a retention budget.
@@ -264,10 +264,10 @@ def _save(context):
     state = context._dispatch_evidence
     # Strict JSON validation before the atomic, fsynced replacement. Retain a
     # tail, not an unbounded journal; an interrupted write leaves the old file.
-    while len(canonical(state)) > context.config.dispatch_evidence.max_bytes:
+    while len(data := canonical(state)) > context.config.dispatch_evidence.max_bytes:
         state["attempts"].pop(0)
         state["dropped_attempts"] += 1
-    write_json(context.run_dir / "dispatch-attempts.json", state)
+    atomic_write(context.run_dir / "dispatch-attempts.json", data)
 
 
 def capture_projection(context, profile, mode, key, rotation, directory):
@@ -381,7 +381,7 @@ def execute(context, driver, prompt, **kwargs):
 
     The start is persisted before the driver, and local session selection is
     persisted when observed. A crash may leave status=started and no end;
-    runtime-usage.json can still contain later observations. Only a nonblocking
+    runtime-usage.jsonl can still contain later observations. Only a nonblocking
     counter lock is attempted after session attestation; no retries, execution locks,
     prompt mutations or provider calls are introduced by evidence writes.
     """
