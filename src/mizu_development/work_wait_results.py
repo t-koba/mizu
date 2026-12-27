@@ -1,6 +1,7 @@
 """Project receipt-backed observations to the native work-wait result queue."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import stat
 from collections.abc import Callable, Mapping
@@ -14,7 +15,7 @@ from mizu_development import ci_delivery, ci_waits, proposal_waits
 from mizu.shared_records import complete_selected, validate_selected
 from mizu.errors import Denied, MizuError
 
-from mizu.fs import ID, canonical, digest, loads_finite, now, shared_lock
+from mizu.fs import ID, canonical, digest, loads_finite, mkdir, now, shared_lock, touch_directory
 from mizu.kernel import QueueStore
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS
 from mizu.kernel.queues import INTEGER_LIMIT
@@ -94,6 +95,24 @@ def validate_queues(queues, roles, *, explicit):
         fields["wait_rev"].validate(work_records.MAX_REVISIONS)
     except Denied as exc:
         raise ConfigError(f"work_wait_results cannot represent a producer value: {exc}") from exc
+
+
+def watch_path(root, queues, role):
+    """Queue recipients watch messages instead of direct source observations."""
+    from .progress import manages_work
+    if manages_work(role) and role.name != queue_role(queues):
+        return root / "waits"
+    return None
+
+
+def hint(root):
+    """Best-effort platform hint after a durable write, never admission evidence."""
+    from .work_history import _directory
+    with contextlib.suppress(OSError, NotImplementedError, Denied):
+        directory = root / "waits"
+        _directory(directory)
+        mkdir(directory)
+        touch_directory(directory)
 
 
 def shared_events(project, role, *, limit):

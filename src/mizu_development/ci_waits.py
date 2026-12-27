@@ -21,7 +21,7 @@ from mizu_development import ci_ancestry
 from mizu_development.ci_requests import MAX_COVERED_ITEMS, CiRequests, check_coverage_size
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
-                 mkdir, safe_read, sync_dir, touch_directory, write_json)
+                 mkdir, safe_read, sync_dir, write_json)
 from mizu.fs import now as observed_now
 from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
                                  _token)
@@ -2021,13 +2021,8 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     absences.forget(item)
                     if enrollment is not None:
                         enrollment.set(item, candidate, wait, False)
-                    # Coarse platform-watch hint only, after durable evidence.
-                    # Admission rechecks exact current holder/revision/digest.
-                    with contextlib.suppress(OSError, NotImplementedError, Denied):
-                        directory = project.root / "waits"
-                        _directory(directory)
-                        mkdir(directory)
-                        touch_directory(directory)
+                    from .work_wait_results import hint
+                    hint(project.root)
                     if snapshot is not None:
                         _emit_author_fact(project, snapshot, record)
                         _clear_author_pending(pending)

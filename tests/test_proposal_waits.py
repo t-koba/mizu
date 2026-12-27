@@ -146,7 +146,12 @@ class ProposalWaitTests(Fixture):
         self.assertTrue(self.poll([])["ok"])
         self.assertTrue(self.poll([{**self.row, "id": "forge:owner/repo#2"}])["ok"])
         self.assertEqual(proposal_waits.pending(self.store, "reviewer"), [])
+        hint = self.project.root / "waits"
+        self.assertFalse(hint.exists())
         self.assertTrue(self.poll()["ok"])
+        stamp = hint.stat().st_mtime_ns
+        self.assertTrue(self.poll()["ok"])
+        self.assertEqual(hint.stat().st_mtime_ns, stamp)
         events = proposal_waits.pending(self.store, "reviewer")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["work_item"], blocked["id"])

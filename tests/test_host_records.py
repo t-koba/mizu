@@ -267,7 +267,7 @@ class HostRecordTests(CiWaitFixture):
         kinds = {KIND: {**self.config.record_kinds[KIND], 'wake': False}}
         with patch.object(self.project, 'config', dataclasses.replace(self.config, record_kinds=kinds)), \
                 patch.object(self.store, 'record_kinds', kinds), \
-                patch('mizu_development.publisher.touch_directory') as wake_hint:
+                patch('mizu_development.work_wait_results.touch_directory') as wake_hint:
             self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
             self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['total'], 0)
             self.write()

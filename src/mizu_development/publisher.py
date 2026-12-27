@@ -9,7 +9,7 @@ import contextlib
 from functools import partial
 
 from mizu.errors import ConfigError, Denied, LimitExceeded
-from mizu.fs import DIGEST, PREVIEW_BYTES, canonical, digest, lock, mkdir, now, touch_directory
+from mizu.fs import DIGEST, PREVIEW_BYTES, canonical, digest, lock, now
 from mizu.shared_records import KindPolicy, ScanProgress, SharedRecords, _name
 
 PUBLISHER = 'publisher.cli'
@@ -111,18 +111,9 @@ def write_publisher(project, *, kind, subject, payload):
             computed = shared.put(envelope, writer=PUBLISHER)
     # Non-authoritative platform hint only when this declaration enables wake.
     if policies[kind]['wake']:
-        _wake(project)
+        from .work_wait_results import hint
+        hint(project.root)
     return {'record': envelope, 'record_digest': computed}
-
-
-def _wake(project):
-    """Best-effort host watch hint, never delivery or model admission authority."""
-    with contextlib.suppress(OSError, NotImplementedError, Denied):
-        from mizu_development.work_history import _directory
-        directory = project.root / 'waits'
-        _directory(directory)
-        mkdir(directory)
-        touch_directory(directory)
 
 
 def retained_snapshots(project, skipped):

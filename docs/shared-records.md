@@ -347,20 +347,20 @@ the configured typed route; work results never transition an item.
 
 ### CI-wait source records and worker queue route
 
-SharedRecords remains a host-owned delivery route for configured non-worker
-holders. Worker wait results use the native `work_wait_results` queue instead:
-`ci_waits` supplies its already validated terminal evidence or exact publisher
-outcome, while `proposal_waits.observe` retains exact per-wait source evidence
-from a complete host enumeration. The worker producer validates that envelope
-internally and does not deliver or acknowledge it as a SharedRecords record.
-It retires that worker-only envelope only after the exact queue result is
-verified as durable; a work transition also retires the source for each exact
-superseded worker wait. Later complete proposal polls verify the deterministic
-live result or retained acknowledgement tombstone before suppressing source
-recreation. Non-worker source records and their receipts stay on their existing
-delivery lifecycle. Worker dispatch, admission and work-order review all
-exclude SharedRecords deliveries: a retained source cannot reawaken the
-worker after queue acknowledgement. For a partial cancellation the first
+The configured queue recipient receives only `work_wait_results` messages.
+Other holders use SharedRecords. Standalone services subscribing to waits
+with transition authority watch `waits/` for direct delivery, not for the
+queue recipient, which uses the ordinary queue wake. A new exact merge
+observation updates this same best-effort hint as terminal CI evidence;
+replaying an unchanged merge does not. Admission rechecks the source.
+
+The producer validates the merge envelope retained by `proposal_waits.observe`
+from a complete host enumeration. It retires a queue-only envelope after
+verifying the durable result or when a transition supersedes that exact wait.
+Later polls check the deterministic live result or retained acknowledgement
+tombstone before recreating a source. Direct deliveries keep their source
+and receipt. A retained source cannot reawaken the queue recipient after
+acknowledgement. For a partial cancellation the first
 exact host observation is retained for the wait revision, preventing later
 cancellations from creating another notice. Its queue projection is
 nonterminal and independent of the final result.

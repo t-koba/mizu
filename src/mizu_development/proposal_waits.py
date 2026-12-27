@@ -15,10 +15,10 @@ import re
 
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import DIGEST, identifier, lock, read_json
+from mizu.fs import DIGEST, canonical, digest, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore
 from mizu_development.publication import Publication
-from mizu.shared_records import RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords
+from mizu.shared_records import RECEIPT_BYTES, KindPolicy, SharedRecords
 from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
@@ -191,7 +191,7 @@ def observe(project, rows):
     """
     if not isinstance(rows, list) or len(rows) > vcs_responses.MAX_PROPOSALS:
         raise Denied("Invalid complete proposal enumeration")
-    from .work_wait_results import has_durable_result, queue_role
+    from .work_wait_results import has_durable_result, hint, queue_role
     by_id = {row["id"]: row for row in rows}
     if len(by_id) != len(rows):
         raise Denied("Duplicate VCS proposal id")
@@ -212,7 +212,9 @@ def observe(project, rows):
                 if item["holder"] == queue_role(store.queues):
                     if has_durable_result(project, item, envelope["payload"]):
                         continue
-                shared.put(envelope, writer="host.vcs")
+                if evidence(store, item) is None:
+                    shared.put(envelope, writer="host.vcs")
+                    hint(store.root)
 
 
 def evidence(store, item):
@@ -225,7 +227,7 @@ def evidence(store, item):
     observed = merge_record(store, item)
     if observed is None:
         return None
-    if observed[0] != _envelope(item):
+    if observed[1] != digest(canonical(_envelope(item))):
         raise Denied("Proposal evidence binding changed")
     return observed
 
@@ -235,11 +237,11 @@ def merge_record(store, item):
     shared = shared_store(store)
     record_id = _record_id(item)
     # Distinguish absence from unsafe/corrupt evidence; never repair it.
-    if shared._read(shared.record_name(record_id), RECORD_BYTES) is None:
-        if shared._read(shared._receipt_name(item["holder"], record_id), RECEIPT_BYTES) is not None:
-            raise Denied("Proposal receipt has no record")
-        return None
-    return shared.get(record_id)
+    observed = shared.lookup(record_id)
+    if (observed is None and shared._read(
+            shared._receipt_name(item["holder"], record_id), RECEIPT_BYTES) is not None):
+        raise Denied("Proposal receipt has no record")
+    return observed
 
 
 def retire_queue_source(store, item):
@@ -254,16 +256,10 @@ def retire_queue_source(store, item):
     if (not role or item.get("holder") != role or item.get("status") not in lifecycle.HOLDING
             or (item.get("wait") or {}).get("kind") != KIND):
         return False
-    shared = shared_store(store)
-    record_id = _record_id(item)
-    if shared._read(shared.record_name(record_id), RECORD_BYTES) is None:
-        if shared._read(shared._receipt_name(role, record_id), RECEIPT_BYTES) is not None:
-            raise Denied("Proposal receipt has no record")
+    observed = evidence(store, item)
+    if observed is None:
         return False
-    envelope, computed = shared.get(record_id)
-    if envelope != _envelope(item):
-        raise Denied("Proposal source differs from its exact wait")
-    shared._retire(record_id, writer="host.vcs", role=role, expected_digest=computed)
+    shared_store(store)._retire(_record_id(item), writer="host.vcs", role=role, expected_digest=observed[1])
     return True
 
 

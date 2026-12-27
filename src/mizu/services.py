@@ -130,7 +130,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
 
     Mechanism: a role that a declared queue wakes watches ``wake/``, where
     the kernel touches ``wake/<role>`` on a due append. Wait subscribers with
-    check_job or work management watch the respective
+    check_job or direct source delivery watch the respective
     sources (``check-jobs``, ``waits``); file watches are only
     coarse wake hints and ``mizu run --event`` admits only on something due
     for that role. Unscheduled ``on_change`` roles additionally watch the
@@ -141,7 +141,6 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
     none of these get no watch. Periodic discovery stays independent policy: timers and
     calendar entries keep their own schedules unchanged.
     """
-    from mizu_development.progress import manages_work
     from .queue_facts import waking
     watches: dict[str, list[str]] = {}
     for name in project.roles:
@@ -157,8 +156,9 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
                      for queue in sorted({rule.queue for rule in role.wake_rules
                                           if rule.queue is not None}))
         if "wait" in role.event_wakes:
-            if manages_work(role):
-                paths.append(str(project.root / "waits"))
+            source = config.wait_source
+            if source and (path := source.watch_path(project.root, config.queues, role)):
+                paths.append(str(path))
             if "check_job" in role.capabilities:
                 paths.append(str(project.root / "check-jobs"))
         if "unit_failure" in role.event_wakes:
