@@ -180,20 +180,20 @@ VERIFY_QUEUED_TEXT = (
     " Returns immediately with a check_job subscription on frozen inputs, "
     "which may reuse a matching result.")
 
-def child_schema(modes, asynchronous):
+def child_schema(modes, delegate_join):
     fields = {"request": text(8000), "roles": {
         **array(text(64), 8 if "consult" in modes or "draft" in modes else 1), "minItems": 1, "uniqueItems": True}}
     if "consult" in modes:
         fields["source_snapshot"] = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-    if asynchronous and ("delegate" in modes or "draft" in modes):
+    if "draft" in modes or ("delegate" in modes and delegate_join):
         fields["async_mode"] = {"type": "boolean"}
     return obj(fields, ("request",))
 
 
 def child_definition(capabilities, config=None, role=None):
     modes = [name for name in CHILD_REQUESTS if name in capabilities]
-    asynchronous = "delegate_join" in capabilities
-    schema = child_schema(modes, asynchronous or "draft" in capabilities)
+    delegate_join = "delegate_join" in capabilities
+    schema = child_schema(modes, delegate_join)
     schema["properties"]["mode"] = {"type": "string", "enum": modes}
     schema["required"].append("mode")
     parts = ["Run a self-contained request in a child unit. Nested calls are disabled."]
@@ -211,9 +211,19 @@ def child_definition(capabilities, config=None, role=None):
                          "bounded finish cancels editors and discards all unjoined results.")
         else:
             parts.append("delegate: one role shares your live workspace and spend, without VCS mutation."
-                         + (DELEGATE_ASYNC_TEXT if asynchronous else " Delegation is synchronous."))
+                         + (DELEGATE_ASYNC_TEXT if delegate_join else " Delegation is synchronous."))
         if role is not None:
-            target = CHILD_REQUESTS[name].default(config, role)
+            mode = CHILD_REQUESTS[name]
+            target = mode.default(config, role)
+            if config is not None:
+                others = sorted(r.name for r in config.roles.values()
+                                if name in r.child_modes and r.name != target
+                                and not (mode.live and r.name == role.name))
+                if others:
+                    label = "Other targets" if target else "Targets"
+                    parts.append(f"{label}: {', '.join(others)}.")
+                elif not target:
+                    parts.append("No configured targets.")
             parts.append(f"Default role: {target}." if target else "Explicit roles required.")
             defaults |= bool(target)
     if role is not None and not defaults:

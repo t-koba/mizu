@@ -148,8 +148,7 @@ class EngineCollaborationMixin:
 
         with parent.mutex:
             mode = child_mode(operation, isinstance(args, dict) and args.get("async_mode") is True)
-            validate(args, child_schema((mode.grant,),
-                                          "delegate_join" in parent.role.capabilities or mode.draft))
+            validate(args, child_schema((mode.grant,), "delegate_join" in parent.role.capabilities))
             if mode.live:
                 delegation_gates.refuse_live_tree(parent._reservation_view, "Delegation capture")
             else:

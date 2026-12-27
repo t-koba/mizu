@@ -355,6 +355,12 @@ capabilities = ["read", "edit", "finish"]
 
     def test_async_draft_runs_while_caller_continues_and_joins_by_job(self):
         config = self.draft_config()
+        caller = config.roles["worker"]
+        tools = {t["operation"]: t for t in tool_definitions(caller.capabilities, role=caller, config=config)}
+        self.assertIn("Targets: left, right.", tools["child"]["description"])
+        self.assertIn("async_mode", tools["child"]["inputSchema"]["properties"])
+        self.assertIn("draft_join", tools)
+        self.assertNotIn("delegate_join", tools)
         release = threading.Event()
         both_started = threading.Event()
         copies = []

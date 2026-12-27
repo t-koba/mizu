@@ -652,6 +652,9 @@ child_defaults.consult = "consult"
 # For live edits enable roles.implementer below and add "delegate" to capabilities.
 # Add "delegate_join" as well to allow asynchronous starts and exact job joins.
 # child_defaults.delegate = "implementer"
+# For private copies instead, add "draft" and "edit" to worker capabilities
+# and opt the target below into draft mode. The worker replays selected edits.
+# child_defaults.draft = "implementer"
 # unit_queue = "timeline"
 # child_queue = "timeline"  # Only if readers may see child answers.
 # compaction_summary_instructions = ""  # Pi engines: override profile; empty delegates to the SDK.
@@ -755,6 +758,7 @@ calendar = ["07:00", "19:00"]
 
 # Optional child only: do not add it to the project's top-level roles.
 # During delegation the worker lends its writable workspace to this role.
+# For private edits use child_modes = ["draft"] and workspace = "read" instead.
 # [roles.implementer]
 # child_modes = ["delegate"]
 # profile = "alternate"

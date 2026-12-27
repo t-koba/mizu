@@ -37,11 +37,6 @@ class DriverCheckpoint:
     requests: int
 
 
-def tool_names(capabilities: tuple[str, ...]) -> list[str]:
-    """MCP tool names exposed for a capability set (matches the Pi convention)."""
-    return ["mizu_" + name for name in capabilities]
-
-
 def engine_of(config, profile: str) -> str:
     """Return the validated engine for a configured profile (explicit engine)."""
     return config.engine(profile)
