@@ -394,74 +394,34 @@ class DaemonRuntimeOwnershipTests(Fixture):
         self.assertLessEqual(admissions[0], 2, admissions[0])
 
     def test_goal_edit_wakes_a_settled_daemon(self):
-        # An out-of-band PROJECT.md edit changes admission. It must change the
-        # fingerprint, clearing the memoized negative result and waking the
-        # daemon even though no writer published a hint and no deadline lapsed.
-        config = self._settled_daemon_project(idle_seconds=60)
-        admissions = [0]
-        real_admission = daemon_runtime.should_run
-        counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
-                                   real_admission(*a, **k))[1]
-        waits = [0]
-        real_wait = daemon_runtime.daemon_wake.wait
-        # Terminate the daemon by setting its real stop event, so the
-        # native notification wait is released the same way a SIGTERM
-        # would release it in production.
-        stop_seen = []
-        def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                        config_file=None, config_files=(), fallback_poll=None, **_watched):
-            if not stop_seen:
-                stop_seen.append(stop)
-                threading.Timer(2.2, stop.set).start()
-            waits[0] += 1
-            if waits[0] == 2:
-                (watched_root / "PROJECT.md").write_text("a different goal\n")
-            return real_wait(stop, watched_root, baseline, deadline, poll,
-                             config_file=config_file, config_files=config_files,
-                             fallback_poll=fallback_poll)
-        with (patch.object(daemon_runtime, "should_run", side_effect=counted),
-              patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
-              patch.object(daemon_runtime.signal, "signal"),
-              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-              patch("builtins.print")):
-            daemon_runtime.daemon(config, "sample", "worker")
-        self.assertGreaterEqual(admissions[0], 3, admissions[0])
+        self._check_edit(lambda root: (root / "PROJECT.md").write_text("a different goal\n"))
 
     def test_config_edit_wakes_a_settled_daemon(self):
-        # The authoritative deployment config lives outside the project root.
-        # An out-of-band config edit changes policy and must wake a settled
-        # daemon with no deadline and no writer hint.
+        self._check_edit(lambda root: self.file.write_text(
+            self.file.read_text().replace("idle_seconds = 60", "idle_seconds = 6100")))
+
+    def _check_edit(self, edit):
         config = self._settled_daemon_project(idle_seconds=60)
-        cfg = self.file
-        admissions = [0]
-        real_admission = daemon_runtime.should_run
-        counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
-                                   real_admission(*a, **k))[1]
-        waits = [0]
         real_wait = daemon_runtime.daemon_wake.wait
-        # Terminate the daemon by setting its real stop event, so the
-        # native notification wait is released the same way a SIGTERM
-        # would release it in production.
-        stop_seen = []
-        def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                        config_file=None, config_files=(), fallback_poll=None, **_watched):
-            if not stop_seen:
-                stop_seen.append(stop)
-                threading.Timer(2.2, stop.set).start()
-            waits[0] += 1
-            if waits[0] == 2:
-                cfg.write_text(cfg.read_text().replace("idle_seconds = 60",
-                                                       "idle_seconds = 6100"))
-            return real_wait(stop, watched_root, baseline, deadline, poll,
-                             config_file=config_file, config_files=config_files,
-                             fallback_poll=fallback_poll)
-        with (patch.object(daemon_runtime, "should_run", side_effect=counted),
+        observations = []
+
+        def edited_wait(stop, root, baseline, deadline, **kwargs):
+            if root is None:
+                return real_wait(stop, root, baseline, deadline, **kwargs)
+            if observations:
+                stop.set()
+                return "stop"
+            observations.append(admission.call_count)
+            edit(root)
+            return real_wait(stop, root, baseline, time.monotonic() + 2, **kwargs)
+
+        with (patch.object(daemon_runtime, "should_run", wraps=daemon_runtime.should_run) as admission,
               patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
               patch.object(daemon_runtime.signal, "signal"),
               patch.object(daemon_runtime, "lock", return_value=nullcontext()),
               patch("builtins.print")):
             daemon_runtime.daemon(config, "sample", "worker")
-        self.assertGreaterEqual(admissions[0], 3, admissions[0])
+        self.assertGreater(admission.call_count, observations[0])
 
     def test_publisher_wait_crossing_between_admission_and_sleep_is_not_lost(self):
         due = 1767225660.0

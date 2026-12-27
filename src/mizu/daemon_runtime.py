@@ -248,10 +248,10 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                                                               if rule.queue is not None}))
                 if admission_wait:
                     input_files += (admission.queue_state_path(config),)
+                watched = {"extra_files": tuple(getattr(config.deployment, "DAEMON_WATCHED_FILES", ())),
+                           "extra_dirs": tuple(getattr(config.deployment, "DAEMON_WATCHED_DIRS", ()))}
                 baseline = daemon_wake.fingerprint(
-                    root, config_path, config_files=input_files,
-                    extra_files=tuple(getattr(config.deployment, "DAEMON_WATCHED_FILES", ())),
-                    extra_dirs=tuple(getattr(config.deployment, "DAEMON_WATCHED_DIRS", ())))
+                    root, config_path, config_files=input_files, **watched)
                 if hold_fingerprint is not None and baseline != hold_fingerprint:
                     ordinary_after = min(ordinary_after, spacing_after)
                     hold_fingerprint = None
@@ -327,9 +327,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                             # probing. Earlier completions are visible to the
                             # probe; later ones invalidate this exact baseline.
                             after_unit = daemon_wake.fingerprint(
-                                project.root, config_path, config_files=input_files,
-                                extra_files=tuple(getattr(config.deployment, "DAEMON_WATCHED_FILES", ())),
-                                extra_dirs=tuple(getattr(config.deployment, "DAEMON_WATCHED_DIRS", ())))
+                                project.root, config_path, config_files=input_files, **watched)
                             deadlines = []
                             if not _wait_already_met(project, role_name, deadlines):
                                 hold_fingerprint = after_unit
@@ -360,9 +358,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 fallback_poll = role_event_poll_seconds(config.roles[role_name])
                 reason = daemon_wake.wait(
                     stop, root, baseline, deadline, config_file=config_path,
-                    config_files=input_files, fallback_poll=fallback_poll,
-                    extra_files=tuple(getattr(config.deployment, "DAEMON_WATCHED_FILES", ())),
-                    extra_dirs=tuple(getattr(config.deployment, "DAEMON_WATCHED_DIRS", ())))
+                    config_files=input_files, fallback_poll=fallback_poll, **watched)
                 if (reason == "deadline" and deadline is not None
                         and one_shot_at and min(one_shot_at) <= deadline
                         and deadline < ordinary_after):

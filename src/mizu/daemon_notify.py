@@ -13,7 +13,7 @@ platform reports event names those names are filtered to the fingerprint's
 fixed set. Content writes to unwatched root children (ledger journals, WAL
 files) therefore cannot wake the daemon or make it recompute the fingerprint.
 A path that cannot be watched is returned in ``Watcher.unwatchable`` as a fact;
-it is never a reason to fall back to polling. This coverage is established for
+the caller controls degraded polling. This coverage is established for
 local filesystems. A successful registration on a network-backed path does not
 prove that remote changes are observable; there is no reliable cross-platform
 predicate for that, so remote-origin coverage is reported as unverified by
@@ -69,111 +69,44 @@ def available() -> bool:
     return sys.platform.startswith(("linux", "darwin", "win32"))
 
 
-def config_ancestors(config_file: Path | None, config_files=()) -> dict[str, frozenset]:
-    """Existing ancestors of config inputs whose next component is missing.
-
-    A config parent that does not exist at settle time cannot itself be
-    watched. The nearest existing ancestor can: its first missing component is
-    the name that, once created, extends watch coverage into the restored
-    subtree. Genuinely unwatchable ancestors are reported by the backend.
-    """
-    out: dict[str, set[str]] = {}
-    for path in (config_file, *config_files):
-        if path is None:
-            continue
-        current = Path(path).parent
-        missing: list[str] = []
-        while not current.is_dir():
-            missing.append(current.name)
-            parent = current.parent
-            if parent == current:
-                break
-            current = parent
-        if missing and current.is_dir():
-            out.setdefault(os.fspath(current), set()).add(missing[-1])
-    return {key: frozenset(names) for key, names in out.items()}
-
-
-def watch_dirs(root: Path | None, config_file: Path | None,
-               config_files=(), extra_dirs=()) -> tuple[Path, ...]:
-    """Directories whose entry changes can perturb the fingerprint."""
-    from .daemon_wake import WATCHED_DIRS
-    seen: set[str] = set()
-    out: list[Path] = []
-    for path in (config_file, *config_files):
-        if path is None:
-            continue
-        parent = Path(path).parent
-        key = os.fspath(parent)
-        if key not in seen:
-            seen.add(key)
-            out.append(parent)
-    for key in config_ancestors(config_file, config_files):
-        if key not in seen:
-            seen.add(key)
-            out.append(Path(key))
-    if root is not None:
-        ranked = [root]
-        for name in (*WATCHED_DIRS, *extra_dirs):
-            # Register every existing ancestor of a nested watched path, so
-            # creating the remaining components after arming is observed at
-            # the nearest watched ancestor and the next arming reaches deeper.
-            parts = Path(name).parts
-            for depth in range(1, len(parts)):
-                ranked.append(root.joinpath(*parts[:depth]))
-            ranked.append(root / name)
-        for path in ranked:
-            key = os.fspath(path)
-            if key not in seen:
-                seen.add(key)
-                out.append(path)
-    return tuple(p for p in out if p.is_dir())
-
-
-def watch_files(root: Path | None, config_file: Path | None,
-                config_files=(), extra_files=()) -> tuple[Path, ...]:
-    """Existing individual paths whose in-place writes must wake the daemon.
-
-    inotify and Windows directory watches already report child writes; kqueue's
-    EVFILT_VNODE on a directory reports only entry changes, so existing files
-    are registered there directly as well.
-    """
-    from .daemon_wake import WATCHED_FILES
-    out: list[Path] = []
-    for path in (config_file, *config_files):
-        if path is not None and path.is_file():
-            out.append(path)
-    if root is not None:
-        for name in (*WATCHED_FILES, *extra_files):
-            path = root / name
-            if path.is_file():
-                out.append(path)
-    return tuple(out)
-
-
-def _interesting_names(root, config_file, config_files, extra_files=(), extra_dirs=()) -> dict[str, frozenset]:
-    """Directory -> child names that can change the fingerprint.
-
-    Only the project root and config parents are filtered; every watched
-    directory is itself in the fingerprint, so any of its events is relevant.
-    """
+def _watch_plan(root, config_file, config_files, extra_files, extra_dirs):
+    """Resolve each target once for both registration and event filtering."""
     from .daemon_wake import WATCHED_DIRS, WATCHED_FILES
-    names: dict[str, frozenset] = {}
+    targets = dict.fromkeys(path for path in (config_file, *config_files) if path is not None)
     if root is not None:
-        declared = (*WATCHED_FILES, *WATCHED_DIRS, *extra_files, *extra_dirs)
-        # Allow the top-level component of a nested declared path, so its
-        # creation at the root passes the filter and re-arms deeper coverage.
-        names[os.fspath(root)] = frozenset(
-            (*declared, *(name.replace("\\", "/").split("/")[0] for name in declared)))
-    for path in (config_file, *config_files):
-        if path is None:
-            continue
-        key = os.fspath(Path(path).parent)
-        name = os.fspath(Path(path).name)
-        names[key] = names.get(key, frozenset()) | {name}
-    for key, missing in config_ancestors(config_file, config_files).items():
-        names[key] = names.get(key, frozenset()) | missing
-    return names
+        targets.update(dict.fromkeys(root / name for name in (*WATCHED_FILES, *extra_files)))
+        targets.update(dict.fromkeys((root / name for name in (*WATCHED_DIRS, *extra_dirs)), True))
+
+    children, whole, files, missing = {}, set(), [], set()
+    parents = {}
+    for path, directory in targets.items():
+        if path.is_dir():
+            whole.add(path)
+        elif not directory and path.is_file():
+            files.append(path)
+        # Keep every project ancestor covered even if an intermediate
+        # directory is replaced. Outside the project, stop at the nearest
+        # existing config parent rather than watching the whole system.
+        child = path
+        local = root is not None and path.is_relative_to(root)
+        while child != root and child.parent != child:
+            parent = child.parent
+            if parent not in parents:
+                parents[parent] = parent.is_dir()
+            if parents[parent]:
+                children.setdefault(parent, set()).add(child.name)
+                if not local:
+                    break
+            else:
+                missing.add(parent)
+            child = parent
+
+    interesting = {os.fspath(path): names for path, names in children.items() if path not in whole}
+    narrow = {os.fspath(path.parent) for path in missing if path.parent not in whole}
+    if root is not None:
+        narrow.add(os.fspath(root))
+    directories = tuple(dict.fromkeys((*children, *sorted(whole))))
+    return directories, tuple(files), interesting, narrow, missing
 
 
 # One stop bridge per stop event, owned for the daemon's lifetime. A raw fd or
@@ -508,13 +441,8 @@ class Watcher:
     """Platform-neutral watch over the fixed fingerprint path set."""
 
     def __init__(self, root, config_file, config_files, stop, extra_files=(), extra_dirs=()):
-        directories = watch_dirs(root, config_file, config_files, extra_dirs)
-        files = watch_files(root, config_file, config_files, extra_files)
-        interesting = _interesting_names(root, config_file, config_files,
-                                         extra_files, extra_dirs)
-        ancestors = config_ancestors(config_file, config_files)
-        narrow = (frozenset({os.fspath(root)}) if root is not None else frozenset())
-        narrow = narrow | frozenset(ancestors)
+        directories, files, interesting, narrow, self._missing = _watch_plan(
+            root, config_file, config_files, extra_files, extra_dirs)
         # The bridge is the daemon's shared lifetime resource: acquire it before
         # any backend descriptor so a failure at either boundary can be rolled
         # back by its own owner without leaking a HANDLE or fd.
@@ -536,7 +464,10 @@ class Watcher:
             path for path in (*directories, *files) if path not in unwatchable)
 
     def wait(self, deadline):
-        self._backend.wait(deadline)
+        # A missing parent could have appeared before registration. Re-arm
+        # instead of sleeping with only the ancestor covered.
+        if not any(path.is_dir() for path in self._missing):
+            self._backend.wait(deadline)
 
     def close(self):
         self._backend.close()
