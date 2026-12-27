@@ -2645,28 +2645,27 @@ class CacheInputTests(CheckJobFixture):
             write_json(path, original)
             self.assertEqual(check_jobs.submit(ctx)['id'], job['id'])
 
-    def test_pending_and_request_scoped_to_configured_cache(self):
-        ctx = self.context()
+    def test_removed_cache_refuses_old_requests_without_stranding_them(self):
+        bound = check_jobs.submit(self.context())
         with check_jobs.cache_guard(self.project):
-            job = check_jobs.submit(ctx)
-            path = check_jobs.root(self.project) / job['id'] / 'job.json'
-            raw = read_json(path)
-            previous = self.project.config
-            try:
-                self.project.config = dataclasses.replace(previous, sandbox=dataclasses.replace(
-                    previous.sandbox, check_cache_paths=()))
-                with self.assertRaises(acceptance.InvalidProducer):
-                    acceptance.read_job(self.project, job['id'])
-                bound = {k: v for k, v in raw.items() if k != 'cache_binding_pending'}
-                bound.update(cache_input='a' * 64, status='queued')
-                bound.pop('shared_key', None)
-                write_json(path, bound)
-                with self.assertRaises(acceptance.InvalidProducer):
-                    acceptance.read_job(self.project, job['id'])
-            finally:
-                self.project.config = previous
-            write_json(path, raw)
-            self.assertTrue(acceptance.read_job(self.project, job['id'])['cache_binding_pending'])
+            pending = check_jobs.submit(self.context(), fresh=True)
+        self.project.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
+            self.config.sandbox, check_cache_paths=()))
+        forget_ledger(self.project.root)
+        for result in (self.run_job(), self.run_job()):
+            self.assertEqual(result['status'], 'refused')
+            self.assertIn('execution configuration', result['error'])
+        self.assertEqual(self.run_job()['status'], 'idle')
+        self.assertFalse(FakeSandbox.calls)
+        for job in (bound, pending):
+            stored = acceptance.read_job(self.project, job['id'])
+            self.assertEqual(stored['status'], 'refused')
+            # A request claiming storage under the current storage-free
+            # execution is still contradictory, pending or already bound.
+            stored['execution'] = check_jobs.execution_key(self.project.config)
+            write_json(check_jobs.root(self.project) / job['id'] / 'job.json', stored)
+            with self.assertRaises(acceptance.InvalidProducer):
+                acceptance.read_job(self.project, job['id'])
 
     def test_shared_subscription_with_pending_or_unbound_original_is_refused(self):
         self.seed('shared-original')
@@ -2805,6 +2804,10 @@ class CacheInputTests(CheckJobFixture):
         raw.pop('cache_binding_pending')
         raw.update(status='running', cache_input='a' * 64, shared_key='b' * 64)
         write_json(path, raw)
+        with check_jobs.cache_guard(self.project):
+            self.project.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
+                self.config.sandbox, check_cache_paths=()))
+            self.assertEqual(self.run_job()['status'], 'busy')
         with patch.object(check_jobs, 'cache_input', side_effect=AssertionError('rebound started execution')), \
                 patch.object(check_jobs, 'cleanup'):
             self.assertEqual(self.run_job()['status'], 'interrupted')

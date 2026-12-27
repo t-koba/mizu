@@ -388,6 +388,10 @@ that cache or bypassing the shared compute bound. One project cache owner moves
 selected directories into the frozen workspace and back after clean completion;
 waiting for ownership consumes no compute slot. The live writer's
 build tree is never accessed. Environment changes select a separate cache.
+Removing the configured paths does not invalidate earlier job records. Queued
+requests for a different execution configuration are refused before staging;
+recovery still takes cache exclusion for a started cache request. Neither
+case can authorize acceptance under the new configuration.
 A cancelled or interrupted verification still returns its configured cache
 directories (only a completed check rebinds the cache), while an experiment
 discards its scratch contents unless it completes cleanly. A completed check

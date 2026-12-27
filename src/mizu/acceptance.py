@@ -95,7 +95,7 @@ def validate_request(job):
     if cached or 'request_sequence' in job:
         sequence = job.get('request_sequence')
         request = job.get('cache_request')
-        if (job.get('kind') != 'verify' or not is_digest(request)
+        if (job.get('kind') != 'verify' or not is_digest(request) or not is_digest(job.get('execution'))
                 or type(sequence) is not int or not 0 <= sequence <= MAX_CHECK_REQUEST_SEQUENCE
                 or job['id'] != digest(canonical({'cache_request': request, 'sequence': sequence}))):
             raise InvalidProducer(job['id'], 'job_schema')
@@ -133,15 +133,18 @@ def read_job(project, job_id):
     if not valid_cache_diagnostics(job.get('cache_diagnostics', [])):
         raise InvalidProducer(job_id, 'job_schema')
     if ('cache_binding_pending' in job
-            and (type(job['cache_binding_pending']) is not int or job['cache_binding_pending'] != 1 or not is_digest(job.get('cache_request')) or job.get('kind') != 'verify'
-                 or not project.config.sandbox.check_cache_paths
+            and (type(job['cache_binding_pending']) is not int or job['cache_binding_pending'] != 1 or 'cache_request' not in job
                  or 'cache_input' in job or 'cache_input_empty' in job
                  or 'shared_key' in job or job.get('shared_job')
                  or job.get('acceptance_scope') is not None or job.get('acceptance_receipt_id') is not None
                  or job.get('status') not in ('queued', 'refused', 'cancelled', 'interrupted'))):
         raise InvalidProducer(job_id, 'job_schema')
     if 'cache_request' in job and not project.config.sandbox.check_cache_paths:
-        raise InvalidProducer(job_id, 'job_schema')
+        # A different execution may have owned storage. Keep its record
+        # readable for refusal, cleanup and audit, never for current reuse.
+        from .check_jobs import execution_key
+        if job['execution'] == execution_key(project.config):
+            raise InvalidProducer(job_id, 'job_schema')
     scratch = job.get('scratch_paths', [])
     if (not isinstance(scratch, list) or len(scratch) > 32
             or any(not isinstance(name, str) or len(name) > 255

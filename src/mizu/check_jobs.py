@@ -320,9 +320,15 @@ class CacheOwned(Busy):
 
 
 @contextlib.contextmanager
-def cache_guard(project, *, blocking=True):
+def cache_guard(project, *, blocking=True, job=None):
     """Cache precedes queue exclusion everywhere; never hash under queue lock."""
-    if not project.config.sandbox.check_cache_paths:
+    # Recovery owns the recorded resources even after a configuration change.
+    if job is None:
+        required = project.config.sandbox.check_cache_paths
+    else:
+        required = (job.get('scratch_paths') or 'cache_request' in job
+                    or job.get('kind') == 'verify' and project.config.sandbox.check_cache_paths)
+    if not required:
         yield
         return
     guard = lock(project.root / 'locks/check-cache.lock', blocking=blocking)
@@ -352,12 +358,12 @@ def reset_cache(project):
     """Discard only this execution's cache, under cache_guard, without link traversal."""
     from . import platform
     from .fs import _check_read_components
-    name = execution_key(project.config)
+    parent_name, name = cache_base(project).relative_to(project.root).parts
     try:
         if platform.HAS_OPENAT and platform.HAS_DIR_FD and shutil.rmtree.avoids_symlink_attacks:
             fd = os.open(project.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                child = os.open('check-cache', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = os.open(parent_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -370,7 +376,7 @@ def reset_cache(project):
         else:
             # Portable fallback: commands are quiescent and cache ownership is
             # exclusive. rmtree never descends Windows directory junctions.
-            parent = _check_read_components(project.root, 'check-cache', ('check-cache',))
+            parent = _check_read_components(project.root, parent_name, (parent_name,))
             target = parent / name
             info = target.lstat()
             if stat.S_ISLNK(info.st_mode):
@@ -425,8 +431,8 @@ def _source_set_digest(files):
     return digest(canonical(sorted(files)))
 
 
-def cache_base(project):
-    return project.root / 'check-cache' / execution_key(project.config)
+def cache_base(project, *, execution=None):
+    return project.root / 'check-cache' / (execution_key(project.config) if execution is None else execution)
 
 
 def _identity(value):
@@ -1753,10 +1759,8 @@ def _run_one(project, stop, sandbox_factory, invalid):
             if job.get('shared_job') or job.get('status') not in ('queued', 'running'):
                 continue
             try:
-                if ((job.get('kind') == 'verify' and project.config.sandbox.check_cache_paths)
-                        or job.get('scratch_paths')):
-                    stack.enter_context(lock(project.root / 'locks/check-cache.lock', blocking=False))
-            except Busy:
+                stack.enter_context(cache_guard(project, blocking=False, job=job))
+            except CacheOwned:
                 blocked = True
                 continue
             for slot in range(project.config.limits.parallel_checks):
@@ -1845,7 +1849,6 @@ def _input_refusal(job, changes):
 
 def _execute(project, job, stop, sandbox_factory, slot):
     directory = root(project) / job['id']
-    cache = project.root / 'check-cache' / job['execution']
 
     def cancel_requested():
         return (directory / 'cancel.json').exists()
@@ -1870,6 +1873,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
     prepared = _execute_prepare(project, job, cancel_requested, finalize, refuse)
     if prepared is not None:
         return prepared
+    cache = cache_base(project, execution=job['execution'])
     workspace, scratch_paths, results, record = _execute_run(
         project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested)
     _execute_publish(project, job, directory, cache, workspace, record)

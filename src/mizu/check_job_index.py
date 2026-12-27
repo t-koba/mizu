@@ -22,7 +22,7 @@ import stat
 from .errors import Denied, LimitExceeded
 from .fs import FileChanged, canonical, digest, safe_read
 
-SCHEMA = 14
+SCHEMA = 15
 TABLES = """
 CREATE TABLE check_waits(name TEXT PRIMARY KEY, job_id TEXT);
 CREATE INDEX check_waits_job ON check_waits(job_id);
