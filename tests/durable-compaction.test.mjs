@@ -18,7 +18,7 @@ import { BACKGROUND_CONTEXT, Harness, createModels, createRegistry, defineExtens
   from '../adapters/pi-durable/test-support.mjs';
 // The pinned package's public entry, resolved from the adapter that installs it;
 // tests/durable.test.mjs resolves the Pi SDK the same way for its own exports.
-import { CompactionEntry, CompactionTask, hook }
+import { CompactionEntry, CompactionTask, GenerationTask, hook }
   from '../adapters/pi-durable/node_modules/@earendil-works/pi-durable/dist/index.js';
 
 const context = BACKGROUND_CONTEXT;
@@ -79,6 +79,31 @@ async function openHarness(file, models, registry, policy = {}) {
 // Active-context summaries, oldest first; a replaced summary leaves the view.
 const activeSummaryTexts = view => view.entries.filter(entry => CompactionEntry.is(entry))
   .flatMap(entry => entry.model.map(messageText));
+
+test('a per-request provider hook does not move the transcript head',
+  { timeout: 60000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-hook-head-'));
+  try {
+    const { models, faux, answer } = backend();
+    const registry = createRegistry();
+    // A metering-style hook: beforeProviderRequest results apply to one
+    // provider body only and never rewrite stored entries (SDK contract),
+    // so the opening head remains certifiable with the hook installed.
+    registry.install(defineExtension({ name: 'metering',
+      hooks: [hook(GenerationTask, { beforeProviderRequest: () => undefined })] }));
+    const harness = await openHarness(join(directory, 's.sqlite'), models, registry);
+    const root = await harness.root(context, { agent: {
+      model: { provider: 'test-only', modelId: 'model' }, instructions: AGENT_INSTRUCTIONS } });
+    faux.setResponses([answer('reply', fauxAssistantMessage('ok'))]);
+    const submission = await root.submit({ type: 'input', content: 'one', requestId: 'turn-hook' }, context);
+    const settled = await submission.wait(context);
+    assert.equal(settled.status, 'done');
+    assert.equal(await openingHead(harness, root, settled, context), 0);
+    await harness.close(context);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('real compaction keeps model-written summaries historical across handoffs, a reopen and the SDK fallback',
   { timeout: 60000 }, async () => {

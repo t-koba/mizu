@@ -1356,8 +1356,10 @@ a distinct key that is stable across retries of the same run.
 
 Rotation alone does not prove that an opening remains in context. Pi-durable
 reports `opening_identity` on a sealed first submission only when the settled
-conversation is idle, has no pending compaction, has no request-transforming
-hooks and its context head predates that input (or there is no head). This
+conversation is idle, has no pending compaction and its context head predates
+that input (or there is no head). Per-request hooks rewrite only the request
+they name and never move stored entries, so they do not weaken that proof;
+they still keep the compaction summarizer on a fresh request. This
 fingerprint binds the store generation, request ID, prompt digest and head ID.
 It is recorded with that turn, never copied into a separate history. The
 driver reads only the completed turn at the store's autoincrement watermark
