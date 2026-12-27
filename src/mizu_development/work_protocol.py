@@ -173,7 +173,7 @@ TOOLS = _encode({
                               "A receipt-bound {kind:ci, publication_id, checks} wait polls a complete receipt. "
                               "Before one exists, {kind:publication_ci, snapshot_id, checks} pins a "
                               "retained published snapshot and configured CI branch. Each takes 1–64 "
-                              "unique exact check names in at most 2048 serialized UTF-8 bytes. "
+                              "unique exact check names, not workflows; max 2048 UTF-8 bytes. "
                               "Only a unique complete receipt matching code digest and branch permits "
                               "exact-SHA observation; missing, ambiguous or unknown evidence stays pending. "
                               "An authenticated configured publisher record bound to snapshot/digest "

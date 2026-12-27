@@ -173,6 +173,11 @@ class GrantAwareDescriptionTests(unittest.TestCase):
         self.assertNotIn("check_job", narrow["description"])
         self.assertIn("return their result directly", narrow["description"])
 
+    def test_work_wait_help_distinguishes_check_names_from_workflows(self):
+        tool = self.tool(("work_items_transition",), "work_items_transition")
+        self.assertIn("unique exact check names", tool["description"])
+        self.assertIn("not workflows", tool["description"])
+
     def test_transition_hides_reopen_without_its_grant(self):
         operation = "work_items_transition"
         narrow = self.tool((operation,), operation)

@@ -1241,8 +1241,10 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
 
 A blocked work item can use `wait = {kind:"ci", publication_id, checks}` through
 `work_items_transition`. Obtain `publication_id` from a completed publication
-receipt; do not guess a SHA from the current branch head. Supply 1–64 unique
-exact check names (1–256 characters each; the serialized set is at most 2048 UTF-8 bytes).
+receipt; do not guess a SHA from the current branch head. Supply 1–64 unique exact
+provider check-run names (1–256 characters each; the serialized set is at most 2048
+UTF-8 bytes), such as `Offline checks / durable-contract`. These are not workflow names
+like `Offline checks` passed to `mizu_vcs_request.workflows`.
 Automatic VCS polling and its trusted adapter must be enabled before
 registration; run the polling daemon to observe results. When a writer requests
 dispatched CI, include its work item in `mizu_vcs_request.covered` to bind the
