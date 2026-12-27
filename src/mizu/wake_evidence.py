@@ -1,6 +1,8 @@
 """Bounded local observer-cursor reads and wake-generation comparison."""
 from __future__ import annotations
 
+from functools import cached_property
+
 from .errors import Busy, Denied, LimitExceeded
 from .fs import digest, is_digest, read_json
 
@@ -81,3 +83,41 @@ def _operator_woke(control, cursor, *, observer=False) -> bool:
                 cursor.get("wake_generation_digest", _wake_generation_digest("")))
     seen = _normalized_wake_generation(cursor.get("wake_generation", ""))
     return generation != seen
+
+
+class WakeSample:
+    """One admission sample over local cursor and snapshot evidence.
+
+    Mechanism only: deployment policy (wait deadlines, self-admission,
+    completion preparation, opening binding) subclasses this sample.
+    """
+
+    def __init__(self, project, role, snapshot=None):
+        self.project = project
+        self.role = role
+        self.observer = role.workspace != "write"
+        if snapshot is not None:
+            self.snapshot = snapshot
+
+    @cached_property
+    def snapshot(self):
+        return self.project.snapshots.get()
+
+    @cached_property
+    def cursor(self):
+        return _role_cursor(self.project, self.role.name)
+
+    @cached_property
+    def code_observed(self):
+        return observed(self.project, self.role.name, self.cursor, self.snapshot,
+                        require_receipt="review_verdict" in self.role.capabilities)
+
+    @property
+    def record(self):
+        return self.cursor if self.observer else self.snapshot
+
+    def operator_woke(self, control):
+        return _operator_woke(control, self.record, observer=self.observer)
+
+    def goal_changed(self):
+        return not self.observer and digest(self.project.goal.encode()) != self.snapshot["goal_digest"]

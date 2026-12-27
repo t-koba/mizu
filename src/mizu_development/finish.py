@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
-from functools import cached_property
 
 from mizu_development import author_notices
 from mizu.config import recorded_finish_effects, role_progress_signals
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
-from mizu.wake_evidence import (OBSERVED_CURSOR_SCHEMA, _operator_woke, _role_cursor,
-                                _wake_generation_digest, observed)
+from mizu.wake_evidence import (OBSERVED_CURSOR_SCHEMA, WakeSample, _operator_woke,
+                                _wake_generation_digest)
 
 from . import finish_protocol, open_pages
 from .driver_config import WORK_CAPABILITIES
@@ -119,38 +118,13 @@ def writer_next_task(project, snapshot, role):
     return None
 
 
-class WakeBase:
-    """One admission sample. Only publishers consume publication-wide signals."""
+class WakeBase(WakeSample):
+    """Deployment policy over one admission sample.
 
-    def __init__(self, project, role, snapshot=None):
-        self.project = project
-        self.role = role
-        self.observer = role.workspace != "write"
-        if snapshot is not None:
-            self.snapshot = snapshot
-
-    @cached_property
-    def snapshot(self):
-        return self.project.snapshots.get()
-
-    @cached_property
-    def cursor(self):
-        return _role_cursor(self.project, self.role.name)
-
-    @cached_property
-    def code_observed(self):
-        return observed(self.project, self.role.name, self.cursor, self.snapshot,
-                        require_receipt="review_verdict" in self.role.capabilities)
-
-    @property
-    def record(self):
-        return self.cursor if self.observer else self.snapshot
-
-    def operator_woke(self, control):
-        return _operator_woke(control, self.record, observer=self.observer)
-
-    def goal_changed(self):
-        return not self.observer and digest(self.project.goal.encode()) != self.snapshot["goal_digest"]
+    Adds the wait-deadline owner check, progress self-admission, opening
+    binding and completion preparation to the host-owned sample mechanics.
+    Only publishers consume publication-wide signals.
+    """
 
     def wait_deadline(self, effects=None):
         """Only the sealing role may resume its own pinned wait."""

@@ -15,7 +15,7 @@ from pathlib import Path
 from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import now, safe_read
-from mizu_development.finish import WakeBase
+from .wake_evidence import WakeSample
 from mizu_development import project_config
 
 # These records are small control-plane facts, never histories or logs.
@@ -225,7 +225,7 @@ def _selection_wait(project, role_name: str) -> dict:
             "record": {"next_evaluation_at": at, "run": run}}
 
 
-def _snapshot(base: WakeBase, config, role_name) -> dict:
+def _snapshot(base: WakeSample, config, role_name) -> dict:
     try:
         snapshot = base.snapshot
     except (Denied, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -257,7 +257,7 @@ def explain(config, project, role_name: str) -> dict:
     if role_name not in project.roles or role_name not in config.roles:
         raise ConfigError("Role is not enabled for this project")
     role = config.roles[role_name]
-    base = WakeBase(project, role)
+    base = WakeSample(project, role)
     snapshot = _snapshot(base, config, role_name)
     disposition = (project_config.progress_disposition(base.record, config, role_name)
                    if base.observer or snapshot["status"] == "current" else "unavailable")
