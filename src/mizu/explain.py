@@ -16,7 +16,7 @@ from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import now, safe_read
 from mizu_development.finish import WakeBase
-from mizu_development.progress import progress_disposition, progress_projection
+from mizu_development import project_config
 
 # These records are small control-plane facts, never histories or logs.
 RECORD_BYTES = 65536
@@ -225,7 +225,7 @@ def _selection_wait(project, role_name: str) -> dict:
             "record": {"next_evaluation_at": at, "run": run}}
 
 
-def _snapshot(base: WakeBase) -> dict:
+def _snapshot(base: WakeBase, config, role_name) -> dict:
     try:
         snapshot = base.snapshot
     except (Denied, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -234,7 +234,7 @@ def _snapshot(base: WakeBase) -> dict:
         "id": snapshot["id"], "code_digest": snapshot["code_digest"],
         "created_at": snapshot["created_at"], "outcome": snapshot["outcome"],
         "wake_at": snapshot.get("wake_at"),
-        "progress": progress_projection(snapshot.get("progress")),
+        "progress": project_config.progress_status(snapshot, config, role_name)["record"],
     }}
 
 
@@ -258,8 +258,8 @@ def explain(config, project, role_name: str) -> dict:
         raise ConfigError("Role is not enabled for this project")
     role = config.roles[role_name]
     base = WakeBase(project, role)
-    snapshot = _snapshot(base)
-    disposition = (progress_disposition(base.record, config, role_name)
+    snapshot = _snapshot(base, config, role_name)
+    disposition = (project_config.progress_status(base.record, config, role_name)["disposition"]
                    if base.observer or snapshot["status"] == "current" else "unavailable")
     health = _role_record(project, role_name, "health",
                           ("consecutive_failures", "last_run", "updated_at"))

@@ -38,13 +38,13 @@ def open_work_store(project, *, read_only):
     return store
 
 
-def progress_status(snapshot, config):
+def progress_status(snapshot, config, role_name=None):
     """Deployment progress projection for operator status output."""
     from .progress import (no_progress_recovery_due, progress_disposition,
                            progress_projection)
 
     progress = snapshot.get("progress")
-    role = progress.get("role") if isinstance(progress, dict) else None
+    role = progress.get("role") if role_name is None and isinstance(progress, dict) else role_name
     return {"record": progress_projection(progress),
             "disposition": progress_disposition(snapshot, config, role),
             "recovery_due": no_progress_recovery_due(snapshot, config, role)}
