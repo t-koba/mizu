@@ -278,11 +278,13 @@ def _model_usage(inputs: ProtocolInputs) -> dict:
     arguments, state = inputs.arguments, inputs.state
     sequence = arguments.get("sequence")
     usage = arguments.get("usage")
-    if type(sequence) is not int or sequence < 1 or not isinstance(usage, dict):
+    if type(sequence) is not int or not isinstance(usage, dict):
         raise Denied("Invalid runtime usage")
+    key = (inputs.execution_attempt, sequence)
+    if key not in state.request_sequences:
+        raise Denied("Usage requires an admitted request")
     if len(canonical(arguments)) > 65536:
         raise LimitExceeded("Runtime usage evidence bound exceeded")
-    key = (inputs.execution_attempt, sequence)
     model = arguments.get("model") if isinstance(arguments.get("model"), dict) else None
     if key in state.runtime_usage:
         if canonical([usage, model]) != canonical([state.runtime_usage[key], state.runtime_models.get(key)]):

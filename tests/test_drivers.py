@@ -296,7 +296,7 @@ class SyntheticEngineTests(Fixture):
                     self.assertEqual(ctx.role, role)
                     self.assertTrue(ctx.operations_stopped.is_set())
                     self.assertEqual(ctx.request_deadlines, {})
-                    self.assertEqual(ctx.runtime_usage[(1, 1)], {'outputTokens': 5})
+                    self.assertEqual(ctx.runtime_usage[(1, 0)], {'outputTokens': 5})
                     self.assertIsNone(ctx.driver_checkpoint)
                     self.assertEqual(self.project.snapshots.get()['id'], snapshot)
                     self.assertEqual((ctx.workspace/'app.py').read_bytes(), content)

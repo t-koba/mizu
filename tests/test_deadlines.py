@@ -185,7 +185,7 @@ class DeadlineTests(Fixture):
                 clock.return_value = instant
                 ctx.handle("_budget", {"sequence": 1})
                 ctx.handle("_hello", {})
-                ctx.handle("_model_usage", {"sequence": 2, "usage": {}})
+                ctx.handle("_model_usage", {"sequence": 1, "usage": {}})
                 channel.records.put({"type": "heartbeat"})
                 channel.receive()
                 self.assertEqual(ctx.request_deadlines[(0, 1)], 1010)

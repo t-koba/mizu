@@ -94,6 +94,8 @@ class ProtocolOwnerTests(Fixture):
 
     def test_usage_never_extends_an_incomplete_tail(self):
         ctx = self.context()
+        for sequence in (1, 2):
+            ctx.handle("_budget", {"sequence": sequence})
         ctx.handle("_model_usage", {"sequence": 1, "usage": {"input": 3}})
         journal = ctx.run_dir / "runtime-usage.jsonl"
         with journal.open("ab") as stream:
@@ -106,6 +108,12 @@ class ProtocolOwnerTests(Fixture):
     def test_owner_still_accounts_usage_grants_delivery_and_request_budget(self):
         ctx = self.context()
         self.assertEqual(ctx.handle("_hello", {}), {})
+        with self.assertRaisesRegex(Denied, "admitted request"):
+            ctx.handle("_model_usage", {"sequence": 1, "usage": {"input_tokens": 3}})
+        with patch("mizu.runtime.Budget.take") as take:
+            self.assertEqual(ctx.handle("_budget", {"sequence": 1}), {"admitted": True})
+            take.assert_called_once()
+        self.assertEqual(ctx.request_count, 1)
         self.assertEqual(ctx.handle("_model_usage", {
             "sequence": 1, "usage": {"input_tokens": 3}, "model": {"id": "m"}}),
             {"recorded": True})
@@ -139,10 +147,6 @@ class ProtocolOwnerTests(Fixture):
             ctx.handle("_engine_tool", {"name": "other", "invocation_id": "id-1"})
         self.assertEqual(ctx.tool_count, 1)
 
-        with patch("mizu.runtime.Budget.take") as take:
-            self.assertEqual(ctx.handle("_budget", {"sequence": 1}), {"admitted": True})
-            take.assert_called_once()
-        self.assertEqual(ctx.request_count, 1)
         self.assertEqual(ctx.handle("_request_done", {"sequence": 1}), {"recorded": True})
 
 

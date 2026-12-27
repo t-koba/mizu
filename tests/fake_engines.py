@@ -71,7 +71,7 @@ def finish(bridge, *, resumed=False):
         forward(bridge, 'finish', {'outcome': outcome, 'summary': 'Synthetic checkpoint seal',
                                  'state': 'Retain state\nNext: Resume the synthetic task',
                                  **({'next_step': 'Resume the synthetic task'} if outcome == 'continue' else {'wait_seconds': 60} if outcome == 'wait' else {})})
-        forward(bridge, '_model_usage', {'sequence': 1, 'usage': {'outputTokens': 5}})
+        forward(bridge, '_model_usage', {'sequence': 0, 'usage': {'outputTokens': 5}})
         for operation, args in (('finish', {'outcome': 'continue', 'summary': 'must not overwrite'}),
                                 ('files', {}), ('_budget', {'sequence': 2}), ('_hello', {}),
                                 ('_request_done', {'sequence': 99})):

@@ -260,7 +260,7 @@ test('metered summary reuses the provider prefix up to the retained tail', async
   const { models, faux, requests, answer } = backend();
   const usage = [];
   meterModels(models, { admit: async () => 1,
-    report: async (tokens, _, purpose) => usage.push({ ...tokens, purpose }) });
+    report: async (_, result, purpose) => usage.push({ ...result?.usage, purpose }) });
   const registry = createRegistry();
   const probe = defineTool({ name: 'probe', description: 'Check',
     parameters: { type: 'object', properties: {} }, execute: async () => assert.fail('unexpected call') });

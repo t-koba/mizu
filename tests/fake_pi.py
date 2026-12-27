@@ -78,7 +78,7 @@ for raw in sys.stdin.buffer:
             # then wait for the test to finish that check before the next SDK
             # boundary. This is a fake-RPC timing seam, not SDK evidence.
             bridge("_budget", {"sequence": 1})
-            bridge("_model_usage", {"sequence": 2, "usage": {"input": 1, "output": 1}})
+            bridge("_model_usage", {"sequence": 1, "usage": {"input": 1, "output": 1}})
             emit({"type": "agent_start"})
             continue_path = os.environ.get("MIZU_FAKE_PI_LIVE_CONTINUE")
             deadline = time.monotonic() + 10
@@ -93,7 +93,7 @@ for raw in sys.stdin.buffer:
         if scenario == "provider-error":
             emit({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "synthetic failure 429 Retry-After 60"}})
             continue
-        bridge("_model_usage", {"sequence": 2, "usage": {"input": 1, "output": 1}})
+        bridge("_model_usage", {"sequence": 1, "usage": {"input": 1, "output": 1}})
         emit({"type": "message_end", "message": {"role": "assistant", "content": "Unicode\u2028line\u2029end", "usage": {"input": 1, "output": 1}}})
         emit({"type": "agent_end"})  # A premature completion interpretation must fail the test.
         should_finish = scenario != "missing-finish" and not (scenario == "finish-on-resume" and not effective.get("resume"))

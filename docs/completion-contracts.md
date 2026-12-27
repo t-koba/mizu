@@ -90,7 +90,7 @@ run の取消・期限・不正 JSON・上限超過・terminal 前の EOF は成
 ファイル・directory resource は最大 64 MiB、tree は最大 4096 エントリー、選択は
 最大 64 件。symlink と内容ダイジェスト不一致は起動前に失敗します。
 
-Pi の `_budget` は一意な論理要求 sequence を予約し、`_model_usage` は有限で
+Pi の `_budget` は一意な論理要求 sequence を予約し、`_model_usage` は同じ sequence で有限かつ
 最大 64 KiB の要求ごとの利用量・実モデル証跡を受け取ります（最大 4096 件）。
 後者は seal 後も取得済み事実の記録として受け付けます。
 `_engine_tool` は送信前に明示許可と seal / tool 上限を検査します（下記参照）。

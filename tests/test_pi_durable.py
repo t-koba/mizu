@@ -609,10 +609,10 @@ class PolicyTests(Fixture):
         context = self.context()
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
-        context.handle("_model_usage", {"sequence": 2, "usage": {"input": 7, "output": 3},
+        context.handle("_model_usage", {"sequence": 1, "usage": {"input": 7, "output": 3},
                                         "model": {"provider": "p", "model": "m"}})
         context.handle("_budget", {"sequence": 3})
-        context.handle("_model_usage", {"sequence": 4, "usage": {"input": 11, "output": 5},
+        context.handle("_model_usage", {"sequence": 3, "usage": {"input": 11, "output": 5},
                                         "model": {"provider": "p", "model": "m"}})
         context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         context.model_evidence = {"profile": "durable", "provider": "p", "model": "m",
@@ -648,7 +648,7 @@ class PolicyTests(Fixture):
             for sequence in range(1, count + 1):
                 context.handle("_budget", {"sequence": sequence})
                 context.handle("_request_done", {"sequence": sequence})
-            context.handle("_model_usage", {"sequence": count + 1, "usage": {"input": count}, "model": model})
+            context.handle("_model_usage", {"sequence": count, "usage": {"input": count}, "model": model})
             pi_durable.interpret_result({"durable_result": True, "status": "done", "finish_called": False,
                                          "requests": count, "usage": {"input": 999}}, context, model, None)
             self.assertFalse(context.model_evidence["usage_known"])
@@ -686,7 +686,7 @@ class PolicyTests(Fixture):
                 context.handle("_budget", {"sequence": 1})
                 if runtime_usage is not None:
                     context.handle("_model_usage", {
-                        "sequence": 2, "usage": runtime_usage,
+                        "sequence": 1, "usage": runtime_usage,
                         "model": selected_model,
                     })
                 reported = {

@@ -66,11 +66,15 @@ class DispatchEvidenceTests(Fixture):
         class Driver:
             def execute(self, context, prompt):
                 attempt = context.execution_attempt
+                context.handle("_budget", {"sequence": 1})
                 context.handle("_model_usage", {"sequence": 1,
                     "usage": {"input": attempt * 3, "cacheRead": attempt * 7},
                     "model": {"provider": "observed", "model": f"m{attempt}"}})
+                context.handle("_request_done", {"sequence": 1})
+                context.handle("_budget", {"sequence": 2})
                 context.handle("_model_usage", {"sequence": 2,
                     "usage": {"input": attempt, "cacheRead": 0}})
+                context.handle("_request_done", {"sequence": 2})
                 if attempt == 2:
                     context.handle("finish", {"outcome": "wait", "summary": "done", "state": "Next step explicit.", "next_step": "Continue the work"})
                 return {"usage": [{"input": 99999}]}  # Deliberately ignored.
@@ -150,9 +154,11 @@ class DispatchEvidenceTests(Fixture):
                 session_record(context, context.role.profile, settings)
                 # Repeated observation of the same selection is idempotent.
                 session_record(context, context.role.profile, settings)
+                context.handle("_budget", {"sequence": 1})
                 context.handle("_model_usage", {"sequence": 1,
                     "usage": {"input": 100, "cacheRead": 25, "cacheWrite": 0},
                     "model": {"provider": "observed", "model": "m"}})
+                context.handle("_request_done", {"sequence": 1})
                 if context is contexts[1]:
                     raise error
                 return "original return"

@@ -236,9 +236,10 @@ test('runtime meters stream, complete, classifier and images without wrapper dup
   const meter=meterRuntime(runtime,{},async (_cfg,op,args)=>calls.push([op,args]));
   await Promise.all([runtime.completeSimple({},{}),runtime.complete({},{}),runtime.classify({},{}),runtime.generateImages({},{})]);
   await meter.flush();
-  assert.equal(calls.filter(([op])=>op==='_budget').length,4);
-  assert.equal(calls.filter(([op])=>op==='_model_usage').length,4);
-  assert.equal(new Set(calls.filter(([op])=>op==='_budget').map(([,a])=>a.sequence)).size,4);
+  const sequences = name => calls.filter(([op]) => op === name).map(([,a]) => a.sequence).sort();
+  const admitted = sequences('_budget');
+  assert.equal(new Set(admitted).size, 4);
+  assert.deepEqual(sequences('_model_usage'), admitted);
 });
 test('runtime refuses before provider dispatch', async () => {
   let dispatched=false;

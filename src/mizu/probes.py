@@ -344,10 +344,6 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
                     with self.mutex:
                         if operation == '_engine_tool':
                             raise Denied('Recovery events have no native tools')
-                        if operation == '_model_usage':
-                            sequence = arguments.get('sequence')
-                            if (self.execution_attempt, sequence) not in self.request_sequences:
-                                raise Denied('Recovery usage requires an admitted request')
                         if operation == '_budget':
                             self.revalidate_admission()
                             sequence = arguments.get('sequence')

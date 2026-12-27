@@ -1018,8 +1018,7 @@ test('managed Pi launcher retries an offline faux provider through RPC and settl
       'provider-level retry responses are admitted and completed without aborting the managed unit');
     const usage = calls.filter(call => call.operation === '_model_usage');
     assert.equal(usage.length, 2, 'usage from both provider responses reaches the host');
-    assert.ok(usage[0].arguments.sequence > budgets[0] && usage[0].arguments.sequence < budgets[1]);
-    assert.ok(usage[1].arguments.sequence > budgets[1]);
+    assert.deepEqual(usage.map(call => call.arguments.sequence), budgets);
     assert.equal(calls.filter(call => call.operation === '_hello').length, 1);
   } finally {
     if (child && child.exitCode === null) child.kill();

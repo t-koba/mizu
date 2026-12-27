@@ -940,7 +940,7 @@ class SelectionTests(SelectionFixture):
             # the same adapter-local sequence in the next execute is new spend.
             ctx.handle('_budget', {'sequence': 1})
             token_input = 'input' if ctx.role.profile == 'primary' else 'input_tokens'
-            ctx.handle('_model_usage', {'sequence': 2, 'usage': {token_input: 1},
+            ctx.handle('_model_usage', {'sequence': 1, 'usage': {token_input: 1},
                                         'model': {'provider': 'test', 'model': 'model'}})
             seen.append((ctx.role.profile, ctx.attempt_ordinal,
                          ctx.execution_attempt, ctx.request_count))
@@ -953,10 +953,10 @@ class SelectionTests(SelectionFixture):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(seen, [('primary', 0, 1, 1), ('alternate', 1, 2, 2)])
         context = driver.calls[1][0]
-        self.assertEqual(set(context.runtime_usage), {(1, 2), (2, 2)})
+        self.assertEqual(set(context.runtime_usage), {(1, 1), (2, 1)})
         observations = [json.loads(line) for line in (context.run_dir / 'runtime-usage.jsonl').read_bytes().splitlines()]
         self.assertEqual([(item['execution_attempt'], item['sequence']) for item in observations],
-                         [(1, 2), (2, 2)])
+                         [(1, 1), (2, 1)])
         dispatches = read_json(context.run_dir / 'dispatch-attempts.json')['attempts']
         self.assertEqual([r['execution_attempt'] for r in dispatches], [1, 2])
         self.assertEqual([r['profile'] for r in dispatches], ['primary', 'alternate'])

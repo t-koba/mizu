@@ -319,7 +319,7 @@ test('two request IDs in reopened SQLite report dispatch deltas, not session tot
     const calls = [];
     const models = env.models;
     meterModels(models, {
-      admit: async () => 1, report: async usage => { calls.push(structuredClone(usage)); },
+      admit: async () => 1, report: async (_, result) => { calls.push(structuredClone(result?.usage)); },
     });
     const file = join(directory, 's.sqlite');
     const agent = { model: { provider: 'test-only', modelId: 'model' },
@@ -951,7 +951,7 @@ test('metering guards entry points and stops past the turn bound', async () => {
         throw error;
       }
     },
-    report: async (usage) => { reported.push(usage); },
+    report: async (_, result) => { reported.push(result.usage); },
   });
   await (await fake.stream()).result();
   assert.equal(dispatched, 1);
@@ -1170,7 +1170,7 @@ test('launcher settles a model-admission failure from its process entrypoint', {
 
 test('launcher delivers a steer notification through the real reportUsage path', { timeout: LAUNCHER_TEST_TIMEOUT_MS }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-steer-launcher-'));
-  const operations = [];
+  const operations = [], admitted = [], reported = [];
   const ackCalls = [];
   const prompts = [];
   let steerCalls = 0;
@@ -1186,7 +1186,11 @@ test('launcher delivers a steer notification through the real reportUsage path',
       const request = JSON.parse(input.slice(0, newline));
       operations.push(request.operation);
       let result = { recorded: true };
-      if (request.operation === '_budget') result = { admitted: true };
+      if (request.operation === '_budget') {
+        admitted.push(request.arguments.sequence);
+        result = { admitted: true };
+      }
+      if (request.operation === '_model_usage') reported.push(request.arguments.sequence);
       if (request.operation === '_check_steer') {
         steerCalls++;
         if (steerCalls === 2) assert.deepEqual(request.arguments.read, ['owned-job']);
@@ -1275,6 +1279,7 @@ test('launcher delivers a steer notification through the real reportUsage path',
     assert.equal(result.requests, 2);
     // Both provider requests keep their normal admission/usage accounting.
     assert.equal(result.observed.length, 2);
+    assert.deepEqual(reported, admitted);
     assert.equal(result.usage.input, 25);
     // The glue reaches _check_steer from reportUsage, and the durable steer
     // input is present in the next real model request, not just in a helper.

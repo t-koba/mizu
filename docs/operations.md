@@ -1752,7 +1752,9 @@ selection when observed, and settles timing/attempt-only facts in `finally`.
 A crash can leave `started` without an end; later observations may still exist in
 `runtime-usage.jsonl`, retained with the run. Each complete newline-terminated
 JSON object contains `execution_attempt`, `sequence`, `usage` and nullable `model`.
-The host appends and flushes each observation before acknowledging it. Read only
+Reports must match an admission in that attempt. Both Pi adapters reuse the
+`_budget` sequence for usage and completion; zero is reserved for a host-admitted
+query or turn. The host flushes each observation before acknowledging it. Read only
 complete lines: a failed append or crash can leave an incomplete final line or
 an unacknowledged observation. The live writer refuses an unexpected file identity
 or length; it never resumes a journal from an earlier context. Repeating an

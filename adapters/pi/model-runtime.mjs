@@ -26,13 +26,11 @@ export function resolveThinkingLevel(selection, model) {
 
 export function meterRuntime(runtime, config, call = request, authorize = () => {}) {
   let sequence = 0;
-  const seen = new WeakSet();
   const pending = new Set();
-  async function record(result) {
-    if (!result || typeof result !== 'object' || seen.has(result)) return;
-    seen.add(result);
-    if (!result.usage) return;
-    await call(config, '_model_usage', { sequence: ++sequence, usage: result.usage,
+  async function record(sequence, result) {
+    // Only the wrapper that reserved the physical request reports its result.
+    if (sequence === undefined || !result?.usage) return;
+    await call(config, '_model_usage', { sequence, usage: result.usage,
       model: { provider: result.provider ?? null, model: result.model ?? null, thinkingLevel: result.thinkingLevel ?? null } });
   }
   function track(promise) {
@@ -57,7 +55,7 @@ export function meterRuntime(runtime, config, call = request, authorize = () => 
         }
         return original(model, context, { ...options, [reservation]: model });
       })();
-      const result = track(source.then(stream => stream.result()).then(async value => { await record(value); return value; })
+      const result = track(source.then(stream => stream.result()).then(async value => { await record(admittedSequence, value); return value; })
         .then(async value => {
           if (admittedSequence !== undefined) await call(config, '_request_done', { sequence: admittedSequence, failed: false });
           return value;
@@ -83,7 +81,7 @@ export function meterRuntime(runtime, config, call = request, authorize = () => 
       let failed = true;
       try {
         const result = await original(model, context, options);
-        await record(result);
+        await record(admittedSequence, result);
         failed = false;
         return result;
       } finally {

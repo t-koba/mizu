@@ -255,7 +255,7 @@ export function meterModels(models, hooks) {
       let sequence;
       const source = (async () => { sequence = await hooks.admit(); return original(...args); })();
       const pending = source.then(stream => stream.result()).then(async value => {
-        await hooks.report(value?.usage, value, isSummaryRequest(args[1]) ? 'summary' : undefined, args[1]?.messages);
+        await hooks.report(sequence, value, isSummaryRequest(args[1]) ? 'summary' : undefined, args[1]?.messages);
         return value;
       }).then(async value => {
         if (sequence !== undefined) await hooks.done?.(sequence, false);
@@ -286,7 +286,7 @@ export function meterModels(models, hooks) {
       let failed = true;
       try {
         const result = await original(...args);
-        await hooks.report(result?.usage, result);
+        await hooks.report(sequence, result);
         failed = false;
         return result;
       } finally {
@@ -708,11 +708,12 @@ async function runOnce(cfg) {
     requests++;
     return admittedSequence;
   }
-  async function reportUsage(usage, shape, purpose, messages) {
+  async function reportUsage(sequence, shape, purpose, messages) {
+    const usage = shape?.usage;
     if (usage) {
       observations.push({ provider: shape?.provider ?? cfg.provider, model: shape?.model ?? cfg.model,
         thinkingLevel: shape?.thinkingLevel ?? cfg.thinkingLevel ?? null });
-      await request(bridge, '_model_usage', { sequence: ++sequence, usage,
+      await request(bridge, '_model_usage', { sequence, usage,
         model: { provider: cfg.provider, model: cfg.model, thinkingLevel: cfg.thinkingLevel ?? null, purpose } });
     }
     if (!purpose && messages && !['aborted', 'error'].includes(shape?.stopReason)) await steerTurnBoundary(messages);
