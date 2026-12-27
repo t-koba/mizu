@@ -79,13 +79,14 @@ def open_work_store(project, *, read_only):
 
 
 def retention_roots(project, manifests, skipped_references):
-    """Deployment retention roots for host storage reclamation checks."""
-    from .publication_retention import audit_roots
-    from .publisher import retained_snapshots
+    """Return named ancestry roots, direct-only pins and incomplete scan paths.
 
-    host_record_ids = retained_snapshots(project, skipped_references)
-    roots = audit_roots(project, manifests, skipped_references)
-    return (host_record_ids, *roots)
+    Read-only; every unreadable source must appear in skipped_references or
+    a named skip set. Either blocks both manual and automatic reclamation.
+    """
+    from .publication_retention import audit_roots
+
+    return audit_roots(project, manifests, skipped_references)
 
 
 def validate_restored_history(root, snapshots, config, max_members):

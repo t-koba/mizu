@@ -702,7 +702,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
             removed[key] = names
     return {"applied": apply, "run_retention": run_preview, "path_previews": path_previews, **removed,
             "retained": "Run evidence outside expired, unreferenced complete components; snapshots, "
-                        "content objects, sessions, queue messages and work-item histories. "
+                        "content objects, sessions, queue messages and deployment records. "
                         "Artifact documents beyond the kept count, "
                         "bulky engine logs beyond operator retention, and "
                         "web-cache entries expired past cache_seconds are disposable projections; "
@@ -1175,9 +1175,10 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             continue
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
-    (host_record_ids, work_item_ids, work_item_skipped_paths, receipt_ids,
-     receipt_proof_ids) = project.config.deployment.retention_roots(
-         project, manifests, skipped_references)
+    groups, direct_pins, incomplete_scans = project.config.deployment.retention_roots(
+        project, manifests, skipped_references)
+    if "reference_records" in incomplete_scans or "manifest" in incomplete_scans:
+        raise Denied("Duplicate retention scan category")
     queue_ids: set[str] = set()
     for declaration in project.config.queues.values():
         if not declaration.snapshot_refs:
@@ -1188,12 +1189,10 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
         except (Denied, LimitExceeded, OSError, ValueError, RecursionError):
             skipped_references.add(root / "queues" / declaration.name)
     skipped_references.update(snapshots_dir / f"{sid}.json" for sid in queue_ids - manifests.keys())
-    referenced_ids = (set(history_ids) | set(run_ids) | set(artifact_ids)
-                      | set(work_item_ids) | host_record_ids | receipt_ids | queue_ids)
-    reference_roots = referenced_ids.copy()
+    reference_roots = queue_ids.union(history_ids, run_ids, artifact_ids, *groups.values())
     ancestors, incomplete = _snapshot_ancestry(
         manifests, reference_roots, project.snapshots.history_index)
-    referenced_ids.update(ancestors | receipt_proof_ids)
+    referenced_ids = reference_roots.union(ancestors, direct_pins)
     skipped_references.update(snapshots_dir / f"{sid}.json" for sid in incomplete)
     unreferenced = sorted(sid for sid in manifests if sid not in referenced_ids)
     unreferenced_bytes = 0
@@ -1238,24 +1237,19 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
     return {
         "manifests": manifests,
         "manifest_bytes": manifest_bytes,
-        "manifest_skipped": len(manifest_skipped_paths),
-        "manifest_skipped_paths": manifest_skipped_paths,
         "manifest_objects": manifest_objects,
         "live_ids": live_ids,
         "referenced_ids": referenced_ids,
         "reference_roots": reference_roots,
-        "receipt_proof_ids": receipt_proof_ids,
-        "history_ids": history_ids,
-        "run_ids": run_ids,
-        "artifact_ids": artifact_ids,
+        "direct_pins": direct_pins,
         "acceptance_receipts": acceptance_receipts,
-        "work_item_ids": work_item_ids,
-        "queue_ids": queue_ids,
-        "host_record_ids": host_record_ids,
-        "work_item_events_skipped": len(work_item_skipped_paths),
-        "work_item_skipped_paths": work_item_skipped_paths,
-        "reference_records_skipped": len(skipped_references),
-        "skipped_references": skipped_references,
+        "references": {
+            "history_snapshots": len(history_ids), "run_snapshots": len(run_ids),
+            "artifact_snapshots": len(artifact_ids), "queue_snapshots": len(queue_ids),
+            **{f"{name}_snapshots": len(ids) for name, ids in groups.items()},
+        },
+        "scans": {"manifest": manifest_skipped_paths, "reference_records": skipped_references,
+                  **incomplete_scans},
         "generations": generations,
         "histories_bytes": histories_bytes,
         "expired_histories": expired_histories,
@@ -1279,6 +1273,17 @@ def _skipped_paths(project: Project, skipped: set[Path]) -> list[str]:
     return sorted(paths)
 
 
+def _skip_report(project, scans):
+    report = {}
+    for name, skipped in scans.items():
+        key = f"{name}_skipped" if name else "skipped"
+        paths = _skipped_paths(project, skipped)
+        report[key] = len(paths)
+        report[key + "_sample"] = paths[:_AUDIT_SAMPLE]
+        report[key + "_truncated"] = len(paths) > _AUDIT_SAMPLE
+    return report
+
+
 def audit(project: Project) -> dict:
     """Report snapshot/object retention accounting; read-only preview only.
 
@@ -1292,8 +1297,7 @@ def audit(project: Project) -> dict:
     objects: {count, bytes, referenced_count, referenced_bytes,
     orphan_count, orphan_bytes, orphan_sample, orphan_truncated, skipped},
     references: {history_snapshots, run_snapshots, artifact_snapshots,
-    work_item_snapshots, queue_snapshots, host_record_snapshots}, work_item_events_skipped,
-    work_item_events_skipped_sample, work_item_events_skipped_truncated,
+    queue_snapshots, deployment counts}, deployment skip counts and samples,
     reference_records_skipped, reference_records_skipped_sample,
     reference_records_skipped_truncated, preview_only: True}``. Counts and byte totals
     are exact; sample lists hold at most ``_AUDIT_SAMPLE`` sorted IDs with a
@@ -1322,6 +1326,8 @@ def audit(project: Project) -> dict:
     Nothing is deleted, moved, or rewritten by this preview.
     """
     collected = _audit_collect(project)
+    scans = collected["scans"].copy()
+    skipped_manifests = scans.pop("manifest")
     manifests = collected["manifests"]
     live_ids = collected["live_ids"]
     referenced_ids = collected["referenced_ids"]
@@ -1329,9 +1335,6 @@ def audit(project: Project) -> dict:
     live_objects = collected["live_objects"]
     object_sizes = collected["object_sizes"]
     orphan = collected["orphan"]
-    skipped_reference_paths = _skipped_paths(project, collected["skipped_references"])
-    skipped_manifest_paths = _skipped_paths(project, collected["manifest_skipped_paths"])
-    skipped_work_item_paths = _skipped_paths(project, collected["work_item_skipped_paths"])
     try:
         sessions = _session_accounting(project)
     except (OSError, ValueError):
@@ -1355,9 +1358,7 @@ def audit(project: Project) -> dict:
             "unreferenced_bytes": collected["unreferenced_bytes"],
             "unreferenced_sample": unreferenced[:_AUDIT_SAMPLE],
             "unreferenced_truncated": len(unreferenced) > _AUDIT_SAMPLE,
-            "skipped": collected["manifest_skipped"],
-            "skipped_sample": skipped_manifest_paths[:_AUDIT_SAMPLE],
-            "skipped_truncated": len(skipped_manifest_paths) > _AUDIT_SAMPLE,
+            **_skip_report(project, {"": skipped_manifests}),
         },
         "histories": {"generations": collected["generations"], "bytes": collected["histories_bytes"]},
         "objects": {
@@ -1371,22 +1372,10 @@ def audit(project: Project) -> dict:
             "orphan_truncated": len(orphan) > _AUDIT_SAMPLE,
             "skipped": collected["objects_skipped"],
         },
-        "references": {
-            "history_snapshots": len(collected["history_ids"]),
-            "run_snapshots": len(collected["run_ids"]),
-            "artifact_snapshots": len(collected["artifact_ids"]),
-            "work_item_snapshots": len(collected["work_item_ids"]),
-            "queue_snapshots": len(collected["queue_ids"]),
-            "host_record_snapshots": len(collected["host_record_ids"]),
-        },
-        "work_item_events_skipped": collected["work_item_events_skipped"],
-        "work_item_events_skipped_sample": skipped_work_item_paths[:_AUDIT_SAMPLE],
-        "work_item_events_skipped_truncated": len(skipped_work_item_paths) > _AUDIT_SAMPLE,
-        "reference_records_skipped": collected["reference_records_skipped"],
-        "reference_records_skipped_sample": skipped_reference_paths[:_AUDIT_SAMPLE],
-        "reference_records_skipped_truncated": len(skipped_reference_paths) > _AUDIT_SAMPLE,
+        "references": collected["references"],
+        **_skip_report(project, scans),
         "preview_only": True,
-        "retained": "All manifests, history generations, objects, runs, artifacts, sessions, queue messages, shared records, and work-item histories are retained; this preview removes nothing. "
+        "retained": "All manifests, history generations, objects, runs, artifacts, sessions, queue messages, shared records, and deployment records are retained; this preview removes nothing. "
                     "Web-cache entries expired past cache_seconds are disposable (see sessions/web_cache); "
                     "sessions are durable audit evidence and are accounted, never reclaimed.",
     }
@@ -1397,11 +1386,11 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
 
     Schema: ``{applied, snapshots: [relative manifest paths], objects:
     [relative object paths], unreferenced_bytes, orphan_bytes,
-    manifest_skipped, work_item_events_skipped, reference_records_skipped,
+    manifest_skipped, deployment skip counts, reference_records_skipped,
     reference_records_skipped_sample, reference_records_skipped_truncated,
     audit?}``.
     The candidate sets are exactly what ``audit()`` reports in full: manifests
-    outside every durable reference (live/history/run/artifact/work-item/queue/host-record)
+    outside every durable reference (live/history/run/artifact/queue/deployment)
     and its bounded merge ancestry (up to history_index parent edges), and
     objects referenced by no manifest on disk. Full ID lists are returned
     (sorted); use ``audit()`` for the bounded display samples.
@@ -1413,58 +1402,42 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
     counted; present-but-unreadable, malformed, over-bound, wrong-shape, or
     failed directory scans set ``reference_records_skipped`` and refuse
     apply. History generations are never candidates, nor are runs, artifacts,
-    sessions, queue messages, or work-item histories.
+    sessions, queue messages, or deployment records.
     Trust: operator-invoked maintenance; the explicit ``--apply`` invocation
     behind quiescence (paused + locks) is the grant. Candidates are
     recomputed inside the quiescent section, so a stale preview can never
-    authorize a removal. If work-item history was unreadable, apply refuses
-    to reclaim because completion references may be hidden.
+    authorize a removal.
     Retry/cancellation: dry-run (default) is read-only, lock-free, and
     idempotent. Apply writes a ``maintenance/storage-*.json`` audit record;
     a second reclaim converges on objects orphaned by manifest removal.
     Evidence: returns removed/retained paths plus the maintenance audit path.
     Failure: Denied for skipped snapshot manifests, skipped reference
-    records, unsafe work-item history or storage roots, symlinks at removal time, or a
+    records, unsafe storage roots, symlinks at removal time, or a
     non-quiescent project when applying.
     """
+    retained = ("All referenced manifests, history generations, runs, artifacts, sessions, "
+                "queue messages, shared records, and deployment records. "
+                "Repeat audit/reclaim converges on newly orphaned objects.")
     if not apply:
         collected = _audit_collect(project)
-        skipped_reference_paths = _skipped_paths(project, collected["skipped_references"])
-        skipped_manifest_paths = _skipped_paths(project, collected["manifest_skipped_paths"])
-        skipped_work_item_paths = _skipped_paths(project, collected["work_item_skipped_paths"])
         return {
             "applied": False,
             "snapshots": [f"snapshots/{sid}.json" for sid in collected["unreferenced"]],
             "objects": [f"objects/{name}" for name in collected["orphan"]],
             "unreferenced_bytes": collected["unreferenced_bytes"],
             "orphan_bytes": sum(collected["object_sizes"][name] for name in collected["orphan"]),
-            "manifest_skipped": collected["manifest_skipped"],
-            "manifest_skipped_sample": skipped_manifest_paths[:_AUDIT_SAMPLE],
-            "manifest_skipped_truncated": len(skipped_manifest_paths) > _AUDIT_SAMPLE,
-            "retained": "All live/history/run/artifact/work-item/queue/host-record-referenced manifests, history generations, "
-                        "runs, artifacts, sessions, queue messages, shared records, and work-item histories. "
-                        "Repeat audit/reclaim converges on newly orphaned objects.",
-            "work_item_events_skipped": collected["work_item_events_skipped"],
-            "work_item_events_skipped_sample": skipped_work_item_paths[:_AUDIT_SAMPLE],
-            "work_item_events_skipped_truncated": len(skipped_work_item_paths) > _AUDIT_SAMPLE,
-            "reference_records_skipped": collected["reference_records_skipped"],
-            "reference_records_skipped_sample": skipped_reference_paths[:_AUDIT_SAMPLE],
-            "reference_records_skipped_truncated": len(skipped_reference_paths) > _AUDIT_SAMPLE,
+            "retained": retained,
+            **_skip_report(project, collected["scans"]),
         }
     with quiescent(project, snapshot_refs=True):
         collected = _audit_collect(project)
-        if collected["manifest_skipped"]:
-            raise Denied(
-                "Skipped snapshot manifests (%s); cannot safely determine object references"
-                % ", ".join(_skipped_paths(project, collected["manifest_skipped_paths"])[:3]))
-        if collected["reference_records_skipped"]:
-            raise Denied(
-                "Skipped reference records (%s); cannot safely reclaim snapshot references"
-                % ", ".join(_skipped_paths(project, collected["skipped_references"])[:3]))
-        if collected["work_item_events_skipped"]:
-            raise Denied(
-                "Unreadable work-item history (%s); cannot safely reclaim snapshot references"
-                % ", ".join(_skipped_paths(project, collected["work_item_skipped_paths"])[:3]))
+        scans = collected["scans"]
+        for name, paths in scans.items():
+            if paths:
+                label = "snapshot manifests" if name == "manifest" else name.replace("_", " ")
+                sample = ", ".join(_skipped_paths(project, paths)[:3])
+                raise Denied(f"Skipped {label} ({sample}); cannot safely reclaim snapshot references")
+        counts = {f"{name}_skipped": 0 for name in scans}
         for directory in (project.root / "snapshots", project.root / "objects"):
             try:
                 info = directory.lstat()
@@ -1500,19 +1473,10 @@ def reclaim(project: Project, *, apply: bool = False) -> dict:
         write_json(record, {"applied_at": now(), **removed,
                             "unreferenced_bytes": collected["unreferenced_bytes"],
                             "orphan_bytes": sum(collected["object_sizes"][name] for name in collected["orphan"]),
-                            "work_item_snapshots": len(collected["work_item_ids"]),
-                            "manifest_skipped": 0,
-                            "work_item_events_skipped": 0,
-                            "reference_records_skipped": 0})
+                            **collected["references"], **counts})
         sync_dir(record.parent)
         removed["audit"] = record.relative_to(project.root).as_posix()
-    return {"applied": True, **removed,
-            "retained": "All live/history/run/artifact/work-item/queue/host-record-referenced manifests, history generations, "
-                        "runs, artifacts, sessions, queue messages, shared records, and work-item histories. "
-                        "Repeat audit/reclaim converges on newly orphaned objects.",
-            "manifest_skipped": 0,
-            "work_item_events_skipped": 0,
-            "reference_records_skipped": 0}
+    return {"applied": True, **removed, "retained": retained, **counts}
 
 
 def _automatic_snapshot_gc(project: Project, instant: int) -> dict:
@@ -1539,8 +1503,7 @@ def _automatic_snapshot_gc(project: Project, instant: int) -> dict:
     try:
         with quiescent(project, require_pause=False, snapshot_gc=True):
             collected = _audit_collect(project, history_cutoff=cutoff)
-            if any(collected[key] for key in ("manifest_skipped", "reference_records_skipped",
-                                              "work_item_events_skipped", "objects_skipped")):
+            if collected["objects_skipped"] or any(collected["scans"].values()):
                 raise Denied("Incomplete snapshot retention scan")
             expired = set()
             for sid, manifest in collected["manifests"].items():
@@ -1559,7 +1522,7 @@ def _automatic_snapshot_gc(project: Project, instant: int) -> dict:
                 collected["manifests"], roots, project.snapshots.history_index)
             if incomplete:
                 raise Denied("Incomplete snapshot parent ancestry")
-            expired.difference_update(protected | collected["receipt_proof_ids"])
+            expired.difference_update(protected | collected["direct_pins"])
             retained_objects = set()
             for sid, objects in collected["manifest_objects"].items():
                 if sid not in expired:

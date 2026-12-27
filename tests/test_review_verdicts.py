@@ -702,7 +702,7 @@ class ReviewVerdictTests(PublishFixture):
         cursor = read_json(path)
         for missing in ("review", "review_receipt"):
             write_json(path, {k: v for k, v in cursor.items() if k != missing})
-            self.assertIn(path, storage._audit_collect(self.project)["skipped_references"])
+            self.assertIn("observed/reviewer.json", storage.audit(self.project)["reference_records_skipped_sample"])
             self.assertFalse(storage_runs.plan(self.project)["complete"])
         write_json(path, cursor)
         with patch.object(storage_runs.time, "time", return_value=time.time() + 400 * 86400):

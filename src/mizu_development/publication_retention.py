@@ -66,13 +66,17 @@ def _project_lineage_target(project_root: Path):
 
 def audit_roots(project, manifests, skipped_references):
     """Keep the work-history and publication audit failure categories distinct."""
+    from .publisher import retained_snapshots
+
+    host = retained_snapshots(project, skipped_references)
     ids, waits, resolutions, skipped = work_snapshot_roots(project)
     try:
         receipts, proofs = snapshot_roots(project, manifests, waits, resolutions)
     except (Busy, *UNCERTAIN):
         receipts, proofs = set(), set()
         skipped_references.add(project.root / "evidence" / "publication-keys")
-    return ids, skipped, receipts, proofs
+    roots = {"host_record": host, "work_item": ids, "publication": receipts}
+    return roots, proofs, {"work_item_events": skipped}
 
 
 def _live_wait(head):
