@@ -1548,13 +1548,19 @@ class CurrentFormatTests(Fixture):
 
     def test_tree_resource_digest_and_symlink_refusal(self):
         from mizu.engine_config import resource_digest
-        tree=self.root/'reviewed-plugin';tree.mkdir()
-        file=tree/'plugin.json';file.write_text('{"name":"test"}')
-        original=resource_digest(tree)
-        file.write_text('{"name":"changed"}')
-        self.assertNotEqual(original,resource_digest(tree))
-        (tree/'link').symlink_to(file)
-        with self.assertRaises(ConfigError):resource_digest(tree)
+        tree = self.root / 'reviewed-plugin'
+        tree.mkdir()
+        file = tree / 'command.exe'
+        file.write_bytes(b'original')
+        original = resource_digest(tree)
+        file.write_bytes(b'changed')
+        self.assertNotEqual(original, resource_digest(tree))
+        with unittest.mock.patch('os.scandir', side_effect=PermissionError):
+            with self.assertRaises(ConfigError):
+                resource_digest(tree)
+        (tree / 'link').symlink_to(file)
+        with self.assertRaises(ConfigError):
+            resource_digest(tree)
 
     def test_resource_digest_uses_declared_byte_and_entry_ceilings(self):
         from mizu import engine_config
@@ -1569,6 +1575,9 @@ class CurrentFormatTests(Fixture):
         tree.mkdir()
         (tree / 'one').write_bytes(b'1')
         (tree / 'two').write_bytes(b'2')
+        with unittest.mock.patch.object(engine_config, 'MAX_RESOURCE_BYTES', 1):
+            with self.assertRaisesRegex(ConfigError, 'Resource exceeds byte bound'):
+                resource_digest(tree)
         with unittest.mock.patch.object(engine_config, 'MAX_RESOURCE_TREE_ENTRIES', 1):
             with self.assertRaisesRegex(ConfigError, 'Resource tree exceeds entry bound'):
                 resource_digest(tree)

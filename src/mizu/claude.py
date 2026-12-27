@@ -109,15 +109,15 @@ def _verify_staged_skill(source: Path, target: Path, expected: str) -> None:
     if not target.is_dir():
         raise ConfigError('Staged skill content mismatch')
     try:
-        entries = sorted(target.iterdir(), key=lambda item: item.name)
+        with os.scandir(target) as entries:
+            entry = next(entries, None)
+            if (entry is None or entry.name != 'SKILL.md' or next(entries, None) is not None
+                    or not entry.is_file(follow_symlinks=False)):
+                raise ConfigError('Staged skill content mismatch')
+        staged = resource_digest(target / 'SKILL.md')
     except OSError as exc:
         raise ConfigError('Untrusted staged skill content') from exc
-    for entry in entries:
-        if entry.is_symlink():
-            raise ConfigError('Untrusted staged skill content')
-    if len(entries) != 1 or entries[0].name != 'SKILL.md' or not entries[0].is_file():
-        raise ConfigError('Staged skill content mismatch')
-    if entries[0].read_bytes() != source.read_bytes():
+    if staged != expected:
         raise ConfigError('Staged skill content mismatch')
 
 

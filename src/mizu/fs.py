@@ -928,9 +928,37 @@ def _same_file(first, second):
     mismatches observed for freshly written files), so across APIs only
     mode/nlink/size/mtime bind. Same-handle pairs stay exact."""
     if os.name == "nt":
-        key = lambda info: (info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns)
+        # Windows path stat derives execute bits from the extension; a
+        # handle has no filename. Keep the path bits for tree digests.
+        key = lambda info: (info.st_mode & ~0o111, info.st_nlink, info.st_size, info.st_mtime_ns)
         return key(first) == key(second)
     return _file_identity(first) == _file_identity(second)
+
+
+def local_file_digest(path: Path, info: os.stat_result, maximum: int) -> str:
+    """Hash a reviewed local file against its lstat, including package hardlinks.
+
+    Unlike workspace reads the parent is trusted. Bound even a growing file
+    to the observed length plus one byte and require an exact read to EOF.
+    """
+    if not stat.S_ISREG(info.st_mode):
+        raise Denied("Expected a regular file")
+    if info.st_size > maximum:
+        raise LimitExceeded("File exceeds byte limit")
+    remaining = info.st_size
+    sha = hashlib.sha256()
+    with _open_read(path, nonblocking=True) as stream:
+        before = os.fstat(stream.fileno())
+        if not _same_file(info, before):
+            raise FileChanged("File changed before reading")
+        while chunk := stream.read(min(remaining + 1, 256 * 1024)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise FileChanged("File grew while reading")
+            sha.update(chunk)
+        if remaining or _file_identity(before) != _file_identity(os.fstat(stream.fileno())):
+            raise FileChanged("File changed while reading")
+    return sha.hexdigest()
 
 
 def _check_read_components(root: Path, name: str, parts: tuple[str, ...]) -> Path:

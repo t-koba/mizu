@@ -1,13 +1,15 @@
 """Current engine configuration, authority digest and session identity."""
 import datetime as dt
 import math
+import os
+import stat
 import time
 from dataclasses import asdict
 from pathlib import Path
 
 from .errors import ConfigError, Denied, LimitExceeded
 from .config import role_policy_text
-from .fs import (DIGEST, canonical, digest, managed_directory, path_present,
+from .fs import (DIGEST, canonical, digest, local_file_digest, managed_directory, path_present,
                  read_json, read_managed_json, write_json)
 
 
@@ -31,30 +33,36 @@ def validate_compaction_summary_instructions(value):
 
 def resource_digest(path):
     """Bounded reviewed local content; tree hashes include names and executable bits."""
-    if path.is_symlink():
-        raise ConfigError('Resource symlinks are not permitted')
-    if path.is_file():
-        if path.stat().st_size > MAX_RESOURCE_BYTES:
-            raise ConfigError('Resource exceeds byte bound')
-        return digest(path.read_bytes())
-    if not path.is_dir():
-        raise ConfigError('Resource must be local content')
     entries = {}
-    size = 0
+    remaining = MAX_RESOURCE_BYTES
     scanned = 0
-    for item in path.rglob('*'):
-        scanned += 1
-        if scanned > MAX_RESOURCE_TREE_ENTRIES:
-            raise ConfigError('Resource tree exceeds entry bound')
-        if item.is_symlink():
-            raise ConfigError('Resource tree contains a symlink')
-        if item.is_file():
-            size += item.stat().st_size
-            if size > MAX_RESOURCE_BYTES:
-                raise ConfigError('Resource tree exceeds bounds')
-            entries[item.relative_to(path).as_posix()] = {'sha256': digest(item.read_bytes()), 'executable': bool(item.stat().st_mode & 0o111)}
-        elif not item.is_dir():
-            raise ConfigError('Resource tree contains non-regular content')
+    pending = [path]
+    try:
+        while pending:
+            item = pending.pop()
+            info = item.lstat()
+            if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ConfigError('Resource reparse points are not permitted')
+            if stat.S_ISDIR(info.st_mode):
+                # rglob silently skips unreadable subtrees. Count as we
+                # enumerate, before buffering even a single wide directory.
+                with os.scandir(item) as children:
+                    for child in children:
+                        scanned += 1
+                        if scanned > MAX_RESOURCE_TREE_ENTRIES:
+                            raise ConfigError('Resource tree exceeds entry bound')
+                        pending.append(Path(child.path))
+                continue
+            sha = local_file_digest(item, info, remaining)
+            if item == path:
+                return sha
+            remaining -= info.st_size
+            entries[item.relative_to(path).as_posix()] = {
+                'sha256': sha, 'executable': bool(info.st_mode & 0o111)}
+    except LimitExceeded as exc:
+        raise ConfigError('Resource exceeds byte bound') from exc
+    except (Denied, OSError) as exc:
+        raise ConfigError('Unsafe or unreadable resource') from exc
     return digest(canonical(entries))
 
 
@@ -272,7 +280,7 @@ def local_settings_digest(config, engine):
     result = {}
     for name in names:
         path = config.agent_dir(engine)/name
-        if path.exists():
+        if path_present(path):
             result[name] = resource_digest(path)
     return result
 

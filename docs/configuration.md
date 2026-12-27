@@ -1894,8 +1894,10 @@ SDK/launcher tests cover the source suite, cache and exact-model resolution; the
 do not prove an actual provider endpoint or new OS confinement.
 
 `resources` are reviewed local files or directory trees with `{kind, path, sha256}` (maximum 64).
-Tree hashes cover names, content and executable bits; no symlinks, a 4,096-entry
-traversal budget (including directories) and 64 MiB per resource. These are fixed
+Tree hashes cover relative file names, content and executable bits. Unreadable
+subtrees, symlinks, reparse points and special files fail verification. The host
+counts entries during traversal (4,096 including directories) and bounds total
+file content to 64 MiB per resource. These are fixed
 safety ceilings; the entry bound also caps files. Claude supports local skill/plugin resources,
 Codex local skill resources, Pi extension/skill/prompt/theme resources, and
 pi-durable extension resources only (any other kind is refused).
