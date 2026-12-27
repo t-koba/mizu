@@ -111,13 +111,14 @@ def finish_definition(outcomes: tuple[str, ...], *,
         return ("End this child unit and return your summary to the caller. This does not publish, "
                 "schedule another unit or release the caller's workspace. A successful seal ends tool access.",
                 obj({"summary": text(12000)}, ("summary",)))
+    deployment = getattr(config, "deployment", None) or project_config
     effects = outcome_effects(config, role)
     can_wait = any(outcome in effects.waiting for outcome in outcomes)
     checks = role is None or "check_job" in role.capabilities
-    extra_text, extra_fields = project_config.finish_contract(config, role, can_wait)
+    extra_text, extra_fields = deployment.finish_contract(config, role, can_wait)
     description = (
         "End this work unit and release its model slot and workspace lock. A successful seal ends tool access.\n\n"
-        + project_config.finish_effect_contract(outcomes, config, role)
+        + deployment.finish_effect_contract(outcomes, config, role)
         + "\n\n"
         + ("Use release_checks to cancel obsolete check subscriptions on a successful finish; "
            "other subscribers are unaffected. " if checks else "")
@@ -135,10 +136,10 @@ def finish_definition(outcomes: tuple[str, ...], *,
         "release_checks": array(text(64), 32),
         "ack_events": array(text(64), 512),
         "wait_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS,
-                         "description": project_config.finish_deadline_fact(config, role, field=True)},
+                         "description": deployment.finish_deadline_fact(config, role, field=True)},
         "next_step": {**text(4096), "minLength": 1,
                       "description": ("Carries the continuation handoff."
-                                      if project_config.finish_carries_handoff(role, outcomes, effects)
+                                      if deployment.finish_carries_handoff(role, outcomes, effects)
                                       else "Recorded with the finish; applies no handoff here.")},
         "next_profile": text(63), "next_reason": text(256),
     }
@@ -519,7 +520,8 @@ def grant_aware_definition(name: str, capabilities, config=None, role=None) -> t
     """Return the effective wire contract, or None for an unavailable operation."""
     if name == "finish" and role is not None:
         return finish_definition(role.finish_outcomes, config=config, role=role)
-    definition = (project_config.tool_definition(name, config, role) if project_config.has_tool_definition(name)
+    deployment = getattr(config, "deployment", None) or project_config
+    definition = (deployment.tool_definition(name, config, role) if deployment.has_tool_definition(name)
                   else DEFINITIONS[name])
     if definition is None:
         return None
