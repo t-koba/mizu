@@ -116,9 +116,9 @@ class ContextDriverMixin:
     def abandon_drafts(self):
         # Only the parent mutates the job table, under its dispatch mutex.
         with self.mutex, contextlib.ExitStack() as cleanup:
-            for job in self._pending_drafts.values():
+            for job_id, job in self._pending_drafts.items():
                 job.cancel.set()
-                cleanup.callback(job.resources.close)
+                cleanup.callback(job.abandon, self, job_id)
             self._pending_drafts.clear()
 
     def wait_for_joins(self):

@@ -2184,6 +2184,10 @@ Join before finishing. Pending drafts prevent normal finish and checkpoint
 sealing. At a run bound, joining is unavailable: bounded finish cancels and
 drains all unjoined editors and discards their results, even if already
 complete. Parent failure also cancels and drains them before settlement.
+For asynchronous drafts the parent link uses the job id as its filename
+(`children/<job_id>.json`). After cancellation it marks `abandoned: true`
+and cites available child records in request order without delivering them.
+A crash before drain or a failed link write can leave only child-side evidence.
 Jobs exist only in process. After a restart the old id is unknown; child
 records may remain as evidence but no edits are returned. There is no live
 workspace loan to recover. Retrying captures fresh input.

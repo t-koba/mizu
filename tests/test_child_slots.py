@@ -419,6 +419,7 @@ capabilities = ["read", "edit", "finish"]
         config = self.draft_config()
         started = threading.Barrier(3, timeout=5)
         cancelled = []
+        link = None
 
         def work(ctx, *_):
             if ctx.role.name != "worker":
@@ -430,8 +431,10 @@ capabilities = ["read", "edit", "finish"]
                         return
                     time.sleep(.01)
                 return
-            ctx.handle("child", {"mode": "draft", "roles": ["left", "right"],
-                                 "request": "Suggest", "async_mode": True})
+            nonlocal link
+            job = ctx.handle("child", {"mode": "draft", "roles": ["left", "right"],
+                                       "request": "Suggest", "async_mode": True})
+            link = ctx.run_dir / "children" / (job["job_id"] + ".json")
             started.wait()
             if not bounded:
                 raise RuntimeError("writer failed")
@@ -447,6 +450,11 @@ capabilities = ["read", "edit", "finish"]
             with self.assertRaisesRegex(RuntimeError, "writer failed"):
                 engine.run(self.project, "worker")
         self.assertEqual(len(cancelled), 2)
+        record = read_json(link)
+        self.assertTrue(record["abandoned"])
+        self.assertEqual(record["request"], "Suggest")
+        self.assertEqual([a["role"] for a in record["answers"]], ["left", "right"])
+        self.assertEqual({a["run"] for a in record["answers"]}, {p.parent.name for p in cancelled})
         self.assertFalse(any(path.exists() for path in cancelled))
         with slot(config), slot(config), slot(config):
             self.assertFalse(engine.stop.is_set())

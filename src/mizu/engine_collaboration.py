@@ -69,6 +69,14 @@ class _Draft(NamedTuple):
     cancel: threading.Event
     resources: contextlib.ExitStack
 
+    def abandon(self, parent, job_id):
+        self.resources.close()  # Drain before inspecting any terminal replies.
+        # A failed launch may have no run to cite. Never invent an identity
+        # or mask the parent failure with a second exception from a future.
+        replies = [f.result() for f in self.futures if not f.cancelled() and f.exception() is None]
+        if replies:
+            deliver_children(parent, self.task, replies, job_id=job_id, abandoned=True)
+
 
 def _draft_response(snapshot, roles, results):
     response = {"snapshot": snapshot, "roles": roles, "answers": results}
@@ -97,16 +105,19 @@ def child_reply(result: dict) -> dict:
     return reply
 
 
-def deliver_children(parent: Context, request: str, results: list[dict]) -> list[dict]:
+def deliver_children(parent: Context, request: str, results: list[dict], *,
+                     job_id=None, abandoned=False) -> list[dict]:
     """Cite all returned children, including failures, without copying their text."""
     from .errors import MizuError
     from .runtime import write_json
 
     links = [{k: r[k] for k in ("run", "role", "profile", "status", "bound") if k in r}
              for r in results]
+    record = {"snapshot": results[0]["snapshot"], "request": request, "answers": links}
+    if abandoned:
+        record["abandoned"] = True
     try:
-        write_json(parent.run_dir / "children" / f"{uuid.uuid4().hex}.json",
-                   {"snapshot": results[0]["snapshot"], "request": request, "answers": links})
+        write_json(parent.run_dir / "children" / f"{job_id or uuid.uuid4().hex}.json", record)
     except (MizuError, OSError, TypeError, ValueError) as exc:
         # Delivery failed, not execution. Preserve each child's terminal
         # record and usage, but do not return any unlinked answers.
@@ -240,7 +251,7 @@ class EngineCollaborationMixin:
                 raise Denied("Unknown draft job")
             with job.resources:
                 replies = [future.result() for future in job.futures]
-            results = deliver_children(parent, job.task, replies)
+            results = deliver_children(parent, job.task, replies, job_id=job_id)
             for result in results:
                 observe_child(parent, result)
             return _draft_response(job.snapshot, job.roles, results)
