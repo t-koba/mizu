@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import os
+import stat
 from typing import NamedTuple
 
 from . import reaction_rules
 from . import scoped_pause
 from .errors import Cancelled, CaptureLimitExceeded, MissingFinish
-from .fs import ID, now, read_json, touch_directory, write_json
+from .fs import (ID, canonical, identifier, loads_finite, now, path_present, read_json,
+                 safe_read_managed, safe_write, touch_directory, unique_object, write_json)
 
 #: Bounded human-readable failure text retained in a role health record.
 MAX_ERROR_TEXT = 512
@@ -66,27 +67,15 @@ MISSING_FINISH_EVENT = _EventSpec(MISSING_FINISH_EVENT_KIND,
                                  MAX_MISSING_FINISH_GENERATION)
 
 
-def _event_path(project, role_name, spec):
-    """Bounded per-role event path (None when unusable, never raises)."""
-    try:
-        name = str(role_name)
-        if (not name or "/" in name or "\\" in name or "\x00" in name
-                or ".." in name):
-            return None
-        return project.root.joinpath("health", "events", *spec.parts,
-                                     f"{name}.json")
-    except Exception:
-        return None
+def _event_name(role, spec):
+    return "/".join(("health", "events", *spec.parts, f"{identifier(role)}.json"))
 
 
-def _read_event(project, role_name, spec):
-    """Read one bounded named event of a spec's kind (never raises)."""
+def _read_event(project, name, spec):
+    """Only a bounded, unambiguous local generation is evidence."""
     try:
-        name = str(role_name)
-        path = _event_path(project, name, spec)
-        if path is None:
-            return None
-        value = read_json(path, None, max_bytes=spec.max_bytes)
+        raw = safe_read_managed(project.root, _event_name(name, spec), spec.max_bytes)
+        value = loads_finite(raw, object_pairs_hook=unique_object)
         if not isinstance(value, dict) or value.get("kind") != spec.kind:
             return None
         if (value.get("role") != name
@@ -104,40 +93,54 @@ def _read_event(project, role_name, spec):
         return None
 
 
+def _next_generation(project, name, spec, *, create=False):
+    """Zero requires proven absence, not an unreadable previous generation."""
+    try:
+        event = _read_event(project, name, spec)
+        if event is not None:
+            return event["generation"] + 1
+        path = project.root
+        for part in ("health", "events", *spec.parts):
+            path /= part
+            if create:
+                path.mkdir(mode=0o700, exist_ok=True)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return 0
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                return None
+        if not path_present(project.root / _event_name(name, spec)):
+            return 0
+    except Exception:
+        pass
+    return None
+
+
 def _emit_event(project, role_name, run_id, spec, *, at=None, extra=()):
     """Persist one bounded named event of a spec's kind (never raises)."""
     try:
-        name = str(role_name)
-        path = _event_path(project, name, spec)
-        if path is None:
+        path = _event_name(role_name, spec)
+        generation = _next_generation(project, role_name, spec, create=True)
+        if generation is None:
             return None
-        previous = _read_event(project, name, spec)
-        if previous is None:
-            # A record already at this path that cannot be read is not a fresh
-            # start: writing generation 0 would regress a load-bearing counter.
-            try:
-                # lexists sees a dangling symlink as present; exists() would
-                # follow it and report absent, regressing the counter.
-                if os.path.lexists(path):
-                    return None
-            except Exception:
-                return None
-        generation = (previous["generation"] + 1) if previous else 0
-        generation = min(generation, spec.max_generation)
         record = {
             "kind": spec.kind,
-            "role": name,
+            "role": role_name,
             "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
             **dict(extra),
             "at": at if isinstance(at, str) and at else now(),
-            "generation": generation,
+            "generation": min(generation, spec.max_generation),
         }
-        write_json(path, record)
+        data = canonical(record)
+        if len(data) > spec.max_bytes:
+            return None
+        safe_write(project.root, path, data)
         if spec.touch:
             # Publish a portable mtime hint on the nested directory so an idle
             # daemon observes the new fact even where replacing a child does
             # not advance the directory timestamp.
-            touch_directory(path.parent)
+            touch_directory((project.root / path).parent)
         return record
     except Exception:
         return None
@@ -356,13 +359,10 @@ def apply_failure_reaction(project, role_name, exc, rules, *, facts,
             if not admit_after:
                 use_fact = False
         if use_fact:
-            event = read_success_event(project, end_role)
-            generation = (event["generation"] + 1
-                          if isinstance(event, dict)
-                          and type(event.get("generation")) is int else 0)
-            fact_end = {"kind": scoped_pause.END_FACT, "name": SUCCESS_EVENT_KIND,
-                        "role": end_role, "generation": generation}
-            if 0 <= generation <= scoped_pause.MAX_GENERATION:
+            generation = _next_generation(project, end_role, SUCCESS_EVENT)
+            if generation is not None and generation <= scoped_pause.MAX_GENERATION:
+                fact_end = {"kind": scoped_pause.END_FACT, "name": SUCCESS_EVENT_KIND,
+                            "role": end_role, "generation": generation}
                 ends = {"kind": scoped_pause.END_ANY, "of": [time_end, fact_end]}
             else:
                 admit_after = None

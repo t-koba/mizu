@@ -577,6 +577,9 @@ Project scope gates every role until the deadline. Role scope may also end
 on the next success of an optional `end_role`. If the observer is the failing
 role itself, set `retry_seconds` (0–86,400, default 0) to a positive spacing
 to admit it for a retry before expiry; otherwise only the time end applies.
+If the current success generation cannot be established (for example, the
+event is unreadable, linked or has duplicate fields), the pause uses only its
+deadline. Restoring an older success must not release a new pause.
 The pause records the matched fact, count and threshold without changing
 manual control. The deadline wakes the daemon. Ended pauses retire at the
 next admission check. An unreadable store blocks admission and appears as

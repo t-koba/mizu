@@ -88,6 +88,18 @@ class FailureReactionTests(Fixture):
         emit_success_event(self.project, "reviewer", "after")
         self.assertFalse(is_paused(self.project, "worker", facts=facts))
 
+    def test_restoring_an_unreadable_success_cannot_release_a_new_pause(self):
+        emit_success_event(self.project, "reviewer", "before")
+        path = self.project.root / "health/events/success/reviewer.json"
+        before = path.read_bytes()
+        path.write_bytes(b"{")
+        rules = pause_rules(after=1, scope="role", end_role="reviewer")
+        apply_failure_reaction(self.project, "worker", ProtocolError("boom"), rules,
+                               facts=failure_facts(1))
+        path.write_bytes(before)
+        self.assertTrue(gate_paused(self.project, "worker", facts=observed_facts(self.project)))
+        self.assertEqual(read_pauses(self.project)[0]["ends"]["kind"], END_TIME)
+
     def test_self_retry_spacing_gates_only_the_failing_role(self):
         rules = pause_rules(after=1, scope="role", end_role="worker",
                             retry_seconds=60, seconds=600)

@@ -114,7 +114,7 @@ class SuccessFactTests(Fixture):
         self.assertIsNone(read_success_event(self.project, "worker"))
         self.assertNotIn((SUCCESS_EVENT_KIND, "worker"), observed_facts(self.project))
         # A dangling symlink is present too; exists() would follow it and see
-        # absence, so the emitter must use lexists to keep the counter intact.
+        # absence, so the counter must be checked without following links.
         path.unlink()
         path.symlink_to(path.parent / "missing-target.json")
         self.assertIsNone(emit_success_event(self.project, "worker", "r"))
@@ -125,6 +125,19 @@ class SuccessFactTests(Fixture):
                           "at": "t", "generation": 2})
         resumed = emit_success_event(self.project, "worker", "r")
         self.assertEqual(resumed["generation"], 3)
+
+    def test_ambiguous_or_linked_success_is_not_an_observed_generation(self):
+        emit_success_event(self.project, "worker", "before")
+        path = self.project.root / "health/events/success/worker.json"
+        original = path.read_bytes()
+        path.write_bytes(b'{"generation":42,' + original[1:])
+        self.assertIsNone(read_success_event(self.project, "worker"))
+        path.unlink()
+        target = self.project.root / "other.json"
+        target.write_bytes(original)
+        path.symlink_to(target)
+        self.assertIsNone(read_success_event(self.project, "worker"))
+        self.assertIsNone(emit_success_event(self.project, "worker", "after"))
 
     def test_generation_is_capped(self):
         from mizu.run_health import MAX_SUCCESS_GENERATION
