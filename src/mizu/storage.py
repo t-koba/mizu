@@ -326,41 +326,90 @@ def _file_age_days(path: Path) -> float:
         return -1.0
 
 
+def _gzip_matches_raw(raw: Path, compressed: Path) -> bool:
+    """Stream-compare a gzip file with the raw log it claims to replace."""
+    if compressed.is_symlink():
+        return False
+    try:
+        info = compressed.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    try:
+        with raw.open("rb") as source, compressed.open("rb") as packed:
+            with gzip.GzipFile(fileobj=packed, mode="rb") as decoded:
+                while True:
+                    expected = source.read(RESTORE_CHUNK_BYTES)
+                    if not expected:
+                        return decoded.read(1) == b""
+                    if decoded.read(len(expected)) != expected:
+                        return False
+    except (EOFError, OSError, zlib.error):
+        return False
+
+
 def _compress_event_log(raw: Path) -> Path:
-    """Gzip one raw log, keep the original mtime on the ``.gz``, unlink raw."""
+    """Gzip one raw log without losing evidence to a conflicting sibling.
+
+    The compressed copy is verified against the raw bytes and fsynced before
+    the raw file is removed. An existing ``.gz`` is accepted only for the
+    exact interrupted state left after publication: remove the raw duplicate;
+    any different or corrupt sibling is preserved and refuses the transition.
+    """
     target = raw.with_name(raw.name + ".gz")
     if target.is_symlink():
         raise Denied("Refusing a symlink during prune")
+    if raw.is_symlink() or not raw.is_file():
+        raise Denied("Refusing a non-regular event log during prune")
+    if path_present(target):
+        if not _gzip_matches_raw(raw, target):
+            raise Denied("Compressed event log already exists")
+        raw.unlink()
+        sync_dir(raw.parent)
+        return target
     try:
         mtime = raw.stat().st_mtime
     except OSError as exc:
         raise Denied(f"Cannot read event log: {exc}") from exc
-    temporary = raw.with_name(raw.name + f".tmp-{uuid.uuid4().hex[:8]}.gz")
-    try:
-        with raw.open("rb") as source, gzip.GzipFile(temporary, "wb", mtime=int(mtime)) as output:
-            shutil.copyfileobj(source, output, length=1048576)
-            output.flush()
-        try:
-            os.utime(temporary, (mtime, mtime))
-        except OSError as exc:
-            raise Denied(f"Cannot stamp compressed event log: {exc}") from exc
-        os.rename(temporary, target)
-        try:
-            os.utime(target, (mtime, mtime))
-        except OSError:
-            pass
-    finally:
-        try:
+    stale = False
+    prefix = raw.name + ".tmp-"
+    with os.scandir(raw.parent) as entries:
+        for entry in entries:
+            if not entry.name.startswith(prefix) or not entry.name.endswith(".gz"):
+                continue
+            temporary = Path(entry.path)
+            if temporary.is_symlink() or not temporary.is_file():
+                raise Denied("Refusing a symlink during prune")
             temporary.unlink()
-        except OSError:
-            pass
-    raw.unlink()
-    try:
+            stale = True
+    if stale:
         sync_dir(raw.parent)
-    except OSError:
-        pass
+    fd, temporary_name = tempfile.mkstemp(prefix=prefix, suffix=".gz", dir=raw.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as destination:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=destination,
+                               mtime=int(mtime)) as output:
+                with raw.open("rb") as source:
+                    shutil.copyfileobj(source, output, length=RESTORE_CHUNK_BYTES)
+            destination.flush()
+            os.fsync(destination.fileno())
+        if not _gzip_matches_raw(raw, temporary):
+            raise Denied("Compressed event log does not match its raw log")
+        os.utime(temporary, (mtime, mtime))
+        sync_dir(raw.parent)
+        try:
+            rename_exclusive(temporary, target)
+        except FileExistsError as exc:
+            raise Denied("Compressed event log already exists") from exc
+        sync_dir(raw.parent)
+        raw.unlink()
+        sync_dir(raw.parent)
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
     return target
-
 
 def _web_cache_seconds(project: Project) -> int:
     """Operator-selected web-cache reuse TTL ([web] cache_seconds)."""

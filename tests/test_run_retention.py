@@ -179,6 +179,30 @@ class RunRetentionTests(Fixture):
         self.assertTrue(gz.exists())
         self.assertAlmostEqual(gz.stat().st_mtime, raw_mtime, delta=2)
 
+    def test_event_log_compression_preserves_conflicts_and_recovers_exact_duplicate(self):
+        self.project.set_control(paused=True)
+        run = self._run_with_logs("conflict", 10)
+        raw = run / "pi-events.jsonl"
+        target = run / "pi-events.jsonl.gz"
+        for sibling in (b"preserved", gzip.compress(b"different")):
+            target.write_bytes(sibling)
+            with self.assertRaisesRegex(Denied, "already exists"):
+                prune(self.project, apply=True)
+            self.assertEqual(target.read_bytes(), sibling)
+            self.assertTrue(raw.exists())
+
+        target.write_bytes(gzip.compress(raw.read_bytes()))
+        prune(self.project, apply=True)
+        self.assertFalse(raw.exists())
+        self.assertEqual(gzip.open(target, "rb").read(), b'{"type":"x"}\n')
+
+        stale_run = self._run_with_logs("stale-temp", 10)
+        stale = stale_run / "pi-events.jsonl.tmp-interrupted.gz"
+        stale.write_bytes(b"partial")
+        prune(self.project, apply=True)
+        self.assertFalse(stale.exists())
+        self.assertTrue((stale_run / "pi-events.jsonl.gz").exists())
+
     def test_zero_disables_each_stage(self):
         self.project.set_control(paused=True)
         run = self._run_with_logs("old2", 40)
