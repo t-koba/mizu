@@ -1994,8 +1994,8 @@ def load(file: Path) -> Config:
     data, input_files = _load_merged(file)
     keys(data, ROOT_KEYS, "root")
     data.pop("include", None)
-    from mizu_development.publisher import configuration as kind_configuration
-    kinds = kind_configuration(data.get("record_kinds", {}))
+    from mizu_development import project_config
+    kinds = project_config.record_kinds(data.get("record_kinds", {}))
     environments = _environments(data, file)
     limits = _limits(data)
     sandbox = _sandbox(data)
@@ -2025,7 +2025,6 @@ def load(file: Path) -> Config:
             mode.checked(roles, target)
     timezone = string(data.get("timezone", "UTC"), "timezone")
     web = _web(data)
-    from mizu_development import consumers
     from .kernel import parse_queues, parse_drivers, parse_persistent
     queues = parse_queues(data.get("queues", {}))
     from .kernel.queues import allows as _queue_allows
@@ -2065,7 +2064,7 @@ def load(file: Path) -> Config:
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
                   **vars(development), record_kinds=kinds,
                   queues=queues,
-                  queue_consumers=consumers.parse(data.get("queue_consumers", {}), queues, roles),
+                  queue_consumers=project_config.parse_queue_consumers(data.get("queue_consumers", {}), queues, roles),
                   persistent=persistent,
                   drivers=drivers,
                   usage=usage_policy(data.get("usage", {})),

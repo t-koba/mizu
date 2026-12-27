@@ -62,6 +62,20 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def record_kinds(table):
+    """Deployment publisher record kinds for host configuration loading."""
+    from .publisher import configuration
+
+    return configuration(table)
+
+
+def parse_queue_consumers(table, queues, roles):
+    """Deployment queue-consumer declarations for host configuration loading."""
+    from . import consumers
+
+    return consumers.parse(table, queues, roles)
+
+
 def evaluate_daemon(read):
     """Deployment wake precedence for host daemon-readiness probes."""
     from .scheduling import evaluate_daemon as evaluate
