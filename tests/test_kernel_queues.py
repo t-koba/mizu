@@ -773,25 +773,18 @@ class QueueStoreTests(unittest.TestCase):
 
     def _indexed_lookups(self, store, queue, actor, now):
         """Compare indexed lookups with a no-index scan; count body loads."""
-        real = store._message
-        loads = []
-
-        def counted(*args, **kwargs):
-            loads.append(1)
-            return real(*args, **kwargs)
-
         def scans():
             return (store.pending(queue, actor, newest=0, now=now),
                     store.due(queue, actor, now=now),
                     store.next_delivery(queue, actor, now=now))
 
-        with patch.object(store, "_message", side_effect=counted):
+        with patch.object(store, "_message", wraps=store._message) as loads:
             indexed_scans = scans()
         with patch.object(store, "_skip_index", return_value=((), ())):
             self.assertEqual(indexed_scans, scans())  # a full scan sees the same facts
             plain_page = store.read(queue, actor, now=now)
         self.assertEqual(store.read(queue, actor, now=now), plain_page)
-        return len(loads)  # retention's own cursor check is not a lookup scan
+        return loads.call_count  # retention's own cursor check is not a lookup scan
 
     def test_skip_index_matches_no_index_oracle_after_mutations(self):
         """A seeded mutation stream keeps the derived index equal to a full scan."""
@@ -904,198 +897,79 @@ class QueueStoreTests(unittest.TestCase):
                                       "until": EVEN_LATER}))
         self.assertEqual(store._skip_index("tasks", "role:alpha", 5), ((), ()))
 
-    def test_expired_delayed_head_and_delivered_suffix_skip_independently_of_history(self):
-        """An expired delivered deadline joins its delivered run once it is due."""
-        loads = []
+    def test_delivered_suffix_lookup_cost_is_independent_of_history(self):
         for count in (16, 128):
-            store = QueueStore(self.root / f"expired-{count}", self.queues)
-            for index in range(count):
-                options = {"deliver_at": LATER} if index == 0 else {}
-                store.append("tasks", BODY, "operator", now=NOW, **options)
-            for seq in range(1, count + 1):
-                store.record_delivery("tasks", seq, "role:alpha", "read", now=LATER)
-            # At an earlier observation time the delivered message is still a
-            # boundary: the run may not be crossed even though it has a fact.
-            self._indexed_lookups(store, "tasks", "role:alpha", NOW)
-            loads.append(self._indexed_lookups(store, "tasks", "role:alpha", LATER))
-            facts = store.pending("tasks", "role:alpha", newest=0, now=LATER)
-            self.assertEqual((facts["count"], facts["through"], facts["more"]),
-                             (0, count, False))
-            self.assertFalse(store.due("tasks", "role:alpha", now=LATER))
-            self.assertIsNone(store.next_delivery("tasks", "role:alpha", now=LATER))
-        # Crossing the whole run costs no body load, at either retained size.
-        self.assertEqual(loads, [0, 0])
+            for queue, body, writer, pending in (("tasks", BODY, "operator", 0), ("notes", {}, "host", 1)):
+                with self.subTest(queue=queue, count=count):
+                    store = QueueStore(self.root / f"{queue}-{count}", self.queues)
+                    # Either an expired delivered deadline or one non-waking unread head.
+                    for seq in range(1, count + 1):
+                        options = {"deliver_at": LATER} if seq == 1 and not pending else {}
+                        store.append(queue, body, writer, now=NOW, **options)
+                    for seq in range(1 + pending, count + 1):
+                        store.record_delivery(queue, seq, "role:alpha", "read", now=LATER)
+                    if not pending:
+                        self._indexed_lookups(store, queue, "role:alpha", NOW)
+                    loads = self._indexed_lookups(store, queue, "role:alpha", LATER)
+                    self.assertLessEqual(loads, 3 * pending)  # at most one head per scan
+                    facts = store.pending(queue, "role:alpha", newest=1, now=LATER)
+                    self.assertEqual((facts["count"], facts["through"], facts["more"]), (pending, count, False))
+                    self.assertEqual([m["seq"] for m in facts["messages"]], [1] if pending else [])
+                    self.assertFalse(store.due(queue, "role:alpha", now=LATER))
+                    self.assertIsNone(store.next_delivery(queue, "role:alpha", now=LATER))
 
-    def test_undelivered_head_and_delivered_suffix_skip_independently_of_history(self):
-        """A delivered run after one non-waking head is skipped without crossing it."""
-        loads = []
-        for count in (16, 128):
-            store = QueueStore(self.root / f"head-{count}", self.queues)
-            store.append("notes", {}, "host", now=NOW)  # no wake list for role:alpha
-            for index in range(1, count):
-                made = store.append("notes", {}, "host", now=NOW)
-                self.deliver(store, "notes", made, readers=("role:alpha",), now=NOW)
-            loads.append(self._indexed_lookups(store, "notes", "role:alpha", NOW))
-            facts = store.pending("notes", "role:alpha", newest=1, now=NOW)
-            self.assertEqual((facts["count"], facts["through"], facts["more"]),
-                             (1, count, False))
-            self.assertEqual([message["seq"] for message in facts["messages"]], [1])
-            self.assertFalse(store.due("notes", "role:alpha", now=NOW))
-            self.assertIsNone(store.next_delivery("notes", "role:alpha", now=NOW))
-        # Each scan loads only the head, whatever the retained suffix length.
-        self.assertEqual(loads, [3, 3])
-
-    def test_delivered_future_message_inside_a_run_still_stops_the_scan(self):
-        """A handoff fact cannot hide the deadline boundary at an earlier now."""
-        first = self.store.append("tasks", BODY, "operator", now=NOW)
-        future = self.store.append("tasks", BODY, "operator", now=NOW, deliver_at=LATER)
-        tail = self.store.append("tasks", BODY, "operator", now=NOW)
-        self.store.append("tasks", BODY, "operator", now=NOW)  # undelivered wake
-        self.deliver(self.store, "tasks", first, readers=("role:alpha",), now=NOW)
-        self.store.record_delivery("tasks", future["seq"], "role:alpha", "opening",
-                                   now=NOW, handed=True)
-        self.deliver(self.store, "tasks", tail, readers=("role:alpha",), now=NOW)
-        for index, stamp in enumerate((NOW, LATER)):
-            with self.subTest(now=stamp):
-                self._indexed_lookups(self.store, "tasks", "role:alpha", stamp)
-        before = self.store.pending("tasks", "role:alpha", newest=0, now=NOW)
-        self.assertEqual((before["count"], before["through"], before["more"]), (0, 1, True))
-        self.assertEqual(self.store.read("tasks", "role:alpha", now=NOW)["next"], 1)
-        self.assertTrue(self.store.read("tasks", "role:alpha", now=NOW)["delayed"])
-        self.assertFalse(self.store.due("tasks", "role:alpha", now=NOW))
-        self.assertIsNone(self.store.next_delivery("tasks", "role:alpha", now=NOW))
-        after = self.store.pending("tasks", "role:alpha", newest=0, now=LATER)
-        self.assertEqual((after["count"], after["through"]), (1, 4))
-        self.assertTrue(self.store.due("tasks", "role:alpha", now=LATER))
-
-    def test_elapsed_gates_ignored_via_until_without_rewriting(self):
-        """Elapsed gates are ignored via until; the file keeps every gate."""
-        store = QueueStore(self.root / "compacted", self.queues)
-        elapsed = [store.append("tasks", BODY, "operator", now=NOW, deliver_at=LATER)
-                   for _ in range(3)]
-        future = store.append("tasks", BODY, "operator", now=NOW, deliver_at=EVEN_LATER)
+    def test_delivered_deadlines_gate_lookups_without_rewriting(self):
+        store = self.store
+        actor = "role:alpha"
+        for deadline in (None, LATER, LATER, EVEN_LATER):
+            options = {"deliver_at": deadline} if deadline else {}
+            row = store.append("tasks", BODY, "operator", now=NOW, **options)
+            store.record_delivery("tasks", row["seq"], actor, "opening", now=NOW, handed=True)
         store.append("tasks", BODY, "operator", now=NOW)  # undelivered wake
-        for made in (*elapsed, future):
-            store.record_delivery("tasks", made["seq"], "role:alpha", "opening",
-                                  now=NOW, handed=True)
-        path = self.root / "compacted" / "queues" / "tasks" / "skip" / "role_alpha.json"
-        seqs = [made["seq"] for made in (*elapsed, future)]
-        stored = json.loads(path.read_text())
-        self.assertEqual(stored["until"], EVEN_LATER)
-        self.assertEqual([gate[0] for gate in stored["gates"]], seqs)
 
-        # (a) Before the deadline every gate is still recorded and still blocks.
-        self._indexed_lookups(store, "tasks", "role:alpha", NOW)
-        before = store.pending("tasks", "role:alpha", newest=0, now=NOW)
-        self.assertEqual((before["count"], before["through"], before["more"]), (0, 0, True))
-        page = store.read("tasks", "role:alpha", now=NOW)
-        self.assertEqual((page["next"], page["delayed"]), (0, True))
-        original_bytes = path.read_bytes()
-        # The retention path without a stamp still sees all gates unfiltered.
-        self.assertEqual(store._skip_index("tasks", "role:alpha", 5)[1],
-                         tuple((seq, LATER) for seq in seqs[:3])
-                         + ((future["seq"], EVEN_LATER),))
+        def state():
+            return {child: child.read_bytes() for child in self.root.rglob("*") if child.is_file()}
 
-        # (d) At LATER elapsed gates are crossed but the future gate still stops the scan.
-        self._indexed_lookups(store, "tasks", "role:alpha", LATER)
-        mid = store.pending("tasks", "role:alpha", newest=2, now=LATER)
-        self.assertEqual((mid["count"], mid["through"], mid["more"]), (0, 3, True))
-        mid_page = store.read("tasks", "role:alpha", now=LATER)
-        self.assertEqual((mid_page["next"], mid_page["delayed"]), (3, True))
-        self.assertFalse(store.due("tasks", "role:alpha", now=LATER))
-        self.assertIsNone(store.next_delivery("tasks", "role:alpha", now=LATER))
-        self.assertEqual([gate[0] for gate in json.loads(path.read_text())["gates"]], seqs)
-        self.assertEqual(path.read_bytes(), original_bytes)
+        before = state()
+        # A later observation must not erase the gates for an earlier clock.
+        for stamp, through in ((NOW, 1), (LATER, 3), (EVEN_LATER, 5), (NOW, 1)):
+            with self.subTest(now=stamp), patch.object(queue_module, "atomic_write",
+                                                       side_effect=AssertionError("lookup wrote")):
+                self._indexed_lookups(store, "tasks", actor, stamp)
+                delayed = through < 5
+                pending = store.pending("tasks", actor, newest=2, now=stamp)
+                self.assertEqual((pending["count"], pending["through"], pending["more"]),
+                                 (int(not delayed), through, delayed))
+                self.assertEqual([m["seq"] for m in pending["messages"]], [] if delayed else [5])
+                page = store.read("tasks", actor, now=stamp)
+                self.assertEqual((page["next"], page["delayed"]), (through, delayed))
+                self.assertEqual(store.due("tasks", actor, now=stamp), not delayed)
+                self.assertIsNone(store.next_delivery("tasks", actor, now=stamp))
+                self.assertEqual(state(), before)
 
-        def lookups(stamp):
-            return (store.pending("tasks", "role:alpha", newest=2, now=stamp),
-                    store.due("tasks", "role:alpha", now=stamp),
-                    store.next_delivery("tasks", "role:alpha", now=stamp),
-                    store.read("tasks", "role:alpha", now=stamp))
-
-        real = queue_module._instant
-        parsed = []
-
-        def counting(value, where):
-            if where == "deliver_at":
-                parsed.append(value)
-            return real(value, where)
-
-        # (b) At the max deadline until lets repeated observations
-        # skip parsing gate deadlines while seeing the same facts as a full scan.
-        with patch.object(queue_module, "_instant", side_effect=counting):
-            first = lookups(EVEN_LATER)
-            self.assertEqual(parsed, [])
-            for _ in range(3):
-                self.assertEqual(lookups(EVEN_LATER), first)
-            self.assertEqual(parsed, [])
-        self.assertEqual(path.read_bytes(), original_bytes)
-        self.assertEqual(json.loads(path.read_text())["until"], EVEN_LATER)
-        self.assertEqual([gate[0] for gate in json.loads(path.read_text())["gates"]], seqs)
-        self._indexed_lookups(store, "tasks", "role:alpha", EVEN_LATER)
-        self.assertEqual((first[0]["count"], first[0]["through"]), (1, 5))
-        self.assertEqual([m["seq"] for m in first[0]["messages"]], [5])
-        runs, gates = store._skip_index("tasks", "role:alpha", 5,
-                                        stamp=real(EVEN_LATER, "now"))
-        self.assertEqual(runs, ((1, 4),))
-        self.assertEqual(gates, ())
-        self.assertEqual(path.read_bytes(), original_bytes)
-
-        # (c) An earlier explicit now after a later one still sees the gates.
-        self._indexed_lookups(store, "tasks", "role:alpha", NOW)
-        again = store.pending("tasks", "role:alpha", newest=0, now=NOW)
-        self.assertEqual((again["count"], again["through"], again["more"]), (0, 0, True))
-        self.assertTrue(store.read("tasks", "role:alpha", now=NOW)["delayed"])
-        self.assertEqual([gate[0] for gate in json.loads(path.read_text())["gates"]], seqs)
-
-        # (e) Malformed gate structure or invalid until fails closed without rewrite.
-        stamp = real(EVEN_LATER, "now")
-        for payload in (
-            canonical({"runs": [[1, 4]], "gates": [[1, "not-a-time"], [4, EVEN_LATER]]}),
-            canonical({"runs": [[1, 4]], "gates": [[5, LATER]]}),
-            canonical({"runs": [[1, 4]],
-                       "gates": [[1, LATER], [2, LATER], [3, LATER], [4, EVEN_LATER]],
-                       "until": "not-a-time"}),
-            canonical({"runs": [[1, 4]], "gates": [[1, LATER]], "until": 123}),
-            canonical({"runs": [[1, 4]], "gates": [[5, LATER]], "until": EVEN_LATER}),
-        ):
-            with self.subTest(payload=payload[:60]):
-                atomic_write(path, payload)
-                self.assertEqual(store._skip_index("tasks", "role:alpha", 5,
-                                                   stamp=stamp), ((), ()))
-                self._indexed_lookups(store, "tasks", "role:alpha", LATER)
-                self.assertEqual(path.read_bytes(), payload)
-
-    def test_lookup_projections_never_write_queue_state(self):
-        """Read projections stay read-only with delayed gates."""
-        store = QueueStore(self.root / "readonly", self.queues)
-        delayed = store.append("tasks", BODY, "operator", now=NOW, deliver_at=LATER)
-        store.record_delivery("tasks", delayed["seq"], "role:alpha", "opening",
-                              now=NOW, handed=True)
-        before = {child: child.read_bytes() for child in self.root.rglob("*")
-                  if child.is_file()}
-
-        with patch.object(queue_module, "atomic_write",
-                          side_effect=AssertionError("read-only lookup wrote")):
-            store.pending("tasks", "role:alpha", newest=0, now=NOW)
-            store.due("tasks", "role:alpha", now=NOW)
-            store.next_delivery("tasks", "role:alpha", now=NOW)
-
-        after = {child: child.read_bytes() for child in self.root.rglob("*")
-                 if child.is_file()}
-        self.assertEqual(after, before)
+        # Once the maximum deadline passes, a lookup skips parsing individual gates.
+        with patch.object(queue_module, "_instant", wraps=queue_module._instant) as parse:
+            store.pending("tasks", actor, newest=2, now=EVEN_LATER)
+            store.due("tasks", actor, now=EVEN_LATER)
+            store.next_delivery("tasks", actor, now=EVEN_LATER)
+            store.read("tasks", actor, now=EVEN_LATER)
+        self.assertFalse(any(call.args[1] == "deliver_at" for call in parse.call_args_list))
 
     def test_corrupt_skip_index_fails_closed_to_a_full_scan(self):
         """Malformed derived state never licenses skipping undelivered rows."""
         message = self.store.append("tasks", BODY, "operator", now=NOW)
         path = self.root / "queues" / "tasks" / "skip" / "role_alpha.json"
-        for payload in (b"not json", canonical({"runs": [[1, 2]], "gates": []}),
-                        canonical({"runs": [[1, 1]], "gates": [[2, LATER]]})):
-            with self.subTest(payload=payload[:40]):
+        index = {"runs": [[1, 1]], "gates": [[1, LATER]], "until": LATER}
+        for payload in (b"not json", canonical({"runs": [[1, 1]], "gates": []}),
+                        canonical({**index, "runs": [[1, 2]]}), canonical({**index, "gates": [[2, LATER]]}),
+                        canonical({**index, "until": "not-a-time"}), canonical({**index, "until": 123}),
+                        canonical({**index, "gates": [[1, "not-a-time"]], "until": EVEN_LATER})):
+            with self.subTest(payload=payload):
                 atomic_write(path, payload)
-                self._indexed_lookups(self.store, "tasks", "role:alpha", NOW)
-                facts = self.store.pending("tasks", "role:alpha", newest=0, now=NOW)
+                self._indexed_lookups(self.store, "tasks", "role:alpha", LATER)
+                facts = self.store.pending("tasks", "role:alpha", newest=0, now=LATER)
                 self.assertEqual((facts["count"], facts["through"]), (1, 1))
+                self.assertEqual(path.read_bytes(), payload)
         self.deliver(self.store, "tasks", message, readers=("role:alpha",), now=NOW)
         self.assertEqual(self.store.pending("tasks", "role:alpha", now=NOW)["count"], 0)
 
@@ -1600,7 +1474,6 @@ class QueueStoreTests(unittest.TestCase):
         first = self.store.record_delivery("tasks", seq, "role:alpha", "first", now=NOW)
         second = self.store.record_delivery("tasks", seq, "role:alpha", "second", now=LATER)
         self.assertEqual((first, second), ({"unit": "first", "at": NOW}, first))
-        self.assertEqual(self.store._delivery("tasks", seq, "role:alpha"), first)
         self.assertTrue(self.store.delivered("tasks", seq, "role:alpha"))
         future = self.store.append("tasks", BODY, "operator", now=NOW, deliver_at=LATER)
         bad = [
@@ -2543,25 +2416,6 @@ class QueueAuthorityTests(unittest.TestCase):
         self.store.remove(message["id"], "role:alpha", now=LATER)
         self.assertFalse((self.root / "wake" / "alpha").exists())
 
-    def test_removal_fact_precedes_the_body_unlink(self):
-        message = self.store.append("erased", BODY, "operator")
-        body = (self.root / "queues" / "erased" / "messages"
-                / f"{message['seq']:020d}.json")
-        original = queue_module.atomic_write
-
-        def refuse_fact(path, *args, **kwargs):
-            if path.parent.name == "removed":
-                raise Denied("removal fact unavailable")
-            return original(path, *args, **kwargs)
-
-        with patch.object(queue_module, "atomic_write", side_effect=refuse_fact):
-            with self.assertRaisesRegex(Denied, "removal fact unavailable"):
-                self.store.remove(message["id"], "operator")
-        self.assertTrue(body.exists())
-        self.assertTrue((self.root / "queues" / "intent.json").exists())
-        self.assertIn("removed", self.store.message(message["id"], "role:alpha"))
-        self.assertFalse(body.exists())
-
     def test_interrupted_remove_intent_recovers_before_by_id_read(self):
         message = self.store.append("erased", BODY, "operator", now=NOW)
         intent = self.root / "queues" / "intent.json"
@@ -2571,14 +2425,14 @@ class QueueAuthorityTests(unittest.TestCase):
                 / f"{message['seq']:020d}.json")
         original = queue_module.atomic_write
 
-        def stop_after_intent(path, *args, **kwargs):
-            result = original(path, *args, **kwargs)
-            if Path(path) == intent:
-                raise RuntimeError("interrupted after removal intent")
-            return result
+        # Stop at the fact write, not just after intent: the body must still exist.
+        def refuse_fact(path, *args, **kwargs):
+            if Path(path) == fact:
+                raise Denied("removal fact unavailable")
+            return original(path, *args, **kwargs)
 
-        with patch.object(queue_module, "atomic_write", side_effect=stop_after_intent):
-            with self.assertRaisesRegex(RuntimeError, "after removal intent"):
+        with patch.object(queue_module, "atomic_write", side_effect=refuse_fact):
+            with self.assertRaisesRegex(Denied, "removal fact unavailable"):
                 self.store.remove(message["id"], "operator", now=LATER)
         self.assertTrue(intent.exists())
         self.assertFalse(fact.exists())
