@@ -573,6 +573,12 @@ The pooled median rose from 0.05 to 0.06 seconds, but the direction reversed
 between runs. This small comparison does not establish a consistent change
 in wake cost or measure provider requests or probe cleanup.
 
+The same settled command on the current tree (`de9068d1`, Linux per-PID,
+2 projects, 50 retained messages, 2 s windows, 3 repeats) observed steady
+state in every scenario: idle samples were 0.00 CPU seconds in all repeats
+and one-change samples were 0.06, 0.04, 0.04 (median 0.04). Idle daemon cost
+remains below timer resolution at this scale.
+
 ### Stage boundaries
 
 | Stage | Kernel work | Moves to userland | Deleted when done |
