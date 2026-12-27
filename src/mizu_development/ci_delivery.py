@@ -38,7 +38,9 @@ def _ensure_index(shared):
         return
     if raw is not None:
         raise Denied("Invalid CI delivery reference index")
-    for row in _registrations(shared.root, Scan(shared.root)):
+    from . import project_config
+
+    for row in _registrations(shared.root, Scan(shared.root), deployment=project_config):
         if not isinstance(row, str):
             for entry in row['manifests'].get(FAMILY, ()):
                 _pin(shared, row['run'], entry['record_id'])
