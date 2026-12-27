@@ -348,13 +348,14 @@ def _coverage_state(context, waits, *, register):
             refused.append(entry["id"])
             continue
         item = context.project.work_items.get(entry["id"])
-        if item["status"] == "blocked" and item.get("wait") == wait:
+        if (register and item["status"] == "blocked" and item["rev"] == entry["rev"] + 1
+                and item.get("wait") == wait):
             # Already registered: the item's revision moved with the wait.
             waiting.append(entry["id"])
             continue
-        if item["status"] in lifecycle.TERMINALS or item["status"] == "blocked":
-            # A finished item takes no wait, and a blocked item carries
-            # another wait that only its holder may replace.
+        if (item["status"] in lifecycle.TERMINALS or item["status"] == "blocked"
+                or lifecycle.held_open_by_other(item, context.role.name)):
+            # Automatic reopening may reserve an open item for its holder.
             refused.append(entry["id"])
             if not register:
                 raise Denied(f"Covered work item {entry['id']} cannot take the CI wait")

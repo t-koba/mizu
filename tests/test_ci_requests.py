@@ -1585,46 +1585,42 @@ class CiRequestTests(PublicationFixture):
             ci_requests.check_coverage_size(pinned)
 
     def test_covering_work_items_is_refused_before_a_run_is_spent(self):
-        def stale():
-            item = self.covered_item()
-            return {**item, "rev": item["rev"] + 1}
+        ctx = self.context(runs(), poll_enabled=True)
+        store = self.project.work_items
+        item = self.covered_item()
+        dropped = self.covered_item("dropped")
+        dropped["rev"] = store.transition(dropped["id"], expected_rev=1, status="dropped",
+                                          actor="worker", reason="not needed")["rev"]
+        blocked = self.covered_item("blocked")
+        blocked["rev"] = store.transition(blocked["id"], expected_rev=1, status="blocked",
+                                          actor="worker", wait={"kind": "code_change"})["rev"]
+        for name, caller, entry in (
+                ("unknown", ctx, dict(item, id="wi_" + "0" * 32)),
+                ("stale", ctx, dict(item, rev=2)),
+                ("dropped", ctx, dropped), ("blocked", ctx, blocked),
+                ("no grant", self.context(runs(), poll_enabled=True, drop=("work_items_transition",)), item),
+                ("no polling", self.context(runs()), item)):
+            with self.subTest(case=name), self.assertRaises(Denied):
+                self.request_covered(caller, [entry])
+        self.assertEqual(self.request_records(), [])
 
-        def dropped():
-            item = self.covered_item("dropped")
-            self.project.work_items.transition(item["id"], expected_rev=item["rev"],
-                                               status="dropped", actor="worker", reason="not needed")
-            return item
-
-        def blocked():
-            item = self.covered_item("blocked")
-            self.project.work_items.transition(item["id"], expected_rev=item["rev"],
-                                               status="blocked", actor="worker",
-                                               wait={"kind": "code_change"})
-            return item
-
-        cases = (
-            # name, runtime settings, covered entry, also checks the outcome
-            ("unknown item", {"poll_enabled": True},
-             lambda: {"id": "wi_" + "0" * 32, "rev": 1, "checks": ["unit"]}, True),
-            ("stale revision", {"poll_enabled": True}, stale, False),
-            ("work item capability", {"poll_enabled": True,
-                                      "drop": ("work_items_transition",)},
-             self.covered_item, False),
-            ("automatic CI polling", {}, self.covered_item, False),
-            ("dropped item", {"poll_enabled": True}, dropped, True),
-            ("blocked item", {"poll_enabled": True}, blocked, True),
-        )
-        for name, settings, entry, checks_outcome in cases:
-            with self.subTest(case=name):
-                self.setUp()
-                ctx = self.context(runs(), **settings)
-                with self.assertRaises(Denied):
-                    self.request_covered(ctx, [entry()])
-                identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-                store = CiRequests(self.project.root)
-                self.assertIsNone(store.dispatched(identity))
-                if checks_outcome:
-                    self.assertIsNone(store.outcome(identity))
+        # The same blocked item becomes open, but only for its holder.
+        project = ctx.project
+        (project.workspace / "change.txt").write_text("changed")
+        snapshots = project.snapshots
+        snapshots.publish(snapshots.create(snapshots.capture_files(project.workspace),
+                          goal="Goal", state="State", run=None, outcome="wait", summary="Changed"))
+        project.prepare_queues("worker")
+        opened = store.get(blocked["id"])
+        self.assertEqual((opened["status"], opened["holder"]), ("open", "worker"))
+        coverage = [item, dict(blocked, rev=opened["rev"])]
+        other = self.context_for_request_role(ctx, "reviewer")
+        other.role = dataclasses.replace(other.role, capabilities=(*other.role.capabilities, "work_items_transition"))
+        with self.assertRaisesRegex(Denied, opened["id"]):
+            self.request_covered(other, coverage)
+        self.assertEqual(self.request_records(), [])
+        result = self.request_covered(ctx, coverage)
+        self.assertEqual(result["coverage"]["registered"], [item["id"], opened["id"]])
 
     def test_replay_keeps_coverage_and_holder_decision(self):
         for resumed in (False, True):

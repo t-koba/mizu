@@ -988,10 +988,11 @@ new dispatch entry.
 A CI request may cover work items. `vcs_request` takes an optional `covered`
 list of at most 16 entries, each naming a work item, the revision it is
 covered at, and the checks whose result settles it. The covered items are
-validated before the provider is called, so an unknown item, a stale
-revision, or an item that cannot take the wait never spends a run, and the
-request's durable record keeps the covered set, so the request's wall time is
-attributable to what it covered.
+checked before dispatch. An unknown item, a stale revision, a blocked or
+finished item, or an open item reserved for another holder stops the entire
+request before it spends a run. This check does not lock items during the
+provider call: registration still checks each revision. The durable request
+keeps the covered set for wall-time attribution.
 After at least one validated run is recorded, the product registers the same
 receipt-pinned CI wait on each covered item. The item becomes `blocked`, and
 its holder keeps the completion decision, green or red. All listed checks must

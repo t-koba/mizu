@@ -64,8 +64,12 @@ def successor(current, status, actor, holder, reason, *, stamp=None):
     return record
 
 
+def held_open_by_other(item, actor):
+    return item["status"] == "open" and item["holder"] not in (None, actor)
+
+
 def _check_open_holder(previous, actor):
-    if previous["status"] == "open" and previous["holder"] not in (None, actor):
+    if held_open_by_other(previous, actor):
         raise Denied("Held-open work belongs to its holder")
 
 
