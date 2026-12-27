@@ -415,6 +415,38 @@ capabilities = ["read", "edit", "finish"]
         Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
         self.assertEqual(live.read_text(), "VALUE = left\n")
 
+    def test_async_draft_reports_parent_divergence_before_replay(self):
+        config = self.draft_config()
+        child_started = threading.Event()
+        parent_changed = threading.Event()
+        live = self.project.workspace / "app.py"
+
+        def work(ctx, *_):
+            if ctx.role.name == "left":
+                child_started.set()
+                self.assertTrue(parent_changed.wait(timeout=10))
+                before = ctx.handle("read", {"path": "app.py"})
+                self.assertEqual(before["text"], "VALUE = 2\n")
+                ctx.handle("edit", dict(path="app.py", content_id=before["content_id"],
+                                         match="VALUE = 2", replacement="VALUE = child"))
+                return
+
+            started = ctx.handle("child", {"mode": "draft", "roles": ["left"],
+                                           "request": "Suggest a value", "async_mode": True})
+            self.assertTrue(child_started.wait(timeout=10))
+            before = ctx.handle("read", {"path": "app.py"})
+            ctx.handle("edit", dict(path="app.py", content_id=before["content_id"],
+                                     match="VALUE = 2", replacement="VALUE = parent"))
+            parent_changed.set()
+            result = ctx.handle("draft_join", {"job_id": started["job_id"]})
+            self.assertEqual(result["conflicts"], ["app.py"], result)
+            self.assertEqual(live.read_text(), "VALUE = parent\n")
+            with self.assertRaisesRegex(Denied, "changed"):
+                ctx.handle("edit", result["answers"][0]["edits"][0])
+
+        Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(live.read_text(), "VALUE = parent\n")
+
     def test_bounded_seal_abandons_pending_async_drafts(self):
         self.check_abandonment(bounded=True)
 

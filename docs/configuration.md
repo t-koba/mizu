@@ -2337,7 +2337,8 @@ records may remain as evidence but no edits are returned. There is no live
 workspace loan to recover. Retrying captures fresh input.
 
 The result contains `snapshot`, `roles`, ordered `answers` and `conflicts`
-(sorted paths edited by multiple returned drafts, even for disjoint lines).
+(sorted paths edited by multiple returned drafts or changed/unavailable in the
+parent workspace since the captured input, even for disjoint lines).
 Only a completed child with confirmed driver teardown returns `edits`, the
 ordered `mizu_edit` arguments also recorded in its `child.json`. Each path
 must match the input manifest exactly. The sum of canonical JSON bytes of

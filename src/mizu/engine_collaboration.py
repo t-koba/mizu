@@ -79,13 +79,30 @@ class _Draft(NamedTuple):
             deliver_children(parent, self.task, replies, job_id=job_id, abandoned=True)
 
 
-def _draft_response(snapshot, roles, results):
+def _draft_response(snapshot, roles, results, parent=None):
     response = {"snapshot": snapshot, "roles": roles, "answers": results}
-    seen, conflicts = set(), set()
+    seen, conflicts, bases = set(), set(), {}
     for answer in results:
-        paths = {edit["path"] for edit in answer.get("edits", ())}
+        paths = set()
+        for edit in answer.get("edits", ()):
+            path = edit["path"]
+            paths.add(path)
+            # Later edits to this path carry intermediate, not captured, ids.
+            bases.setdefault(path, edit["content_id"])
         conflicts.update(seen & paths)
         seen.update(paths)
+    if parent is not None:
+        from .errors import MizuError
+        from .workspace_reads import op_read
+
+        for path, content_id in bases.items():
+            try:
+                current = op_read(parent, {"path": path})["content_id"]
+            except (MizuError, OSError):
+                conflicts.add(path)
+            else:
+                if current != content_id:
+                    conflicts.add(path)
     response["conflicts"] = sorted(conflicts)
     return response
 
@@ -214,7 +231,7 @@ class EngineCollaborationMixin:
         if mode.live:
             return results[0]
         if mode.draft:
-            return _draft_response(snap["id"], [r.name for r in roles], results)
+            return _draft_response(snap["id"], [r.name for r in roles], results, parent)
         return {"snapshot": snap["id"], "roles": [r.name for r in roles], "answers": results}
 
     def _start_draft(self, parent, mode, roles, task):
@@ -254,7 +271,7 @@ class EngineCollaborationMixin:
             results = deliver_children(parent, job.task, replies, job_id=job_id)
             for result in results:
                 observe_child(parent, result)
-            return _draft_response(job.snapshot, job.roles, results)
+            return _draft_response(job.snapshot, job.roles, results, parent)
 
     def _run_child(self, parent, role, task, snap, run_dir, mode, *, identity=None, context_sink=None,
                    draft_cancel=None):
