@@ -68,6 +68,18 @@ def _start_time(run, started, clock):
     return start
 
 
+def isolated_child_start(directory):
+    """A child with no live loan owns only a disposable input copy."""
+    started = read_json(directory / "started.json", None, max_bytes=RUN_BYTES)
+    if not isinstance(started, dict) or "workspace" in started or "delegation" in started:
+        return False
+    try:
+        _start_time(directory.name, started, time.time())
+        return run_id(started["parent_run"]) != directory.name
+    except (ValueError, KeyError, TypeError, Denied, OverflowError):
+        return False
+
+
 def require_unit_start(started, run, role, snapshot=None):
     """Only a valid top-level start can establish workspace ownership."""
     try:

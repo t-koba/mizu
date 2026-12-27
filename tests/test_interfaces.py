@@ -15,7 +15,7 @@ from support import Fixture, ScriptDriver, ROOT
 from mizu.bridge import Bridge, connect as bridge_connect
 from mizu.editor import Capsule, export, serve
 from mizu.errors import Denied, ProtocolError, ModelFailure
-from mizu.fs import canonical, read_json, write_json
+from mizu.fs import canonical, now, read_json, write_json
 from mizu.pi import PiDriver
 from mizu.process import Result
 from mizu.report import publish
@@ -393,6 +393,20 @@ class OperationsTests(Fixture):
         audit = self.project.root / result["audit"]
         self.assertTrue(audit.is_file())
         self.assertIn("applied_at", json.loads(audit.read_text()))
+
+    def test_prune_reclaims_interrupted_child_copy_without_retiring_evidence(self):
+        parent = Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")["run"]
+        child = self.project.root / "runs" / ("c" * 32)
+        copy = child / "input"
+        copy.mkdir(parents=True)
+        start = {"run": child.name, "parent_run": parent, "role": "helper", "profile": "alternate",
+                 "snapshot": self.project.snapshots.get()["id"], "started_at": now()}
+        write_json(child / "started.json", start)
+        self.assertEqual(prune(self.project)["reproducible_inputs"], [f"runs/{child.name}/input"])
+        self.assertTrue(copy.exists())
+        prune(self.project, apply=True)
+        self.assertFalse(copy.exists())
+        self.assertEqual(read_json(child / "started.json"), start)
 
     def test_prune_artifact_retention_is_explicit(self):
         snap = self.project.snapshots.get()

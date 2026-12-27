@@ -898,6 +898,9 @@ raw/`.gz` logs older than `event_log_retention_days`, and expired shared web cac
 (`[web] cache_seconds`, `retrieved_epoch` or mtime fallback). These clocks use
 file mtime unless stated; gzip preserves it. They do not expire lifecycle records
 individually. Keeping a run component does not disable its log/input cleanup.
+Under workspace and role exclusions, prune can also reclaim the private input
+copy of an isolated child interrupted before a terminal record was written.
+This discards any undelivered draft changes, not the run evidence.
 
 ### Automatic run retention
 

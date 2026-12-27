@@ -24,7 +24,7 @@ from pathlib import Path
 from .delegation_jobs import DelegationJobs
 from .admission import check_slot_exclusions, role_exclusions
 from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_BYTES
-from .run_records import RUN_RECORDS
+from .run_records import RUN_RECORDS, isolated_child_start
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, path_present, read_json,
@@ -610,7 +610,8 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
             if run_dir.name in settlement_pins:
                 continue
             if (not limited and (run_dir / "input").is_dir()
-                    and any((run_dir / name).exists() for name in RUN_RECORDS)):
+                    and (any((run_dir / name).exists() for name in RUN_RECORDS)
+                         or isolated_child_start(run_dir))):
                 candidates.append(run_dir / "input")
             raw, compressed = _event_log_paths(run_dir)
             for path in raw:
