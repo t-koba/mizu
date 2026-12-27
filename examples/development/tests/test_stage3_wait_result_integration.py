@@ -114,7 +114,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertIsNone(shared._read(shared.record_name(source_id), ci_waits.RECORD_BYTES))
         self.assertEqual(self.queues.pending(QUEUE, principal)["count"], 1)
 
-        delivery = self._context("reviewer", ("queues",)).dispatch("message_read", {"id": row["id"]})
+        delivery = self.role_context("reviewer", ("queues",)).dispatch("message_read", {"id": row["id"]})
         token = delivery["ack_token"]
         self.assertTrue(token)
         self.assertEqual(self.queues.pending(QUEUE, principal)["count"], 1)  # no ack: retry the result
