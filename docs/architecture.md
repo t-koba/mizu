@@ -1223,7 +1223,10 @@ fan-out stays bounded by `parallel_consults` and shares the daily budget;
 answers fail independently and cannot edit code. Synchronous children execute
 inline unless there are multiple parallel answers. Isolated calls use a fresh
 context with the configured runtime policy, never caller-local lock reuse. Delegation retains the caller's
-workspace lock throughout the join, preserving one writer.
+workspace lock throughout the join, preserving one writer. The caller and
+its delegates share a spend ledger. Each request checks the current aggregate
+and delegated wrap-up allowances under the same lock as daily admission and
+debit, not against a balance sampled when the bridge call arrived.
 Delegation results and retained child records report `status = "bounded"` for a
 bounded child seal or typed local exhaustion, with the host-known `bound`
 (`requests`, `tools`, `deadline`, `drain`, or `authority`) when present. Other

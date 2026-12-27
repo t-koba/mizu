@@ -136,6 +136,7 @@ class Hooks:
     model_evidence: Callable[[], dict | None]
     write_json: Callable[[Path, dict], None]
     read_request_count: Callable[[], int]
+    wrap_up_request_used_limit: Callable[[], tuple[int, int]]
     add_tool_count: Callable[[int], int]
     add_request_count: Callable[[int], int]
     add_wrap_up_requests: Callable[[bool], None]
@@ -160,8 +161,6 @@ class Limits:
     """Effective per-run limits and fixed evidence-memory bounds."""
     requests: int
     tools: int
-    wrap_up_requests_used: int
-    wrap_up_requests_limit: int
     engine_tool_invocations: int
     engine_tool_id: int
 
@@ -400,13 +399,16 @@ def _budget(inputs: ProtocolInputs) -> dict:
                     fields.bound_hit.set("requests")
                     fields.request_admission_refused.set(True)
                     raise DeadlineWrapUp("Per-run provider request budget exhausted")
-                if over and limits.wrap_up_requests_used >= limits.wrap_up_requests_limit:
-                    if bound == "drain":
-                        raise DrainYieldExceeded("Drain wrap-up request allowance exhausted")
-                    if bound == "deadline":
-                        raise RunDeadlineExceeded("Deadline wrap-up request allowance exhausted")
-                    fields.request_bound_exhausted.set(True)
-                    raise RequestYieldExceeded("Per-run provider request budget exhausted")
+                if over:
+                    # Other contexts can spend between dispatch and admission.
+                    used, limit = state.hooks.wrap_up_request_used_limit()
+                    if used >= limit:
+                        if bound == "drain":
+                            raise DrainYieldExceeded("Drain wrap-up request allowance exhausted")
+                        if bound == "deadline":
+                            raise RunDeadlineExceeded("Deadline wrap-up request allowance exhausted")
+                        fields.request_bound_exhausted.set(True)
+                        raise RequestYieldExceeded("Per-run provider request budget exhausted")
                 try:
                     Budget(state.budget.root, state.budget.daily,
                            state.budget.retention_days, state.budget.shared_daily,

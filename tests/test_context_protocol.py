@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from support import Fixture
 from mizu import context_protocol, runtime
-from mizu.errors import Cancelled, Denied, RunDeadlineExceeded
+from mizu.errors import Cancelled, Denied, RequestYieldExceeded, RunDeadlineExceeded
 
 
 class ProtocolOwnerTests(Fixture):
@@ -43,6 +43,21 @@ class ProtocolOwnerTests(Fixture):
         self.assertEqual(inputs.state.fields.bound_hit.get(), "tools")
         inputs.state.fields.bound_hit.set(None)
         self.assertIsNone(ctx.bound_hit)
+
+    def test_wrap_up_admission_rechecks_the_shared_pool_after_dispatch(self):
+        parent = self.context()
+        child = self.context("searcher", spend_from=parent)
+        for ctx in (parent, child):
+            ctx.bound_hit = "requests"
+            ctx.wrap_up_attempted = True
+        parent.request_count = self.config.limits.requests_per_run
+        parent.wrap_up_requests = self.config.limits.wrap_up_requests - 1
+        # Dispatch both calls before either takes the shared admission lock.
+        pending = child._protocol_inputs("_budget", {"sequence": 1})
+        parent.handle("_budget", {"sequence": 1})
+        with self.assertRaises(RequestYieldExceeded):
+            context_protocol.handle(pending)
+        self.assertEqual(parent.delegated_wrap_up_requests, 0)
 
     def test_every_gate_precedes_the_protocol_owner(self):
         ctx = self.context()

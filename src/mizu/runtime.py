@@ -337,7 +337,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
     def _protocol_inputs(self, operation: str, arguments: dict) -> context_protocol.ProtocolInputs:
         """Compose one host call's inputs from live gate and state holders."""
         config, spend_role = self.config, self.spend_role or self.role
-        used, limit = self._wrap_up_request_used_limit()
         fields = context_protocol.Fields(
             request_failure_pending=_state_field(self, "request_failure_pending"),
             check_steer_seen=_state_field(self, "check_steer_seen", ()),
@@ -368,6 +367,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             model_evidence=lambda: getattr(self, "model_evidence", None),
             write_json=write_json,
             read_request_count=lambda: self.request_count,
+            wrap_up_request_used_limit=self._wrap_up_request_used_limit,
             add_tool_count=lambda delta: _bump_counter(self, "tool_count", delta),
             add_request_count=lambda delta: _bump_counter(self, "request_count", delta),
             add_wrap_up_requests=lambda delegated: _bump_wrap_up_requests(self, delegated),
@@ -386,8 +386,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         limits = context_protocol.Limits(
             requests=role_requests_per_run(config, spend_role),
             tools=role_tools_per_run(config, spend_role),
-            wrap_up_requests_used=used,
-            wrap_up_requests_limit=limit,
             engine_tool_invocations=MAX_ENGINE_TOOL_INVOCATIONS,
             engine_tool_id=MAX_ENGINE_TOOL_ID,
         )
