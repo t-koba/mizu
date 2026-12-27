@@ -126,6 +126,14 @@ def _mount(raw: Any, where: str) -> MountRule:
     return MountRule(mode=mode, when=MappingProxyType(equalities))
 
 
+def valid_staged_paths(paths: Any) -> bool:
+    """Shared wire shape for declarations and recorded execution grants."""
+    return (isinstance(paths, list) and len(paths) <= MAX_STAGED_PATHS
+            and all(isinstance(path, str) and len(path) <= MAX_STRING
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", path) for path in paths)
+            and len(set(map(Path, paths))) == len(paths))
+
+
 def parse_persistent(raw: Any) -> Mapping[str, PersistentDirectory]:
     """Validate all declared persistent directories; refuse the set on error."""
     if not isinstance(raw, Mapping):
@@ -158,12 +166,9 @@ def parse_persistent(raw: Any) -> Mapping[str, PersistentDirectory]:
         mounts = tuple(_mount(rule, f"{where}.mounts[{index}]")
                        for index, rule in enumerate(raw_mounts))
         paths = spec.get("paths", [])
-        if not isinstance(paths, list) or len(paths) > MAX_STAGED_PATHS:
-            raise ConfigError(f"{where}.paths must list at most {MAX_STAGED_PATHS} paths")
-        if (any(not isinstance(path, str) or len(path) > MAX_STRING
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", path)
-                for path in paths) or len(set(map(Path, paths))) != len(paths)):
-            raise ConfigError(f"{where}.paths must be unique top-level directory names")
+        if not valid_staged_paths(paths):
+            raise ConfigError(f"{where}.paths must list at most {MAX_STAGED_PATHS} paths "
+                              "with unique top-level directory names")
         if paths:
             if any(item.paths for item in result.values()):
                 raise ConfigError("Only one persistent directory may stage paths")

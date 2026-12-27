@@ -142,21 +142,18 @@ class ScratchTests(Fixture):
         # Same request in one run remains one demand, not a cross-job cache hit.
         self.assertEqual(self.submit(ctx)['id'], first['id'])
 
-    def test_legacy_record_without_staged_set_records_it_at_execution(self):
+    def test_unstaged_request_cannot_acquire_or_share_declared_storage(self):
         ctx = self.context()
         job = self.submit(ctx)
-        path = check_jobs.root(self.project) / job['id'] / 'job.json'
-        record = read_json(path)
+        record = check_jobs.read(self.project, job['id'])
         record.pop('staged_paths')
         record['shared_key'] = 'a' * 64
-        write_json(path, record)
-        self.assertTrue(check_jobs.reusable(record))
-        self.assertEqual(self.run_job()['status'], 'completed')
-        stored = check_jobs.read(self.project, job['id'])
-        self.assertEqual(stored['staged_paths'], ['target', 'cache'])
-        self.assertIsNone(stored['shared_key'])
-        self.assertFalse(check_jobs.reusable(stored))
+        check_jobs.write_job(self.project, job['id'], record)
         self.assertFalse(check_jobs.available(ctx))
+        with self.assertRaises(Denied):
+            check_jobs.join(self.context(), job['id'])
+        self.assertEqual(self.run_job()['status'], 'refused')
+        self.assertFalse(self.cache.exists())
 
     def test_cache_lock_precedes_slot_and_does_not_block_unrelated_work(self):
         scratch = self.submit()
@@ -319,16 +316,16 @@ class ScratchTests(Fixture):
         check_jobs.result(ctx, job['id'])
         self.assertIsNone(ctx.verification)
 
-    def test_legacy_scratch_records_refuse_malformed_or_acceptance_fields(self):
+    def test_staged_records_refuse_malformed_or_acceptance_fields(self):
         job = self.submit()
         path = check_jobs.root(self.project) / job['id'] / 'job.json'
         record = read_json(path)
-        for changes in [{'scratch_paths': 'target'}, {'scratch_paths': ['target', 'target']},
-                        {'scratch_paths': [False]}, {'scratch_paths': ['name' + str(i) for i in range(33)]},
-                        {'scratch_paths': ['x' * 256]}, {'kind': 'verify'},
+        for changes in [{'staged_paths': 'target'}, {'staged_paths': ['target', 'target']},
+                        {'staged_paths': [False]}, {'staged_paths': ['name' + str(i) for i in range(33)]},
+                        {'staged_paths': ['x' * 256]}, {'kind': 'verify'},
                         {'shared_key': 'a' * 64}, {'acceptance_scope': {}}]:
             with self.subTest(changes=changes), self.assertRaises(acceptance.InvalidProducer):
-                write_json(path, {**record, 'scratch_paths': ['target'], **changes})
+                write_json(path, {**record, **changes})
                 acceptance.read_job(self.project, job['id'])
         write_json(path, record)
 

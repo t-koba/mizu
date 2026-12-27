@@ -147,12 +147,8 @@ def read_job(project, job_id):
             raise InvalidProducer(job_id, 'job_schema')
     scratch = job.get('scratch_paths', [])
     staged = job.get('staged_paths', [])
-    def _bad_names(names):
-        return (not isinstance(names, list) or len(names) > 32
-                or any(not isinstance(name, str) or len(name) > 255
-                       or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) for name in names)
-                or len(set(names)) != len(names))
-    if (_bad_names(scratch) or _bad_names(staged)
+    from .kernel.persistence import valid_staged_paths
+    if (not valid_staged_paths(scratch) or not valid_staged_paths(staged)
             or (scratch or staged) and (job.get('kind') != 'experiment' or job.get('shared_job')
                             or job.get('shared_key') is not None or job.get('acceptance_scope') is not None)):
         raise InvalidProducer(job_id, 'job_schema')

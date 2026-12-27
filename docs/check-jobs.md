@@ -65,7 +65,10 @@ Both `experiment` (`mode=async`) and `check_job` (`action=start` with
 `script`, `commands` or `batch_name`) stage under the existing grants.
 Paths are configured top-level artifact directories, not host paths; every
 granted path must be snapshot-excluded. The staged set is recorded on the
-job and in command evidence, and staged jobs never share results.
+job and in command evidence, and staged jobs never share results. With
+experiment staging enabled, unstaged experiments are not offered for joining;
+a queued request whose recorded set differs from the grant is refused, not
+silently given access to stored files.
 Synchronous experiments and `exec` never stage stored directories, and a
 source receipt excludes staging exactly as before. This grants no new
 execution authority.

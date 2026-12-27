@@ -346,7 +346,7 @@ def cache_guard(project, *, blocking=True, job=None):
     if job is None:
         required = project.config.staged_paths('verify')
     else:
-        required = (job.get('kind') == 'experiment' and project.config.staged_paths('experiment')
+        required = (job.get('staged_paths')
                     or 'cache_request' in job
                     or job.get('kind') == 'verify' and project.config.staged_paths('verify'))
     if not required:
@@ -670,7 +670,9 @@ def available(context, *, validate=True, discovery=None):
         return []
     key = execution_key(context.config)
     discovery = _discovery(context.project, discovery)
+    staged = context.config.staged_paths('experiment')
     candidates = [j for j in discovery[0].values() if reusable(j)
+                  and not (staged and j.get('kind') == 'experiment')
                   and j.get('environment') is not None and j.get('execution') == key]
     if not candidates:
         return []
@@ -1929,10 +1931,10 @@ def _execute(project, job, stop, sandbox_factory, slot):
     if prepared is not None:
         return prepared
     cache = cache_base(project, execution=job['execution'])
-    workspace, staged, results, record = _execute_run(
+    workspace, results, record = _execute_run(
         project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested)
     return _execute_finalize(project, job, stop, cache, workspace, record, results,
-                             staged, cancel_requested, staged_failed)
+                             cancel_requested, staged_failed)
 
 
 def _execute_prepare(project, job, cancel_requested, finalize, refuse):
@@ -1959,6 +1961,8 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
     current_execution = execution_key(project.config)
     if job['execution'] != current_execution:
         changed.append(('execution configuration', job['execution'], current_execution, False))
+    if job['kind'] == 'experiment' and tuple(job.get('staged_paths', ())) != project.config.staged_paths('experiment'):
+        return refuse('Experiment staging changed; submit a fresh request')
     if job['kind'] == 'verify' and list(project.verify) != job['commands']:
         changed.append(('acceptance command', job['commands'], list(project.verify), False))
     if cache_configured and 'cache_input' not in job and job.get('cache_binding_pending') != 1:
@@ -1986,19 +1990,12 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
             # before staging; deletion cannot be repaired by timestamp hints.
             current_cache = refresh_cache_identity(project, job)
         job.pop('cache_binding_pending', None)
-        if job.get('environment') is not None and not (job['kind'] == 'experiment' and project.config.staged_paths('experiment')):
+        if job.get('environment') is not None:
             job['shared_key'] = digest(canonical({'source': job['code_digest'], 'execution': job['execution'],
                                                   'commands': job['commands'], 'kind': 'verify',
                                                   'environment': job['environment'], 'cache_input': current_cache}))
         else:
             job['shared_key'] = None
-    if job['kind'] == 'experiment' and project.config.staged_paths('experiment'):
-        # A record minted before declaration-driven staging may lack the
-        # staged set or carry a shared_key. Staging happens for this
-        # execution, so record the set and end reuse/sharing here; the
-        # running save below persists both.
-        job['staged_paths'] = list(project.config.staged_paths('experiment'))
-        job['shared_key'] = None
     if cancel_requested():
         return finalize(status='cancelled', finished_at=now())
     job.update(status='running', started_at=now())
@@ -2006,7 +2003,8 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
 
 
 def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested):
-    record, results, staged = None, None, ()
+    record, results = None, None
+    staged = tuple(job.get('staged_paths', ()))
     staged_cache = None
     # A job-specific container role prevents ordinary role cleanup from deleting
     # a check after the requesting model unit has ended.
@@ -2017,7 +2015,6 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
         before = project.snapshots.capture_files(workspace)
         if before['code_digest'] != job['code_digest'] or before['skipped']:
             raise Denied('Check job source changed before execution')
-        staged = project.config.staged_paths('experiment') if job['kind'] == 'experiment' else ()
         cache_names = project.config.staged_paths('verify') if job['kind'] == 'verify' else staged
         if cache_names:
             if not all(project.snapshots.excluded(name) for name in cache_names):
@@ -2073,7 +2070,7 @@ def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, ca
                 [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
             )
     _execute_publish(project, job, directory, staged_cache, workspace, record)
-    return workspace, staged, results, record
+    return workspace, results, record
 
 
 def _execute_publish(project, job, directory, cache, workspace, record):
@@ -2118,14 +2115,13 @@ def _execute_publish(project, job, directory, cache, workspace, record):
                 record['cache_diagnostics'] = job['cache_diagnostics']
             if completed:
                 write_json(directory / 'result.json', record)
-        if not (job['kind'] == 'experiment' and project.config.staged_paths('experiment')):
+        if not job.get('staged_paths'):
             shutil.rmtree(directory / 'input', ignore_errors=True)
 
 
-def _execute_finalize(project, job, stop, cache, workspace, record, results, staged_paths,
+def _execute_finalize(project, job, stop, cache, workspace, record, results,
                       cancel_requested, staged_failed):
-    staged_paths = staged_paths or (project.config.staged_paths('experiment')
-                                    if job['kind'] == 'experiment' else ())
+    staged_paths = tuple(job.get('staged_paths', ()))
     clean_staged = (bool(staged_paths) and job['status'] == 'completed'
                      and all(r['reason'] == 'exited' for r in results))
     if clean_staged:

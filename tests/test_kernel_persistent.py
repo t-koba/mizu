@@ -495,8 +495,6 @@ class ConfigWiring(Fixture):
         holder = dataclasses.replace(configured, persistent=scoped)
         self.assertEqual(holder.staged_paths("verify"), ("target", "cache"))
         self.assertEqual(holder.staged_paths("experiment"), ("cache",))
-        self.assertEqual(holder.staged_paths("experiment"), ("cache",))
-        self.assertNotIn("target", holder.staged_paths("experiment"))
         with self.assertRaises(ConfigError):
             parse_persistent({"artifacts": {
                 "identity_from": ["execution"], "paths": ["target"],
