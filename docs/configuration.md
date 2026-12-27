@@ -1423,9 +1423,10 @@ acknowledgement: when an opening carrying the fact reaches the model, that
 source generation is recorded as delivered, whether the unit succeeds or
 fails, so a coarse watch or a failed attempt cannot re-admit an unchanged
 generation; a genuinely new source generation becomes pending again. Each
-observer keeps one bounded acknowledgement/delivery map under
-`health/events/acks/<observer>.json`; malformed or oversized state fails
-closed. Subscribers get a coarse watch on `health/events` as a non-authoritative
+observer keeps one acknowledgement, delivery and attempt map under
+`health/events/acks/<observer>.json`. Only absence starts a new map. Linked,
+ambiguous or malformed records fail closed; the 8 KiB limit covers the entire
+file, and an oversized update leaves the previous map intact. Subscribers get a coarse watch on `health/events` as a non-authoritative
 wake hint; dispatch still checks for a new undelivered fact.
 Interval/calendar timers, daemon
 loops, explicit `mizu run`, saved continuations and delegated or consulted

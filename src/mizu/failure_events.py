@@ -25,10 +25,10 @@ import datetime as dt
 import math
 
 from .errors import Denied
-from .fs import canonical, digest, identifier, mkdir, now, read_json, write_json
+from .fs import (canonical, digest, identifier, managed_directory, now, path_present,
+                 read_managed_json, record_lock, safe_write)
 from .run_health import (FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES,
                          MAX_FAILURE_GENERATION, MAX_UNIT_CHARS, read_failure_event)
-from .fs import record_lock
 
 SOURCE = FAILURE_EVENT_KIND
 SCHEMA = 3
@@ -40,8 +40,15 @@ _ROW_KEYS = frozenset({"event", "source", "role", "unit", "error_class", "error"
 _TOKEN_KEYS = frozenset({*_ROW_KEYS, "ack_token"})
 
 
+_ACK_DIR = "health/events/acks"
+
+
+def _ack_name(observer):
+    return f"{_ACK_DIR}/{identifier(observer)}.json"
+
+
 def observer_path(project, observer):
-    return project.root / "health" / "events" / "acks" / f"{identifier(observer)}.json"
+    return project.root / _ack_name(observer)
 
 
 def _identity(source, generation):
@@ -75,71 +82,52 @@ def _row(fact):
 _ACK_KEYS = {"schema", "role", "acked", "seen", "attempted"}
 
 
+def _valid_attempt(record):
+    return (isinstance(record, dict) and set(record) == {"generation", "at"}
+            and type(record["generation"]) is int
+            and 0 <= record["generation"] <= MAX_FAILURE_GENERATION
+            and isinstance(record["at"], str) and len(record["at"]) <= MAX_UNIT_CHARS)
+
+
 def _validate_acks(value, observer, *, check_attempted=True):
-    # Ack state exists only in the current schema; obsolete shapes are
-    # malformed, never upgraded. Writers validate every map; readers may
-    # leave pacing state to the caller so malformed attempts fail closed
-    # instead of admitting a fact.
-    if (not isinstance(value, dict) or value.get("role") != observer
-            or type(value.get("schema")) is not int or value["schema"] != SCHEMA
-            or not isinstance(value.get("acked"), dict)):
+    if (not isinstance(value, dict) or set(value) != _ACK_KEYS or value["role"] != observer
+            or type(value["schema"]) is not int or value["schema"] != SCHEMA
+            or not isinstance(value["acked"], dict) or not isinstance(value["seen"], dict)):
         raise Denied("Malformed unit-failure acknowledgement state")
-    if set(value) != _ACK_KEYS:
-        raise Denied("Malformed unit-failure acknowledgement state")
-    seen = value["seen"]
-    if (not isinstance(seen, dict)
-            or len(canonical({"acked": value["acked"], "seen": seen})) > MAX_ACK_BYTES):
-        raise Denied("Malformed unit-failure acknowledgement state")
-    for mapping in (value["acked"], seen):
+    for mapping in (value["acked"], value["seen"]):
         for source, generation in mapping.items():
             identifier(source)
-            if (type(generation) is not int
-                    or not 0 <= generation <= MAX_FAILURE_GENERATION):
+            if type(generation) is not int or not 0 <= generation <= MAX_FAILURE_GENERATION:
                 raise Denied("Malformed unit-failure acknowledgement generation")
-    attempted = value["attempted"]
     if not check_attempted:
-        return
-    if not isinstance(attempted, dict):
+        return  # Pending checks pacing per source; writers require the entire map.
+    if not isinstance(value["attempted"], dict):
         raise Denied("Malformed unit-failure attempt state")
-    for source, record in attempted.items():
+    for source, record in value["attempted"].items():
         identifier(source)
-        if (not isinstance(record, dict) or set(record) != {"generation", "at"}
-                or type(record["generation"]) is not int
-                or not 0 <= record["generation"] <= MAX_FAILURE_GENERATION
-                or not isinstance(record["at"], str) or len(record["at"]) > MAX_UNIT_CHARS):
+        if not _valid_attempt(record):
             raise Denied("Malformed unit-failure attempt state")
-    if len(canonical({"acked": value["acked"], "seen": seen,
-                      "attempted": attempted})) > MAX_ACK_BYTES:
-        raise Denied("Malformed unit-failure acknowledgement state")
 
 
-def _read_acks(project, observer, roles=None, *, check_attempted=True):
-    """One validated generation of an observer's map, or an empty new map."""
-    identifier(observer)
-    try:
-        value = read_json(observer_path(project, observer), None, max_bytes=MAX_ACK_BYTES)
-    except FileNotFoundError:
-        value = None
-    if value is None:
+def _read_acks(project, observer, *, check_attempted=True):
+    name = _ack_name(observer)
+    if not managed_directory(project.root, _ACK_DIR) or not path_present(project.root / name):
         return {"schema": SCHEMA, "role": observer, "acked": {}, "seen": {}, "attempted": {}}
+    try:
+        value = read_managed_json(project.root, name, MAX_ACK_BYTES)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise Denied("Unreadable unit-failure acknowledgement state") from exc
     _validate_acks(value, observer, check_attempted=check_attempted)
-    attempted = value["attempted"]
-    state = {"schema": SCHEMA, "role": observer, "acked": value["acked"],
-             "seen": value["seen"],
-             "attempted": attempted if isinstance(attempted, dict) else None}
-    if roles is None:
-        return state
-    # State for a role not configured in this project is retained but never
-    # selected as a wake source.
-    filtered = {**state,
-                "acked": {source: generation for source, generation in state["acked"].items()
-                          if source in roles},
-                "seen": {source: generation for source, generation in state["seen"].items()
-                         if source in roles}}
-    if isinstance(state["attempted"], dict):
-        filtered["attempted"] = {source: record for source, record in state["attempted"].items()
-                                 if source in roles}
-    return filtered
+    return value
+
+
+def _write_acks(project, observer, state):
+    _validate_acks(state, observer)
+    raw = canonical(state)
+    if len(raw) > MAX_ACK_BYTES:
+        raise Denied("Unit-failure acknowledgement state exceeds byte bound")
+    managed_directory(project.root, _ACK_DIR, create=True)
+    safe_write(project.root, _ack_name(observer), raw)
 
 
 def _as_datetime(value):
@@ -201,8 +189,8 @@ def pending(project, observer, *, roles=None, subscribed=True, current_time=None
     names = tuple(project.roles if roles is None else roles)
     for name in names:
         identifier(name)
-    state = _read_acks(project, observer, roles=set(names), check_attempted=False)
-    if state["attempted"] is None:
+    state = _read_acks(project, observer, check_attempted=False)
+    if not isinstance(state["attempted"], dict):
         return page  # Unreadable pacing state contributes no event.
     rows = []
     for name in names:
@@ -215,13 +203,9 @@ def pending(project, observer, *, roles=None, subscribed=True, current_time=None
         delivered = max(state["acked"].get(name, -1), state["seen"].get(name, -1))
         if generation <= delivered:
             continue
-        attempt = state["attempted"].get(name)
-        if attempt is not None:
-            if (not isinstance(attempt, dict) or set(attempt) != {"generation", "at"}
-                    or type(attempt["generation"]) is not int
-                    or not 0 <= attempt["generation"] <= MAX_FAILURE_GENERATION
-                    or not isinstance(attempt["at"], str)
-                    or len(attempt["at"]) > MAX_UNIT_CHARS):
+        if name in state["attempted"]:
+            attempt = state["attempted"][name]
+            if not _valid_attempt(attempt):
                 continue  # Malformed pacing state: no event from this source.
             if (attempt["generation"] >= generation
                     and not _retry_due(attempt, current_time, retry_seconds, deadlines)):
@@ -320,22 +304,20 @@ def record_attempt(project, observer, events, *, at=None):
                 source = payload["role"]
                 generation = payload["generation"]
                 previous = state["attempted"].get(source)
-                if (isinstance(previous, dict) and type(previous.get("generation")) is int
-                        and previous["generation"] > generation):
+                if previous and previous["generation"] > generation:
                     continue  # A lower generation is stale; never regress.
                 at = when
-                if (isinstance(previous, dict) and previous.get("generation") == generation):
+                if previous and previous["generation"] == generation:
                     # A repeat attempt on the same generation restarts the
                     # spacing window, but an out-of-order earlier instant must
                     # not move it backwards.
-                    at = _later_at(previous.get("at"), when)
+                    at = _later_at(previous["at"], when)
+                    if at == previous["at"]:
+                        continue
                 state["attempted"][source] = {"generation": generation, "at": at}
                 changed = True
             if changed:
-                _validate_acks(state, observer)
-                path = observer_path(project, observer)
-                mkdir(path.parent)
-                write_json(path, state)
+                _write_acks(project, observer, state)
     except Exception:
         return
 
@@ -370,10 +352,7 @@ def record_delivery(project, observer, events):
                 state["seen"][source] = generation
                 changed = True
         if changed:
-            _validate_acks(state, observer)
-            path = observer_path(project, observer)
-            mkdir(path.parent)
-            write_json(path, state)
+            _write_acks(project, observer, state)
 
 
 def acknowledge(project, observer, events):
@@ -386,6 +365,8 @@ def acknowledge(project, observer, events):
     identifier(observer)
     if not isinstance(events, list):
         raise Denied("Invalid unit-failure acknowledgement batch")
+    if not events:
+        return
     selected = [acknowledgement_payload(observer, event) for event in events]
     with record_lock(project.root):
         state = _read_acks(project, observer)
@@ -401,8 +382,5 @@ def acknowledge(project, observer, events):
             state["acked"][source] = payload["generation"]
             changed = True
         if changed:
-            _validate_acks(state, observer)
-            path = observer_path(project, observer)
-            mkdir(path.parent)
-            write_json(path, state)
+            _write_acks(project, observer, state)
 

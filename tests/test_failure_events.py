@@ -16,7 +16,7 @@ from mizu import dispatch_evidence, failure_events as routing
 from mizu.config import load
 from mizu_development.project_config import EVENT_WAKE_KINDS
 from mizu.errors import ConfigError, Denied, LimitExceeded, MissingFinish, ProtocolError
-from mizu.fs import digest, read_json, write_json
+from mizu.fs import canonical, digest, read_json, write_json
 from mizu.runtime import Engine
 from mizu.run_health import (
     FAILURE_EVENT_KIND, MAX_ERROR_TEXT, MAX_FAILURE_EVENT_BYTES,
@@ -237,27 +237,34 @@ class FailureEventRoutingTests(Fixture):
         lock.assert_not_called()
         self.assertFalse(self.ack_path("reviewer").exists())
 
-    def test_obsolete_schema1_ack_state_is_denied(self):
-        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
-        self.subscribe("reviewer", ("unit_failure",))
-        path = self.ack_path("reviewer")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, {"schema": 1, "role": "reviewer", "acked": {}})
-        with self.assertRaises(Denied):
-            self.page("reviewer")
-
     def test_malformed_ack_state_fails_closed(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
+        events = self.page("reviewer")["events"]
         path = self.ack_path("reviewer")
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, {"schema": 3, "role": "reviewer", "acked": {"worker": "0"},
-                          "seen": {}, "attempted": {}})
-        with self.assertRaises(Denied):
-            self.page("reviewer")
-        path.write_bytes(b"x" * (routing.MAX_ACK_BYTES + 1))
-        with self.assertRaises((Denied, LimitExceeded)):
-            self.page("reviewer")
+        state = {"schema": 3, "role": "reviewer", "acked": {}, "seen": {}, "attempted": {}}
+        for raw in (b'null', canonical(dict(state, schema=2)), canonical(dict(state, acked={"worker": "0"})),
+                    b'{"acked":{"worker":1},' + canonical(state)[1:], b'x' * (routing.MAX_ACK_BYTES + 1)):
+            path.write_bytes(raw)
+            with self.assertRaises((Denied, LimitExceeded)):
+                self.page("reviewer")
+            with self.assertRaises((Denied, LimitExceeded)):
+                routing.record_delivery(self.project, "reviewer", events)
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_ack_budget_includes_the_whole_observer_record(self):
+        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
+        self.subscribe("reviewer", ("unit_failure",))
+        events = self.page("reviewer")["events"]
+        routing.record_delivery(self.project, "reviewer", events)
+        path = self.ack_path("reviewer")
+        original = path.read_bytes()
+        with mock.patch.object(routing, "MAX_ACK_BYTES", len(original)):
+            with self.assertRaises(Denied):
+                routing.acknowledge(self.project, "reviewer", events)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(self.page("reviewer")["events"], [])
 
     def test_event_trigger_admits_only_a_subscriber_with_a_new_fact(self):
         self.project.set_control(wake_generation="")
@@ -443,22 +450,12 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(state["seen"], {"worker": 0})
         self.assertEqual(state["attempted"]["worker"]["generation"], 0)
 
-    def test_obsolete_schema2_ack_state_is_denied(self):
-        emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
-        self.subscribe("reviewer", ("unit_failure",))
-        path = self.ack_path("reviewer")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, {"schema": 2, "role": "reviewer",
-                          "acked": {"worker": 0}, "seen": {}})
-        with self.assertRaises(Denied):
-            self.page("reviewer")
-
     def test_malformed_attempt_state_paces_without_raising(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
         path = self.ack_path("reviewer")
         path.parent.mkdir(parents=True, exist_ok=True)
-        for attempted in ({"worker": {"generation": "0", "at": "t"}},
+        for attempted in ({"worker": None}, {"worker": {"generation": "0", "at": "t"}},
                           {"worker": {"generation": 0, "at": "not-a-date"}},
                           []):
             with self.subTest(attempted=attempted):
