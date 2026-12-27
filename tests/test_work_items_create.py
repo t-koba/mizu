@@ -29,8 +29,9 @@ class DirectWorkItemTests(Fixture):
         args = dict(title="Start here", idempotency_key="start", take=True)
         role = ctx.role
         ctx.role = dataclasses.replace(role, capabilities=("work_items_create",))
-        with self.assertRaises(Denied):
-            ctx.handle("work_items_create", args)
+        for call in (ctx.handle, ctx.dispatch):
+            with self.assertRaises(Denied):
+                call("work_items_create", args)
         ctx.role = role
         result = ctx.handle("work_items_create", args)
         self.assertTrue(result["created"])

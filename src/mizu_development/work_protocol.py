@@ -239,7 +239,8 @@ def contracts(data, queues, roles) -> tuple[tuple[str, str, str], ...]:
             raise ConfigError(f"{path} must select distinct supported values")
         return list(names)
 
-    result = []
+    result = {}
+    can_claim = True
     for name in sorted(raw.keys() - {"source"}):
         spec, path = raw[name], f"work_tools.{name}"
         keys(spec, {"help", "optional", "required", "enums"}, path)
@@ -290,9 +291,17 @@ def contracts(data, queues, roles) -> tuple[tuple[str, str, str], ...]:
                 node[part] = dict(node[part], properties=dict(node[part].get("properties", {})))
                 node = node[part]["properties"]
             node[parts[-1]] = dict(node[parts[-1]], enum=choices)
-        schema = dict(base, properties=kept, required=required + extra)
-        result.append((name, help_text, json.dumps(schema)))
-    return tuple(result)
+        result[name] = help_text, dict(base, properties=kept, required=required + extra)
+        if name == "work_items_transition":
+            # A claim supplies exactly the shipped required fields, no extras.
+            can_claim = not extra and "doing" in kept["status"]["enum"]
+
+    if not can_claim:
+        name = "work_items_create"
+        if name not in result:
+            result[name] = definition(name)
+        result[name][1]["properties"].pop("take", None)
+    return tuple((name, manual, json.dumps(schema)) for name, (manual, schema) in sorted(result.items()))
 
 
 def completion_manual(config, actor):

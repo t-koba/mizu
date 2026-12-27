@@ -235,7 +235,9 @@ role grant. The example grants it only to `worker`; it is explicitly forbidden
 for consultation and delegation children, even when their configured role has
 it. `work_items_read` does not imply create. The runtime binds actor to the role;
 there is no model-supplied actor or implicit assignment. Optional `take=true`
-requires `work_items_transition` and a permitted plain `doing` claim. It writes
+requires `work_items_transition` and a permitted plain `doing` claim. If the
+transition contract excludes `doing` or requires additional fields, the creation
+tool omits `take`; leave it out to create open work. Taking a seed writes
 one immutable revision 1 already held by that actor, never a transient open
 item. Omitted or false means open and unheld. Retry with the same choice:
 replaying a held seed never claims the item again.

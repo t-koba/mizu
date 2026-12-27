@@ -6,7 +6,7 @@ from mizu.errors import Busy, Cancelled, Denied
 from mizu.fs import canonical, digest, write_json
 from mizu_development.work_history import HISTORY_QUEUE, _history_decl
 
-from . import creation, closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
+from . import closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 from .work_queue_store import QueueWorkStore
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
@@ -56,15 +56,10 @@ def read(context, args: dict) -> dict:
 
 def create(context, args: dict) -> dict:
     store = context.project.work_items
-    take = args.get("take", False)
-    if take:
-        # Apply the same role and configured contract as a separate claim.
-        from .installed_tools import check_request
-        check_request(context, "work_items_transition", {
-            "id": creation.create_id(context.role.name, args["idempotency_key"]),
-            "expected_rev": 1, "status": "doing"})
+    # The checked schema exposes take only with both the transition grant
+    # and a configured contract permitting an unqualified doing claim.
     fields = {
-        "take": take, "title": args["title"], "origin": args.get("origin"),
+        "take": args.get("take", False), "title": args["title"], "origin": args.get("origin"),
         "source_refs": args.get("source_refs"),
         **({"description": args["description"]} if "description" in args else {}),
         **({"scope": args["scope"]} if "scope" in args else {})}

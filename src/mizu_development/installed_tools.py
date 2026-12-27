@@ -33,7 +33,7 @@ def definition(name, config, role):
     return family.definition(name, config, role)
 
 
-def check_request(context, operation, args):
+def _check_request(context, operation, args):
     from mizu.protocol import grant_aware_definition, operation_allowed, validate
     capabilities = context.role.capabilities
     if not operation_allowed(operation, capabilities):
@@ -50,7 +50,7 @@ def check_request(context, operation, args):
 
 def _checked(operation, handler):
     def checked(context, args):
-        check_request(context, operation, args)
+        _check_request(context, operation, args)
         return handler(context, args)
     return checked
 

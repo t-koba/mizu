@@ -55,6 +55,24 @@ class WorkToolContracts(Fixture):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'work_tools'):
                 load(self.file)
 
+    def test_take_requires_a_plain_claim_in_the_transition_contract(self):
+        text = self.file.read_text() + '\n[work_tools.work_items_transition]\n'
+        for restriction in ('enums.status = ["blocked"]', 'required = ["reason"]'):
+            with self.subTest(restriction=restriction):
+                self.file.write_text(text + restriction)
+                self.config = load(self.file)
+                self.project = Project(self.config, self.project.name)
+                ctx = self.context()
+                op = 'work_items_create'
+                manual, schema = grant_aware_definition(op, ctx.role.capabilities, self.config, ctx.role)
+                self.assertNotIn('take', schema['properties'])
+                self.assertNotIn('take=true', manual)
+                seed = dict(title='Open', idempotency_key=restriction)
+                for call in (ctx.handle, ctx.dispatch):
+                    with self.assertRaises(Denied):
+                        call(op, dict(seed, take=True))
+                self.assertTrue(ctx.dispatch(op, seed)['created'])
+
     def test_listing_and_calls(self):
         self.file.write_text(self.file.read_text() + '''
 [work_tools.work_items_create]
