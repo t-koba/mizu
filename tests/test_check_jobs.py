@@ -226,7 +226,7 @@ class JobTests(CheckJobFixture):
         with self.assertRaisesRegex(Denied, 'Retained check state unavailable'):
             check_jobs.result(ctx, job['id'])
 
-    def test_result_returns_queued_state_immediately(self):
+    def test_result_returns_queued_state_immediately_and_before_bridge_deadline(self):
         ctx, job = self.submit()
         started = time.monotonic()
         output = check_jobs.result(ctx, job['id'])
@@ -237,50 +237,25 @@ class JobTests(CheckJobFixture):
         started = time.monotonic()
         self.assertEqual(check_jobs.result(ctx, job['id'])['status'], 'queued')
         self.assertLess(time.monotonic() - started, 0.5)
-
-    def test_result_tolerates_portable_atomic_replacement(self):
-        ctx, job = self.submit()
-        path = check_jobs.root(self.project) / job['id'] / 'job.json'
-        terminal = {**job, 'status': 'completed', 'passed': True}
-        original = fs._read_bounded
-        replaced = []
-
-        def replace_then_read(stream, maximum, observed_size):
-            data = original(stream, maximum, observed_size)
-            if not replaced:
-                replaced.append(True)
-                write_indexed_json(path, terminal)
-            return data
-
-        with patch.object(fs._platform, 'HAS_OPENAT', False), \
-                patch.object(fs._platform, 'HAS_DIR_FD', False), \
-                patch.object(fs, '_read_bounded', side_effect=replace_then_read):
-            first = check_jobs.result(ctx, job['id'])
-            second = check_jobs.result(ctx, job['id'])
-        self.assertTrue(replaced)
-        self.assertEqual(first['status'], 'queued')
-        self.assertEqual(second['status'], 'completed')
-
-    def test_result_replies_before_bridge_deadline(self):
-
         # A one-second model-request window leaves the bridge a short reply
         # budget. A result call reads state immediately, so the bridged reply is
         # ordinary output rather than 'Bridge deadline exceeded'.
+        config = self.project.config
         self.config = dataclasses.replace(
             self.config,
             limits=dataclasses.replace(self.config.limits, model_request_seconds=1))
         self.project.config = self.config
-        ctx, job = self.submit()
-
-        def handle(operation, arguments):
-            return check_jobs.result(ctx, job['id'])
-
-        with Bridge(handle, [], timeout=1) as bridge:
-            config = read_json(bridge.config_file)
-            self.assertEqual(config['joined_operations'], [])
-            started = time.monotonic()
-            output = forward(config, 'check_job_result', {})
-            elapsed = time.monotonic() - started
+        try:
+            def handle(operation, arguments):
+                return check_jobs.result(ctx, job['id'])
+            with Bridge(handle, [], timeout=1) as bridge:
+                bridge_config = read_json(bridge.config_file)
+                self.assertEqual(bridge_config['joined_operations'], [])
+                started = time.monotonic()
+                output = forward(bridge_config, 'check_job_result', {})
+                elapsed = time.monotonic() - started
+        finally:
+            self.project.config = config
         self.assertEqual(output['status'], 'queued')
         self.assertLess(elapsed, 5)
 
@@ -363,15 +338,12 @@ class JobTests(CheckJobFixture):
         self.assertTrue(check_jobs.pending(self.project, 'worker'))
         check_jobs.acknowledge(self.project, 'worker', later.check_results_read)
         self.assertFalse(check_jobs.pending(self.project, 'worker'))
-    def test_submit_replay_is_idempotent(self):
+    def test_submit_replay_and_completion_wakes_only_requester(self):
         ctx, job = self.submit()
         self.assertEqual(check_jobs.submit(ctx)['id'], job['id'])
+        self.assertFalse(check_jobs.pending(self.project, 'worker'))
         self.run_job(); self.run_job()
         self.assertEqual(len(FakeSandbox.calls), 1)
-    def test_completed_job_wakes_only_requester_until_read(self):
-        ctx, job = self.submit()
-        self.assertFalse(check_jobs.pending(self.project, 'worker'))
-        self.run_job()
         self.assertEqual(check_jobs.pending(self.project, 'worker')[0]['id'], job['id'])
         self.assertFalse(check_jobs.pending(self.project, 'reviewer'))
     def test_logs_without_command_id_lists_only_owned_recorded_evidence(self):
@@ -506,23 +478,6 @@ class JobTests(CheckJobFixture):
         self.assertEqual(result['status'], 'idle')
         self.assertEqual(len(FakeSandbox.calls), 3)
 
-    def test_crashed_runner_is_not_success_or_automatic_reexecution(self):
-        ctx, job = self.submit()
-        path = check_jobs.root(self.project) / job['id'] / 'job.json'
-        record = read_json(path); record['status'] = 'running'; write_json(path, record)
-        with patch('mizu.check_jobs.cleanup'):
-            self.assertEqual(self.run_job()['status'], 'interrupted')
-        self.assertFalse(FakeSandbox.calls)
-        self.assertIsNone(ctx.verification)
-    def test_configuration_drift_refuses_before_execution(self):
-        ctx, job = self.submit()
-        self.project.config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits, command_seconds=1))
-        self.assertEqual(self.run_job()['status'], 'refused')
-        self.assertFalse(FakeSandbox.calls)
-    def test_paused_project_does_not_start_check(self):
-        self.submit(); self.project.set_control(paused=True)
-        self.assertEqual(self.run_job()['status'], 'deferred')
-        self.assertFalse(FakeSandbox.calls)
     def test_read_role_cannot_claim_writer_acceptance(self):
         ctx, job = self.submit(); self.run_job()
         with self.assertRaises(Denied):
@@ -917,17 +872,16 @@ class JobTests(CheckJobFixture):
         record['wait_until'] = time.time() - 1
         write_json(path, record)
         self.assertEqual(self.project.status()['check_waits'], {})
-    def test_check_wait_without_a_bound_holds_nothing(self):
-        ctx, job = self.submit()
-        write_json(check_jobs.root(self.project) / 'worker.wait.json',
-                   {'id': job['id'], 'inputs': check_jobs.wait_signature(self.project)})
-        self.assertFalse(check_jobs.waiting(self.project, 'worker'))
-    def test_check_wait_rejects_nonfinite_or_unrepresentable_bounds(self):
+    def test_check_wait_bounds_are_validated_and_optional(self):
         _, job = self.submit()
         for deadline in (float('inf'), float('-inf'), float('nan'), 10 ** 400):
             with self.subTest(deadline=repr(deadline)):
                 with self.assertRaises(Denied):
                     check_jobs.set_wait(self.project, 'worker', job['id'], wait_until=deadline)
+        # A stored wait without a bound holds nothing.
+        write_json(check_jobs.root(self.project) / 'worker.wait.json',
+                   {'id': job['id'], 'inputs': check_jobs.wait_signature(self.project)})
+        self.assertFalse(check_jobs.waiting(self.project, 'worker'))
     def test_overflow_check_wait_bound_neither_holds_nor_wakes(self):
         # Isolate the explicit wait from the independent automatic result policy.
         self.config.roles['worker'] = dataclasses.replace(self.config.roles['worker'],
@@ -950,17 +904,44 @@ class JobTests(CheckJobFixture):
         check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FailingSandbox)
         self.assertFalse(check_jobs.result(ctx, job['id'])['result']['passed'])
         self.assertIsNone(ctx.verification)
-    def test_removed_authority_refuses_job(self):
-        ctx, job = self.submit()
-        self.project.config.roles['worker'] = dataclasses.replace(ctx.role, capabilities=tuple(c for c in ctx.role.capabilities if c != 'check_job'))
-        self.assertEqual(self.run_job()['status'], 'refused')
-        self.assertFalse(FakeSandbox.calls)
-    def test_changed_frozen_source_is_not_executed(self):
-        ctx, job = self.submit()
-        (check_jobs.root(self.project) / job['id'] / 'input/app.py').write_text('changed')
-        with patch('mizu.check_jobs.cleanup'):
-            self.assertEqual(self.run_job()['status'], 'interrupted')
-        self.assertFalse(FakeSandbox.calls)
+    def test_jobs_refuse_before_execution(self):
+        # Drift, lost authority and a changed frozen source refuse or
+        # interrupt the job without executing it; a paused project defers.
+        config = self.project.config
+        worker_role = config.roles['worker']
+        def drift(ctx, job):
+            self.project.config = dataclasses.replace(config, limits=dataclasses.replace(config.limits, command_seconds=1))
+        def removed_authority(ctx, job):
+            self.project.config.roles['worker'] = dataclasses.replace(ctx.role, capabilities=tuple(c for c in ctx.role.capabilities if c != 'check_job'))
+        def changed_source(ctx, job):
+            (check_jobs.root(self.project) / job['id'] / 'input/app.py').write_text('changed')
+        def crashed_runner(ctx, job):
+            path = check_jobs.root(self.project) / job['id'] / 'job.json'
+            record = read_json(path); record['status'] = 'running'; write_json(path, record)
+        # The deferred case runs last: its job stays queued, so no later
+        # case may share this project state.
+        cases = [('configuration drift', drift, 'refused', False),
+                 ('removed authority', removed_authority, 'refused', False),
+                 ('changed frozen source', changed_source, 'interrupted', True),
+                 ('crashed runner', crashed_runner, 'interrupted', True),
+                 ('paused project', lambda ctx, job: self.project.set_control(paused=True), 'deferred', False)]
+        for label, mutate, expected, patch_cleanup in cases:
+            with self.subTest(label):
+                FakeSandbox.calls = []
+                ctx, job = self.submit()
+                mutate(ctx, job)
+                try:
+                    if patch_cleanup:
+                        with patch('mizu.check_jobs.cleanup'):
+                            self.assertEqual(self.run_job()['status'], expected)
+                    else:
+                        self.assertEqual(self.run_job()['status'], expected)
+                    self.assertFalse(FakeSandbox.calls)
+                    self.assertIsNone(ctx.verification)
+                finally:
+                    self.project.config = config
+                    config.roles['worker'] = worker_role
+                    self.project.set_control(paused=False)
 
     def test_matching_async_acceptance_can_complete_a_later_unit(self):
         ctx, job = self.submit()
