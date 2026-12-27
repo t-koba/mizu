@@ -434,13 +434,16 @@ capabilities = ["read", "edit", "finish"]
             started = ctx.handle("child", {"mode": "draft", "roles": ["left"],
                                            "request": "Suggest a value", "async_mode": True})
             self.assertTrue(child_started.wait(timeout=10))
-            before = ctx.handle("read", {"path": "app.py"})
+            before = ctx.handle("read", {"path": "app.py", "limit": 5})
+            self.assertEqual(before["next_offset"], 5)
             ctx.handle("edit", dict(path="app.py", content_id=before["content_id"],
                                      match="VALUE = 2", replacement="VALUE = parent"))
             parent_changed.set()
             result = ctx.handle("draft_join", {"job_id": started["job_id"]})
             self.assertEqual(result["conflicts"], ["app.py"], result)
             self.assertEqual(live.read_text(), "VALUE = parent\n")
+            with self.assertRaisesRegex(Denied, "Read file changed since the previous page"):
+                ctx.handle("read", {"path": "app.py", "offset": 5})
             with self.assertRaisesRegex(Denied, "changed"):
                 ctx.handle("edit", result["answers"][0]["edits"][0])
 

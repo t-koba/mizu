@@ -93,11 +93,11 @@ def _draft_response(snapshot, roles, results, parent=None):
         seen.update(paths)
     if parent is not None:
         from .errors import MizuError
-        from .workspace_reads import op_read
+        from .workspace_reads import current_content_id
 
         for path, content_id in bases.items():
             try:
-                current = op_read(parent, {"path": path})["content_id"]
+                current = current_content_id(parent, path)
             except (MizuError, OSError):
                 conflicts.add(path)
             else:

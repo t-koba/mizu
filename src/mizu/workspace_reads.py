@@ -66,6 +66,24 @@ def op_files(context: Context, args: dict) -> dict:
     return result
 
 
+def _read_data(context: Context, path: str) -> bytes:
+    if context.role.workspace == "none":
+        raise Denied("Path is not exposed to this role")
+    snapshots = context.project.snapshots
+    if snapshots.reserved_path(path):
+        text = snapshots.projection.read_virtual(context.project.root, context.workspace, path)
+        return text.encode("utf-8")
+    if snapshots.excluded(path):
+        raise Denied("Path is not exposed to this role")
+    # Bound the full file here; op_read separately bounds its returned page.
+    return safe_read(context.workspace, path, context.config.limits.file_bytes)
+
+
+def current_content_id(context: Context, path: str) -> str:
+    """Read a bounded current identity without changing the caller's page pins."""
+    return digest(_read_data(context, path))
+
+
 def op_read(context: Context, args: dict, *, max_identities: int = MAX_READ_IDENTITIES) -> dict:
     path = args["path"]
     offset, limit = args.get("offset", 0), args.get("limit", READ_PAGE_CHARS)
@@ -74,19 +92,8 @@ def op_read(context: Context, args: dict, *, max_identities: int = MAX_READ_IDEN
         expected = context.read_content_ids.get(path)
     if expected is not None and (not isinstance(expected, str) or not DIGEST.fullmatch(expected)):
         raise Denied("Invalid read content_id")
-    if context.role.workspace == "none":
-        raise Denied("Path is not exposed to this role")
-    snapshots = context.project.snapshots
-    if snapshots.reserved_path(path):
-        text = snapshots.projection.read_virtual(context.project.root, context.workspace, path)
-        data = text.encode("utf-8")
-    else:
-        if snapshots.excluded(path):
-            raise Denied("Path is not exposed to this role")
-        # file_bytes bounds the complete file; READ_PAGE_CHARS separately
-        # bounds the decoded text returned in one protocol response.
-        data = safe_read(context.workspace, path, context.config.limits.file_bytes)
-        text = data.decode("utf-8", "replace")
+    data = _read_data(context, path)
+    text = data.decode("utf-8", "replace")
     content_id = digest(data)
     if expected is not None and expected != content_id:
         raise Denied("Read file changed since the previous page")
