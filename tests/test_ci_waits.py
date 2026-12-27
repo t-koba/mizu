@@ -2716,6 +2716,34 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.external_snapshot_receipt(newer, sha='f' * 40)
         self.assertEqual(selected(('published', '4' * 40)), [children[0]['id']])
 
+    def test_anchor_outside_rolling_history_keeps_its_proven_binding(self):
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 3):
+            anchor = self.descendant('wait')
+            self.block(wait={**self.wait, 'snapshot_id': anchor['id']})
+            first = self.descendant('first')
+            self.external_snapshot_receipt(first, sha='2' * 40)
+
+            def selected(cursor=()):
+                errors = []
+                ids = [candidate for _, candidate, _ in ci_waits._poll_candidates(
+                    self.store, True, errors, 1, cursor=cursor)]
+                self.assertEqual(errors, [])
+                return ids
+
+            self.assertEqual(selected(), [first['id']])
+            # The anchor leaves the rolling window; its proven binding must
+            # still serve the next publication without a manifest read.
+            for number in range(3):
+                self.descendant(f'push{number}')
+            second = self.descendant('second')
+            self.external_snapshot_receipt(second, sha='3' * 40)
+            with patch.object(snapshots, 'get', wraps=snapshots.get) as reads:
+                self.assertEqual(selected(('published', '2' * 40)), [second['id']])
+                read_ids = [call.args[0] for call in reads.call_args_list]
+            self.assertIn(second['id'], read_ids)
+            self.assertNotIn(anchor['id'], read_ids)
+
     def test_candidate_discovery_reads_linear_manifests_in_any_history_order(self):
         item = self.block()
         snapshots = self.project.snapshots

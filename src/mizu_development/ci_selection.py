@@ -112,8 +112,25 @@ class _Branch:
         added = {sid for sid, value in sources.items() if self.sources.get(sid) != value}
         self.head = head if self.error is None else None
         self.sources = sources
-        self.facts = facts.used
+        # Refresh-loaded bindings join facts proven while advancing anchors;
+        # retention is then pruned to the live sources and anchors and their
+        # ancestry lifts, so a proven anchor outside rolling history is not
+        # re-read for the next publication.
+        self.facts = {**self.facts, **facts.used}
+        self._prune_facts()
         return removed, added
+
+    def _prune_facts(self):
+        keep, stack = {}, [sid for sid in [*self.sources, *self.anchors]
+                           if sid in self.facts]
+        while stack:
+            sid = stack.pop()
+            if sid in keep:
+                continue
+            fact = self.facts[sid]
+            keep[sid] = fact
+            stack.extend(node for node in fact['ancestry']['up'] if node in self.facts)
+        self.facts = keep
 
 
 class Selection:
@@ -145,6 +162,9 @@ class Selection:
             else:
                 frontier.advance(anchor, facts, source.sources, removed, added)
             source.anchors[anchor] = frontier
+            # Bindings proven for this anchor (itself and lift nodes) join the
+            # retained facts; the next refresh prunes them with the sources.
+            source.facts.update(facts.used)
         return source, source.anchors[anchor]
 
     def proof(self, wait, sid):
