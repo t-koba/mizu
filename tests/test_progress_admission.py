@@ -130,18 +130,19 @@ class ProgressAdmissionTests(ProgressFixture):
         return self.project.snapshots.get()
 
     def test_existing_state_reads_and_receipt_replays_are_observational(self):
+        deployment = self.config.deployment
         for operation in ("files", "read", "diff", "research_read", "vcs_read",
                           "command_evidence_read", "experiment_evidence_read",
                           "queue_read", "message_read", "message_refs"):
-            self.assertTrue(_is_observational_operation(operation, {}), operation)
-        self.assertFalse(_is_observational_operation("queue_write", {}), "queue_write")
+            self.assertTrue(_is_observational_operation(operation, {}, deployment=deployment), operation)
+        self.assertFalse(_is_observational_operation("queue_write", {}, deployment=deployment), "queue_write")
         for action in ("list", "logs", "result"):
-            self.assertTrue(_is_observational_operation("check_job", {"action": action}))
+            self.assertTrue(_is_observational_operation("check_job", {"action": action}, deployment=deployment))
         cases = (("fetch", "receipt_id", {"url": "https://example.test/"}),
                  ("search", "result_id", {"query": "new work"}))
         for operation, argument, request in cases:
-            self.assertTrue(_is_observational_operation(operation, {argument: "recorded-id"}), operation)
-            self.assertFalse(_is_observational_operation(operation, request), operation)
+            self.assertTrue(_is_observational_operation(operation, {argument: "recorded-id"}, deployment=deployment), operation)
+            self.assertFalse(_is_observational_operation(operation, request, deployment=deployment), operation)
 
     def test_next_declaration_is_bounded_unambiguous_and_requires_work(self):
         self.assertEqual(validate_next_step('Add the test.'), 'Add the test.')

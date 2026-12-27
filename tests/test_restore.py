@@ -239,9 +239,9 @@ class RestoreTests(Fixture):
                     return Mock(st_mode=info.st_mode, st_dev=info.st_dev + 1, st_ino=info.st_ino, st_reparse_tag=0, st_file_attributes=0)
                 return info
 
-            def audit(stage):
+            def audit(stage, **kwargs):
                 nonlocal mismatch
-                original_audit(stage)
+                original_audit(stage, **kwargs)
                 mismatch = True
 
             with self.subTest(late=late), patch.object(Path, 'lstat', device), \

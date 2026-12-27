@@ -2592,18 +2592,32 @@ class PublicationCiWaitTests(CiWaitFixture):
 
         self.assertEqual(self.selected_candidates(), [children[0]['id']])
         with (patch.object(snapshots, 'get', wraps=snapshots.get) as reads,
+              patch.object(snapshots, 'binding', wraps=snapshots.binding) as binds,
               patch.object(snapshots, '_walk_ancestry', wraps=snapshots._walk_ancestry) as walks,
               patch.object(snapshots, '_history_at', wraps=snapshots._history_at) as histories):
             self.assertEqual(self.selected_candidates(('published', '2' * 40)), [children[1]['id']])
-            reads.assert_not_called()
+            # Item loading revalidates the wait pin through binding() (a
+            # stat-cached read on POSIX, a full read on Windows); selection
+            # itself must not read any manifest again. Every get() of the
+            # anchor must therefore be accounted for by a binding() call.
+            read_ids = [call.args[0] for call in reads.call_args_list]
+            bind_ids = [call.args[0] for call in binds.call_args_list]
+            self.assertLessEqual(read_ids.count(anchor['id']), bind_ids.count(anchor['id']))
+            self.assertEqual([sid for sid in read_ids if sid != anchor['id']], [])
             walks.assert_not_called()
             histories.assert_not_called()
         newer = self.descendant('new publication')
         self.external_snapshot_receipt(newer, sha='e' * 40)
         with (patch.object(snapshots, 'get', wraps=snapshots.get) as reads,
+              patch.object(snapshots, 'binding', wraps=snapshots.binding) as binds,
               patch.object(snapshots, '_walk_ancestry', wraps=snapshots._walk_ancestry) as walks):
             self.assertEqual(self.selected_candidates(('published', '4' * 40)), [newer['id']])
-            reads.assert_called_once_with(newer['id'])
+            read_ids = [call.args[0] for call in reads.call_args_list]
+            bind_ids = [call.args[0] for call in binds.call_args_list]
+            self.assertEqual(read_ids.count(newer['id']), 1)
+            self.assertLessEqual(read_ids.count(anchor['id']), bind_ids.count(anchor['id']))
+            self.assertEqual([sid for sid in read_ids
+                              if sid not in (anchor['id'], newer['id'])], [])
             self.assertEqual(walks.call_count, 1)
         self.external_snapshot_receipt(newer, sha='f' * 40)
         self.assertEqual(self.selected_candidates(('published', '4' * 40)), [children[0]['id']])
@@ -2633,15 +2647,17 @@ class PublicationCiWaitTests(CiWaitFixture):
                             self.descendant(f'push{number}')
                     second = self.descendant('second')
                     self.external_snapshot_receipt(second, sha='3' * 40)
-                    with patch.object(snapshots, 'get', wraps=snapshots.get) as reads:
+                    with patch.object(snapshots, 'get', wraps=snapshots.get) as reads, \
+                            patch.object(snapshots, 'binding', wraps=snapshots.binding) as binds:
                         self.assertEqual(self.selected_candidates(('published', '2' * 40)), [second['id']])
                         read_ids = [call.args[0] for call in reads.call_args_list]
+                        bind_ids = [call.args[0] for call in binds.call_args_list]
                     self.assertIn(second['id'], read_ids)
                     if unbound:
                         self.assertNotIn(local_a['id'], read_ids)
                         self.assertNotIn(local_b['id'], read_ids)
                     else:
-                        self.assertNotIn(anchor['id'], read_ids)
+                        self.assertLessEqual(read_ids.count(anchor['id']), bind_ids.count(anchor['id']))
 
     def test_candidate_discovery_reads_linear_manifests_in_any_history_order(self):
         item, snapshots = self.block_with_snapshots()
