@@ -447,7 +447,8 @@ ready work, and retained work-item CI wait evidence (including
 snapshot-bound waits resolved to an exact receipt/SHA) for the current blocked
 holder before the saved outcome; inbox generations, routed
 decision/terminal work-item events, queue messages (including CI wake
-observations), due waits, and wait expiry then precede progress self-admission.
+observations), due waits (probed only for roles configured with
+`work_items_transition`), and wait expiry then precede progress self-admission.
 Ready work is role-scoped: a named role needs
 `work_items_transition` and may claim an unheld `open` item or continue its own
 held `doing`/due `blocked` item. Other roles’ held work does not wake it. This

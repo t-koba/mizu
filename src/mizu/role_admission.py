@@ -23,9 +23,17 @@ if TYPE_CHECKING:
     from .project import Project
 
 
-def _wait_due(project, name):
+def _wait_due(project, role):
+    """Only a configured transition holder can settle a due wait.
+
+    Roles without the configured grant never probe shared wait events in
+    admission; a unit admitted for another reason still freezes any
+    historical-holder delivery at dispatch.
+    """
+    if role is None or "work_items_transition" not in role.capabilities:
+        return False
     source = project.config.wait_source
-    return source is not None and bool(source.shared_events(project, name, limit=1))
+    return source is not None and bool(source.shared_events(project, role.name, limit=1))
 
 
 def _role_event_kinds_due(project: Project, name: str, *, config=None, waits_checked=False,
@@ -39,7 +47,7 @@ def _role_event_kinds_due(project: Project, name: str, *, config=None, waits_che
     try:
         if not waits_checked and (
                 ("check_job" in role.capabilities and check_jobs.wake_ready(project, name))
-                or _wait_due(project, name)):
+                or _wait_due(project, role)):
             kinds.add("wait")
             if first_only:
                 return frozenset(kinds)
@@ -183,7 +191,7 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
             value = project.consumer_wake(role_name, role, base.record, effective)
         elif needed == "wait_due":
             try:
-                value = check_jobs.wake_ready(project, role_name) or _wait_due(project, role_name)
+                value = check_jobs.wake_ready(project, role_name) or _wait_due(project, role)
                 waits_checked = True
             except (Denied, LimitExceeded, OSError, ValueError):
                 # Let the routed event probe retry an incomplete read.

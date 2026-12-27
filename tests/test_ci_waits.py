@@ -184,6 +184,20 @@ class CiWaitTests(CiWaitFixture):
             self.assertEqual(check_ready.call_count, 1)
             self.assertEqual(wait_due.call_count, expected_calls)
 
+    def test_admission_wait_probe_requires_configured_transition_grant(self):
+        from mizu.role_admission import _role_event_kinds_due
+        # Reviewer is configured without work_items_transition: admission
+        # never probes shared wait events for it, due wait or not.
+        with patch("mizu_development.work_wait_results.shared_events",
+                   return_value=[{"id": "due"}]) as probe:
+            self.assertNotIn("wait", _role_event_kinds_due(self.project, "reviewer"))
+            probe.assert_not_called()
+        # The configured transition holder still probes.
+        with patch("mizu_development.work_wait_results.shared_events",
+                   return_value=[{"id": "due"}]) as probe:
+            self.assertIn("wait", _role_event_kinds_due(self.project, "worker"))
+            probe.assert_called_once()
+
 
     def test_wait_arriving_between_probes_is_seen_on_next_evaluation(self):
         self.block()
