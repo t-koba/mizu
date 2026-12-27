@@ -1059,6 +1059,45 @@ mounts = [{{mode = "rw", when = {{kind = "verify"}}}}]
         self.assertEqual(drain()['status'], 'idle')
         self.assertFalse(new.exists())
 
+    def test_drifted_queued_job_is_refused_instead_of_aborting_the_batch(self):
+        base = self.file.read_text()
+
+        def configure(name):
+            self.file.write_text(base + (f"""
+[persistent.{name}]
+identity_from = ["execution"]
+paths = ["target"]
+mounts = [{{mode = "rw", when = {{kind = "verify"}}}}]
+""" if name else ''))
+            self.config = self.project.config = dataclasses.replace(load(self.file), roles=self.config.roles)
+
+        self.project.snapshots.excludes += ('target',)
+        configure('first')
+        original = self.config
+        self.submit()
+        self.assertTrue(self.run_job()['passed'])
+        _ctx, queued = self.submit()
+        _ctx2, stale_job = self.submit()
+        configure('second')
+        # A fresh runner switches the pointer to the new identity and
+        # refuses the first drifted job by its normal preparation path.
+        self.assertEqual(self.run_job()['status'], 'refused')
+        minted = (queued['id'], stale_job['id'])
+        self.assertEqual(sum(check_jobs.read(self.project, j)['status'] == 'refused' for j in minted), 1)
+        current_identity = check_jobs.execution_key(self.project.config)
+        self.assertEqual((self.project.root / 'staged' / 'current').read_text(), current_identity)
+        # The remaining job, minted under the stale configuration, meets
+        # the switched pointer in the stale runner's guard: refused
+        # cleanly, not raised out of the batch.
+        with patch.object(self.project, 'config', original):
+            result = check_jobs.run_pending(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+        self.assertEqual(result['processed'], 1)
+        records = [check_jobs.read(self.project, j) for j in minted]
+        self.assertEqual([r['status'] for r in records], ['refused', 'refused'])
+        self.assertTrue(any('staged storage configuration could not be revalidated' in r['error'] for r in records))
+        self.assertEqual((self.project.root / 'staged' / 'current').read_text(), current_identity)
+        self.assertFalse((self.project.root / 'staged' / check_jobs.execution_key(original)).exists())
+
     def test_mount_fingerprint_ignores_malformed_cache_shapes(self):
         source = self.root / 'single-byte-input'
         source.write_bytes(b'x')

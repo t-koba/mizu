@@ -1799,6 +1799,25 @@ def _run_one(project, stop, sandbox_factory, invalid, *, reconcile=True):
             except CacheOwned:
                 blocked = True
                 continue
+            except (Denied, LimitExceeded) as exc:
+                # Staged-storage revalidation failed: the configuration
+                # changed under this process, or the staged pointer is
+                # invalid. Refuse this job alone with the reason named;
+                # storage stays untouched and the batch is not aborted.
+                try:
+                    current = acceptance.read_job(project, job['id'])
+                except acceptance.InvalidProducer as invalid_job:
+                    invalid[invalid_job.job_id] = invalid_job.code
+                    continue
+                if current.get('status') != 'queued':
+                    continue
+                current.update(status='refused', finished_at=now(),
+                    error=(f"Check {current['id']} refused: staged storage configuration could not be revalidated ({exc}). "
+                           'Submit a fresh request.')[:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS])
+                save_execution(project, current)
+                shutil.rmtree(path.parent / 'input', ignore_errors=True)
+                os.utime(root(project), None)
+                return summary(current, project)
             for slot in range(project.config.limits.parallel_checks):
                 fault = project.config.data / 'check-slots' / f'{slot}.fault.json'
                 if fault.exists():
