@@ -286,7 +286,7 @@ class ClaudeDriver:
             finally:
                 with contextlib.suppress(Exception):
                     channel.send({'type': 'interrupt'})
-                context.model_evidence['requests'] = context.request_count
+                context.model_evidence['requests'] = len(context.request_sequences)
         if channel.quiescent:
             context.complete_driver_checkpoint('claude', 'query')
         if getattr(context, 'recovery_probe', False):

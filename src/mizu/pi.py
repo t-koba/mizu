@@ -9,6 +9,7 @@ from pathlib import Path
 from . import platform as _platform
 from .bridge import Bridge
 from .config import Config, Role, role_policy_parts
+from .drivers import require_pi_admission
 from .engine_channel import Channel
 from .engine_config import effective, connected_servers, session_record, save_session, session_token_total, MAX_SESSION_TOKENS
 from .errors import RequestYieldExceeded
@@ -268,8 +269,7 @@ class PiDriver:
                         if event.get("aborted") or (isinstance(event.get("data"), dict) and event["data"].get("aborted")):
                             raise ProtocolError("Pi run aborted before settlement")
                         context.request_failure_pending = False
-                        if context.request_count == 0:
-                            raise ProtocolError("No runtime request admission observed")
+                        require_pi_admission(context)
                         # The session record is persistent only when settings
                         # select that policy; otherwise session_record() places
                         # it under this run, where a missing-finish continuation
@@ -291,7 +291,7 @@ class PiDriver:
                 if reselection.pending is not None or reselection.failed:
                     context.admission_error = 'Pi model authorization is uncertain'
                 context.request_failure_pending = False
-                context.model_evidence.update(requests=context.request_count, usage=list(context.runtime_usage.values()),
+                context.model_evidence.update(requests=len(context.request_sequences), usage=list(context.runtime_usage.values()),
                                               usage_known=bool(context.runtime_usage), observed_models=observed+list(context.runtime_models.values()),
                                               usage_observations=[{"usage": value, "provider": context.runtime_models.get(seq, {}).get("provider"),
                                                                    "model": context.runtime_models.get(seq, {}).get("model")}

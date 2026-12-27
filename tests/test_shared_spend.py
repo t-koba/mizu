@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from support import Fixture
 from mizu.drivers import admit_invocation
-from mizu.errors import InfraExceeded, LimitExceeded
+from mizu.errors import InfraExceeded, LimitExceeded, ProtocolError
 from mizu.runtime import Context
 
 
@@ -182,6 +182,21 @@ class SharedSpendTests(Fixture):
         self.assertEqual(parent._wrap_up_remaining(), (0, 0))
         self.assertEqual(child._wrap_up_remaining(), (0, 0))
         self.assertEqual(child.bound_hit, "deadline")
+
+    def test_pi_settlement_needs_this_dispatch_not_parent_or_prior_admission(self):
+        from mizu.pi_durable import interpret_result
+
+        parent, child = self.pair(requests=2)
+        done = {"durable_result": True, "status": "done", "finish_called": False, "requests": 1}
+        child.model_evidence = {}
+        with patch("mizu.runtime.Budget.take"):
+            for ctx in (parent, child):
+                self.request(ctx, "bridge")
+                if ctx is child:
+                    self.assertEqual(child.model_evidence["requests"], 1)
+                    child.execution_attempt += 1
+                with self.assertRaisesRegex(ProtocolError, "No runtime request admission"):
+                    interpret_result(done, child, {}, None)
 
     def test_request_and_native_tool_identities_remain_context_local(self):
         for mode in ("bridge", "driver"):

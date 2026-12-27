@@ -69,6 +69,14 @@ def driver_for(config, profile: str, cache: dict):
     return cache[engine]
 
 
+def require_pi_admission(context):
+    """Shared spend cannot attest to a request in this Pi dispatch."""
+    with context.mutex:
+        if not any(attempt == context.execution_attempt and sequence > 0
+                   for attempt, sequence in context.request_sequences):
+            raise ProtocolError("No runtime request admission observed for this dispatch")
+
+
 def admit_invocation(context, *, unit: str) -> dict:
     """Admit one non-Pi driver invocation against the shared daily budget.
 
@@ -165,10 +173,11 @@ def _admit_invocation(context, *, unit: str) -> dict:
     context.invocation_admitted_attempt = context.execution_attempt
     if getattr(context, 'recovery_probe', False):
         context.recovery_progress()
-    if hasattr(context,"model_evidence"):
-        context.model_evidence.update(requests=context.request_count,requests_known=True,admission_status="accepted")
-    write_json(context.run_dir / "admission.json", {"run":context.run_dir.name,
-               "requests":context.request_count,"request_unit":unit,"admitted_at":now()})
+    count = len(context.request_sequences)
+    if hasattr(context, "model_evidence"):
+        context.model_evidence.update(requests=count, requests_known=True, admission_status="accepted")
+    write_json(context.run_dir / "admission.json", {"run": context.run_dir.name,
+               "requests": count, "request_unit": unit, "admitted_at": now()})
     return {"admitted": True}
 
 

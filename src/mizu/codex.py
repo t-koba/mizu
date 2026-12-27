@@ -283,7 +283,7 @@ class CodexDriver:
                     with contextlib.suppress(Exception):
                         channel.send({'id': 'cleanup', 'method': 'turn/interrupt', 'params': {'threadId': identifier, 'turnId': turn}})
                 delta = usage.delta()
-                context.model_evidence.update(requests=context.request_count, usage=[{
+                context.model_evidence.update(requests=len(context.request_sequences), usage=[{
                     'input_tokens': delta['inputTokens'], 'output_tokens': delta['outputTokens'],
                     'cached_input_tokens': delta['cachedInputTokens'], 'reasoning_output_tokens': delta['reasoningOutputTokens']}]
                     if usage.known else [], usage_known=usage.known)

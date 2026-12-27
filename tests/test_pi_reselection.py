@@ -275,7 +275,7 @@ class PiReselectionTests(Fixture):
 
             def send(self, event):
                 if event.get('type') == 'prompt':
-                    self.context.request_count = 1
+                    self.context.handle('_budget', {'sequence': 1})
 
             def receive(self, **_kwargs):
                 event = self.events.pop(0)

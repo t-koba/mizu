@@ -440,7 +440,8 @@ def _budget(inputs: ProtocolInputs) -> dict:
                     state.hooks.add_wrap_up_requests(state.delegated_child)
                 state.request_sequences.add(sequence_key)
                 state.hooks.start_request(sequence)
-                count = state.hooks.add_request_count(1)
+                state.hooks.add_request_count(1)
+                count = len(state.request_sequences)
                 evidence = state.hooks.model_evidence()
                 if evidence is not None:
                     evidence.update(requests=count, requests_known=True,

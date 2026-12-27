@@ -20,7 +20,7 @@ from pathlib import Path
 from . import pi as _pi
 from .bridge import Bridge
 from .config import system_context_text
-from .drivers import EVENT_RECORD_BYTES
+from .drivers import EVENT_RECORD_BYTES, require_pi_admission
 from .engine_config import (MAX_SESSION_TOKENS, adapter_digest, effective,
                              save_session, session_generation, session_record,
                              session_token_total, validate_compaction_summary_instructions)
@@ -544,11 +544,11 @@ def _runtime_evidence(context, model, thinking_level, *, execution_attempt=None)
     if not observed:
         observed = [{**model, "thinkingLevel": thinking_level}]
     try:
-        if execution_attempt is not None and hasattr(context, "request_sequences"):
+        if execution_attempt is not None:
             requests = sum(1 for attempt, _ in context.request_sequences
                            if attempt == execution_attempt)
         else:
-            requests = int(getattr(context, "request_count", 0) or 0)
+            requests = len(context.request_sequences)
     except Exception:
         requests = 0
     return {"requests": requests, "usage": usages, "usage_known": True,
@@ -677,8 +677,7 @@ def interpret_result(reported, context, model, thinking_level) -> None:
         raise ProtocolError("Durable launcher returned an unknown settlement status")
     if type(reported.get("finish_called")) is not bool:
         raise ProtocolError("Durable launcher returned an invalid finish flag")
-    if context.request_count == 0:
-        raise ProtocolError("No runtime request admission observed")
+    require_pi_admission(context)
     if not reported.get("finish_called") and context.finished is None:
         # Only a positive normal `done` settlement reaches this branch.
         # `unanswered` remains ModelFailure above; malformed/inconsistent
