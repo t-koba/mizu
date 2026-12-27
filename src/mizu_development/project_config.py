@@ -62,6 +62,13 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def prompt_sections():
+    """Deployment prompt-section vocabulary for host prompt selection."""
+    from .driver_config import PROMPT_SECTIONS
+
+    return PROMPT_SECTIONS
+
+
 def reservation_reads():
     """Deployment reservation reads for host protocol composition."""
     from . import installed_tools
