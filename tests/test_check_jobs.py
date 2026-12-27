@@ -1094,7 +1094,7 @@ mounts = [{{mode = "rw", when = {{kind = "verify"}}}}]
         self.assertEqual(result['processed'], 1)
         records = [check_jobs.read(self.project, j) for j in minted]
         self.assertEqual([r['status'] for r in records], ['refused', 'refused'])
-        self.assertTrue(any('staged storage configuration could not be revalidated' in r['error'] for r in records))
+        self.assertTrue(any('Staged storage configuration could not be revalidated' in r['error'] for r in records))
         self.assertEqual((self.project.root / 'staged' / 'current').read_text(), current_identity)
         self.assertFalse((self.project.root / 'staged' / check_jobs.execution_key(original)).exists())
 

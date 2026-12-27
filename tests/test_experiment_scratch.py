@@ -155,6 +155,18 @@ class ScratchTests(Fixture):
         self.assertEqual(self.run_job()['status'], 'refused')
         self.assertFalse(self.cache.exists())
 
+    def test_oversized_pointer_refuses_only_staged_work(self):
+        staged = self.submit()
+        ordinary = check_jobs.submit(self.context(), 'unrelated', kind='exec')
+        self.cache.parent.mkdir(exist_ok=True)
+        pointer = self.cache.parent / 'current'
+        pointer.write_bytes(b'a' * 65)
+        batch = check_jobs.run_pending(self.project, threading.Event(), sandbox_factory=FakeSandbox)
+        self.assertEqual(batch['processed'], 2)
+        self.assertEqual(check_jobs.read(self.project, staged['id'])['status'], 'refused')
+        self.assertTrue(check_jobs.read(self.project, ordinary['id'])['passed'])
+        self.assertEqual(pointer.read_bytes(), b'a' * 65)
+
     def test_cache_lock_precedes_slot_and_does_not_block_unrelated_work(self):
         scratch = self.submit()
         ordinary = check_jobs.submit(self.context(), 'unrelated', kind='exec')

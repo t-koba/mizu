@@ -1766,7 +1766,7 @@ def _run_one(project, stop, sandbox_factory, invalid, *, reconcile=True):
         # drifted execution are refused below, and the next invocation loads
         # the current configuration. I/O failures still propagate so an
         # interrupted retirement is retried by the recovery trigger.
-        with contextlib.suppress(Busy, Denied), lock(guard, blocking=False):
+        with contextlib.suppress(Busy, Denied, LimitExceeded), lock(guard, blocking=False):
             _select_storage(project, guard)
     if shutil.disk_usage(project.root).free < project.config.limits.free_disk_mb * MEBIBYTE_BYTES:
         return {'status': 'disk-reserve'}
@@ -1801,25 +1801,11 @@ def _run_one(project, stop, sandbox_factory, invalid, *, reconcile=True):
             except CacheOwned:
                 blocked = True
                 continue
-            except (Denied, LimitExceeded) as exc:
-                # Staged-storage revalidation failed: the configuration
-                # changed under this process, or the staged pointer is
-                # invalid. Refuse this job alone with the reason named;
-                # storage stays untouched and the batch is not aborted.
-                try:
-                    current = acceptance.read_job(project, job['id'])
-                except acceptance.InvalidProducer as invalid_job:
-                    invalid[invalid_job.job_id] = invalid_job.code
-                    continue
-                if current.get('status') != 'queued':
-                    continue
-                current.update(status='refused', finished_at=now(),
-                    error=(f"Check {current['id']} refused: staged storage configuration could not be revalidated ({exc}). "
-                           'Submit a fresh request.')[:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS])
-                save_execution(project, current)
-                shutil.rmtree(path.parent / 'input', ignore_errors=True)
-                os.utime(root(project), None)
-                return summary(current, project)
+            except (Denied, LimitExceeded):
+                if job['status'] != 'queued':
+                    raise  # Recovery still requires exclusive ownership.
+                return _finish_job(project, job, status='refused', finished_at=now(),
+                                   error='Staged storage configuration could not be revalidated')
             for slot in range(project.config.limits.parallel_checks):
                 fault = project.config.data / 'check-slots' / f'{slot}.fault.json'
                 if fault.exists():
@@ -1847,11 +1833,8 @@ def _run_one(project, stop, sandbox_factory, invalid, *, reconcile=True):
                             owner=True, exclusion=check_slot_exclusion(project.root, slot))
                 except Exception as exc:
                     return quarantine(project, job, slot, str(exc))
-                job.update(status='interrupted', error='Runner exited before recording completion', finished_at=now())
-                save_execution(project, job)
-                shutil.rmtree(path.parent / 'input', ignore_errors=True)
-                os.utime(root(project), None)
-                return summary(job, project)
+                return _finish_job(project, job, status='interrupted', finished_at=now(),
+                                   error='Runner exited before recording completion')
             try:
                 result = _execute(project, job, stop, sandbox_factory, slot)
             except acceptance.InvalidProducer as exc:
@@ -1904,6 +1887,14 @@ def _input_refusal(job, changes):
             'Submit a fresh request after the inputs are stable and bindable.')
 
 
+def _finish_job(project, job, **changes):
+    job.update(changes)
+    save_execution(project, job)
+    shutil.rmtree(root(project) / job['id'] / 'input', ignore_errors=True)
+    os.utime(root(project), None)
+    return summary(job, project)
+
+
 def _execute(project, job, stop, sandbox_factory, slot):
     directory = root(project) / job['id']
 
@@ -1911,11 +1902,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
         return (directory / 'cancel.json').exists()
 
     def finalize(**changes):
-        job.update(changes)
-        save_execution(project, job)
-        shutil.rmtree(directory / 'input', ignore_errors=True)
-        os.utime(root(project), None)
-        return summary(job, project)
+        return _finish_job(project, job, **changes)
 
     def refuse(error):
         return finalize(status='refused', error=error, finished_at=now())
