@@ -676,6 +676,22 @@ class WriterParkingTests(Fixture):
         self.assertIsNone(ctx.finish_ready_work)
         self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
 
+    def test_wait_liveness_skips_blocked_scan_without_work_grants(self):
+        from mizu_development.driver_config import WORK_CAPABILITIES
+        self.ready("unseen wait liveness")
+        worker = self.config.roles["worker"]
+        stripped = dataclasses.replace(worker, capabilities=tuple(
+            c for c in worker.capabilities if c not in WORK_CAPABILITIES))
+        self.config = dataclasses.replace(
+            self.config, roles={**self.config.roles, "worker": stripped})
+        self.project.config = self.config
+        ctx = self.context()
+        with patch.object(open_pages, "blocked_liveness", wraps=open_pages.blocked_liveness) as scan:
+            self.assertTrue(self.finish(ctx, "wait")["sealed"])
+        scan.assert_not_called()
+        self.assertIsNone(ctx.finished["wait_liveness"])
+        self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
+
     def test_other_role_held_work_does_not_block_writer(self):
         item = self.ready("other holder")
         self.project.work_items.transition(item["id"], expected_rev=1, actor="reviewer", status="doing")

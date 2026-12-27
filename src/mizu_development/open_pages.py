@@ -10,6 +10,7 @@ from mizu.fs import DIGEST, canonical, digest, identifier, lock
 
 from . import lifecycle, ready_index, waits, work_bounds, work_rows
 from .creation import ITEM_ID
+from .driver_config import WORK_CAPABILITIES
 from .progress import manages_work, validate_progress
 
 
@@ -341,6 +342,10 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
                    and job["status"] in ("queued", "running") for job in jobs.values()):
                 return True
             unknown = bool(invalid)
+        if WORK_CAPABILITIES.isdisjoint(getattr(role, "capabilities", ())):
+            # Configured without work grants: work-wait liveness is unobserved,
+            # never scanned and never reported as absent.
+            return None
         store = project.work_items
         writers = wait_writer_roles(project.config, project.roles)
         status = blocked_liveness(

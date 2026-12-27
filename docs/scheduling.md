@@ -311,7 +311,9 @@ The host records `finish.wait_liveness` in the existing finish intent/result:
 `true` for an owned queued/running check, a pending external ledger wait, or a
 held CI wait with an exact publication/SHA dispatch request and no terminal
 evidence; `false` for proven absence/terminal/self-resolvable sources; `null`
-for unknown evidence. Pending dependencies, pending object or proposal waits,
+for unknown evidence. For a writer configured without work grants the work-wait
+portion is unobserved and records `null` without a blocked-work scan (an owned
+queued/running check still records `true`). Pending dependencies, pending object or proposal waits,
 and code-change waits with another independently dispatched project writer
 remain external sources.
 Admission rechecks current liveness.
