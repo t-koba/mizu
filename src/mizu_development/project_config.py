@@ -62,6 +62,13 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def ci_shared_store(root):
+    """Deployment CI shared-record store for host pin mechanism."""
+    from .ci_waits import _shared_store
+
+    return _shared_store(root)
+
+
 def prompt_sections():
     """Deployment prompt-section vocabulary for host prompt selection."""
     from .driver_config import PROMPT_SECTIONS
