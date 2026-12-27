@@ -10,8 +10,6 @@ import time
 import uuid
 from pathlib import Path
 
-from .delegation_jobs import DelegationJobs
-from .admission import role_exclusion
 from .budget import Budget
 from .config import MEBIBYTE_BYTES, Role, load, role_requests_per_run, role_tools_per_run
 from .drivers import driver_for
@@ -365,21 +363,16 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
                         return result
 
             with contextlib.ExitStack() as stack:
-                stack.enter_context(lock(role_exclusion(project.root, c['role']), blocking=False))
-                writer_locked = current.roles[c['role']].workspace == 'write'
-                if writer_locked:
-                    stack.enter_context(lock(project.root / 'locks' / 'workspace.lock', blocking=False))
-                    DelegationJobs.guard(project.root)
+                # The probe runs in its own empty workspace with only the
+                # finish tool; it touches neither the sponsor role's
+                # conversation nor the project workspace, so neither the
+                # role exclusion nor the workspace lock (nor its delegation
+                # fence) may gate it. It needs its claim, revalidated
+                # authority, budget and an execution slot.
                 stack.enter_context(slot(current))
                 current, reason, project = fresh_authorization()
                 if reason is None and current.limits.parallel_runs != slot_limit:
                     reason = 'configuration_changed'
-                if reason is None and not writer_locked and current.roles[c['role']].workspace == 'write':
-                    stack.enter_context(lock(project.root / 'locks' / 'workspace.lock', blocking=False))
-                    DelegationJobs.guard(project.root)
-                    current, reason, project = fresh_authorization()
-                    if reason is None and current.limits.parallel_runs != slot_limit:
-                        reason = 'configuration_changed'
                 if reason is None:
                     _budget_available(current, project)
                     if shutil.disk_usage(project.root).free < current.limits.free_disk_mb * MEBIBYTE_BYTES:
@@ -420,7 +413,7 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
                         reason = 'admission_unconfirmed'
                     status = 'success' if reason is None else 'failure'
     except Busy:
-        reason, status = 'locks_unavailable', 'deferred'
+        reason, status = 'slot_unavailable', 'deferred'
     except InfraExceeded:
         reason, status = 'budget_unavailable', 'deferred'
     except Cancelled:
@@ -447,7 +440,14 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
     event.update(status=status, reason=reason, finished_at=at)
     event.pop('reserve', None)
     bounded(event, 4096)
+    retry_at = None
+    if status == 'deferred' and not event['requests']:
+        # No provider contact happened, so this deferral must not consume
+        # the configured probe interval: retry within the execution
+        # ceiling instead. Only a provider answer (or an uncertain
+        # attempt) starts the next full interval.
+        retry_at = timestamp(at + min(c['probe_seconds'], MAX_SECONDS))
     if store.probe_update(identity, revision=c['revision'], claim=claim, event=event, at=at):
-        store.probe_update(identity, revision=c['revision'], claim=claim, recover=status == 'success', at=at, reason=reason)
+        store.probe_update(identity, revision=c['revision'], claim=claim, recover=status == 'success', at=at, reason=reason, retry_at=retry_at)
     return {'event': 'recovery_probe', 'id': claim, 'contribution': identity, 'status': status,
             'reason': reason, 'requests': event['requests']}

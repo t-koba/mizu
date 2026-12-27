@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from test_selection import SelectionFixture, specification
-from mizu.admission import _Queue, admission
+from mizu.admission import _Queue, admission, role_exclusion
 from mizu.budget import Budget
 from mizu.cli import execute, parser
 from mizu.drivers import admit_invocation
@@ -222,7 +222,7 @@ class RecoveryProbeTests(SelectionFixture):
                 head._enqueue([])
             result, driver = self.service()
             self.assertEqual(result['status'], 'deferred')
-            self.assertEqual(result['reason'], 'locks_unavailable')
+            self.assertEqual(result['reason'], 'slot_unavailable')
             self.assertEqual(driver.calls, [])
             self.assertTrue(active(self.contribution(action), 1011))
         finally:
@@ -590,25 +590,46 @@ class RecoveryProbeTests(SelectionFixture):
         self.assertEqual(Budget(self.config.data / 'budget', 100).usage('sample')['used'], 1)
         self.assertTrue(active(self.contribution(action), 1011))
 
-    def test_writer_reservation_or_unreadable_store_defers_without_spend(self):
+    def test_writer_locks_and_reservation_do_not_gate_the_probe(self):
         from mizu.delegation_jobs import DelegationJobs
-        self.setup_probe()
+        action = self.setup_probe()
         store = DelegationJobs(self.project.root)
         with lock(self.project.root / 'locks/workspace.lock'):
             store.start('worker', 'probe-gate', {
                 'role': 'helper', 'task': 'Reservation fixture', 'profile': 'fixture',
                 'source_snapshot': 'a' * 64, 'authority_digest': 'b' * 64})
-        # No process holds workspace.lock: the durable reservation alone fences.
-        for instant, corrupt in ((1010, False), (1020, True)):
-            with self.subTest(corrupt=corrupt):
-                if corrupt:
-                    (store.root / 'state.json').write_bytes(b'{')
-                result, driver = self.service(at=instant)
-                self.assertEqual(result['status'], 'deferred')
-                self.assertEqual(result['reason'], 'configuration_denied')
-                self.assertEqual(result['requests'], 0)
-                self.assertEqual(driver.calls, [])
-        self.assertEqual(Budget(self.config.data / 'budget', 100).usage('sample')['used'], 0)
+        # Even an unreadable delegation store cannot gate the probe: it runs
+        # in its own empty workspace and never reads that state.
+        (store.root / 'state.json').write_bytes(b'{')
+        with lock(role_exclusion(self.project.root, 'worker'), blocking=False), \
+             lock(self.project.root / 'locks' / 'workspace.lock', blocking=False):
+            result, driver = self.service(at=1010)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(len(driver.calls), 1)
+        self.assertEqual(self.contribution(action)['status'], 'recovered')
+        self.assertEqual(Budget(self.config.data / 'budget', 100).usage('sample')['used'], 1)
+
+    def test_slot_deferral_does_not_consume_the_probe_interval(self):
+        action = self.setup_probe()
+        state = self.store.read()
+        state['contributions'][action['contribution']]['probe_seconds'] = 300
+        self.store.save(state)
+        head = _Queue(self.config, ())
+        try:
+            with lock(self.config.data / 'slots/queue.lock', blocking=False):
+                head._enqueue([])
+            result, driver = self.service(at=1010)
+            self.assertEqual(result['status'], 'deferred')
+            self.assertEqual(result['reason'], 'slot_unavailable')
+            self.assertEqual(result['requests'], 0)
+            self.assertEqual(driver.calls, [])
+            # Retry within the execution ceiling, not the full 300s interval.
+            self.assertEqual(self.contribution(action)['next_probe_at'], 1100)
+        finally:
+            head.close()
+        result, driver = self.service(at=1100)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(self.contribution(action)['status'], 'recovered')
 
     def test_budget_denial_locks_and_controls_do_not_spend(self):
         action = self.setup_probe()
@@ -616,10 +637,13 @@ class RecoveryProbeTests(SelectionFixture):
         result, _ = self.service(config=config)
         self.assertEqual(result['reason'], 'budget_unavailable')
         self.assertEqual(Budget(config.data / 'budget', 100).usage('sample')['used'], 0)
+        # The workspace lock is a writer's, not the probe's: with budget back
+        # the due probe runs underneath it and spends exactly one request.
         with lock(self.project.root / 'locks' / 'workspace.lock', blocking=False):
             result, driver = self.service(at=1020)
-        self.assertEqual(result['reason'], 'locks_unavailable')
-        self.assertEqual(driver.calls, [])
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(len(driver.calls), 1)
+        action = self.record_failure(run='failure-2', attempt=1, at=1015)
         for at, controls, reason in ((1030, {'armed': False}, 'unarmed'), (1040, {'armed': True, 'paused': True}, 'paused'),
                                       (1050, {'paused': False, 'draining': True}, 'draining')):
             self.project.set_control(**controls)

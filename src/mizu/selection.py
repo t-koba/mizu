@@ -576,7 +576,7 @@ class State:
             validate_event(claim, e)
             self.save_or_close(state, previous)
 
-    def probe_update(self, identity, *, revision, claim, event=None, recover=False, at=None, reason=None):
+    def probe_update(self, identity, *, revision, claim, event=None, recover=False, at=None, reason=None, retry_at=None):
         """Fence a terminal event/recovery against its exact contribution and claim.
 
         Terminal evidence is a separate durable write *before* recovery. No
@@ -613,7 +613,7 @@ class State:
             elif c['until'] is not None and c['until'] <= at:
                 c['status'] = 'expired'
             c.update(claim=None, last_event=claim, revision=revision + 1,
-                     next_probe_at=timestamp(at + c['probe_seconds']), reason=reason)
+                     next_probe_at=retry_at if retry_at is not None else timestamp(at + c['probe_seconds']), reason=reason)
             prune_probe_events(state, identity, self.event_limit)
             self.save_or_close(state, previous)
             return True

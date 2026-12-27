@@ -188,16 +188,20 @@ daemon loop, one-shot, or smoke — **before** ordinary readiness, on-change,
 done/wait outcome, or wake gating; contribution selection is project-scoped,
 not tied to the runner's role, so recovery never depends on a resident daemon
 for the sponsoring role. The probe still revalidates the stored sponsoring
-role, target, budget and locks. This adds no services or timers: a project
+role, target and budget. This adds no services or timers: a project
 with no daemon is serviced by its own one-shot runs. Servicing is best-effort;
 a probe failure never fails the run's own work. The daemon wakes on
 writer-published state changes and waits for an exact probe/upper-expiry deadline
 when present. Probe servicing does not shorten the ordinary role cooldown. Probe
 admission still requires armed, unpaused, not draining, and not stopped. It
-uses the normal role lock, writer lock where applicable, and execution slot;
-there is no lock across inference on the shared selection state. Lock contention,
-budget refusal and loss of target/sponsor retain the block with visible reason
-codes, and retry no sooner than the next configured probe interval. Configuration
+needs no role or workspace lock — its workspace is its own empty event
+directory, so a busy sponsoring writer cannot defer it — only its claim,
+revalidated authority, budget and an execution slot; there is no lock across
+inference on the shared selection state. Slot contention, budget refusal and
+loss of target/sponsor retain the block with visible reason codes; a deferral
+that never reached the provider retries within the 90-second execution ceiling
+instead of consuming the configured probe interval, which only a provider
+answer or an uncertain attempt starts. Configuration
 is reloaded after claiming and again after acquiring launch locks, before setup
 or driver execution; a changed data root, sponsor or target defers without
 admission. Context and driver receive fresh configured limits. Context request
