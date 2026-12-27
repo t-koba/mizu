@@ -42,7 +42,6 @@ from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
 from . import context_join_tools
-from mizu_development import project_config
 from .context_grant_read_tools import ContextGrantReadToolsMixin
 from .engine_admission import EngineAdmissionMixin
 from .engine_dispatch import EngineDispatchMixin
@@ -107,17 +106,28 @@ OBSERVATIONAL_OPS = frozenset({
 REPLAYABLE_READ_ARGUMENTS = {"fetch": "receipt_id", "probe": "receipt_id", "search": "result_id"}
 
 
-def _is_observational_operation(operation: str, arguments: dict, result=None) -> bool:
+def _is_observational_operation(operation: str, arguments: dict, result=None, deployment=None) -> bool:
     """Identify pure reads of existing data, which do not reset progress."""
     if operation == "check_job":
         if arguments.get("action") in ("list", "logs"):
             return True
         if arguments.get("action") == "result":
             return not (isinstance(result, dict) and result.get("status") in check_jobs.TERMINAL_WAKE_STATUSES)
-    if operation in OBSERVATIONAL_OPS or project_config.is_observational_tool(operation, result):
+    if operation in OBSERVATIONAL_OPS or (deployment is not None
+            and deployment.is_observational_tool(operation, result)):
         return True
     replay_argument = REPLAYABLE_READ_ARGUMENTS.get(operation)
     return replay_argument is not None and replay_argument in arguments
+
+
+_TOOL_HANDLERS = {}
+
+
+def _tool_handlers(deployment):
+    cached = _TOOL_HANDLERS.get(id(deployment))
+    if cached is None:
+        cached = _TOOL_HANDLERS[id(deployment)] = deployment.tool_handlers()
+    return cached
 
 
 @dataclasses.dataclass
@@ -225,7 +235,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self._activity_max_requests = 0
         self._activity_reaped_requests = 0
         self.request_failure_pending = False
-        self.driver_activity = project_config.new_run_activity()
+        self.driver_activity = config.deployment.new_run_activity()
         self.transport_idle_deadline = started + config.limits.model_request_seconds
         # Never hold mutex in transport polling: handle holds it while joining.
         self.joins_idle = threading.Event()
@@ -499,7 +509,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                         self.wrap_up_tools += 1
             if operation == DRIVER_CALL_OPERATION:
                 validate(arguments, DRIVER_CALL_SCHEMA)
-            elif operation != "finish" and not project_config.has_tool_handler(operation):
+            elif operation != "finish" and not self.config.deployment.has_tool_handler(operation):
                 # Seal and installed handlers validate on direct dispatch too.
                 validate(arguments, DEFINITIONS[operation][1])
             self.operation_active.set()
@@ -507,7 +517,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                                   count="tool_call:" + operation)
             try:
                 result = self.dispatch(operation, arguments)
-                if operation != "finish" and not _is_observational_operation(operation, arguments, result):
+                if operation != "finish" and not _is_observational_operation(
+                        operation, arguments, result, deployment=self.config.deployment):
                     self.progress_tool = True
                 self.tool_admission_exception = None
                 bounded_result = tool_results.bounded(self, operation, result)
@@ -549,6 +560,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
             delegation_gates.check_access(self._reservation_view, self.role.name,
                                           self.snapshot, op, args)
             handler = self._DISPATCH.get(op)
+            if handler is None:
+                handler = _tool_handlers(self.config.deployment).get(op)
             if handler is None:
                 raise Denied("Unknown operation")
             result = handler(self, args)
@@ -601,7 +614,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "verify": ContextCheckToolsMixin._op_verify, "check_job": ContextCheckToolsMixin._op_check_job,
         "fetch": ContextWebToolsMixin._op_fetch, "probe": ContextWebToolsMixin._op_probe, "search": ContextWebToolsMixin._op_search, "feed_updates": ContextWebToolsMixin._op_feed_updates,
         "snapshot_note_read": ContextGrantReadToolsMixin._op_snapshot_note_read,
-        **project_config.tool_handlers(),
         "report_read": ContextGrantReadToolsMixin._op_report_read,
         "queue_write": ContextKernelToolsMixin._op_queue_write,
         "queue_read": ContextKernelToolsMixin._op_queue_read,

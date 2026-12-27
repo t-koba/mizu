@@ -26,7 +26,8 @@ class DelegationGateContractTests(Fixture):
         # Exercise the fence with all grants, so a capability refusal cannot
         # accidentally satisfy a reservation test.
         self.ctx.role = dataclasses.replace(
-            self.ctx.role, capabilities=(*Context._DISPATCH, "consult", "delegate"), engine_tools=("Read",))
+            self.ctx.role, capabilities=(*Context._DISPATCH,
+                *self.ctx.config.deployment.tool_handlers(), "consult", "delegate"), engine_tools=("Read",))
 
     def assert_refused_without_effects(self, operation, arguments):
         count = self.ctx.tool_count
@@ -56,7 +57,8 @@ class DelegationGateContractTests(Fixture):
         classified.extend(MATRIX["parameterized"])
         classified.append("snapshot_note_read")
         self.assertEqual(len(classified), len(set(classified)))
-        self.assertEqual(set(classified), set(Context._DISPATCH))
+        self.assertEqual(set(classified), set(Context._DISPATCH)
+                         | set(self.ctx.config.deployment.tool_handlers()))
 
     def test_control_plane_allowlist_reaches_handlers(self):
         # Parameter schemas remain the normal handle path's responsibility;
@@ -316,7 +318,7 @@ class DelegationGateContractTests(Fixture):
                  {**self.view, "request": {"source_snapshot": "invalid"}}]
         for view in views:
             self.ctx._reservation_view = view
-            for operation in Context._DISPATCH:
+            for operation in [*Context._DISPATCH, *self.ctx.config.deployment.tool_handlers()]:
                 with self.subTest(view=view, operation=operation):
                     self.assert_refused_without_effects(operation, {"op": "status"} if operation == "vcs_read" else {})
             self.assert_refused_without_effects("_engine_tool", {"name": "Read", "invocation_id": "native-1"})
