@@ -703,7 +703,9 @@ sequence positions, reserved identities, references, delays and delivery evidenc
   `{unit, at}`. `q/woken/` hints and `delivery-migration.json` (`{at}`) are not
   delivery evidence. Retire those paths after reconciliation. Derived `q/skip/`
   files formerly held `{runs, gates}`; rebuild from facts or omit them. Current
-  files include `until` (last gate deadline or null), plus `ack` for ack runs.
+  files include `until` (maximum gate deadline or null), plus `ack` for ack runs.
+  Readers discard an inconsistent summary and scan the underlying facts;
+  an elapsed `until` alone never clears a FIFO barrier.
 * Identity: reconcile frozen `ids-legacy/` and `ids/` entries (`{queue, seq}`
   or pointers with `legacy_at`) against bodies, removals and operation history.
   Replace them with [current pointers](kernel.md#queue-identity) under `ids/`;

@@ -654,37 +654,23 @@ def _instant(value: Any, where: str) -> dt.datetime:
     return parsed
 
 
-def _valid_gates(raw_gates: Any, runs: Sequence[tuple[int, int]], head: int, *,
-                 parse: bool) -> list[tuple[int, str, dt.datetime | None]] | None:
-    """Validate sorted gates against sorted runs with one forward cursor.
+def _scan_positions(index, seq: int, head: int, *, independent: bool):
+    """Visit gaps and FIFO barriers, advancing through each run and gate once.
 
-    ``runs`` holds sorted, non-overlapping ``(start, end)`` delivered ranges.
-    Return ``(seq, deadline, parsed)`` for each gate (``parsed`` is None when
-    ``parse`` is false), or None when a gate is malformed, out of order, past
-    the head or outside every run. Work is linear in gates plus runs, never
-    their product, however fragmented the delivered suffix is.
+    Even delivered future rows can block FIFO. Leave classification to the
+    reader: a since-removed or replaced gate no longer blocks the suffix.
     """
-    checked: list[tuple[int, str, dt.datetime | None]] = []
-    previous, cursor, total = 0, 0, len(runs)
-    for item in raw_gates:
-        if (not isinstance(item, list) or len(item) != 2
-                or type(item[0]) is not int or type(item[1]) is not str
-                or item[0] <= previous or item[0] > head):
-            return None
-        seq = item[0]
-        while cursor < total and runs[cursor][1] < seq:
-            cursor += 1
-        if cursor >= total or runs[cursor][0] > seq:
-            return None
-        parsed = None
-        if parse:
-            try:
-                parsed = _instant(item[1], "deliver_at")
-            except Denied:
-                return None
-        checked.append((seq, item[1], parsed))
-        previous = seq
-    return checked
+    runs, gates = index
+    barriers = iter(()) if independent else (position for position, _ in gates)
+    gate = next(barriers, None)
+    for start, end in runs:
+        yield from range(seq + 1, start)
+        while gate is not None and gate <= end:
+            if gate > seq:
+                yield gate
+            gate = next(barriers, None)
+        seq = max(seq, end)
+    yield from range(seq + 1, head + 1)
 
 
 def _id(value: Any, where: str) -> str:
@@ -3084,9 +3070,8 @@ class QueueStore:
         delayed message in a run. ``until`` is the maximum gate deadline, or
         None when there are no gates. Missing or malformed state fails closed
         to empty runs, i.e. a full scan; no fact is inferred from the index.
-        When ``stamp`` shows every gate elapsed (``until`` at or before it),
-        gates are ignored for this observation without parsing deadlines or
-        rewriting. No lookup ever drops a gate.
+        With an observation time return only future gates. Updates need
+        every gate, including elapsed ones, for earlier-clock observations.
         """
         path = self._skip_path(queue, actor, ack)
         try:
@@ -3112,49 +3097,30 @@ class QueueStore:
                 return (), ()
             runs.append((item[0], item[1]))
             previous = item[1]
-        try:
-            until_dt = _instant(stored["until"], "until") if raw_gates else None
-        except Denied:
-            return (), ()
-        if not raw_gates and stored["until"] is not None:
-            return (), ()
-        if stamp is not None and until_dt is not None and until_dt <= stamp:
-            if _valid_gates(raw_gates, runs, head, parse=False) is None:
+        gates = []
+        latest = None
+        previous = cursor = 0
+        for item in raw_gates:
+            if (not isinstance(item, list) or len(item) != 2
+                    or type(item[0]) is not int or item[0] <= previous):
                 return (), ()
-            return tuple(runs), ()
-        checked = _valid_gates(raw_gates, runs, head, parse=True)
-        if checked is None:
+            seq, deadline = item
+            while cursor < len(runs) and runs[cursor][1] < seq:
+                cursor += 1
+            if cursor == len(runs) or runs[cursor][0] > seq:
+                return (), ()
+            try:
+                at = _instant(deadline, "deliver_at")
+            except Denied:
+                return (), ()
+            if latest is None or at > latest[0]:
+                latest = at, deadline
+            if stamp is None or at > stamp:
+                gates.append((seq, deadline))
+            previous = seq
+        if stored["until"] != (latest[1] if latest else None):
             return (), ()
-        gates = tuple((seq, deadline) for seq, deadline, _ in checked)
-        return tuple(runs), gates
-
-    @staticmethod
-    def _skip_to(index: tuple[tuple, tuple], seq: int, stamp: dt.datetime, *,
-                 independent: bool = False) -> int:
-        """Skip delivered, due messages starting at ``seq + 1``.
-
-        A delivered message with a future ``deliver_at`` is a head-of-line
-        boundary at this observation time, so the scan stops just before it.
-        All other messages in a delivered run are due at every ``now`` and can
-        be crossed without changing what a scan sees. With ``independent``
-        an opt-in independent queue skips delivered runs without gate
-        head-of-line checks: future rows never block later ones.
-        """
-        runs, gates = index
-        for start, end in runs:
-            if end < seq + 1:
-                continue
-            if start > seq + 1:
-                break
-            if independent:
-                return end
-            for gate_seq, deadline in gates:
-                if gate_seq > end:
-                    break
-                if gate_seq > seq and _instant(deadline, "deliver_at") > stamp:
-                    return gate_seq - 1
-            return end
-        return seq
+        return tuple(runs), tuple(gates)
 
     def _extend_skip(self, queue: str, seq: int, actor: str, *, ack=None, message=None) -> None:
         """Add one fact to ``actor``'s runs; called under the lock.
@@ -3283,38 +3249,38 @@ class QueueStore:
             # cursor pages keep head-of-line history semantics and never
             # expose a future body.
             independent = declaration.independent_delivery and cursor is None
-            while seq < head and len(rows) < limit:
-                seq = self._skip_to(index, seq, stamp, independent=independent)
-                if seq >= head:
-                    break
-                candidate = seq + 1
+            for candidate in _scan_positions(index, seq, head, independent=independent):
                 message, action = self._classify(
                     declaration, candidate, stamp, independent=independent,
                     skip_replaced=cursor is None)
                 if action in ("replaced", "skip"):
-                    seq = candidate  # no delivery, no body, no gate
                     continue
                 if action == "delayed":
+                    seq = candidate - 1
                     delayed = True  # head-of-line: no page may cross it
                     break
-                seq = candidate
                 if message is None:
                     # History names a removed message only with its complete
                     # inline fact.
                     fact = (self._removal_proof(declaration.name, candidate)
                             if cursor is not None else None)
-                    if fact is not None:
-                        message_id = fact["id"]
-                        rows.append({"id": message_id, "seq": candidate,
-                                     "queue": declaration.name, "removed": fact})
+                    if fact is None:
+                        continue
+                    rows.append({"id": fact["id"], "seq": candidate,
+                                 "queue": declaration.name, "removed": fact})
+                elif cursor is None and not self._awaits(message, actor, ack):
                     continue
-                if cursor is None and not self._awaits(message, actor, ack):
-                    continue
-                if unit is not None:
-                    self._write_delivery(declaration.name, candidate, actor, unit,
-                                         stamp.isoformat(timespec="seconds"), message=message,
-                                         new_deliveries=new_deliveries)
-                rows.append(self._view(message))
+                else:
+                    if unit is not None:
+                        self._write_delivery(declaration.name, candidate, actor, unit,
+                                             stamp.isoformat(timespec="seconds"), message=message,
+                                             new_deliveries=new_deliveries)
+                    rows.append(self._view(message))
+                if len(rows) == limit:
+                    seq = candidate
+                    break
+            else:
+                seq = head
             self._maintain_retention(declaration, stamp, remaining)
             return {"messages": rows, "next": seq, "head": head,
                     "more": seq < head, "delayed": delayed}
@@ -3372,11 +3338,7 @@ class QueueStore:
         # an earlier deadline never hides a later due message; skipped rows
         # are neither counted nor exposed.
         independent = declaration.independent_delivery
-        while seq < head and count != threshold:
-            seq = self._skip_to(index, seq, stamp, independent=independent)
-            if seq >= head:
-                break
-            candidate = seq + 1
+        for candidate in _scan_positions(index, seq, head, independent=independent):
             message, action = self._classify(
                 declaration, candidate, stamp, independent=independent,
                 skip_replaced=True)
@@ -3385,27 +3347,24 @@ class QueueStore:
                 if earliest is None or at < earliest:
                     earliest = at
             if action in ("replaced", "skip"):
-                seq = candidate  # no count, no body, no gate
                 continue
             if action == "delayed":
+                seq = candidate - 1
                 break  # head-of-line: a read stops here too, so do not cross it
-            seq = candidate
             if message is None or not self._awaits(message, actor, ack):
                 continue
             count += 1
-            if not newest:
-                continue
-            if not prefer_unnoticed:
-                if len(rows) < newest:
+            if len(rows) < newest:
+                if prefer_unnoticed and self._has_valid_prompt_notice(declaration.name, candidate, actor, message):
+                    if len(noticed) < newest:
+                        noticed.append(message)
+                else:
                     rows.append(message)
-                continue
-            if len(rows) >= newest:
-                continue
-            if self._has_valid_prompt_notice(declaration.name, candidate, actor, message):
-                if len(noticed) < newest:
-                    noticed.append(message)
-            else:
-                rows.append(message)
+            if count == threshold:
+                seq = candidate
+                break
+        else:
+            seq = head
         if prefer_unnoticed and not rows:
             rows = noticed[:newest]
         if earliest is not None:
@@ -3471,12 +3430,9 @@ class QueueStore:
                 earliest = prefix.earliest
             else:
                 self._idle_prefix.pop(key, None)
-        if seq < head:
-            index = self._skip_index(queue, actor, head, stamp=stamp, ack=ack)
-        while seq < head:
-            seq = self._skip_to(index, seq, stamp, independent=independent) + 1
-            if seq > head:
-                break
+        index = (self._skip_index(queue, actor, head, stamp=stamp, ack=ack)
+                 if seq < head else ((), ()))
+        for seq in _scan_positions(index, seq, head, independent=independent):
             message = self._message(queue, seq)
             if message is None or self._replaced_by(queue, seq) is not None:
                 continue
