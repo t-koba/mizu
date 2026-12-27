@@ -362,7 +362,7 @@ DEFINITIONS = {
                obj({"state": text(65536), "expected_generation": {"type": "integer", "minimum": 0}}, ("state", "expected_generation"))),
     "result_read": ("Retrieve the next page of a truncated tool result without rerunning the tool. "
                     "Use the cursor and offset in the result's continue field.",
-                    obj({"cursor": text(32), "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}},
+                    obj({"cursor": text(32), "offset": KERNEL_CURSOR_SCHEMA},
                         ("cursor", "offset"))),
     "input_history_list": ("List your role's private exact-input history records (newest first within the page) "
                     "to recover Mizu-owned inputs after compaction or session rotation. "

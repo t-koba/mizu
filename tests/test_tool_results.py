@@ -50,15 +50,16 @@ class ToolResultTests(Fixture):
         self.assertIsNone(pages[-1]["next_offset"])
         self.assertEqual([p["offset"] for p in pages[1:]], [p["next_offset"] for p in pages[:-1]])
 
-    def test_surrogate_bearing_retained_result_is_refused(self):
+    def test_damaged_retained_pages_are_refused(self):
         ctx = self.ctx()
-        ctx.role = dataclasses.replace(ctx.role, name="writer")
-        cursor = "a" * 32
-        path = ctx.run_dir / "tool-results" / (cursor + ".json")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(r'{"operation":"files","role":"writer","text":"\ud800"}', encoding="ascii")
-        with self.assertRaisesRegex(Denied, "Unknown result cursor"):
-            tool_results.read(ctx, {"cursor": cursor, "offset": 0})
+        first = tool_results.bounded(ctx, "files", {"data": "x" * 10000})
+        cursor = first["cursor"]
+        path = ctx.run_dir / "tool-results" / cursor
+        data = path.read_bytes()
+        for broken in (data[:-1], data.replace(b"xxx", b"\xed\xa0\x80"), b"!" + data[1:]):
+            path.write_bytes(broken)
+            with self.assertRaises(Denied):
+                tool_results.read(ctx, {"cursor": cursor, "offset": first["next_offset"]})
 
     def test_invalid_continuations_are_refused(self):
         ctx = self.ctx()
