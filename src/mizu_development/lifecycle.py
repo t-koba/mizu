@@ -115,18 +115,32 @@ def complete(store, current, record, *, item_id, actor, status, wait, snapshot_i
 
 
 def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope,
-           source_refs, evidence, base=None):
-    """Plan the publication guard before locking; build only against locked history."""
-    policy, contract, binding_request = _completion_inputs(store, actor, status, snapshot_id, evidence)
+           source_refs, evidence):
+    """Plan guards before locking, but select and build steps only on the locked head."""
+    _, contract, binding_request = _completion_inputs(store, actor, status, snapshot_id, evidence)
     publication = (binding_request or status in ("blocked", "doing") and waits.needs_publication_lock(wait)
                    or contract is not None and snapshot_id is not None and contract.needs_publication_lock())
 
-    def build(current):
-        record = (manual_plan(current, status=status, actor=actor, reason=reason)
-                  if base is None else base(current))
-        return complete(store, current, record, item_id=item_id, actor=actor, status=status,
-                        wait=wait, snapshot_id=snapshot_id, scope=scope,
-                        source_refs=source_refs, evidence=evidence)
+    def step(status, snapshot_id, reason=None, wait=None, scope=None, source_refs=None, evidence=None):
+        def build(current):
+            record = manual_plan(current, status=status, actor=actor, reason=reason)
+            return complete(store, current, record, item_id=item_id, actor=actor, status=status,
+                            wait=wait, snapshot_id=snapshot_id, scope=scope,
+                            source_refs=source_refs, evidence=evidence)
+        return build
+
+    def bind_steps(current):
+        # A synthetic claim must not satisfy an original-holder requirement.
+        if (current["status"] not in HOLDING or current.get("delivery") is not None
+                or rule.require_holder and current["holder"] != actor):
+            return ()
+        claim = (step("doing", None),) if current["status"] == "blocked" else ()
+        return (*claim, step("doing", snapshot_id))
+
+    rule = contract.ordinary if contract is not None else None
+    implicit = (rule is not None and rule.require_delivery and rule.require_snapshot
+                and snapshot_id is not None and wait is None)
+    build = step(status, snapshot_id, reason, wait, scope, source_refs, evidence)
 
     def request_retirement(expected_rev):
         req = retirement_request(item_id, expected_rev, status, actor, reason)
@@ -134,7 +148,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope,
             raise Denied("Retirement cannot change scope, evidence, references or waits")
         return req
 
-    return build, publication, request_retirement
+    return build, publication, request_retirement, bind_steps if implicit else None
 
 
 def _valid_reason(reason):

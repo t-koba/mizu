@@ -300,9 +300,11 @@ class QueueWorkStore(WorkItems):
         with lock(path), reuse_owned_locks((path,)):
             yield
 
-    def _transition_ci_unreachable(self, item_id: str):
-        """Gather one transition's CI hint from the target alone, outside any lock.
+    def _transition_hints(self, item_id: str):
+        """Peek once for CI reachability and whether to skip implicit binding.
 
+        A binding hint may only disable synthetic steps. The locked completion
+        still requires and validates the exact binding. For the CI hint,
         ``None`` means the durable index could not be verified; an empty
         mapping means the target is not a held CI waiter. Otherwise the
         mapping holds one exact wait identity and its answer, where ``None``
@@ -313,19 +315,20 @@ class QueueWorkStore(WorkItems):
         try:
             item = self._head_record(item_id, verify_snapshots=False)
         except bounded:
-            return None
+            return None, False
+        bound = item.get("delivery") is not None
         wait = item.get("wait")
         if (item.get("status") not in lifecycle.HOLDING
                 or not isinstance(wait, dict)
                 or wait.get("kind") not in ("ci", "publication_ci")):
-            return {}
+            return {}, bound
         try:
             reason = ci_waits.unreachable(self, item)
         except (*bounded, KeyError):
             # An unanswered adapter keeps the wait pending; only an
             # unverifiable index may justify refusing a held CI waiter.
             reason = None
-        return {waits.ci_wait_identity(item): reason}
+        return {waits.ci_wait_identity(item): reason}, bound
 
     def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
         """Run one userland-built successor against the locked head and append it.
@@ -354,7 +357,7 @@ class QueueWorkStore(WorkItems):
             self._append_history(previous["id"], ordinal, message)
 
     def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None,
-                        sequence=()):
+                        bind_steps=None):
         """Build against locked exact history, validate and append one successor."""
         from mizu_development import ci_waits, proposal_waits
 
@@ -371,11 +374,13 @@ class QueueWorkStore(WorkItems):
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
         # Only the target peek may query CI. Locked liveness checks its identity.
-        ci_unreachable = self._transition_ci_unreachable(item_id)
+        ci_unreachable, bound = self._transition_hints(item_id)
+        if bound:
+            bind_steps = None
         guard = (lock(self.snapshots.root / "locks" / "publication.lock")
-                 if publication else contextlib.nullcontext())
+                 if publication or bind_steps is not None else contextlib.nullcontext())
         with guard, record_lock(self.root):
-            commit = self.committing([item_id])
+            commit = self.committing([item_id])  # recover pending history before reading
             work_notices.recover_locked(self)
             superseded_waits = []
             if expected_rev == MAX_REVISIONS:
@@ -402,7 +407,10 @@ class QueueWorkStore(WorkItems):
                 # later step appends nothing.
                 planned = []
                 previous = current
-                for offset, step in enumerate((build, *sequence)):
+                prefix = bind_steps(current) if bind_steps is not None else ()
+                if expected_rev + len(prefix) + 1 > MAX_REVISIONS:
+                    prefix = ()  # Ordinary completion reports the missing binding.
+                for offset, step in enumerate((*prefix, build)):
                     message = step(previous)
                     record = reduce_message(message, lambda previous=previous: previous,
                                             item_id, expected_rev + 1 + offset)
@@ -413,11 +421,10 @@ class QueueWorkStore(WorkItems):
                     status=planned[-1][2]["status"], reason=planned[-1][2]["reason"])
                 for previous, _message, record in planned:
                     self._validate_record(previous, record)
-                for previous, message, record in planned:
-                    # Each append takes a fresh commit guard: the queue
-                    # intent context is single-use.
-                    self._append_transition(previous, record, self.committing([item_id]),
-                                            record["rev"], message)
+                for index, (previous, message, record) in enumerate(planned):
+                    if index:  # Each queue intent context is single-use.
+                        commit = self.committing([item_id])
+                    self._append_transition(previous, record, commit, record["rev"], message)
             retire_waiter(current)
             for waiter in superseded_waits:
                 retire_waiter(waiter)
@@ -457,85 +464,12 @@ class QueueWorkStore(WorkItems):
         transitions never carry wait-resolution proof; automatic reopening
         lives only in the shipped development wait policy.
         """
-        if status == "done" and snapshot_id is not None and wait is None:
-            sequenced = self._sequence_done(
-                item_id, expected_rev, actor=actor, reason=reason,
-                snapshot_id=snapshot_id, scope=scope,
-                source_refs=source_refs, evidence=evidence)
-            if sequenced is not None:
-                return sequenced
-        build, publication, retirement = lifecycle.manual(
+        build, publication, retirement, bind_steps = lifecycle.manual(
             self, item_id, status=status, actor=actor, reason=reason, wait=wait,
             snapshot_id=snapshot_id, scope=scope,
             source_refs=source_refs, evidence=evidence)
-
-        return self._transition_cas(
-            item_id, expected_rev, build, publication=publication,
-            retirement=retirement)
-
-    def _sequence_done(self, item_id, expected_rev, *, actor, reason, snapshot_id,
-                       scope, source_refs, evidence):
-        """Plan claim/bind intermediates plus done as one validated sequence.
-
-        Applies only from doing or blocked with no delivery yet, at the
-        caller's expected revision, under a contract requiring both
-        delivery and snapshot. Synthetic intermediates are ordinary manual
-        doing records by the caller (the caller becomes holder) carrying
-        no reason, wait, scope or reference change. When the done contract
-        requires the holder, the caller must already be the original
-        holder; that is checked here before any record is planned, so a
-        refusal still appends nothing. Every completion check in the done
-        step then evaluates the record the caller actually holds. Returns
-        the done record when
-        sequencing applies, else None so the ordinary path raises the
-        precise refusal. All records are built and validated against the
-        locked head inside _transition_cas before any append.
-        """
-        config = self.completion_evidence
-        contract = config.policies.get(config.for_actor(actor))
-        if contract is None:
-            return None
-        rule = contract.for_status("doing")
-        if not (rule.require_delivery and rule.require_snapshot):
-            return None
-        try:
-            current = self.get(item_id)
-        except Denied:
-            return None
-        if (current.get("status") not in ("doing", "blocked")
-                or current.get("rev") != expected_rev
-                or current.get("delivery") is not None):
-            return None
-        if contract.for_status("done").require_holder and current.get("holder") != actor:
-            return None
-
-        def take_holder(previous):
-            return lifecycle.successor(previous, "doing", actor, actor, None)
-
-        builds = []
-        publication = False
-        if current["status"] == "blocked":
-            claim, needs_lock, _ = lifecycle.manual(
-                self, item_id, status="doing", actor=actor, reason=None, wait=None,
-                snapshot_id=None, scope=None, source_refs=None, evidence=None,
-                base=take_holder)
-            builds.append(claim)
-            publication = publication or needs_lock
-        bind, bind_lock, _ = lifecycle.manual(
-            self, item_id, status="doing", actor=actor, reason=None, wait=None,
-            snapshot_id=snapshot_id, scope=None, source_refs=None, evidence=None,
-            base=take_holder)
-        done, needs_lock, _ = lifecycle.manual(
-            self, item_id, status="done", actor=actor, reason=reason, wait=None,
-            snapshot_id=snapshot_id, scope=scope, source_refs=source_refs,
-            evidence=evidence)
-        builds.extend((bind, done))
-        if expected_rev + len(builds) > MAX_REVISIONS:
-            return None
-        return self._transition_cas(
-            item_id, expected_rev, builds[0],
-            publication=publication or bind_lock or needs_lock,
-            sequence=builds[1:])
+        return self._transition_cas(item_id, expected_rev, build, publication=publication,
+                                    retirement=retirement, bind_steps=bind_steps)
 
     def audit(self, *, repair=False):
         """Replay every chain strictly and report corruption.
