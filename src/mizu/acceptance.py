@@ -590,7 +590,9 @@ def undecided(diagnostic) -> str | None:
 
 def _local_projection(project, code, scope, *, busy=False):
     """Prefer empty-cache proof. While busy only probe usable classes."""
-    allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
+    # A receipt classifies the whole group, not the individual trees.
+    paths = project.config.staged_paths('verify')
+    allow = bool(paths) and set(paths).issubset(project.settings.get('acceptance', {}).get('reusable_paths', ()))
     candidates = (scope,)
     if busy or 'cache_input' in scope:
         classes = (True,) if busy and not allow else (True, False)
@@ -601,7 +603,7 @@ def _local_projection(project, code, scope, *, busy=False):
             receipt_id, _ = match
             if candidate.get('cache_input_empty') is False and not allow:
                 return None, {'status': 'inapplicable', 'reason': 'nonempty_cache_input',
-                              'allow_nonempty_cache': False, 'receipt_id': receipt_id}
+                              'receipt_id': receipt_id}
             return _proof(code, receipt_id), None
     return None, None
 

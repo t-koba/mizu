@@ -236,10 +236,7 @@ def _verification_refusal(policy, diagnostic):
             return f"{policy}: Completion not decided: {reason}"
         cause = diagnostic.get("reason")
         if cause == "nonempty_cache_input":
-            message = f"{policy}: Completion snapshot must have passing digest-bound verification: {cause}"
-            if diagnostic.get("allow_nonempty_cache") is False:
-                message += " (allow_nonempty_cache=false)"
-            return message
+            return f"{policy}: Completion snapshot must have passing digest-bound verification: {cause}"
     return f"{policy}: Completion snapshot must have passing digest-bound verification"
 
 

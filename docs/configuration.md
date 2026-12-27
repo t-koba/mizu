@@ -4153,13 +4153,21 @@ For local retained completion proof, the per-project acceptance policy is:
 
 ```toml
 [acceptance]
-allow_nonempty_cache = false
+reusable_paths = []
 ```
 
-`allow_nonempty_cache` is a strict boolean, default `false`; unknown keys and
-non-boolean values refuse project settings. With preserved verification caches,
-empty-input proofs may satisfy completion by default. Set `true` only to permit
-proofs produced with nonempty cache input as well. Emptiness is recorded from the
+`reusable_paths` defaults to empty. It accepts up to 32 unique names with the
+same syntax as [staged paths](#staged-persistent-directories). It grants no
+access. By default only empty-input proofs qualify when verification uses
+stored directories. To accept nonempty input, list every path granted to
+`verify` (for example, `reusable_paths = ["target"]`). The receipt records one
+classification across the group, so partial coverage does not qualify even
+if an unlisted directory was empty. Names match exactly; unused names have
+no effect until granted. Replace the former boolean setting before loading:
+omit it for empty-only acceptance or explicitly list the trusted names.
+Unknown keys and malformed lists refuse project settings.
+
+Emptiness is recorded from the
 validated cache at execution start (absent or empty configured root directories),
 not inferred from current cache state. Receipts retain the actual fingerprint
 and classification as immutable provenance. Local proof selection binds the exact

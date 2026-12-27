@@ -1066,9 +1066,9 @@ class AcceptanceTests(Fixture):
         self.assertEqual(self.project.status()['retained_verification'],
                          {**proof, 'applicability': 'unassessed'})
 
-    def configure_cache(self):
-        self.configure(persistent=self.storage('target'))
-        self.config = dataclasses.replace(self.config, exclude=(*self.config.exclude, 'target'))
+    def configure_cache(self, *extra):
+        self.configure(persistent=self.storage('target', *extra))
+        self.config = dataclasses.replace(self.config, exclude=(*self.config.exclude, 'target', *extra))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
         return check_jobs.cache_base(self.project) / 'target'
@@ -1287,7 +1287,7 @@ class AcceptanceTests(Fixture):
         cache = self.configure_cache()
         cache.mkdir(parents=True)
         (cache / 'object').write_text('one')
-        self.project.settings['acceptance'] = {'allow_nonempty_cache': True}
+        self.project.settings['acceptance'] = {'reusable_paths': ['target']}
         ctx, job, proof = self.produce()
         self.assertTrue(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
         self.assertEqual(check_jobs.submit(self.context())['shared_job'], job['id'])
@@ -1395,7 +1395,7 @@ class AcceptanceTests(Fixture):
                 acceptance.local_scope({**bound, 'cache_input': bad})
 
     def test_nonempty_input_policy_uses_start_input_not_postrun_cache(self):
-        cache = self.configure_cache()
+        cache = self.configure_cache('objects')
         cache.mkdir(parents=True)
         (cache / 'object').write_text('producer input')
         ctx = self.context()
@@ -1416,23 +1416,25 @@ class AcceptanceTests(Fixture):
         proof, diagnostic = acceptance.effective_projection(self.project, ctx.snapshot)
         self.assertIsNone(proof)
         self.assertEqual(diagnostic, {'status': 'inapplicable', 'reason': 'nonempty_cache_input',
-            'allow_nonempty_cache': False, 'receipt_id': raw['acceptance_receipt_id']})
+            'receipt_id': raw['acceptance_receipt_id']})
         self.assertEqual(list(cache.iterdir()), [])  # Current emptiness cannot promote it.
         item = self.project.work_items.create(actor='worker', idempotency_key='cache-policy-refusal',
             title='Require eligible cache provenance')['record']['work_item']
         binding = bind_delivery(self.project, item['id'], ctx.snapshot['id'])
         request = {'id': item['id'], 'expected_rev': binding['rev'],
                    'status': 'done', 'snapshot_id': ctx.snapshot['id']}
-        with self.assertRaisesRegex(Denied, r'nonempty_cache_input \(allow_nonempty_cache=false\)'):
+        with self.assertRaisesRegex(Denied, r'nonempty_cache_input'):
             ctx.handle('work_items_transition', request)
         self.assertEqual(self.project.work_items.get(item['id']), binding)
-        self.project.settings['acceptance'] = {'allow_nonempty_cache': True}
+        self.project.settings['acceptance'] = {'reusable_paths': ['target']}
+        self.assertIsNone(acceptance.effective(self.project, ctx.snapshot))
+        self.project.settings['acceptance']['reusable_paths'].append('objects')
         self.assertEqual(acceptance.effective(self.project, ctx.snapshot)['receipt_id'], raw['acceptance_receipt_id'])
         completed = ctx.handle('work_items_transition', request)
         self.assertEqual(completed['status'], 'done')
         stored = self.project.work_items.get(item['id'])
         self.assertEqual(stored['verification']['receipt_id'], raw['acceptance_receipt_id'])
-        self.project.settings['acceptance']['allow_nonempty_cache'] = False
+        self.project.settings['acceptance']['reusable_paths'] = []
         self.assertIsNone(acceptance.effective(self.project, ctx.snapshot))
         # A later empty-input producer gets its own slot, independent of the
         # rejected nonempty first writer. Its proof survives output mutation.
@@ -1507,19 +1509,17 @@ class AcceptanceTests(Fixture):
     def test_project_cache_acceptance_policy_validation(self):
         from mizu.errors import ConfigError
         from mizu.project import check_project_settings
-        for policy in ({}, {'allow_nonempty_cache': False}, {'allow_nonempty_cache': True}):
-            check_project_settings(self.project.config.deployment, {'acceptance': policy})
-        for policy in (True, [], {'unknown': True}, {'allow_nonempty_cache': 1},
-                       {'allow_nonempty_cache': 'true'}, {'allow_nonempty_cache': None}):
+        for policy in (True, [], {'unknown': True}, {'reusable_paths': 'target'},
+                       {'reusable_paths': ['../other']}, {'reusable_paths': ['a', 'a']}):
             with self.subTest(policy=policy), self.assertRaisesRegex(ConfigError, 'project.acceptance'):
                 check_project_settings(self.project.config.deployment, {'acceptance': policy})
         path = self.project.root / 'project.toml'
-        path.write_text('roles = ["worker"]\nverify = ["true"]\n[acceptance]\nallow_nonempty_cache = true\n')
+        path.write_text('roles = ["worker"]\nverify = ["true"]\n[acceptance]\nreusable_paths = ["target"]\n')
         self.project.refresh_settings()
-        self.assertIs(self.project.settings['acceptance']['allow_nonempty_cache'], True)
+        self.assertEqual(self.project.settings['acceptance']['reusable_paths'], ['target'])
         path.write_text('roles = ["worker"]\nverify = ["true"]\n')
         self.project.refresh_settings()
-        self.assertFalse(self.project.settings.get('acceptance', {}).get('allow_nonempty_cache', False))
+        self.assertNotIn('acceptance', self.project.settings)
 
     def test_sync_cache_receipt_records_start_classification_and_policy(self):
         cache = self.configure_cache()

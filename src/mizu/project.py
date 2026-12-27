@@ -409,10 +409,11 @@ def check_project_settings(
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")
     verify = check_verify(settings.get("verify", []))
+    from .kernel.persistence import valid_staged_paths
     acceptance = settings.get("acceptance", {})
-    keys(acceptance, {"allow_nonempty_cache"}, "project.acceptance")
-    if type(acceptance.get("allow_nonempty_cache", False)) is not bool:
-        raise ConfigError("project.acceptance.allow_nonempty_cache must be boolean")
+    keys(acceptance, {"reusable_paths"}, "project.acceptance")
+    if not valid_staged_paths(acceptance.get("reusable_paths", [])):
+        raise ConfigError("project.acceptance.reusable_paths requires unique staged directory names")
     deployment.validate(settings, roles, verify)
     return roles, verify, check_recorded_batches(settings.get("recorded_batches"))
 

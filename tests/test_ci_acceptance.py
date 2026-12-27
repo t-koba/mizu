@@ -492,8 +492,8 @@ class CIAcceptanceTests(Fixture):
         cache = check_jobs.cache_base(self.project) / 'target'
         cache.mkdir(parents=True)
         (cache / 'object').write_text('changed cache input')
-        for allow in (False, True):
-            self.project.settings['acceptance'] = {'allow_nonempty_cache': allow}
+        for paths in ([], ['target']):
+            self.project.settings['acceptance'] = {'reusable_paths': paths}
             self.assertNotEqual(acceptance.scope(self.project)['cache_input'], self.local['cache_input'])
             self.assertEqual(acceptance.effective(self.project, self.snapshot)['receipt_id'], receipt_id)
             self.assertEqual(ci_acceptance.selected(self.project, self.snapshot['id']), (receipt_id, receipt))

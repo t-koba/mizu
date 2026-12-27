@@ -652,21 +652,23 @@ the current cache fingerprint. A successful empty-input verification therefore
 stays selectable after its own commands populate the cache. The producer's
 actual `cache_input` and `cache_input_empty` remain immutable receipt provenance.
 
-The operator-owned project setting `[acceptance] allow_nonempty_cache` defaults
-to `false`: only empty-input cache proofs may satisfy completion. Setting it to
-`true` also permits nonempty-input proofs. Each class has a separate immutable
+By default only empty-input cache proofs can satisfy completion. To accept
+nonempty input, the operator lists all verification paths in the project's
+`[acceptance] reusable_paths`. A new unlisted path restores the empty-only
+requirement because emptiness is recorded for the entire group.
+Each class has a separate immutable
 first-writer index, so a nonempty producer cannot block a later empty-input
 proof. Selection tries empty first, then nonempty, with fixed exact-index reads,
 not a producer/history scan. Later producers keep their own exact provenance
 receipts even when the class index already selects an earlier producer.
 Changing policy never rewrites or promotes a receipt. A rejected nonempty proof
 returns a bounded diagnostic `{status: "inapplicable", reason:
-"nonempty_cache_input", allow_nonempty_cache: false, receipt_id}`. A work-item
+"nonempty_cache_input", receipt_id}`. A work-item
 completion refusal that could not be judged says so and names the condition and
 what ends it (for example, `Completion not decided: configured check cache is
 busy; retry after its owner releases it`), while a judged refusal appends only
 the fixed reason token (for example,
-`nonempty_cache_input (allow_nonempty_cache=false)`); arbitrary diagnostic data is
+`nonempty_cache_input`); arbitrary diagnostic data is
 never echoed. Every cache-backed local scope, including lookup, requires both
 fields from the same guarded traversal. Lookup validates today's inputs but
 selects by the producer's empty/nonempty class, not today's class.

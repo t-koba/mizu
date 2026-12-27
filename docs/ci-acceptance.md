@@ -161,7 +161,7 @@ As for local retained proof, this requires representable inputs: check reuse
 explicitly enabled, no-network digest-pinned sandbox and fingerprintable mounts
 and caches. A changed acceptance command, execution, environment, image or
 dependency needs a newly reviewed scope declaration, not automatic equivalence.
-Local cache mutation does not invalidate CI proof, and `allow_nonempty_cache`
+Local cache mutation does not invalidate CI proof, and `acceptance.reusable_paths`
 does not govern CI producers. Unsafe or unbound current inputs still fail closed;
 existing receipts and cache-bound declarations are not migrated. `version` is an
 operator-owned revision label; the entire policy, not just that label, is bound
