@@ -53,6 +53,11 @@ class ContextFinishMixin:
         validate(args, schema)
         if not args["summary"].strip():
             raise Denied("A nonempty work summary is required")
+        if self._pending_drafts and self.bound_hit is None:
+            # A bounded seal abandons pending drafts instead: at a bound the
+            # join is no longer an available operation, so refusing here
+            # would strand the unit without any seal path.
+            raise Denied("Join pending asynchronous drafts with mizu_draft_join before finishing")
         if not self.role.finish_outcomes:
             # No scheduler outcome, publication, acknowledgements or wait.
             answer = {"summary": args["summary"]}
@@ -136,4 +141,9 @@ class ContextFinishMixin:
         finished = {**fields, "recorded_at": now()}
         write_json(self.run_dir / "finish-intent.json", finished)
         self.finished = finished
+        if self._pending_drafts and self.draft_abandoner is not None:
+            # A seal (only reachable with pending drafts on the bounded path)
+            # abandons them: editors drain in the background and their edits
+            # are never delivered.
+            self.draft_abandoner(self)
         return {"sealed": True}

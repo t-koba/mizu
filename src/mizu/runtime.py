@@ -186,7 +186,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
     def __init__(self, config: Config, project: Project, role: Role, run_dir: Path,
                  snapshot: dict, workspace: Path, *, stop: threading.Event | None = None,
                  request_child=None, goal: str | None = None,
-                 reservation_view=None, spend_from: Context | None = None):
+                 reservation_view=None, spend_from: Context | None = None, draft_joiner=None,
+                 draft_abandoner=None):
         # Trusted host injection only; never populated from model arguments.
         self._lock_diagnostics = lock_diagnostics.capture()
         self._reservation_view = reservation_view
@@ -328,6 +329,12 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.verification: dict | None = None
         self.commentary: dict | None = None
         self.request_child = request_child
+        self.draft_joiner = draft_joiner
+        self.draft_abandoner = draft_abandoner
+        # Asynchronous draft jobs started by this context and not yet joined.
+        # Non-empty blocks finishing and checkpoint seals; synchronous joins
+        # keep using joins_idle, so driver turns never wait on draft editors.
+        self._pending_drafts: set[str] = set()
         self.ephemeral = self.delegated_child
         self.exec_session = None
         self.sandbox = Sandbox(config, project.root, role.name, run_dir, cancel=self.tools_cancelled)
@@ -642,3 +649,6 @@ class Engine(EngineAdmissionMixin, EngineDelegationMixin, EngineCollaborationMix
         self.ephemeral = ephemeral
         self.stop = stop or threading.Event()
         self._drivers: dict[str, object] = {}
+        # In-process asynchronous draft jobs by id; never durable evidence.
+        self._draft_jobs: dict[str, dict] = {}
+        self._draft_lock = threading.Lock()

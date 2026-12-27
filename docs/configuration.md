@@ -2166,13 +2166,22 @@ and `result_read` may supplement those grants. Native tools, persistent exec
 and MCP servers are excluded. The `edit` grant applies to the private copy,
 not to the role’s read-only top-level input.
 
-The caller waits with its workspace locked. Each role runs on a separate
-copy of the same captured input, sharing the writer’s request, tool and
-wrap-up allowances as for delegation. The first borrows the waiting caller’s
-slot; each additional concurrent role requires another `parallel_runs` slot.
-Contention returns `Busy` before capture or launch. Drafts cannot start during
-a live workspace loan. They use synchronous cancellation and cleanup, not a
-durable job: retry starts fresh and cannot replay changes into the workspace.
+By default the caller waits with its workspace locked. Each role runs on a
+separate copy of the same captured input, sharing the writer’s request, tool
+and wrap-up allowances as for delegation. The first borrows the waiting
+caller’s slot; each additional concurrent role requires another
+`parallel_runs` slot. Contention returns `Busy` before capture or launch.
+
+With `async_mode=true` the start returns a job id immediately and the caller
+may continue working while every editor holds its own slot. `mizu_draft_join`
+with that exact id waits for the editors and returns the same result as the
+synchronous call; the job is single-use. The caller cannot finish while a
+draft job is pending, and a checkpoint seal waits for the join. Async draft
+jobs are in-process only: a process restart loses the job (the join is then
+refused as unknown and no edits are returned), while the child run records
+remain as evidence. Drafts cannot start during a live workspace loan, and a
+pending join waits until handback. Retrying a failed or interrupted draft
+starts fresh and cannot replay changes into the workspace.
 
 The result contains `snapshot`, `roles`, ordered `answers` and `conflicts`
 (sorted paths edited by multiple returned drafts, even for disjoint lines).

@@ -42,6 +42,7 @@ PURPOSE_PREFIXES = {
         "Move a work item to a new state or update scope, source pins or delivery in place."),
     "child": "Run a self-contained request in a child unit.",
     "delegate_join": "Join one opted-in async delegation by its exact durable job id.",
+    "draft_join": "Join one asynchronous draft fan-out by its exact job id.",
     "report": "Stage a Markdown report as your unit's artifact; staging does not publish it.",
     "sync": (
         "Refresh the upstream refs you can read at refs/remotes/upstream/ without editing your "

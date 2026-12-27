@@ -50,6 +50,7 @@ class ContextDriverMixin:
 
     def _checkpoint_quiescent(self, engine, unit):
         return ((engine, unit) in (("claude", "query"), ("codex", "turn"))
+                and not self._pending_drafts
                 and self.checkpoint_writer() and self.operations_stopped.is_set()
                 and not self.request_deadlines and not self.request_failure_pending
                 and self.admission_error is None and self.admission_exception is None

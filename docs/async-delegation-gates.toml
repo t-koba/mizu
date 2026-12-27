@@ -48,7 +48,7 @@ parent_denied = [
   "input_history_list", "input_history_read", "snapshot_note_read",
   "exec", "experiment", "verify", "check_job", "sync", "vcs_publish",
   "vcs_request", "vcs_retire", "vcs_dispose", "materialize",
-  "driver_call",
+  "driver_call", "draft_join",
   "report", "feed_updates", "ready_work_read", "work_order_read", "report_read",
   # Queue and message tools are not proven safe for a reserved parent yet; fail closed.
   "queue_read", "queue_write", "queue_query", "queue_remove",
@@ -128,7 +128,7 @@ quiescence_release_rule = "Keep the reservation through cancellation, supervisor
 # Child edits are non-idempotent filesystem patches without per-edit durable
 # dedup identity, so a fresh owner cannot tell whether the last edit landed;
 # a fence alone cannot make a relaunch safe.
-inprocess_async = "Opt-in mizu_child mode=delegate async_mode=true plus mizu_delegate_join with the exact job id. Child roles are restricted to file edits (no exec/verify/materialize/MCP/native tools/delegation/consultation). External runner handback paths remain refused."
+inprocess_async = "Opt-in mizu_child mode=delegate async_mode=true plus mizu_delegate_join with the exact job id. Child roles are restricted to file edits (no exec/verify/materialize/MCP/native tools/delegation/consultation). External runner handback paths remain refused. Opt-in mizu_child mode=draft async_mode=true plus mizu_draft_join starts isolated editors in-process without a workspace loan; every editor holds a slot, the caller must join before finishing, and neither start nor join is available during a loan. Draft jobs do not survive process restart."
 
 # Inventory gaps that must be closed before runner integration or a pilot.
 not_yet_proven = [

@@ -185,14 +185,14 @@ def child_schema(modes, asynchronous):
         **array(text(64), 8 if "consult" in modes or "draft" in modes else 1), "minItems": 1, "uniqueItems": True}}
     if "consult" in modes:
         fields["source_snapshot"] = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-    if "delegate" in modes and asynchronous:
+    if asynchronous and ("delegate" in modes or "draft" in modes):
         fields["async_mode"] = {"type": "boolean"}
     return obj(fields, ("request",))
 
 
 def child_definition(capabilities, config=None, role=None):
     modes = [name for name in CHILD_REQUESTS if name in capabilities]
-    asynchronous = "delegate_join" in capabilities
+    asynchronous = "delegate_join" in capabilities or "draft" in capabilities
     schema = child_schema(modes, asynchronous)
     schema["properties"]["mode"] = {"type": "string", "enum": modes}
     schema["required"].append("mode")
@@ -205,7 +205,9 @@ def child_definition(capabilities, config=None, role=None):
         elif name == "draft":
             parts.append("draft: up to eight roles edit private copies of the same input with shared spend. "
                          "Returns ordered answers with edits for explicit mizu_edit replay and conflict paths. "
-                         "No live changes. Each concurrent role after the first needs a free slot.")
+                         "No live changes. Each concurrent role after the first needs a free slot. "
+                         "async_mode=true starts without waiting and returns a job id for mizu_draft_join; "
+                         "join before finishing.")
         else:
             parts.append("delegate: one role shares your live workspace and spend, without VCS mutation."
                          + (DELEGATE_ASYNC_TEXT if asynchronous else " Delegation is synchronous."))
@@ -327,6 +329,11 @@ DEFINITIONS = {
                       "the durable reservation status without a result while the child runs; once it is terminal and quiescent, returns "
                       "the exact sealed result. Joins replay it until the next project handback evicts it; then they are refused.",
                       obj({"job_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, ("job_id",))),
+    "draft_join": ("Join one asynchronous draft fan-out by its exact job id. Waits for its editors, "
+                   "then returns the same ordered answers, edits and conflict paths as a synchronous "
+                   "draft. The job is single-use and exists only in the starting unit: join it before "
+                   "finishing. Edits are proposals; replay selected ones explicitly with mizu_edit.",
+                   obj({"job_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}, ("job_id",))),
     "report": ("Stage a Markdown report as your unit's artifact; staging does not publish it. "
                "Follow the role's structure and length policy. The host attaches recorded evidence "
                "separately.",
@@ -501,6 +508,7 @@ KERNEL_CAPABILITIES = {
 
 HOST_INDIRECT = {
     "child": frozenset(CHILD_REQUESTS),
+    "draft_join": frozenset({"draft"}),
     **_HOST_STATE_READ_CAPABILITIES,
     **KERNEL_CAPABILITIES,
 }
@@ -563,7 +571,7 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
     available = operation_names(deployment)
     operations = [name for name in capabilities if name in available]
     operations += [name for name in UNGATED_READ_OPS if name not in operations and name in available]
-    indirect = ("child", *deployment.indirect_capabilities(), *_HOST_STATE_READ_CAPABILITIES, *KERNEL_CAPABILITIES)
+    indirect = ("child", "draft_join", *deployment.indirect_capabilities(), *_HOST_STATE_READ_CAPABILITIES, *KERNEL_CAPABILITIES)
     operations += [name for name in indirect
                    if name not in granted and operation_allowed(name, granted, deployment)]
     tools = []

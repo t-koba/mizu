@@ -1989,6 +1989,8 @@ def child_mode(operation: str, asynchronous: bool) -> ChildMode:
         return mode
     if mode is LIVE_CHILD:
         return ASYNC_CHILD
+    if mode is DRAFT_CHILD:
+        return mode
     raise Denied("Unknown child operation")
 
 

@@ -959,11 +959,15 @@ class EngineRunMixin:
             # Serialize shutdown with reservation commit/gate refresh.
             # Revoke before dropping Context authority, not merely in
             # the later ExitStack callback that releases admission.
+            pending_drafts = ()
             with context.mutex:
                 if context._workspace_lease is not None:
                     context._workspace_lease.close()
                 context._slot_lease = False
                 context.closed = True
+                pending_drafts = tuple(context._pending_drafts)
+            for job_id in pending_drafts:
+                self._abandon_draft(context, job_id)
             context.close_resources()
             with contextlib.suppress(MizuError, OSError, ValueError):
                 delivery_settlement.closed(context)
@@ -1071,7 +1075,8 @@ class EngineRunMixin:
         driver, workspace = self._prepare_execution(project, role, role_name, run_dir, snapshot)
         state.driver, state.workspace = driver, workspace
         context = Context(self.config, project, role, run_dir, snapshot, workspace,
-                          stop=self.stop, request_child=self.request_child)
+                          stop=self.stop, request_child=self.request_child,
+                          draft_joiner=self.join_draft, draft_abandoner=self.abandon_drafts)
         state.context = context
         context._run_started_at = started_at
         if role.workspace == "write":

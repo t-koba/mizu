@@ -32,4 +32,17 @@ def _join(context, args):
         context._activity_change(lambda: setattr(context, "_activity_join", None))
 
 
-TOOLS = {"child": _request, "delegate_join": _join}
+def _draft_join(context, args):
+    if context.draft_joiner is None:
+        raise Denied("Nested draft joins are disabled")
+    context.joins_idle.clear()
+    try:
+        context._activity_change(lambda: setattr(context, "_activity_join", "draft_join"),
+                                 count="join:draft")
+        return context.draft_joiner(context, args["job_id"])
+    finally:
+        context._activity_change(lambda: setattr(context, "_activity_join", None))
+        context.joins_idle.set()
+
+
+TOOLS = {"child": _request, "delegate_join": _join, "draft_join": _draft_join}

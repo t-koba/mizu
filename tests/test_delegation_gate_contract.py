@@ -115,6 +115,11 @@ class DelegationGateContractTests(Fixture):
             with self.subTest(args=args):
                 self.assert_refused_without_effects("delegate_join", args)
 
+    def test_draft_join_is_refused_during_a_reservation(self):
+        # Draft jobs join only after handback: the reserved parent waits for
+        # its delegate, never for isolated editors, in either entry path.
+        self.assert_refused_without_effects("draft_join", {"job_id": "0" * 32})
+
     def test_reserved_consult_and_selector_use_only_exact_retained_source(self):
         source = self.project.snapshots.get(self.view["request"]["source_snapshot"])
         original = (self.project.workspace / "app.py").read_text()

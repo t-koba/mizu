@@ -336,6 +336,116 @@ capabilities = ["read", "edit", "finish"]
         Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
         self.assertEqual(live.read_text(), "VALUE = left\n")
 
+    def test_async_draft_runs_while_caller_continues_and_joins_by_job(self):
+        from mizu.config import load
+
+        text = self.file.read_text().replace('"queues", "consult",', '"queues", "consult", "draft", "edit",', 1)
+        for name in ("left", "right"):
+            text += f'''
+[roles.{name}]
+child_modes = ["draft"]
+profile = "alternate"
+policy = "policies/shared.md"
+workspace = "read"
+capabilities = ["read", "edit", "finish"]
+'''
+        self.file.write_text(text)
+        loaded = load(self.file)
+        config = dataclasses.replace(loaded, limits=dataclasses.replace(loaded.limits, parallel_runs=3))
+        release = threading.Event()
+        both_started = threading.Event()
+        copies = []
+        live = self.project.workspace / "app.py"
+
+        def work(ctx, *_):
+            if ctx.role.name != "worker":
+                copies.append(ctx.workspace)
+                if len(copies) == 2:
+                    both_started.set()
+                self.assertTrue(release.wait(timeout=10))
+                before = ctx.handle("read", {"path": "app.py"})
+                ctx.handle("edit", dict(path="app.py", content_id=before["content_id"],
+                                        match="2", replacement=ctx.role.name))
+                return
+            args = {"mode": "draft", "roles": ["left", "right"], "request": "Suggest a value",
+                    "async_mode": True}
+            with slot(config), slot(config), self.assertRaises(Busy):
+                ctx.handle("child", args)
+            self.assertFalse(copies)
+            started = ctx.handle("child", args)
+            self.assertEqual(started["status"], "running")
+            self.assertEqual(started["roles"], ["left", "right"])
+            self.assertTrue(both_started.wait(timeout=10))
+            self.assertTrue(ctx.joins_idle.is_set())  # Drafts are not synchronous joins.
+            seen = ctx.handle("read", {"path": "app.py"})
+            self.assertIn("VALUE = 2", seen["text"])
+            self.assertEqual(live.read_text(), "VALUE = 2\n")
+            with self.assertRaisesRegex(Denied, "mizu_draft_join"):
+                ctx.handle("finish", {"outcome": "continue", "summary": "still drafting",
+                                      "next_step": "join drafts.",
+                                      "state": "Now: drafting.\nNext: join.\nTasks: none\nBlocking: none"})
+            release.set()
+            result = ctx.handle("draft_join", {"job_id": started["job_id"]})
+            self.assertTrue(ctx.joins_idle.is_set())
+            self.assertEqual(ctx.request_count, 3)
+            self.assertFalse(any(path.exists() for path in copies))
+            self.assertEqual(live.read_text(), "VALUE = 2\n")
+            self.assertEqual(result["conflicts"], ["app.py"], result)
+            left, right = result["answers"]
+            self.assertEqual([left["role"], right["role"]], ["left", "right"])
+            ctx.handle("edit", left["edits"][0])
+            with self.assertRaisesRegex(Denied, "changed"):
+                ctx.handle("edit", right["edits"][0])
+            with self.assertRaisesRegex(Denied, "Unknown draft job"):
+                ctx.handle("draft_join", {"job_id": started["job_id"]})
+
+        Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(live.read_text(), "VALUE = left\n")
+
+    def test_bounded_seal_abandons_pending_async_drafts(self):
+        from mizu.config import load
+
+        text = self.file.read_text().replace('"queues", "consult",', '"queues", "consult", "draft", "edit",', 1)
+        for name in ("left", "right"):
+            text += f'''
+[roles.{name}]
+child_modes = ["draft"]
+profile = "alternate"
+policy = "policies/shared.md"
+workspace = "read"
+capabilities = ["read", "edit", "finish"]
+'''
+        self.file.write_text(text)
+        loaded = load(self.file)
+        config = dataclasses.replace(loaded, limits=dataclasses.replace(loaded.limits, parallel_runs=3))
+        release = threading.Event()
+        engine = None
+
+        def work(ctx, *_):
+            if ctx.role.name != "worker":
+                self.assertTrue(release.wait(timeout=10))
+                return
+            started = ctx.handle("child", {"mode": "draft", "roles": ["left", "right"],
+                                           "request": "Suggest", "async_mode": True})
+            self.assertEqual(started["status"], "running")
+            ctx.bound_hit = "requests"
+            try:
+                sealed = ctx.handle("finish", {"outcome": "continue", "summary": "bound with drafts",
+                                               "next_step": "Inspect the abandoned draft records.",
+                                               "state": "Now: bound.\nNext: none.\nTasks: none\nBlocking: none"})
+            finally:
+                release.set()
+            self.assertEqual(sealed, {"sealed": True})
+            self.assertEqual(ctx.finished["bound"], "requests")
+
+        engine = Engine(config, driver=ScriptDriver(work))
+        engine.run(self.project, "worker")
+        for _ in range(100):
+            if not engine._draft_jobs:
+                break
+            threading.Event().wait(0.05)
+        self.assertFalse(engine._draft_jobs)
+
     def test_consult_fanout_stays_bounded_when_all_global_slots_are_held(self):
         config = self.configured(parallel_runs=2, parallel_consults=2)
         names = [f"advisor-{n}" for n in range(4)]
