@@ -171,7 +171,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                     or getattr(info, "st_file_attributes", 0) & 0x400):
                 raise Denied("Backup refused: unsafe evidence directory")
         scan = storage_runs.Scan(project.root)
-        delivery_settlement.backup_preflight(project.root, scan)
+        delivery_settlement.backup_preflight(project.root, scan, deployment=project.config.deployment)
         captured = project.snapshots.capture_files(project.workspace)
         checkpoint = project.snapshots.create(captured, goal=project.goal, state=project.snapshots.get()["state"],
                                               run=None, outcome="wait", summary="Operator backup checkpoint; not published")
@@ -566,7 +566,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         from . import delivery_settlement
         run_scan = storage_runs.Scan(project.root)
         settlement_pins, settled_deliveries, settlement_temps = delivery_settlement.inventory(
-            project.root, storage_runs.Scan(project.root))
+            project.root, storage_runs.Scan(project.root), deployment=project.config.deployment)
         leftovers = storage_runs.quarantines(project)
         if any(set(runs) & settlement_pins for path, runs in leftovers
                if path.name.startswith("retired-")):

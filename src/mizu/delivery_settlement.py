@@ -18,17 +18,13 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, MAX_FRAME, atomic_write, canonical, d
 from .shared_records import MANIFEST_ROWS, Delivery, SharedRecords, receipt_skip
 
 DIRECTORY = 'delivery-settlements'
-_FAMILIES = None
 
 
-def _families():
+def _families(deployment):
     """Receipt-pinned wait families plus optional message-ack appends."""
-    global _FAMILIES
-    if _FAMILIES is None:
-        from mizu_development import project_config
-
-        _FAMILIES = frozenset({'messages', *project_config.shared_families()})
-    return _FAMILIES
+    if deployment is None:
+        raise Denied('Delivery settlement requires a deployment')
+    return frozenset({'messages', *deployment.shared_families()})
 _RUN = re.compile(r'[0-9a-f]{32}\Z')
 _FIELDS = {'schema', 'run', 'role', 'manifests', 'selected', 'effects', 'closed', 'finalized'}
 _STATES = {'unresolved', 'succeeded', 'not-selected', 'check-join', 'bounded', 'source-unavailable'}
@@ -40,14 +36,14 @@ def _path(root, run):
     return root / DIRECTORY / (run + '.json')
 
 
-def _validate(row, run):
+def _validate(row, run, *, deployment=None):
     if (type(row) is not dict or set(row) != _FIELDS or type(row['schema']) is not int
             or row['schema'] != 1 or row['run'] != run or not _RUN.fullmatch(run)
             or type(row['closed']) is not bool or type(row['finalized']) is not bool):
         raise Denied('Invalid delivery settlement binding')
     identifier(row['role'])
     manifests = row['manifests']
-    if (type(manifests) is not dict or not any(manifests.values()) or not manifests.keys() <= _families()
+    if (type(manifests) is not dict or not any(manifests.values()) or not manifests.keys() <= _families(deployment)
             or type(row['effects']) is not dict or row['effects'].keys() != manifests.keys()):
         raise Denied('Invalid delivery settlement families')
     selected = row['selected']
@@ -93,19 +89,19 @@ def _validate(row, run):
     return row
 
 
-def _read(root, run):
+def _read(root, run, *, deployment=None):
     path = _path(root, run)
     raw = safe_read(root, path.relative_to(root).as_posix(), MAX_FRAME)
-    return _decode(raw, run)
+    return _decode(raw, run, deployment=deployment)
 
 
-def _decode(raw, run):
+def _decode(raw, run, *, deployment=None):
     try:
         envelope = loads_finite(raw)
         if (type(envelope) is not dict or set(envelope) != {'record', 'digest'}
                 or envelope['digest'] != digest(canonical(envelope['record']))):
             raise Denied('Delivery settlement digest mismatch')
-        row = _validate(envelope['record'], run)
+        row = _validate(envelope['record'], run, deployment=deployment)
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise Denied('Corrupt delivery settlement') from exc
     if canonical(envelope) != raw:
@@ -113,8 +109,8 @@ def _decode(raw, run):
     return row
 
 
-def _write(root, row, *, exclusive=False):
-    _validate(row, row['run'])
+def _write(root, row, *, exclusive=False, deployment=None):
+    _validate(row, row['run'], deployment=deployment)
     raw = canonical({'record': row, 'digest': digest(canonical(row))})
     if len(raw) > MAX_FRAME:
         raise LimitExceeded('Delivery settlement exceeds frame bound')
@@ -153,7 +149,7 @@ def register(context):
         try:
             pins.pin_manifest(root, run, manifests, attempted)
             context.delivery_settlement_run = run
-            _write(root, row, exclusive=True)
+            _write(root, row, exclusive=True, deployment=context.project.config.deployment)
         except BaseException:
             # Only proven absence permits rollback. An ambiguous commit keeps
             # the run binding and pins for the normal terminal close path.
@@ -172,7 +168,7 @@ def _owned(context):
     run = getattr(context, 'delivery_settlement_run', None)
     if run is None:
         return None
-    row = _read(context.project.root, run)
+    row = _read(context.project.root, run, deployment=context.project.config.deployment)
     if row['role'] != context.role.name or run != context.run_dir.name:
         raise Denied('Delivery settlement Context mismatch')
     return row
@@ -206,7 +202,7 @@ def begin(context, finished):
         row['effects']['messages'] = dict.fromkeys(message_tokens, 'unresolved')
     if create:
         context.delivery_settlement_run = row['run']
-    _write(context.project.root, row, exclusive=create)
+    _write(context.project.root, row, exclusive=create, deployment=context.project.config.deployment)
 
 
 def succeeded(context, family):
@@ -226,7 +222,7 @@ def succeeded(context, family):
             row['effects'][family][token] = 'succeeded'
             changed = True
     if changed:
-        _write(context.project.root, row)
+        _write(context.project.root, row, deployment=context.project.config.deployment)
 
 
 def finalized(context):
@@ -235,7 +231,7 @@ def finalized(context):
         if row['selected'] is None:
             raise Denied('No delivery settlement selection')
         row['finalized'] = True
-        _write(context.project.root, row)
+        _write(context.project.root, row, deployment=context.project.config.deployment)
 
 
 def _pending_messages(row):
@@ -256,7 +252,7 @@ def _append_messages(project, row):
             changed = True
     finally:
         if changed:
-            _write(project.root, row)
+            _write(project.root, row, deployment=project.config.deployment)
 
 
 def terminal(row):
@@ -274,7 +270,7 @@ def cleanup(project, run):
             path.lstat()
         except FileNotFoundError:
             return
-        row = _read(root, run)
+        row = _read(root, run, deployment=project.config.deployment)
         if _pending_messages(row):
             # Confirm the closed success boundary before making an append
             # visible. A partially applied batch retries exact operation IDs.
@@ -304,11 +300,11 @@ def closed(context):
     row = _owned(context)
     if row is not None:
         row['closed'] = True
-        _write(context.project.root, row)
+        _write(context.project.root, row, deployment=context.project.config.deployment)
         cleanup(context.project, row['run'])
 
 
-def _registrations(root, scan):
+def _registrations(root, scan, *, deployment=None):
     for path in scan.children(root / DIRECTORY):
         raw = scan.raw(path)
         if path.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
@@ -316,10 +312,10 @@ def _registrations(root, scan):
         elif path.suffix != '.json' or not _RUN.fullmatch(path.stem):
             raise Denied('Unknown delivery settlement registry entry')
         else:
-            yield _decode(raw, path.stem)
+            yield _decode(raw, path.stem, deployment=deployment)
 
 
-def inventory(root, scan):
+def inventory(root, scan, *, deployment=None):
     """Use maintenance's existing aggregate entry/byte budgets, never truncate.
 
     All records, including corrupt records and terminal cleanup leftovers, are
@@ -327,7 +323,7 @@ def inventory(root, scan):
     already-committed quarantine deletion. Backup retains these raw bytes.
     """
     pins, settled, temporary = set(), [], []
-    for row in _registrations(root, scan):
+    for row in _registrations(root, scan, deployment=deployment):
         if isinstance(row, str):
             temporary.append(row)
         elif terminal(row):
@@ -339,7 +335,7 @@ def inventory(root, scan):
     return pins, settled, temporary
 
 
-def backup_preflight(root, scan):
+def backup_preflight(root, scan, *, deployment=None):
     """Refuse backups that would omit a trusted settlement reference.
 
     Corrupt settlement bytes with safe filenames remain opaque backup evidence;
@@ -367,7 +363,7 @@ def backup_preflight(root, scan):
                 or getattr(target_info, "st_file_attributes", 0) & 0x400):
             raise Denied("Backup refused: unsafe settlement run evidence")
         try:
-            row = _decode(raw, path.stem)
+            row = _decode(raw, path.stem, deployment=deployment)
         except (Denied, LimitExceeded):
             # Corrupt bytes are still backed up for repair; they cannot
             # authorize a claim about which source records are required.

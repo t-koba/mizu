@@ -41,7 +41,7 @@ class DeliverySettlementTests(Fixture):
 
     def driver(self, ctx, prompt, profile=None):
         self.contexts.append(ctx)
-        row = settlement._read(self.project.root, ctx.run_dir.name)
+        row = settlement._read(self.project.root, ctx.run_dir.name, deployment=self.project.config.deployment)
         self.assertFalse(row['closed'])
         self.assertTrue(all(row['manifests'].values()))
         tokens = [entry.ack_token for entry in ctx.wait_manifests["ci"]]
@@ -52,7 +52,7 @@ class DeliverySettlementTests(Fixture):
         return Engine(self.config, driver=ScriptDriver(driver or self.driver)).run(self.project, 'reviewer')
 
     def inventory(self):
-        return settlement.inventory(self.project.root, storage_runs.Scan(self.project.root))
+        return settlement.inventory(self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment)
 
     def assert_retained(self, run):
         self.assertIn(run, self.inventory()[0])
@@ -79,7 +79,7 @@ class DeliverySettlementTests(Fixture):
         seen = []
         def cleanup(project, run):
             root = project.root
-            row = settlement._read(root, run)
+            row = settlement._read(root, run, deployment=project.config.deployment)
             self.assertTrue(self.contexts[0].closed)
             self.assertTrue(settlement.terminal(row))
             self.assertTrue(all(state == 'succeeded' for effects in row['effects'].values()
@@ -88,7 +88,7 @@ class DeliverySettlementTests(Fixture):
             # never let maintenance release this execution's evidence.
             row['effects']['messages'] = {'unbound': 'succeeded'}
             with self.assertRaises(Denied):
-                settlement._write(root, row)
+                settlement._write(root, row, deployment=project.config.deployment)
             seen.append(run)
             original(project, run)
         with patch.object(settlement, 'cleanup', side_effect=cleanup):
@@ -119,7 +119,7 @@ class DeliverySettlementTests(Fixture):
         with patch('mizu.runtime.write_json', side_effect=fail), self.assertRaises(OSError):
             self.run_role()
         run = self.contexts[0].run_dir.name
-        row = settlement._read(self.project.root, run)
+        row = settlement._read(self.project.root, run, deployment=self.project.config.deployment)
         self.assertIsNone(row['selected'])
         self.assertTrue(row['closed'])
         self.assert_retained(run)
@@ -132,7 +132,7 @@ class DeliverySettlementTests(Fixture):
             original(root, row, **kwargs)
         with patch.object(settlement, '_write', side_effect=fail):
             result = self.run_role()
-        row = settlement._read(self.project.root, result['run'])
+        row = settlement._read(self.project.root, result['run'], deployment=self.project.config.deployment)
         self.assertFalse(row['closed'])
         self.assertTrue(row['finalized'])
         self.assert_retained(result['run'])
@@ -141,7 +141,7 @@ class DeliverySettlementTests(Fixture):
         with patch.object(settlement, 'cleanup', side_effect=OSError('unlink failed')):
             with self.assertRaises(OSError):
                 settlement.closed(self.contexts[0])
-        row = settlement._read(self.project.root, result['run'])
+        row = settlement._read(self.project.root, result['run'], deployment=self.project.config.deployment)
         self.assertTrue(settlement.terminal(row))
         self.assertEqual(self.inventory(), (set(), [result['run']], []))
         settlement.cleanup(self.project, result['run'])
@@ -324,7 +324,7 @@ class DeliverySettlementTests(Fixture):
         with patch.object(Context, 'close_exec', fail), self.assertRaises(OSError):
             self.run_role()
         run = self.contexts[0].run_dir.name
-        row = settlement._read(self.project.root, run)
+        row = settlement._read(self.project.root, run, deployment=self.project.config.deployment)
         self.assertFalse(row['closed'])
         self.assertTrue(row['finalized'])
         (self.project.root / 'active' / 'reviewer.json').unlink(missing_ok=True)

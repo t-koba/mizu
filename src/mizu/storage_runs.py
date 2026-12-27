@@ -525,7 +525,8 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
     if settlement_pins is None:
         from . import delivery_settlement
         try:
-            settlement_pins, _, _ = delivery_settlement.inventory(root, Scan(root))
+            settlement_pins, _, _ = delivery_settlement.inventory(
+                root, Scan(root), deployment=project.config.deployment)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError) as exc:
             return _incomplete(days, isinstance(exc, LimitExceeded), str(exc)[:256])
     spool_path = None

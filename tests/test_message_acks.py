@@ -212,7 +212,7 @@ class MessageAckTests(Fixture):
 
         self.assertEqual(self.run_role(act)["status"], "completed")
         self.assertEqual(self.acks(), [])
-        self.assertEqual(settlement.inventory(self.project.root, storage_runs.Scan(self.project.root)),
+        self.assertEqual(settlement.inventory(self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment),
                          (set(), [], []))
 
     def test_ack_retry_after_ambiguous_append_and_host_processing(self):
@@ -235,10 +235,10 @@ class MessageAckTests(Fixture):
         [ack] = self.acks()
         self.store.remove(src["id"], "host")
         self.store.remove(ack["id"], "host")
-        self.assertEqual(settlement.inventory(self.project.root, storage_runs.Scan(self.project.root))[:2],
+        self.assertEqual(settlement.inventory(self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment)[:2],
                          ({result["run"]}, [result["run"]]))
         prune(self.project, apply=True)
-        self.assertEqual(settlement.inventory(self.project.root, storage_runs.Scan(self.project.root)),
+        self.assertEqual(settlement.inventory(self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment),
                          (set(), [], []))
         # Replay did not resurrect the processed ack: history shows only its
         # removal fact, never a live body again.
@@ -277,11 +277,11 @@ class MessageAckTests(Fixture):
                         "source_refs_digest": digest(canonical(src["refs"])),
                         "ack_token": token(src), "principal": ACTOR})
                     self.assertEqual(settlement.inventory(
-                        self.project.root, storage_runs.Scan(self.project.root)), (set(), [], []))
+                        self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment), (set(), [], []))
                 else:
                     self.assertEqual(self.acks()[before:], [])
                     self.assertEqual(settlement.inventory(
-                        self.project.root, storage_runs.Scan(self.project.root)), (set(), [], []))
+                        self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment), (set(), [], []))
 
     def test_failed_finish_never_appends_but_selection_is_durable(self):
         src = self.seed("failed-fixture")
@@ -294,11 +294,11 @@ class MessageAckTests(Fixture):
         # pre-effect selection boundary at begin is already durable.
         self.assertEqual(self.acks(), [])
         pins, settled, temporary = settlement.inventory(
-            self.project.root, storage_runs.Scan(self.project.root))
+            self.project.root, storage_runs.Scan(self.project.root), deployment=self.project.config.deployment)
         self.assertEqual(len(pins), 1)
         self.assertEqual(settled, [])
         run = next(iter(pins))
-        row = settlement._read(self.project.root, run)
+        row = settlement._read(self.project.root, run, deployment=self.project.config.deployment)
         self.assertFalse(row["finalized"])
         self.assertTrue(row["closed"])
         self.assertEqual(set(row["manifests"]), {"messages"})
@@ -345,7 +345,7 @@ class MessageAckTests(Fixture):
         def begin_and_check(context, finished):
             orig_begin(context, finished)
             # Pre-effect selection is durable before finalization/closure.
-            row = settlement._read(self.project.root, context.run_dir.name)
+            row = settlement._read(self.project.root, context.run_dir.name, deployment=self.project.config.deployment)
             self.assertFalse(row["finalized"])
             self.assertFalse(row["closed"])
             self.assertIn("messages", row["manifests"])
@@ -379,7 +379,7 @@ class MessageAckTests(Fixture):
                "selected": None,
                "effects": {"messages": {ack_token: "unresolved"}}}
         with self.assertRaisesRegex(Denied, "selection boundary"):
-            settlement._validate(row, run)
+            settlement._validate(row, run, deployment=self.project.config.deployment)
 
     def test_ack_queue_must_be_declared(self):
         for target in (False, "missing"):
