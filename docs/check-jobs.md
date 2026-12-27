@@ -420,7 +420,7 @@ exclusion — retires the previous directory before selecting the new one;
 removing the declaration deletes the group the same way. Retirement is
 resumed after an interruption and never scans sibling directories that the
 pointer does not name. Trees left under the former `check-cache/` layout are
-neither read nor deleted by the runner; convert or remove them by hand.
+neither read nor deleted by the runner; see the [upgrade procedure](../examples/development/README.md#upgrading-persistent-storage).
 Staged storage remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not
 wait. Cache content is provenance, not lookup identity: a slot is the non-cache
@@ -607,8 +607,11 @@ cancellation, and cannot be shared, joined or supply proof. Unbindable cache
 contents use the same pending-binding state; an unsafe or ambiguous retained
 job/evidence store still fails closed.
 Unbindable configured caches are recoverable cache misses, never empty inputs:
-under cache exclusion the runner deletes only `staged/<execution>` without
-following symlinks/reparse points, then fingerprints the clean cache before running.
+under cache exclusion the runner discards the verification paths and source
+identity hint, then fingerprints the clean input before running. It removes
+`staged/<execution>` as a whole only when verification owns all declared paths;
+a reset never deletes experiment-only siblings. Links and reparse points are
+removed rather than followed.
 A reset or clean-rebind failure explicitly refuses the job without acceptance.
 The runner fingerprints the configured cache under the same exclusive lock
 immediately before moving any cache tree into frozen source and atomically

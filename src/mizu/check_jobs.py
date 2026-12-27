@@ -22,7 +22,7 @@ from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
-from .kernel.persistence import identity_for, select_staged, stage_directories
+from .kernel.persistence import discard_staged, identity_for, select_staged, stage_directories
 from .ledger import generation as _index_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
@@ -381,39 +381,14 @@ def cache_input(project, *, diagnostic=None, state=None):
 
 def reset_cache(project):
     """Discard only this execution's cache, under cache_guard, without link traversal."""
-    from . import platform
-    from .fs import _check_read_components
-    parent_name, name = cache_base(project).relative_to(project.root).parts
+    paths = project.config.staged_paths('verify')
+    if not paths:
+        return
+    # Source-time hints belong to the verification input, not to siblings
+    # granted exclusively to other executions under this same identity.
     try:
-        if platform.HAS_OPENAT and platform.HAS_DIR_FD and shutil.rmtree.avoids_symlink_attacks:
-            fd = os.open(project.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                child = os.open(parent_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                os.close(fd)
-                fd = child
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    shutil.rmtree(name, dir_fd=fd)
-                else:
-                    os.unlink(name, dir_fd=fd)
-            finally:
-                os.close(fd)
-        else:
-            # Portable fallback: commands are quiescent and cache ownership is
-            # exclusive. rmtree never descends Windows directory junctions.
-            parent = _check_read_components(project.root, parent_name, (parent_name,))
-            target = parent / name
-            info = target.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                target.unlink()
-            elif getattr(info, 'st_file_attributes', 0) & 0x400:
-                target.rmdir() if stat.S_ISDIR(info.st_mode) else target.unlink()
-            elif stat.S_ISDIR(info.st_mode):
-                shutil.rmtree(target)
-            else:
-                target.unlink()
-    except FileNotFoundError:
-        pass
+        children = None if paths == project.config.staged_directory.paths else (CACHE_IDENTITY_NAME, *paths)
+        discard_staged(project.root, cache_base(project), children)
     except (OSError, Denied):
         raise Denied('Configured check cache reset failed') from None
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 import re
 import shutil
 import stat
@@ -294,6 +295,57 @@ def select_staged(root: Path, identity: str | None, guard: Path,
         if raw == desired:
             return
     fs.safe_write(root, "current", desired)
+
+
+def discard_staged(root: Path, group: Path, children: tuple[str, ...] | None) -> None:
+    """Discard named children, or the entire group for an exclusive owner.
+
+    Caller holds exclusion and commands are quiescent. Unlink a malformed
+    group itself, never descend through a link.
+    """
+    from .. import platform
+    parts = fs.relative_parts(group.relative_to(root).as_posix())
+    if not fs.DIGEST.fullmatch(parts[-1]):
+        raise Denied("Invalid staged identity")
+    if children is not None and any(len(fs.relative_parts(name)) != 1 for name in children):
+        raise Denied("Invalid staged paths")
+    pinned = platform.HAS_OPENAT and platform.HAS_DIR_FD and shutil.rmtree.avoids_symlink_attacks
+    with contextlib.suppress(FileNotFoundError), contextlib.ExitStack() as stack:
+        fd = None
+        parent = root
+
+        def enter(path):
+            nonlocal fd
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            stack.callback(os.close, fd)
+
+        if pinned:
+            enter(root)
+            for part in parts[:-1]:
+                enter(part)
+        else:
+            parent = fs._check_read_components(root, str(group.parent), parts[:-1])
+
+        def discard(name, *, descend=False):
+            path = name if pinned else parent / name
+            info = os.stat(path, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                os.unlink(path, dir_fd=fd)
+            elif getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                os.rmdir(path, dir_fd=fd)
+            elif descend:
+                return True
+            else:
+                shutil.rmtree(path, dir_fd=fd)
+            return False
+
+        if discard(parts[-1], descend=children is not None):
+            if pinned:
+                enter(parts[-1])
+            parent = group
+            for name in children:
+                with contextlib.suppress(FileNotFoundError):
+                    discard(name)
 
 
 def stage_directories(root: Path, source: Path, destination: Path, names: tuple[str, ...], *,

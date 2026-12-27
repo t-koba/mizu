@@ -1066,7 +1066,11 @@ operation perform work only for the instances or candidate the caller supplies;
 there is no scan or instance-count cap. Staged check storage uses the
 pointer-based sibling `select_staged`: exactly one current identity under a
 host-only root, replaced only under a stable writer lock by an owner that has
-revalidated the current configuration.
+revalidated the current configuration. Under exclusion with commands stopped,
+`discard_staged(root, group, children)` removes only the named direct children
+of a digest-named group. `None` selects the entire group. Missing entries are
+harmless; links at the group or selected leaf are unlinked, not followed.
+Deletion can fail partway; retry with the same selection before reuse.
 
 ## Bounds
 

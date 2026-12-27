@@ -169,3 +169,15 @@ See [terminal work notices](../../docs/configuration.md#terminal-work-notices) a
 [upgrade](../../docs/configuration.md#terminal-notice-upgrade) (after the scope
 and reminder conversions). Use `--resolutions` separately for the
 [holder queue upgrade](../../docs/operations.md#wait-resolution-delivery-upgrade).
+
+## Upgrading persistent storage
+
+Drain outstanding jobs and stop the old runners and daemons before changing
+configuration. Replace the sandbox cache list with the persistent declaration
+above, keeping only paths excluded from snapshots. For each project, confirm
+that its old `check-cache/` contains only disposable artifacts, then remove
+that directory including obsolete execution keys. Do not copy old keys into
+`staged/`: the new identity includes the declaration, and the runner never
+scans for unreferenced siblings. Leave `check-jobs/` and acceptance evidence
+alone. Recompute pinned acceptance scopes and run fresh checks after restart;
+the first staged job populates the new storage.

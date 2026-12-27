@@ -3082,6 +3082,18 @@ class CacheInputTests(CheckJobFixture):
         self.assertNotIn('shared_job', fresh)
 
     def test_execution_time_over_bound_cache_is_reset_and_rebound(self):
+        from mizu.kernel import parse_persistent
+        storage = parse_persistent({'artifacts': {
+            'identity_from': ['execution'], 'paths': ['target', 'scratch'],
+            'mounts': [{'mode': 'rw', 'when': {'kind': 'verify', 'path': 'target'}},
+                       {'mode': 'rw', 'when': {'kind': 'experiment', 'path': 'scratch'}}]}})
+        self.config = self.project.config = dataclasses.replace(self.config, persistent=storage,
+            exclude=(*self.config.exclude, 'scratch'))
+        self.project.snapshots.excludes = self.config.exclude
+        self.cache = check_jobs.cache_base(self.project) / 'target'
+        other = self.cache.parent / 'scratch/object'
+        other.parent.mkdir(parents=True)
+        other.write_text('private')
         self.seed('one')
         job = check_jobs.submit(self.context())
         enqueue_input = check_jobs.read(self.project, job['id'])['cache_input']
@@ -3098,6 +3110,7 @@ class CacheInputTests(CheckJobFixture):
         self.assertNotEqual(stored['cache_input'], enqueue_input)
         self.assertEqual(stored['acceptance_scope']['cache_input'], stored['cache_input'])
         self.assertEqual(self.fingerprint(), stored['cache_input'])
+        self.assertEqual(other.read_text(), 'private')
 
     def test_old_unbound_job_cannot_execute_or_join(self):
         owner = self.context()
