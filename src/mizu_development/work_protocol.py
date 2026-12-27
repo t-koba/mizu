@@ -5,23 +5,24 @@ from types import MappingProxyType
 
 from mizu_development.driver_config import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
-from mizu_development.work_history import MAX_REVISIONS
+from mizu_development.work_history import HISTORY_QUEUE, MAX_REVISIONS
 from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
 from .creation import MAX_ORIGIN_CHARS
-from .progress import bare_wait_policy
+from .progress import bare_wait_policy, parking_role
 from mizu.source_refs import MAX_SOURCE_REFS, SOURCE_REF_PATTERN
 
 
-def parking_contract(role) -> str:
-    policy = bare_wait_policy(role)
+def finish_contract(config, role, can_wait) -> str:
+    receipts = FINISH_WAIT_TEXT if config is None or HISTORY_QUEUE in config.queues else ""
+    policy = bare_wait_policy(parking_role(config, role)) if can_wait else None
     if policy is None:
-        return ""
+        return receipts
     requirement = "complete" if policy == "allow" else "complete and empty (including unheld items)"
     return (f"Bare wait requires a {requirement} ready inventory, no approved publication "
             "awaiting harvest and complete terminal evidence for dispatched CI on this code. "
-            "A bare wait specifies neither a deadline nor a check.\n\n")
+            "A bare wait specifies neither a deadline nor a check.\n\n" + receipts)
 
 
 SOURCE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 97, "maxLength": 97,
@@ -242,7 +243,6 @@ TOOLS = MappingProxyType({name: (manual, json.dumps(schema))
 def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     from mizu.config import keys, strings, _prompt_statement
     from mizu.errors import ConfigError
-    from mizu_development.work_history import HISTORY_QUEUE
     from . import work_wait_results
 
     if "work_tools" not in data and HISTORY_QUEUE not in queues:
@@ -327,6 +327,8 @@ def completion_manual(config, actor):
 def definition(name, config=None, role=None):
     manual, encoded = TOOLS[name]
     if config is not None:
+        if name != "work_order_read" and HISTORY_QUEUE not in config.queues:
+            return None
         for operation, help_text, spec in config.work_tools:
             if operation == name:
                 manual, encoded = help_text, spec
@@ -341,16 +343,16 @@ def definition(name, config=None, role=None):
         elif "snapshot_id" not in fields:
             fields["also"]["items"]["properties"].pop("snapshot_id", None)
             manual = manual.replace(" except an optional snapshot_id override", "")
-    if name == "work_items_transition" and role is not None:
         allowed = getattr(role, "allowed_wait_kinds", None)
-        if allowed is not None:
-            # Per-role narrowing only: never widen beyond the supported kinds.
-            narrowed = [kind for kind in allowed if kind in waits.KINDS]
-            wait = schema.get("properties", {}).get("wait", {})
-            kind_schema = wait.get("properties", {}).get("kind", {})
-            if isinstance(kind_schema.get("enum"), list):
-                kind_schema["enum"] = narrowed
-    if (name == "work_items_transition" and config is not None and role is not None
-            and "done" in schema["properties"]["status"]["enum"]):
-        manual += "\n\n" + completion_manual(config.completion_evidence, role.name)
+        if allowed is not None and "wait" in fields:
+            kind = fields["wait"]["properties"]["kind"]
+            kind["enum"] = [value for value in allowed if value in kind["enum"]]
+            if kind["enum"]:
+                kind["description"] = f"Restricted by roles.{role.name}.allowed_wait_kinds and the work tool contract"
+            elif "wait" in schema["required"]:
+                return None
+            else:
+                del fields["wait"]
+        if config is not None and role is not None and "done" in fields["status"]["enum"]:
+            manual += "\n\n" + completion_manual(config.completion_evidence, role.name)
     return manual, schema

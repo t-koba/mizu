@@ -201,8 +201,7 @@ def finish_definition(outcomes: tuple[str, ...], *,
            "other subscribers are unaffected. " if checks else "")
         + "ack_events requires unique ack_tokens delivered to this role in this unit (use exact 16-hex ack_handle or full 64-hex ack_token, never prefixes); invalid selections fail "
         "before intent. Omitted events stay pending; omitted queue messages remain unacknowledged.\n\n"
-        + (work_protocol.parking_contract(parking_role(config, role)) if can_wait else "")
-        + work_protocol.FINISH_WAIT_TEXT
+        + work_protocol.finish_contract(config, role, can_wait)
         + "Use next_profile to recommend a profile for the following unit; next_reason requires next_profile. "
         "The recommendation applies only while the task inputs match, under the operator's selector rules."
         + extra_text)
@@ -598,14 +597,14 @@ GRANTED_MANUALS = {
 }
 
 
-def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict]:
-    """Describe an operation using only options the receiving grants permit."""
+def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict] | None:
+    """Return the effective wire contract, or None for an unavailable operation."""
     if name == "finish" and role is not None:
         return finish_definition(role.finish_outcomes, config=config, role=role)
-    if name in work_protocol.TOOLS:
-        description, schema = work_protocol.definition(name, config, role)
-    else:
-        description, schema = DEFINITIONS[name]
+    definition = work_protocol.definition(name, config, role) if name in work_protocol.TOOLS else DEFINITIONS[name]
+    if definition is None:
+        return None
+    description, schema = definition
     if name == "child":
         return child_definition(capabilities, config, role)
     gate = GRANTED_MANUALS.get(name)
@@ -637,7 +636,10 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
                    if name not in granted and operation_allowed(name, granted)]
     tools = []
     for name in operations:
-        description, schema = grant_aware_definition(name, granted, config, role)
+        definition = grant_aware_definition(name, granted, config, role)
+        if definition is None:
+            continue
+        description, schema = definition
         if config is not None and (statement := config.tool_effects.get(name)):
             description += "\n\n" + statement
         tools.append({"name": "mizu_" + name, "operation": name,

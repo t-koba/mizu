@@ -13,17 +13,19 @@ from .work_queue_store import QueueWorkStore
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
 
-def check_request(context, operation, args, *, require_history=True):
+def check_request(context, operation, args):
     config, project = context.config, context.project
     if config.work_tools != project.config.work_tools:
         raise Denied("Work tool contracts changed")
-    # File-backed order reads need no history; reject partial bindings.
+    # Reject partial bindings even for an independent order read.
     sources = (config, project.config, project.work_items)
-    if require_history or any(HISTORY_QUEUE in source.queues for source in sources):
+    if any(HISTORY_QUEUE in source.queues for source in sources):
         for source in sources:
             _history_decl(source.queues)
-    _, schema = grant_aware_definition(operation, context.role.capabilities, config)
-    validate(args, schema)
+    definition = grant_aware_definition(operation, context.role.capabilities, config, context.role)
+    if definition is None:
+        raise Denied(f"{operation} unavailable under the work history and role contracts")
+    validate(args, definition[1])
 
 
 def ready(context, args: dict) -> dict:
@@ -89,11 +91,6 @@ def transition(context, args: dict) -> dict:
     _check_item(context, "work_items_transition", args)
     store = context.project.work_items
     wait = args.get("wait")
-    allowed = getattr(context.role, "allowed_wait_kinds", None)
-    if allowed is not None and isinstance(wait, dict) and wait.get("kind") not in set(allowed):
-        raise Denied(
-            f"Wait kind {wait.get('kind')!r} is not allowed for role "
-            f"{context.role.name} by roles.{context.role.name}.allowed_wait_kinds")
     if isinstance(wait, dict) and wait.get("kind") == queue_reply_waits.KIND:
         # A unit can have narrower grants than the configured project role.
         queue_reply_waits.require_receiver(context.role)
@@ -153,7 +150,7 @@ def order_read(context, args: dict) -> dict:
     """Inspect the stored work order against the unit opening generation."""
     if not operation_allowed("work_order_read", context.role.capabilities):
         raise Denied("Work-order read requires the work_order grant")
-    check_request(context, "work_order_read", args, require_history=False)
+    check_request(context, "work_order_read", args)
     return work_order.projection_for(context)
 
 

@@ -69,7 +69,9 @@ enums.wait.kind = ["ci"]
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
         ctx = self.context()
-        tools = {t['operation']: t for t in tool_definitions(ctx.role.capabilities, config=self.config)}
+        ctx.role = replace(ctx.role, allowed_wait_kinds=('ci', 'code_change'))
+        tools = {t['operation']: t for t in tool_definitions(
+            ctx.role.capabilities, role=ctx.role, config=self.config)}
         create = tools['work_items_create']
         self.assertEqual(create['description'], 'Create scoped work.')
         self.assertEqual(set(create['inputSchema']['required']), {'idempotency_key', 'title', 'scope'})
@@ -89,6 +91,17 @@ enums.wait.kind = ["ci"]
         kinds = (tools['work_items_transition']['inputSchema']['properties']['wait']
                  ['properties']['kind']['enum'])
         self.assertEqual(kinds, ['ci'])
+        ctx.role = replace(ctx.role, allowed_wait_kinds=('code_change',))
+        _, schema = grant_aware_definition('work_items_transition', ctx.role.capabilities, self.config, ctx.role)
+        self.assertNotIn('wait', schema['properties'])
+        for call in (ctx.handle, ctx.dispatch):
+            with self.assertRaisesRegex(Denied, 'Invalid fields'):
+                call('work_items_transition', dict(id='wi_' + '0' * 32, expected_rev=1,
+                     status='blocked', wait={'kind': 'code_change'}))
+        self.file.write_text(self.file.read_text() + 'required = ["wait"]\n')
+        required = load(self.file)
+        self.assertNotIn('work_items_transition', {t['operation'] for t in tool_definitions(
+            ctx.role.capabilities, role=ctx.role, config=required)})
         kinds.append('object_resolved')  # A listing cannot mutate the loaded contract.
         self.assertEqual((DEFINITIONS['work_items_transition'][1]['properties']['wait']
                           ['properties']['kind']['enum'])[:1], ['code_change'])
@@ -138,6 +151,9 @@ enums.wait.kind = ["ci"]
         proposal_waits.observe(self.project, [])
         prompt_for(ctx)
         self.assertIsNotNone(ctx.ready_work_signature)
+        listed = {t['operation'] for t in tool_definitions(
+            ctx.role.capabilities, role=ctx.role, config=self.config)}
+        self.assertEqual(listed.intersection(work_protocol.TOOLS), {'work_order_read'})
         self.assertFalse(view.exists())
         records.rmdir()
         expected = work_order.projection_for(ctx)
