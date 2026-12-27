@@ -1998,9 +1998,22 @@ def shipped_deployment():
         deployment = importlib.import_module(name.strip())
     except ImportError as error:
         raise ConfigError(f"Deployment module {name!r} cannot be loaded: {error}") from error
-    required = ("ROOT_KEYS", "CAPABILITIES", "Role", "Config", "record_kinds",
-                "parse_queue_consumers", "driver_config")
-    missing = [attr for attr in required if not hasattr(deployment, attr)]
+    # Validate bootstrap dependencies before parsing any project input. This
+    # does not certify the implementation or its optional runtime extensions.
+    required = ("ROOT_KEYS", "CAPABILITIES", "EVENT_WAKE_KINDS", "LIMIT_RANGES", "Role.event_wakes",
+                "driver_config.ROLE_KEYS")
+    hooks = ("Role", "Config", "Limits", "record_kinds", "parse_queue_consumers", "prompt_sections",
+             "add_cli_commands", "deployment_observations", "driver_config.validate_capabilities",
+             "driver_config.role_settings", "driver_config.parse")
+    missing = []
+    for attr in (*required, *hooks):
+        value = deployment
+        for part in attr.split("."):
+            value = getattr(value, part, None)
+        if value is None or (attr in hooks and not callable(value)):
+            missing.append(attr)
+    if getattr(getattr(deployment, "Config", None), "deployment", None) is not deployment:
+        missing.append("Config.deployment")
     if missing:
         raise ConfigError(f"Deployment module {name!r} lacks required interface: "
                           f"{', '.join(sorted(missing))}")

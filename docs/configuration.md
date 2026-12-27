@@ -15,9 +15,17 @@ silently change grants or paths. Prefer literal model aliases for systemd servic
 Bootstrap and unconfigured listings load the deployment module named by
 `MIZU_DEPLOYMENT` (a dotted module path); unset, it defaults to the shipped
 development deployment, `mizu_development.project_config`. Selection fails
-closed when the module cannot be loaded or lacks the interface configuration
-loading requires (`ROOT_KEYS`, `CAPABILITIES`, `Role`, `Config`,
-`record_kinds`, `parse_queue_consumers`, `driver_config`). Project
+closed if the module cannot load or lacks bootstrap declarations. The
+module supplies `ROOT_KEYS`, `CAPABILITIES`, `EVENT_WAKE_KINDS`, `LIMIT_RANGES`,
+`Limits`, `Role` (including `event_wakes`) and `Config` (whose `deployment`
+points back to the selected module). It provides `record_kinds`,
+`parse_queue_consumers`, `prompt_sections`, `add_cli_commands` and
+`deployment_observations`. Its `driver_config` declares `ROLE_KEYS` and
+implements `validate_capabilities`, `role_settings` and `parse`. Bootstrap
+checks presence and callability, not the behavior of trusted operator code
+or the runtime hooks for individual operations.
+
+Project
 configuration cannot select the deployment: it is resolved before the
 deployment schema that validates the file exists, so it stays operator
 process configuration, not project policy.
