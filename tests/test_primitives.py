@@ -415,17 +415,30 @@ class FileTests(unittest.TestCase):
         atomic_write(path, b"first", exclusive=True)
         with patch("mizu.fs.tempfile.mkstemp", side_effect=AssertionError("staged")):
             atomic_write(path, b"first", exclusive=True)
+            for data in (b"other", b"fir"):
+                with self.assertRaisesRegex(Denied, "Immutable object conflict"):
+                    atomic_write(path, data, exclusive=True)
+            with patch("mizu.fs.sync_dir", side_effect=OSError("not durable")), self.assertRaises(OSError):
+                atomic_write(path, b"first", exclusive=True)
         self.assertEqual(safe_read(self.root, "record", 5), b"first")
 
-    def test_immutable_idempotence_and_conflict(self):
+    def test_immutable_race_requires_a_readable_winner(self):
         path = self.root / "record"
-        atomic_write(path, b"first", exclusive=True)
-        atomic_write(path, b"first", exclusive=True)
-        with self.assertRaises(Denied):
-            atomic_write(path, b"other", exclusive=True)
-        self.assertEqual(path.stat().st_nlink, 1)
+
+        def publish_first(source, destination):
+            destination.write_bytes(b"first")
+            raise FileExistsError
+
+        with patch("mizu.fs.rename_exclusive", side_effect=publish_first):
+            atomic_write(path, b"first", exclusive=True)
+            path.unlink()
+            with self.assertRaisesRegex(Denied, "Immutable object conflict"):
+                atomic_write(path, b"other", exclusive=True)
         self.assertEqual(safe_read(self.root, "record", 5), b"first")
         self.assertFalse(list(self.root.glob(".new-*")))
+        os.link(path, self.root / "alias")
+        with self.assertRaises(Denied):
+            atomic_write(path, b"first", exclusive=True)
 
     def test_exclusive_publication_is_safe_before_cleanup(self):
         path = self.root / "record"
@@ -460,16 +473,18 @@ class FileTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "POSIX exclusive primitive failure")
     def test_exclusive_native_failure_preserves_destination_and_cleans_temporary(self):
         path = self.root / "record"
-        path.write_bytes(b"original")
         for code in (errno.ENOSYS, errno.ENOTSUP, errno.EACCES):
-            with self.subTest(errno=code), patch(
-                    "mizu.fs._rename_exclusive_posix", side_effect=OSError(code, "unavailable")) as move:
+            def fail(source, destination):
+                destination.write_bytes(b"original")  # another writer won after staging
+                raise OSError(code, "unavailable")
+
+            with self.subTest(errno=code), patch("mizu.fs._rename_exclusive_posix", side_effect=fail):
                 with self.assertRaises(OSError) as caught:
                     atomic_write(path, b"other", exclusive=True)
                 self.assertEqual(caught.exception.errno, code)
-                move.assert_called_once()
                 self.assertEqual(path.read_bytes(), b"original")
                 self.assertFalse(list(self.root.glob(".new-*")))
+                path.unlink()
 
     def test_bad_relative_paths(self):
         for path in ("/etc/passwd", "../x", "a/../x", "a//x", "", ".", "x\\y", "x\x00y"):

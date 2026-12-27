@@ -166,7 +166,9 @@ not make `os.replace` work with a retained target reader. The source handle has
 `DELETE` access and the destination name is absolute UTF-16 with a byte length.
 Unsupported native operations and sharing/access errors fail immediately: no
 fallback or retry window. Exclusive create-only publication still uses
-non-replacing `os.rename`; POSIX publication still uses `os.replace`. For files
+non-replacing `os.rename`. On every host, both retries and lost create races
+require a regular, single-link file with identical bytes, read with the
+proposed size as the bound. POSIX replacement uses `os.replace`. For files
 published by `atomic_write`, a retained product reader must read complete A
 while publication and new product reads complete B. External Windows readers
 that omit delete sharing can still block replacement; permission/sharing errors

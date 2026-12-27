@@ -206,6 +206,16 @@ def sync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def _verify_immutable(path: Path, data: bytes) -> None:
+    """Accept a concurrent or previous publication only on exact, safely readable bytes."""
+    try:
+        if safe_read(path.parent, path.name, len(data)) == data:
+            return
+    except LimitExceeded:
+        pass  # Longer than the proposed content is also a conflict.
+    raise Denied(f"Immutable object conflict: {path.name}")
+
+
 def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
                  mode: int = 0o600, durable: bool = True,
                  sync_directory: bool = True) -> None:
@@ -232,18 +242,12 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
     directory syncs it once afterwards, before anything refers to them.
     """
     mkdir(path.parent)
-    if exclusive:
-        # The stored name already proves the content: never stage or write
-        # bytes the destination holds. A concurrent creator's rename may still
-        # be unsynced, so publishing the directory keeps the object durable
-        # before any record refers to it.
-        try:
-            if not path.is_symlink() and read_bytes(path) == data:
-                if durable and sync_directory:
-                    sync_dir(path.parent)
-                return
-        except OSError:
-            pass
+    if exclusive and path_present(path):
+        _verify_immutable(path, data)
+        # A concurrent creator may not have synced its rename yet.
+        if durable and sync_directory:
+            sync_dir(path.parent)
+        return
     fd, temporary = tempfile.mkstemp(prefix=ATOMIC_WRITE_TEMP_PREFIX, dir=path.parent)
     try:
         with contextlib.suppress(AttributeError, OSError, NotImplementedError):
@@ -257,8 +261,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
             try:
                 rename_exclusive(temporary, path)
             except FileExistsError:
-                if path.is_symlink() or read_bytes(path) != data:
-                    raise Denied(f"Immutable object conflict: {path.name}") from None
+                _verify_immutable(path, data)
         elif _platform.IS_WINDOWS:
             _replace_windows(temporary, path)
         else:
