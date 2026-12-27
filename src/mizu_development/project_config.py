@@ -38,6 +38,23 @@ def open_work_store(project, *, read_only):
     return store
 
 
+def retention_roots(project, manifests, skipped_references):
+    """Deployment retention roots for host storage reclamation checks."""
+    from .publication_retention import audit_roots
+    from .publisher import retained_snapshots
+
+    host_record_ids = retained_snapshots(project, skipped_references)
+    roots = audit_roots(project, manifests, skipped_references)
+    return (host_record_ids, *roots)
+
+
+def validate_restored_history(root, snapshots, config, max_members):
+    """Deployment history validation for a restored checkpoint stage."""
+    from .work_history import validate_restored_history as validate
+
+    validate(root, snapshots, config, max_members)
+
+
 def progress_status(snapshot, config, role_name=None):
     """Deployment progress projection for operator status output."""
     from .progress import (no_progress_recovery_due, progress_disposition,

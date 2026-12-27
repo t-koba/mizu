@@ -1175,11 +1175,10 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             continue
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
-    from mizu_development.publisher import retained_snapshots
-    host_record_ids = retained_snapshots(project, skipped_references)
-    from mizu_development.publication_retention import audit_roots
-    (work_item_ids, work_item_skipped_paths, receipt_ids,
-     receipt_proof_ids) = audit_roots(project, manifests, skipped_references)
+    from mizu_development import project_config
+    (host_record_ids, work_item_ids, work_item_skipped_paths, receipt_ids,
+     receipt_proof_ids) = project_config.retention_roots(
+         project, manifests, skipped_references)
     queue_ids: set[str] = set()
     for declaration in project.config.queues.values():
         if not declaration.snapshot_refs:
@@ -1763,8 +1762,8 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    "wake_generation": uuid.uuid4().hex, "reason": "Restored checkpoint; operator review required"})
         atomic_write(stage / "spool/editor/.mizu-outbox", b"Mizu Editor outbox\n")
         store.publish(checkpoint)
-        from mizu_development.work_history import validate_restored_history
-        validate_restored_history(stage, store, config, max_members)
+        from mizu_development import project_config
+        project_config.validate_restored_history(stage, store, config, max_members)
         _check_project_paths(identities)
         if finalize is not None:
             finalize(parent, stage)
