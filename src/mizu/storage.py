@@ -152,7 +152,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
         if invalid:
             raise Denied('Backup refused: unresolved invalid acceptance producers: ' +
                          json.dumps(acceptance.producer_diagnostics(invalid), sort_keys=True))
-        acceptance.audit(project.root)
+        acceptance.audit(project.root, deployment=project.config.deployment)
         role_state_present, role_state_manifest, role_state_identity = _role_state_backup_manifest(project.root)
         # The generic tar filter omits links. Never let that silently erase a
         # protected evidence root or a run named by a settlement record.
@@ -966,7 +966,8 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
     their paths; use a nonblocking acceptance audit. Manual calls omit it.
     """
     root = project.root
-    acceptance_receipts = acceptance.audit(root, blocking=history_cutoff is None)
+    acceptance_receipts = acceptance.audit(root, blocking=history_cutoff is None,
+                                             deployment=project.config.deployment)
     manifests: dict[str, dict] = {}
     manifest_bytes = 0
     manifest_skipped_paths: set[Path] = set()
@@ -1728,7 +1729,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                     os.fsync(output.fileno())
                 with contextlib.suppress(OSError, AttributeError, NotImplementedError):
                     target.chmod(0o600)
-        acceptance.audit(stage)
+        acceptance.audit(stage, deployment=config.deployment)
         from .web import SOURCE_SCOPE_MARKER, portable_source_scope
         portable_source_scope(stage)
         atomic_write(stage / "source-scope.json", canonical(SOURCE_SCOPE_MARKER), mode=0o600)

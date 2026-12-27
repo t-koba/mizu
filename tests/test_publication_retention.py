@@ -297,8 +297,9 @@ class CollectionTests(RetentionFixture):
         with self.assertRaisesRegex(Denied, "Duplicate"):
             acceptance.get(self.root, local.stem)
         local.unlink()
-        for read in (lambda: acceptance.get(self.root, local.stem),
-                     lambda: acceptance.recover(self.root),
+        deployment = self.project.config.deployment
+        for read in (lambda: acceptance.get(self.root, local.stem, deployment=deployment),
+                     lambda: acceptance.recover(self.root, deployment=deployment),
                      lambda: list(ci_acceptance.publication_pins(self.root, self.policy.record_limit))):
             with self.assertRaisesRegex(Denied, "Misplaced"):
                 read()

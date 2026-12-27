@@ -99,7 +99,7 @@ class CIAcceptanceTests(Fixture):
         self.assertEqual(self.project.work_items.get(item['id']), record)
         self.assertEqual(manifest.read_bytes(), before)
         self.assertIsNone(self.snapshot['verification'])
-        self.assertEqual(acceptance.audit(self.project.root), 1)
+        self.assertEqual(acceptance.audit(self.project.root, deployment=self.project.config.deployment), 1)
         # Policy removal stops new selection, not historical exact proof reads.
         self.project.settings.pop('ci_acceptance')
         self.assertIsNone(acceptance.effective(self.project, self.snapshot))
@@ -136,7 +136,7 @@ class CIAcceptanceTests(Fixture):
             # A later selector cannot supersede the immutable first-writer
             # proof; installation continues to select that exact receipt only.
             self.assertEqual(ci_acceptance.selected(self.project, self.snapshot['id'])[0], receipt_id)
-        value = acceptance.get(self.project.root, receipt_id)
+        value = acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
         self.assertEqual(value['publication_id'], self.selectors['publication_id'])
         self.assertEqual(value['scope']['ci']['snapshot_id'], self.snapshot['id'])
 
@@ -158,7 +158,7 @@ class CIAcceptanceTests(Fixture):
                 Publication.record_external(self.project.root, branch='mizu', published_sha=str(number) * 40,
                     code_digest=str(number) * 64, approval='operator-review', projection=public_source_identity({}))
         self.assertEqual(Publication.list_receipts(self.project.root)['total'], 2)
-        acceptance.recover(self.project.root)
+        acceptance.recover(self.project.root, deployment=self.project.config.deployment)
         self.assertEqual(acceptance.effective(self.project, self.snapshot)['receipt_id'], receipt_id)
 
     def test_policy_and_adapter_scope_changes_do_not_reuse_proof(self):
@@ -233,11 +233,11 @@ class CIAcceptanceTests(Fixture):
         self.assertEqual(ci_acceptance.retain(self.project, **self.selectors)['receipt_id'], receipt_id)
         for path, before in records:
             self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(acceptance.get(self.project.root, receipt_id)['schema'], 2)
+        self.assertEqual(acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)['schema'], 2)
 
     def test_local_job_recovery_refuses_a_retained_ci_scope(self):
         receipt_id = self.retain()
-        receipt = acceptance.get(self.project.root, receipt_id)
+        receipt = acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
         job_id = check_jobs.submit(self.context())['id']
         job = acceptance.read_job(self.project, job_id)
         job.update(status='completed', passed=True, acceptance_scope=receipt['scope'],
@@ -251,7 +251,7 @@ class CIAcceptanceTests(Fixture):
         proof = acceptance.effective(self.project, self.snapshot)
         record = {'status': 'done', 'snapshot_id': self.snapshot['id'], 'verification': proof,
                   'delivered_tree': self.snapshot['code_digest'],
-                  'verification_scope': digest(canonical(acceptance.get(self.project.root, receipt_id)['scope']))}
+                  'verification_scope': digest(canonical(acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)['scope']))}
         validate_completion(self.project.work_items, record)
         other = {**self.snapshot, 'id': 'f' * 64}
         with patch.object(self.project.snapshots, 'binding', return_value=other), self.assertRaises(Denied):
@@ -363,7 +363,7 @@ class CIAcceptanceTests(Fixture):
                     self.retain()
         self.response['checks'].reverse()
         receipt_id = self.retain()
-        receipt = acceptance.get(self.project.root, receipt_id)
+        receipt = acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
         self.assertEqual([r['check'] for r in receipt['evidence']['checks']], ['core-linux', 'core-macos'])
         # Repeat after an object-before-index crash with a different provider order.
         for path in (self.project.root / 'evidence/acceptance/index').glob('*/*.json'):
@@ -385,7 +385,7 @@ class CIAcceptanceTests(Fixture):
             if self.selectors['publication_id'] in path.name and path.name.endswith('.external.json'):
                 path.write_bytes(b'{}')
         with self.assertRaises(Denied):
-            acceptance.get(self.project.root, receipt_id)
+            acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
 
     def test_transport_failure_and_oversized_response_never_mint_proof(self):
         self.adapter.write_text('raise SystemExit(1)\n')
@@ -419,7 +419,7 @@ class CIAcceptanceTests(Fixture):
 
     def test_rehashed_invalid_receipt_is_not_authority(self):
         receipt_id = self.retain()
-        original = acceptance.get(self.project.root, receipt_id)
+        original = acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
         for alter in (lambda r: r['evidence'].update(complete=False),
                       lambda r: r['scope']['ci']['policy'].update(acceptance_scope='e' * 64),
                       lambda r: r['evidence']['checks'][0].update(coverage=['unknown'])):
@@ -429,7 +429,7 @@ class CIAcceptanceTests(Fixture):
             path = self.project.root / f'evidence/acceptance/objects/{changed_id}.json'
             write_json(path, value)
             with self.assertRaises(Denied):
-                acceptance.get(self.project.root, changed_id)
+                acceptance.get(self.project.root, changed_id, deployment=self.project.config.deployment)
             path.unlink()
 
     def test_local_partition_cannot_supply_ci_proof(self):
@@ -450,9 +450,9 @@ class CIAcceptanceTests(Fixture):
         value = json.loads(path.read_bytes())
         value['evidence']['checks'][0]['conclusion'] = 'failure'
         write_json(path, value)
-        for read in (lambda: acceptance.get(self.project.root, receipt_id),
+        for read in (lambda: acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment),
                      lambda: acceptance.effective(self.project, self.snapshot),
-                     lambda: acceptance.audit(self.project.root), self.retain):
+                     lambda: acceptance.audit(self.project.root, deployment=self.project.config.deployment), self.retain):
             with self.assertRaises(Denied):
                 read()
         self.assertEqual(json.loads(path.read_bytes()), value)
@@ -465,12 +465,12 @@ class CIAcceptanceTests(Fixture):
                 ci_acceptance.retain(self.project, **{**selectors, 'snapshot_id': self.snapshot['id']})
         write_json(self.reply, self.response)
         receipt_id = ci_acceptance.retain(self.project, **selectors)['receipt_id']
-        value = acceptance.get(self.project.root, receipt_id)
+        value = acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
         value['scope']['ci']['snapshot_id'] = self.snapshot['id']
         changed = digest(canonical(value))
         write_json(self.project.root / f'evidence/acceptance/objects/{changed}.json', value)
         with self.assertRaises(Denied):
-            acceptance.get(self.project.root, changed)
+            acceptance.get(self.project.root, changed, deployment=self.project.config.deployment)
 
     def test_ci_proof_selection_is_independent_of_local_cache_and_policy(self):
         self.project.config = dataclasses.replace(self.project.config,
@@ -482,7 +482,7 @@ class CIAcceptanceTests(Fixture):
         stable = {k: v for k, v in self.local.items() if k not in ('cache_input', 'cache_input_empty')}
         self.project.settings['ci_acceptance']['acceptance_scope'] = digest(canonical(stable))
         receipt_id = self.retain()
-        receipt = acceptance.get(self.project.root, receipt_id)
+        receipt = acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment)
         self.assertEqual({k: v for k, v in receipt['scope'].items() if k != 'ci'}, stable)
         ci = receipt['scope']['ci']
         policy = {**ci['policy'], 'acceptance_scope': digest(canonical(self.local))}
@@ -504,8 +504,8 @@ class CIAcceptanceTests(Fixture):
         for key, bad in (('cache_input', 'invalid'), ('cache_input_empty', 1)):
             with self.subTest(key=key), self.assertRaises(Denied):
                 ci_acceptance.bound(self.project, self.snapshot, {**self.local, key: bad})
-        self.assertEqual(acceptance.get(self.project.root, receipt_id), receipt)
-        self.assertEqual(acceptance.audit(self.project.root), 1)
+        self.assertEqual(acceptance.get(self.project.root, receipt_id, deployment=self.project.config.deployment), receipt)
+        self.assertEqual(acceptance.audit(self.project.root, deployment=self.project.config.deployment), 1)
 
     def authored_setup(self):
         """An authored snapshot with an operator-recorded publication receipt."""

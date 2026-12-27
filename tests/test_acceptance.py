@@ -1250,10 +1250,10 @@ class AcceptanceTests(Fixture):
             self.assertFalse(mutated.is_set())
             return original_index(*args)
 
-        def selected(*args):
+        def selected(*args, **kwargs):
             self.assertTrue(held(cache_lock))
             self.assertFalse(mutated.is_set())
-            result = original_selected(*args)
+            result = original_selected(*args, **kwargs)
             self.assertFalse(mutated.is_set())
             return result
 
@@ -1272,9 +1272,9 @@ class AcceptanceTests(Fixture):
         ctx, job, proof = self.produce()
         original_selected = acceptance._selected
 
-        def selected(*args):
+        def selected(*args, **kwargs):
             self.assertFalse(held(self.project.root / 'locks/check-cache.lock'))
-            return original_selected(*args)
+            return original_selected(*args, **kwargs)
 
         with patch('mizu.check_jobs.cache_input', side_effect=AssertionError('unexpected cache fingerprint')), \
                 patch('mizu.acceptance._selected', side_effect=selected):

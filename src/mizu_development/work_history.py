@@ -370,7 +370,7 @@ class WorkItems:
 
     def acceptance_receipt(self, receipt_id):
         from mizu.acceptance import get
-        return get(self.root, receipt_id)
+        return get(self.root, receipt_id, deployment=self.snapshots.codec)
 
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
                     verify_snapshots: bool = True, superseded_waits=None, seed=None):

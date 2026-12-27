@@ -174,7 +174,7 @@ def _inspect_evidence(project, job):
         raise InvalidProducer(job_id, 'job_scope') from exc
     existing = job.get('acceptance_receipt_id')
     if existing is not None:
-        receipt = get(project.root, existing)  # Durable-store corruption stays fatal.
+        receipt = get(project.root, existing, deployment=project.config.deployment)  # Durable-store corruption stays fatal.
         if receipt['code_digest'] != job.get('code_digest') or receipt['scope'] != bound:
             raise InvalidProducer(job_id, 'job_integrity')
         return existing, None
@@ -396,18 +396,18 @@ def validate_result(record, bound, *, producer):
         raise Denied('Invalid acceptance command results')
 
 
-def _receipt_bytes(value, *, imported=False, mint=False):
+def _receipt_bytes(value, *, imported=False, deployment=None, mint=False):
     """Validate against the producer partition before hashing or persisting."""
-    if imported:
-        from mizu_development import project_config
-    expected = project_config.ci_receipt_schema() if imported else 1
+    if imported and deployment is None:
+        raise Denied('Imported acceptance receipt requires a deployment')
+    expected = deployment.ci_receipt_schema() if imported else 1
     found = value.get('schema') if isinstance(value, dict) else None
     if type(found) is not int or found != expected:
         version = found if type(found) is int else 'invalid'
         raise Denied(f'Misplaced acceptance object or invalid schema: found {version}, expected {expected}')
     try:
         if imported:
-            project_config.validate_ci_receipt(value, mint=mint)
+            deployment.validate_ci_receipt(value, mint=mint)
         else:
             _validate_local(value)
         raw = canonical(value)
@@ -442,17 +442,15 @@ def object_name(root, receipt_id):
     return original
 
 
-def get(root, receipt_id):
+def get(root, receipt_id, *, deployment=None):
     """Resolve only an exact immutable ID; no scope/index substitution."""
     name = object_name(root, receipt_id)
     imported = name.startswith(_OBJECTS + '/')
     value = _read(root, name)
-    if digest(_receipt_bytes(value, imported=imported)) != receipt_id:
+    if digest(_receipt_bytes(value, imported=imported, deployment=deployment)) != receipt_id:
         raise Denied('Invalid acceptance receipt identity')
     if imported:
-        from mizu_development import project_config
-
-        project_config.ci_publication_matches(root, value)
+        deployment.ci_publication_matches(root, value)
     return value
 
 
@@ -477,21 +475,21 @@ def _index_id(root, name):
     return value['receipt_id']
 
 
-def lookup(root, code, bound):
+def lookup(root, code, bound, *, deployment=None):
     """Read the exact slot for a validated request; only absence returns None."""
     _cache_pair(bound)  # Never discard malformed provenance when naming the slot.
-    return _lookup_slot(root, code, bound)
+    return _lookup_slot(root, code, bound, deployment=deployment)
 
 
-def _lookup_slot(root, code, bound):
+def _lookup_slot(root, code, bound, *, deployment=None):
     """Cache content is provenance; only its execution-start class names a slot."""
     name = _index(code, bound)
-    return _selected(root, name, code) if _present(root, name) else None
+    return _selected(root, name, code, deployment=deployment) if _present(root, name) else None
 
 
-def _selected(root, name, code):
+def _selected(root, name, code, *, deployment=None):
     receipt_id = _index_id(root, name)
-    receipt = get(root, receipt_id)
+    receipt = get(root, receipt_id, deployment=deployment)
     # get validated the stored scope. Compare its lookup identity with the
     # requested slot, not its cache provenance.
     scope = receipt['scope']
@@ -507,28 +505,26 @@ def retain(project, record, bound, *, producer):
     return _retain(project.root, value)
 
 
-def _retain(root, value, *, imported=False):
-    raw = _receipt_bytes(value, imported=imported, mint=True)
+def _retain(root, value, *, imported=False, deployment=None):
+    raw = _receipt_bytes(value, imported=imported, deployment=deployment, mint=True)
     receipt_id = digest(raw)
     with lock(root / 'locks/acceptance.lock'):
         if _present(root, object_name(root, receipt_id)):
-            get(root, receipt_id)
+            get(root, receipt_id, deployment=deployment)
         else:
             if imported:
                 # Receipt retirement holds this same lock through unlink.
-                from mizu_development import project_config
-
-                project_config.ci_publication_matches(root, value)
+                deployment.ci_publication_matches(root, value)
             directory = _directory(root, _OBJECTS if imported else _LOCAL)
             atomic_write(directory / f'{receipt_id}.json', raw, exclusive=True)
-        return _select(root, receipt_id, value)
+        return _select(root, receipt_id, value, deployment=deployment)
 
 
-def _select(root, receipt_id, value):
+def _select(root, receipt_id, value, *, deployment=None):
     name = _index(value['code_digest'], value['scope'])
     # Object is durable before index. A retry repairs this crash window.
     if _present(root, name):
-        selected, _ = _selected(root, name, value['code_digest'])
+        selected, _ = _selected(root, name, value['code_digest'], deployment=deployment)
         # A class index may select another input. Pin this producer's
         # exact provenance, not the selected producer's scope, in its job.
         return receipt_id if 'cache_input_empty' in value['scope'] else selected
@@ -569,7 +565,8 @@ def retained_projection(project, snapshot):
             continue
         if not path.name.endswith('.json') or not is_digest(path.stem):
             raise Denied('Invalid acceptance index name')
-        receipt_id, _ = _selected(project.root, f'{name}/{path.name}', code)
+        receipt_id, _ = _selected(project.root, f'{name}/{path.name}', code,
+                                   deployment=project.config.deployment)
         return {**_proof(code, receipt_id), 'applicability': 'unassessed'}
     return None
 
@@ -597,7 +594,7 @@ def _local_projection(project, code, scope, *, busy=False):
         classes = (True,) if busy and not allow else (True, False)
         candidates = ({**scope, 'cache_input_empty': empty} for empty in classes)
     for candidate in candidates:
-        match = _lookup_slot(project.root, code, candidate)
+        match = _lookup_slot(project.root, code, candidate, deployment=project.config.deployment)
         if match is not None:
             receipt_id, _ = match
             if candidate.get('cache_input_empty') is False and not allow:
@@ -628,10 +625,9 @@ def effective_projection(project, snapshot):
             proof, diagnostic = _local_projection(project, code, bound)
             if proof is not None:
                 return proof, None
-            from mizu_development import project_config
-            scope = project_config.ci_bound_scope(project, snapshot, bound)
+            scope = project.config.deployment.ci_bound_scope(project, snapshot, bound)
             if scope is not None:
-                match = lookup(project.root, code, scope)
+                match = lookup(project.root, code, scope, deployment=project.config.deployment)
                 if match is not None:
                     return _proof(code, match[0]), None
             return None, diagnostic
@@ -649,7 +645,7 @@ def effective(project, snapshot):
     return effective_projection(project, snapshot)[0]
 
 
-def _objects(root, relative, limit=None):
+def _objects(root, relative, limit=None, *, deployment=None):
     info = _present(root, relative)
     if not info:
         return
@@ -662,16 +658,16 @@ def _objects(root, relative, limit=None):
             key = entry.name.removesuffix('.json')
             if not entry.name.endswith('.json') or not is_digest(key):
                 raise Denied('Invalid acceptance object name')
-            yield key, get(root, key)
+            yield key, get(root, key, deployment=deployment)
 
 
-def audit(root, *, blocking=True):
+def audit(root, *, blocking=True, deployment=None):
     """Validate the durable store; maintenance may opt out of waiting for its lock."""
     with lock(root / 'locks/acceptance.lock', blocking=blocking):
-        return _audit(root)
+        return _audit(root, deployment=deployment)
 
 
-def _audit(root, recovery=None):
+def _audit(root, recovery=None, *, deployment=None):
     if not _present(root, _BASE):
         return 0
     evidence = root / 'evidence'
@@ -698,7 +694,7 @@ def _audit(root, recovery=None):
             selected[name] = _index_id(root, name)
     count = 0
     for directory in (_OBJECTS, _LOCAL):
-        for key, value in _objects(root, directory):
+        for key, value in _objects(root, directory, deployment=deployment):
             count += 1
             name = _index(value['code_digest'], value['scope'])
             if name in selected:
@@ -712,7 +708,7 @@ def _audit(root, recovery=None):
     return count
 
 
-def recover(root):
+def recover(root, *, deployment=None):
     """Idempotently index validated immutable producer receipts after a crash.
 
     No check-jobs lock is acquired here. Cache eviction cannot lose these
@@ -722,7 +718,7 @@ def recover(root):
     # files are never mistaken for corrupt receipts by concurrent recovery.
     with lock(root / 'locks/acceptance.lock'):
         missing = {}
-        _audit(root, missing)
+        _audit(root, missing, deployment=deployment)
         for name, key in missing.items():
             _write_index(root, name, key)
 

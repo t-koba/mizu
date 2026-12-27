@@ -156,7 +156,9 @@ def _publication(root, publication_id, code, snapshot_id):
 def publication_pins(root, limit):
     """Charge every CI object, indexed or not."""
     from mizu import acceptance
-    for _, value in acceptance._objects(root, acceptance._OBJECTS, limit):
+    from . import project_config
+    for _, value in acceptance._objects(root, acceptance._OBJECTS, limit,
+                                        deployment=project_config):
         yield value['publication_id']
 
 
@@ -180,7 +182,8 @@ def _selection(project, snapshot_id):
         if scope is None:
             raise Denied('CI acceptance is disabled or the current scope is ineligible')
         code = snapshot['code_digest']
-        yield code, scope, acceptance.lookup(project.root, code, scope)
+        yield code, scope, acceptance.lookup(project.root, code, scope,
+                                             deployment=project.config.deployment)
 
 
 def selected(project, snapshot_id):
@@ -224,7 +227,8 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
             raise Denied('CI run/attempt selector mismatch')
         value = {'schema': RECEIPT_SCHEMA, 'code_digest': code, 'scope': scope,
                  'publication_id': publication_id, 'passed': True, 'evidence': evidence}
-        receipt_id = acceptance._retain(project.root, value, imported=True)
+        receipt_id = acceptance._retain(project.root, value, imported=True,
+                                        deployment=project.config.deployment)
         if receipt_id != digest(canonical(value)):
             raise Denied('Concurrent CI acceptance pinned different evidence')
         # Only a newly retained passing receipt wakes the snapshot's author;
