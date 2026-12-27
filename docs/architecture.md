@@ -260,7 +260,7 @@ operator configuration choice, not a role-name or cache-affinity preference.
 
 Each runtime context records a schema-1 `activity` aggregate in durable run
 records: `result.json` for normally sealed or wall-bounded main runs,
-`error.json` for interrupted main runs, and `child.json` (or child `error.json`) for child runs. Both child modes
+`error.json` for interrupted main runs, and `child.json` (or child `error.json`) for child runs. All child modes
 use one execution path after admission. A sealed answer records `completed`
 or `bounded` with the host limit (`deadline`, `requests`, `tools` or `drain`).
 Both are terminal for retention when bound to the started child and input;
@@ -272,7 +272,11 @@ The activity aggregate contains
 `max_concurrent_model_requests`, `open_model_requests`, and
 `reaped_model_requests`. Exclusive buckets are `model_request`,
 `local_exec:exec`, `local_exec:experiment`, `local_exec:verify`, `tool:<operation>`,
-`join:consult`, `join:delegate`, and `other`; the applicable bucket precedence is
+`join:consult`, `join:delegate`, `join:draft`, `join:draft_join`, and `other`.
+Synchronous child calls and blocking draft joins include admission and delivery
+overhead in their join spans. Async starts and live delegation status/result
+lookups do not wait for child execution and remain `tool:child` and
+`tool:delegate_join` respectively. The applicable bucket precedence is
 join, tool, active logical-request span, then other. Thus spans within one
 context are not double-counted. Counts are totals by fixed operation kind,
 not an event log, and request concurrency is maximum overlap within that

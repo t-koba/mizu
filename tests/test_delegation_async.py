@@ -225,6 +225,9 @@ class AsyncDelegationTests(Fixture):
             self.assertTrue(started.wait(5))
             seen['pending'] = ctx.handle('delegate_join', {'job_id': accepted['id']})
             release.set()
+            activity = ctx.activity_summary()["exclusive_seconds"]
+            self.assertIn("tool:delegate_join", activity)
+            self.assertNotIn("join:delegate", activity)
             for key in ('result', 'again'):
                 page = _join_until_terminal(ctx, accepted['id'])
                 chunks = [page['page']]

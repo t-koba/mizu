@@ -405,6 +405,21 @@ no throughput or cost improvements are claimed without a reproducible workload.
 Only after this evidence is reviewed should an operator mark a release as
 accepted for that environment. An absent test is `not_run`, not a success.
 
+### Comparing synchronous and asynchronous child work
+
+Use matched projects, tasks, profiles and budgets over equal elapsed windows.
+Keep failed attempts and rework. For each window, divide the sum of the writer’s
+`activity.exclusive_seconds` entries beginning with `join:` by the sum of its
+`activity.elapsed_seconds` across the same terminal runs. This measures the
+share spent blocked in child calls, including call overhead, not provider wait
+or time between units. Do not add overlapping child spans. Report missing run
+records or zero elapsed time as unknown, not zero blocking.
+
+Compare distinct verified items delivered per window hour alongside local
+request admissions and tool attempts across writer and children, retries,
+conflicts and cleanup outcomes. Pin the run IDs, item revisions and delivered
+snapshots. A smaller join share alone does not establish better throughput.
+
 ### Single-ID hosts
 
 Record additionally the wrapper path, the single `0 -> self` map observed by
