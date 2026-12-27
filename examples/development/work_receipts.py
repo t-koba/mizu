@@ -45,7 +45,7 @@ from mizu.fs import (PREVIEW_BYTES, canonical, lock, path_present,  # noqa: E402
 from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
 from mizu.project import Project  # noqa: E402
-from mizu.storage import check_retired_paths  # noqa: E402
+from mizu_development.project_config import check_retired_paths  # noqa: E402
 from mizu_development.work_history import HISTORY_QUEUE, _directory  # noqa: E402
 
 

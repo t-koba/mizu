@@ -72,12 +72,7 @@ class ProjectSettings:
                  _smoke_root: Path | None = None):
         self.config, self.name = config, identifier(name)
         self.root = _project_root(config, name, _smoke_root)
-        try:
-            (self.root / "smoke-ownership.json").lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            raise Denied("Unresolved work ownership; complete offline conversion first")
+        config.deployment.check_project_root(self.root)
         if _smoke_root is not None:
             _directory_identity(self.root.parent)
             _directory_identity(self.root)

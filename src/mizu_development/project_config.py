@@ -5,6 +5,8 @@ import sys
 from . import ci_delivery as delivery_pins
 
 from mizu import config as host
+from mizu.errors import Denied
+from mizu.fs import path_present
 from . import ci_acceptance, consumers, driver_config, lineage, published_waits, wait_resolutions
 
 ROOT_KEYS = host.ROOT_KEYS | driver_config.ROOT_KEYS
@@ -62,6 +64,38 @@ def bind(config, settings, roles, *, read_only):
                 holder, prepare = binding
                 preparers[holder] = prepare
     return preparers, observers
+
+
+_OWNERSHIP = "smoke-ownership.json"
+_RETIRED = (_OWNERSHIP, "work-item-receipts", "work-item-receipts.backup")
+
+
+def check_project_root(root):
+    if path_present(root / _OWNERSHIP):
+        raise Denied("Unresolved work ownership; complete offline conversion first")
+
+
+def check_archive_root(name):
+    if name in _RETIRED:
+        raise Denied(f"Retired {name}; preserve separately and rewrite externally before proceeding")
+
+
+def check_retired_paths(root):
+    for name in _RETIRED:
+        if path_present(root / name):
+            check_archive_root(name)
+
+
+def backup_preflight(project):
+    check_retired_paths(project.root)
+    project.work_items.check_source()
+
+
+def backup_files():
+    """Optional project-root recovery records and their maximum byte lengths."""
+    from .work_notices import INTENT_MAX_BYTES, INTENT_NAME
+
+    return {INTENT_NAME: INTENT_MAX_BYTES}
 
 
 def open_work_store(project, *, read_only):

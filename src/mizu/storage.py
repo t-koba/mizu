@@ -39,12 +39,11 @@ RESTORE_CHUNK_BYTES = 1048576
 #: Default per-restore archive-work budget; --max-members explicitly overrides it.
 DEFAULT_RESTORE_MEMBER_COUNT = 100000
 
-#: Project members covered by backup/restore (plus backup.json on restore).
+#: Host roots; deployment records and backup.json are separate bounded files.
 MEMBERS = (
     "source-scope.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
     "snapshots", "objects",
     "histories", "queues",
-    "work-notices-intent.json",
     "shared-records", "shared-record-receipts", "delivery-settlements", "runs", "source-receipts", "sessions",
     "evidence", "artifacts", "health", "role-state", "observed", "maintenance", "spool", "selection",
 )
@@ -121,18 +120,18 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
         yield
 
 
-_RETIRED_MEMBERS = ("work-item-receipts", "work-item-receipts.backup", "smoke-ownership.json")
+def _backup_files(deployment):
+    files = deployment.backup_files()
+    for name in files:
+        if len(relative_parts(name)) != 1 or name in MEMBERS or name == "backup.json":
+            raise Denied("Invalid deployment backup file")
+    return files
 
 
-def _check_member(name):
-    if name in _RETIRED_MEMBERS:
-        raise Denied(f"Retired {name}; preserve separately and rewrite externally before proceeding")
-
-
-def check_retired_paths(root):
-    for name in _RETIRED_MEMBERS:
-        if path_present(root / name):
-            _check_member(name)
+def _add_record(archive, name, contents):
+    info = tarfile.TarInfo(name)
+    info.size, info.mode = len(contents), 0o600
+    archive.addfile(info, io.BytesIO(contents))
 
 
 def backup(project: Project, destination: Path, *, verify: bool = False) -> dict:
@@ -146,8 +145,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
     # mutable worktree. A separate sealed snapshot captures uncommitted work.
     with quiescent(project, source_refs=True):
         # Never silently omit pre-conversion records from a queue-only archive.
-        check_retired_paths(project.root)
-        project.work_items.check_source()
+        project.config.deployment.backup_preflight(project)
         invalid = acceptance.recover_producers(project, include_runs=True)
         if invalid:
             raise Denied('Backup refused: unresolved invalid acceptance producers: ' +
@@ -188,7 +186,6 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                     # pins remain. Unrelated links and regenerable output stay omitted.
                     # Run inputs are reproducible; source trees may also contain input/
                     # or controller/ directories, so exclude only those under runs/.
-                    include = MEMBERS
                     def safe(info):
                         parts = Path(info.name).parts
                         if Path(info.name).name == "index.html":
@@ -215,7 +212,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         info.uid = info.gid = 0
                         info.uname = info.gname = ""
                         return info
-                    for child in include:
+                    for child in MEMBERS:
                         if child == "role-state":
                             continue
                         path = project.root / child
@@ -224,6 +221,9 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         except FileNotFoundError:
                             continue
                         archive.add(path, arcname=child, recursive=True, filter=safe)
+                    for name, limit in _backup_files(project.config.deployment).items():
+                        if path_present(project.root / name):
+                            _add_record(archive, name, safe_read(project.root, name, limit))
                     if role_state_present:
                         directory_info = tarfile.TarInfo("role-state/")
                         directory_info.type = tarfile.DIRTYPE
@@ -236,18 +236,12 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                             contents = safe_read(project.root, member_name, MAX_RECORD_BYTES)
                             if digest(contents) != expected_digest:
                                 raise Denied("Role research state changed during backup")
-                            info = tarfile.TarInfo(member_name)
-                            info.size, info.mode = len(contents), 0o600
-                            info.uid = info.gid = 0
-                            info.uname = info.gname = ""
-                            archive.addfile(info, io.BytesIO(contents))
+                            _add_record(archive, member_name, contents)
                         if _role_state_directory_identity(project.root / "role-state") != role_state_identity:
                             raise Denied("Role research state changed during backup")
                     metadata = json.dumps({"checkpoint": checkpoint["id"],
                                            "project": project.name, "credentials_included": False}).encode()
-                    info = tarfile.TarInfo("backup.json")
-                    info.size, info.mode = len(metadata), 0o600
-                    archive.addfile(info, io.BytesIO(metadata))
+                    _add_record(archive, "backup.json", metadata)
                 raw.flush()
                 os.fsync(raw.fileno())
             try:
@@ -1576,7 +1570,10 @@ def artifact_candidates(project: Project, keep: int) -> list[Path]:
     return [child for _, child in dated[:drop]]
 
 
-def _validated_backup_member(member, allowed, seen):
+_HOST_ARCHIVE_ROOTS = frozenset(MEMBERS) | {"backup.json"}
+
+
+def _validated_backup_member(member, seen, files, deployment):
     """Apply the restore reader's member contract to one archive member.
 
     Restore and backup preflights share this owner so an archive accepted as
@@ -1584,10 +1581,13 @@ def _validated_backup_member(member, allowed, seen):
     """
     relative = Path(member.name)
     parts = relative_parts(member.name.rstrip("/") if member.isdir() else member.name)
-    if parts:
-        _check_member(parts[0])
+    if parts[0] not in _HOST_ARCHIVE_ROOTS and parts[0] not in files:
+        deployment.check_archive_root(parts[0])
+        raise Denied("Unsafe or duplicate backup member")
+    if parts[0] in files and (len(parts) != 1 or not member.isfile() or member.size > files[parts[0]]):
+        raise Denied("Invalid deployment backup record")
     if (relative.is_absolute() or not parts or any(p in ("", ".", "..") for p in parts)
-            or "\\" in member.name or parts[0] not in allowed
+            or "\\" in member.name
             or not (member.isfile() or member.isdir()) or member.name in seen):
         raise Denied("Unsafe or duplicate backup member")
     if parts[0] == "role-state":
@@ -1608,30 +1608,6 @@ def _validated_backup_member(member, allowed, seen):
     return relative, parts
 
 
-def validate_backup_archive(archive_path: Path, *, max_bytes: int = 1073741824,
-                            max_members: int = DEFAULT_RESTORE_MEMBER_COUNT) -> dict:
-    """Preflight an archive against restore's contract without extracting it.
-
-    Structural check only: no staging directory, project or snapshot is
-    created. Returns the validated member count and total member bytes.
-    """
-    if max_bytes < 1:
-        raise Denied("Restore byte limit must be positive")
-    if max_members < 1:
-        raise Denied("Restore member limit must be positive")
-    total = count = 0
-    seen = set()
-    allowed = set(MEMBERS) | {"backup.json"}
-    with tarfile.open(archive_path, "r:gz") as archive:
-        for member in archive:
-            _validated_backup_member(member, allowed, seen)
-            count += 1
-            total += member.size
-            if count > max_members or member.size < 0 or total > max_bytes:
-                raise Denied("Backup exceeds restore limits")
-    return {"members": count, "bytes": total}
-
-
 def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                    max_members: int, locks: contextlib.ExitStack,
                    lock_name: str | None = None, finalize=None) -> tuple[Path, Path, dict, str]:
@@ -1648,7 +1624,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
     if max_members < 1:
         raise Denied("Restore member limit must be positive")
     parent, staging, identities = _project_parents(config)
-    allowed = set(MEMBERS) | {"backup.json"}
+    files = _backup_files(config.deployment)
     locks.enter_context(lock(config.data / "locks" / f"init-{lock_name or name}.lock", blocking=False))
     if (parent / name).exists():
         raise Denied("Restore never overwrites an existing project")
@@ -1661,7 +1637,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
         seen = set()
         with tarfile.open(archive_path, "r:gz") as archive:
             for member in archive:
-                relative, parts = _validated_backup_member(member, allowed, seen)
+                relative, parts = _validated_backup_member(member, seen, files, config.deployment)
                 count += 1
                 total += member.size
                 if count > max_members or member.size < 0 or total > max_bytes:

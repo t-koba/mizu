@@ -169,31 +169,26 @@ class RestoreTests(Fixture):
         with self.assertRaises(Denied):
             restore(self.config, 'restored', archive)
 
-    def test_preflight_uses_restore_member_contract_without_extracting(self):
+    def test_preflight_discards_stage_on_invalid_member(self):
         content = b'{}'
         archive = self.root / 'saved.tar.gz'
         with tarfile.open(archive, 'w:gz') as tar:
             info = tarfile.TarInfo('sessions/worker/weird/a\\b.json')
             info.size = len(content)
             tar.addfile(info, io.BytesIO(content))
-        with self.assertRaisesRegex(Denied, 'Invalid relative path'):
-            storage.validate_backup_archive(archive)
         projects = set((self.config.data / 'projects').iterdir())
         with self.assertRaisesRegex(Denied, 'Invalid relative path'):
             storage.preflight_restore_archive(self.config, archive)
         self.assertEqual(set((self.config.data / 'projects').iterdir()), projects)
         self.assertEqual(list((self.config.data / 'staging/projects').glob('.restore-*')), [])
-        clean = self.root / 'clean.tar.gz'
-        with tarfile.open(clean, 'w:gz') as tar:
-            info = tarfile.TarInfo('sessions/worker/weird/a.json')
-            info.size = len(content)
-            tar.addfile(info, io.BytesIO(content))
-        self.assertEqual(storage.validate_backup_archive(clean), {'members': 1, 'bytes': 2})
-        with self.assertRaisesRegex(Denied, 'Backup exceeds restore limits'):
-            storage.validate_backup_archive(clean, max_bytes=1)
-        with self.assertRaisesRegex(Denied, 'Restore member limit must be positive'):
-            storage.validate_backup_archive(clean, max_members=0)
-        self.assertEqual([p for p in (self.config.data / 'projects').iterdir()], [self.project.root])
+
+    def test_backup_refuses_unreadable_recovery_record(self):
+        from mizu_development.work_notices import INTENT_NAME, INTENT_MAX_BYTES
+
+        self.project.set_control(paused=True)
+        (self.project.root / INTENT_NAME).write_bytes(b'x' * (INTENT_MAX_BYTES + 1))
+        with self.assertRaises(LimitExceeded):
+            backup(self.project, self.root / 'saved.tar.gz')
 
     def test_preflight_validates_without_publishing_a_project(self):
         self.project.set_control(paused=True)
@@ -395,7 +390,7 @@ class RestoreTests(Fixture):
                 info.size = len(old_heads)
                 saved.addfile(info, io.BytesIO(old_heads))
             with self.assertRaises(Denied) as error:
-                storage.validate_backup_archive(legacy)
+                storage.preflight_restore_archive(self.config, legacy)
             if legacy_name.startswith("work-item-receipts"):
                 self.assertIn("Retired " + legacy_name.split("/")[0], str(error.exception))
 
