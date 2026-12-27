@@ -313,17 +313,6 @@ class ReceiptKeyLookupTests(Fixture):
         with self.assertRaises(Denied):
             self.lookup()
 
-    def test_same_name_corruption_of_an_unrelated_receipt_fails_closed(self):
-        matching = self.record()
-        unrelated = self.record(code_digest=OTHER_DIGEST)
-        self.assertEqual(self.lookup(), matching["publication_id"])
-        path = self.directory / (unrelated["publication_id"] + ".external.json")
-        path.write_bytes(b"{}")
-        with self.assertRaises(Denied):
-            self.lookup()
-        with self.assertRaises(Denied):
-            Publication.list_receipts(self.root, strict=True)
-
     def test_key_bounds_and_name_changes_fail_closed(self):
         matching = self.record()
         self.record(code_digest=OTHER_DIGEST)
@@ -419,20 +408,28 @@ class ReceiptKeyLookupTests(Fixture):
                                         policy=EvidenceBounds(record_limit=1),
                                         observation=observation)
 
-    def test_same_name_change_fails_closed_for_every_key_in_a_fresh_batch(self):
+    def test_same_name_change_is_scoped_to_each_fresh_key_observation(self):
         matching = self.record()
         unrelated = self.record(code_digest=OTHER_DIGEST)
         observation = self.observation()
         self.assertEqual(observation.resolve(BRANCH, DIGEST), matching["publication_id"])
+        self.assertEqual(observation.resolve(BRANCH, OTHER_DIGEST), unrelated["publication_id"])
         path = self.directory / (unrelated["publication_id"] + ".external.json")
         path.write_bytes(b"{}")
-        for branch, code_digest in ((BRANCH, DIGEST), (BRANCH, OTHER_DIGEST),
-                                    (BRANCH, "e" * 64)):
-            with self.subTest(branch=branch, code_digest=code_digest):
-                with self.assertRaises(Denied):
-                    self.observation().resolve(branch, code_digest)
-        # The earlier observation stays bound to the bytes it verified, so a
-        # later answer cannot silently adopt the changed file.
+
+        # A selected receipt is checked against its index witness. An unrelated
+        # receipt edit cannot poison that key or an absent-key result, while
+        # resolving the changed receipt itself still fails closed.
+        fresh = self.observation()
+        self.assertEqual(fresh.resolve(BRANCH, DIGEST), matching["publication_id"])
+        self.assertIsNone(fresh.resolve(BRANCH, "e" * 64))
+        with self.assertRaises(Denied):
+            fresh.resolve(BRANCH, OTHER_DIGEST)
+        with self.assertRaises(Denied):
+            Publication.list_receipts(self.root, strict=True)
+
+        # The earlier observation remains bound to the exact bytes it already
+        # verified; no later read silently adopts the changed file.
         self.assertEqual(observation.resolve(BRANCH, OTHER_DIGEST),
                          unrelated["publication_id"])
 
