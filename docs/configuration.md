@@ -2179,7 +2179,10 @@ synchronous call; the job is single-use. The caller cannot finish while a
 draft job is pending, and a checkpoint seal waits for the join. Async draft
 jobs are in-process only: a process restart loses the job (the join is then
 refused as unknown and no edits are returned), while the child run records
-remain as evidence. Drafts cannot start during a live workspace loan, and a
+remain as evidence. No recovery is needed for these jobs: they never mutate
+the live tree or hold a workspace loan, so a restarted process simply abandons
+the job and a fresh start recaptures the current input. Drafts cannot start
+during a live workspace loan, and a
 pending join waits until handback. Retrying a failed or interrupted draft
 starts fresh and cannot replay changes into the workspace.
 
