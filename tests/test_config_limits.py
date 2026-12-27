@@ -8,9 +8,10 @@ import unittest
 from pathlib import Path
 
 from support import Fixture, completion_table
+from mizu_development.project_config import ROOT_KEYS
 from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, DEFAULT_PROGRESS_OUTCOMES,
                          MAX_CHECK_INPUT_BOUND, MAX_PROJECT_GOAL_BYTES,
-                         MAX_STORAGE_RUN_ENTRIES, TOML_INTEGER_MAX, Limits, ROOT_KEYS,
+                         MAX_STORAGE_RUN_ENTRIES, TOML_INTEGER_MAX, Limits,
                          _LIMIT_RANGES, load, outcome_effects, role_progress_outcomes)
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project

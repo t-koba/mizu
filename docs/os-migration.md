@@ -646,18 +646,12 @@ calendar/timer grammar.
   answer vocabulary, forge or CI concept, or behavioural prompt text.
 - A deployment using `examples/development/` behaves as today.
 
-Recorded status at eca3cdc5: the kernel criteria above are met
-(`src/mizu/kernel` has no forge or CI vocabulary, no role types beyond the
-normative `host`/`operator` principals, and no imports from the development
-policy package); adding a queue or a role and removing review are
-configuration-only, pinned by tests; `examples/development/` behaves as
-today. One criterion is not yet met: `src/mizu` outside the kernel still
-statically imports the shipped `src/mizu_development` policy package
-(58 import sites in 24 modules, including CI receipt validation through
-`ci_acceptance`), with no configuration or dynamic selection. A deployment
-therefore cannot yet supply its own workflow implementation without
-editing shipped product code. Closing this gap means either making the
-policy implementation selectable by configuration, or amending the
-criteria above to accept the shipped policy package as the design; until
-that decision is implemented, the migration is not complete under its own
-criteria, whatever the stage implementations contain.
+The kernel does not import development policy. Host configuration defines
+only host grants and settings; loading a project composes the development
+schema, including its child grant classifications. Unclassified grants do
+not pass to children.
+
+The migration is incomplete outside the kernel. The host still chooses
+`mizu_development.project_config` in code, and host modules still contain
+workflow concepts. Deployment selection and removal of that vocabulary
+remain necessary to meet the criteria above.

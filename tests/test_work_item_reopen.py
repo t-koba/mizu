@@ -7,7 +7,7 @@ from support import Fixture, corrupt_history_record, fill_history, forget_ledger
 from support import history_message_path, history_record
 from mizu import storage
 from mizu_development import object_waits
-from mizu.config import CAPABILITIES
+from mizu_development.project_config import CAPABILITIES
 from mizu_development import completion
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest

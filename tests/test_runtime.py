@@ -211,7 +211,7 @@ class ContextTests(Fixture):
                                               actor="worker")["record"]["work_item"]
 
     def test_retired_work_item_operations_have_no_runtime_surface(self):
-        from mizu.config import CAPABILITIES
+        from mizu_development.project_config import CAPABILITIES
         from mizu.protocol import DEFINITIONS, operation_allowed
         from mizu.runtime import OBSERVATIONAL_OPS, WRAP_UP_OPS
         ctx = self.context("worker")

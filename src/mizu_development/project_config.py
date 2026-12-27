@@ -4,12 +4,16 @@ import dataclasses
 from mizu import config as host
 from . import ci_acceptance, consumers, driver_config, lineage, published_waits, wait_resolutions
 
+ROOT_KEYS = host.ROOT_KEYS | driver_config.ROOT_KEYS
+CAPABILITIES = host.CAPABILITIES | driver_config.CAPABILITIES
 KEYS = wait_resolutions.PROJECT_KEYS | {"vcs", "ci_acceptance"}
 
 
 @dataclasses.dataclass(frozen=True)
 class Role(host.Role, driver_config.RoleSettings):
     """A configured development role, distinct from host-only probes."""
+    child_reads = driver_config.CHILD_READS
+    child_actions = driver_config.CHILD_ACTIONS
 
 
 @dataclasses.dataclass(frozen=True)

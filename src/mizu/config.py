@@ -12,7 +12,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from mizu_development import driver_config
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
@@ -26,16 +25,16 @@ CAPABILITIES = frozenset({"diff", "files", "read", "edit", "exec", "experiment",
                           "report", "finish", "research_read", "research", "input_history",
                           "materialize", "command_evidence_read", "experiment_evidence_read",
                           "result_read",
-                          "queues"}) | driver_config.CAPABILITIES
+                          "queues"})
 # Unclassified grants stay with the caller. Only implementation children can
 # edit, and only synchronous children can start external execution.
 # Job ownership and joins never transfer.
-CHILD_READS = driver_config.CHILD_READS | {
+CHILD_READS = frozenset({
     "files", "read", "diff", "fetch", "probe", "search", "finish", "research_read",
-    "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"}
+    "input_history", "command_evidence_read", "experiment_evidence_read", "result_read"})
 CONSULT_GRANTS = CHILD_READS | {"feed_updates"}
 ASYNC_GRANTS = CHILD_READS | {"edit"}
-DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | driver_config.CHILD_ACTIONS | {
+DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | {
     "exec", "experiment", "verify", "driver_tools", "research", "report", "materialize",
     "check_job", "consult"}
 
@@ -362,10 +361,10 @@ ROOT_KEYS = frozenset({
     "selectors", "include",
     "record_kinds", "usage", "scheduler_evidence",
     "dispatch_evidence", "project_import", "doctor",
-    "queues", "queue_consumers", "drivers", "persistent"}) | driver_config.ROOT_KEYS
+    "queues", "queue_consumers", "drivers", "persistent"})
 
 
-def _load_merged(top: Path) -> tuple[dict, tuple[Path, ...]]:
+def _load_merged(top: Path, root_keys: frozenset[str]) -> tuple[dict, tuple[Path, ...]]:
     """Load the top file plus its transitive `include` graph.
 
     Returns the merged dict and the sorted, resolved set of files actually read
@@ -397,12 +396,7 @@ def _load_merged(top: Path) -> tuple[dict, tuple[Path, ...]]:
             # Literal entries only: no ${VAR} or ~ expansion (expand() unchanged).
             target = _include_target(resolved, entry)
             visit(target, depth + 1, (*chain, resolved))
-        # Unknown root keys still fail here per fragment so the error names
-        # the fragment, then the final merged load re-checks the whole.
-        allowed = ROOT_KEYS
-        unknown = set(data) - allowed
-        if unknown:
-            raise ConfigError(f"Unknown keys in {resolved}: {', '.join(sorted(unknown))}")
+        keys(data, root_keys, str(resolved))
         _merge_into(merged, data, resolved, origins)
 
     # Depth-first so shared fragments merge before the files that include
@@ -790,6 +784,10 @@ DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failu
 
 @dataclasses.dataclass(frozen=True)
 class Role:
+    # Only explicitly classified deployment grants may pass to children.
+    child_reads = frozenset()
+    child_actions = frozenset()
+
     name: str
     profile: str
     policy: tuple
@@ -1740,11 +1738,12 @@ def _role_policies(name: str, role: dict, file: Path) -> tuple[Path, ...]:
     return tuple(policies)
 
 
-def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, role_type: type[Role]) -> Role:
+def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, deployment) -> Role:
     """Validate one role declaration and build its policy object."""
     from .engine_config import validate_compaction_summary_instructions
     from .wake_rules import parse_wake_rules
     from .selection import attributes
+    driver_config = deployment.driver_config
     if not ID.fullmatch(name):
         raise ConfigError("Invalid role name")
     keys(role, {"child_modes", "child_defaults", "profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
@@ -1762,7 +1761,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, ro
     if workspace not in ("write", "read", "none"):
         raise ConfigError("workspace must be write, read, or none")
     caps = strings(role.get("capabilities", []), "capabilities")
-    if set(caps) - CAPABILITIES or len(set(caps)) != len(caps):
+    if set(caps) - deployment.CAPABILITIES or len(set(caps)) != len(caps):
         raise ConfigError(f"Invalid or duplicate capability in role {name}")
     # The one continuation tool for oversized results (tool_results) goes to
     # every role that holds any tool a result can come from.
@@ -1860,7 +1859,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path, ro
         evidence_sources[field] = value
     from .prompt_sections import validate as _validate_sections
     context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
-    return role_type(name, profile, policy, workspace, caps,
+    return deployment.Role(name, profile, policy, workspace, caps,
                        strings(role.get("engine_tools", []), "engine_tools"),
                        boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
                        child_modes=strings(role.get("child_modes", []), f"roles.{name}.child_modes"),
@@ -1922,7 +1921,9 @@ class ChildMode:
     def check_authority(self, role: Role) -> None:
         if not self.live and role.workspace != "read":
             raise ConfigError(f"Isolated child {role.name} must be read-only")
-        extra = set(role.capabilities) - self.target_grants
+        extra = set(role.capabilities) - self.target_grants - role.child_reads
+        if self.live and not self.asynchronous:
+            extra -= role.child_actions
         if self.asynchronous and (extra or role.engine_tools or role.persistent_exec):
             raise Denied("Async delegation child requires a file-only role without native tools")
         if extra:
@@ -1952,7 +1953,7 @@ class ChildMode:
         workspace = caller.workspace if self.live else role.workspace
         withheld = {"check_job", "consult"}
         if workspace != "write":
-            withheld.update({"edit", "verify"}, driver_config.CHILD_ACTIONS)
+            withheld.update({"edit", "verify"}, role.child_actions)
         return dataclasses.replace(
             role, workspace=workspace, finish_outcomes=(), capabilities=tuple(
                 c for c in dict.fromkeys((*role.capabilities, "finish")) if c not in withheld))
@@ -1987,10 +1988,8 @@ def _validate_effects(config: Config, roles: dict) -> None:
 
 def load(file: Path) -> Config:
     file = file.expanduser().resolve()
-    data, input_files = _load_merged(file)
-    keys(data, ROOT_KEYS, "root")
-    data.pop("include", None)
     from mizu_development import project_config
+    data, input_files = _load_merged(file, project_config.ROOT_KEYS)
     kinds = project_config.record_kinds(data.get("record_kinds", {}))
     environments = _environments(data, file)
     limits = _limits(data)
@@ -2004,7 +2003,7 @@ def load(file: Path) -> Config:
     if not isinstance(role_tables, dict):
         raise ConfigError("roles must be a table")
     for name, role in role_tables.items():
-        roles[name] = _role(name, role, profiles, selectors, file, project_config.Role)
+        roles[name] = _role(name, role, profiles, selectors, file, project_config)
     if not roles:
         raise ConfigError("At least one role is required")
     for caller in roles.values():
@@ -2034,11 +2033,11 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = parse_persistent(data.get("persistent", {}))
     drivers = parse_drivers(data.get("drivers", {}), queues, set(roles))
-    development = driver_config.parse(data, queues, roles, drivers)
+    settings = project_config.driver_config.parse(data, queues, roles, drivers)
     editor = editor_settings(data.get("editor", {}), queues)
     observation_queues = {driver.observation_queue for driver in drivers.values()}
     observation_queues.add(editor.queue)
-    observation_queues.update(development.observation_queues())
+    observation_queues.update(settings.observation_queues())
     for role in roles.values():
         for field in ("unit_queue", "child_queue"):
             queue = getattr(role, field)
@@ -2059,7 +2058,7 @@ def load(file: Path) -> Config:
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",
                                                 "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]), "exclude"),
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
-                  **vars(development), record_kinds=kinds,
+                  **vars(settings), record_kinds=kinds,
                   queues=queues,
                   queue_consumers=project_config.parse_queue_consumers(data.get("queue_consumers", {}), queues, roles),
                   persistent=persistent,

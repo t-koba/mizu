@@ -38,7 +38,7 @@ class WorkOrderTests(Fixture):
         return snap
 
     def test_capability_is_writer_only(self):
-        from mizu.config import CAPABILITIES
+        from mizu_development.project_config import CAPABILITIES
         self.assertIn("work_order", CAPABILITIES)
         caps = self.config.roles["worker"].capabilities
         self.assertIn("work_order", caps)

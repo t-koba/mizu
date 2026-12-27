@@ -196,7 +196,7 @@ test('Python writer tool catalog registers and dispatches nested evidence offlin
     const child = spawnSync('python3', ['-c', [
       'import json, sys',
       'sys.path.insert(0, "src")',
-      'from mizu.config import CAPABILITIES',
+      'from mizu_development.project_config import CAPABILITIES',
       'from mizu.protocol import tool_definitions',
       'print(json.dumps(tool_definitions(tuple(sorted(CAPABILITIES)))))',
     ].join('\n')], { cwd: repository, encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 * 1024 });

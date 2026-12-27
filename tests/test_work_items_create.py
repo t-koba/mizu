@@ -201,7 +201,7 @@ class DirectWorkItemTests(Fixture):
                 call()
 
     def test_runtime_schema_grant_actor(self):
-        from mizu.config import CAPABILITIES
+        from mizu_development.project_config import CAPABILITIES
         operation = "work_items_create"
         args = {"idempotency_key": "runtime-key", "title": "Runtime work"}
         schema = DEFINITIONS[operation][1]
