@@ -62,6 +62,20 @@ def no_progress_recovery_due(record, config, role_name=None):
     return due(record, config, role_name)
 
 
+def validate_progress(value, *, writer=None):
+    """Deployment progress codec validation for host seal checks."""
+    from .progress import validate_progress as validate
+
+    return validate(value, writer=writer)
+
+
+def authorize_handoff(owner, record, finish):
+    """Deployment handoff authorization for host seal checks."""
+    from .progress import authorize_handoff as authorize
+
+    authorize(owner, record, finish)
+
+
 def validate_next_step(value):
     """Deployment finish shape validation for host prompt projection."""
     from .progress import validate_next_step as validate

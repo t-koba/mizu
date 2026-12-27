@@ -13,7 +13,6 @@ import stat
 import threading
 from pathlib import Path
 
-from mizu_development.progress import authorize_handoff, validate_next_step, validate_progress
 
 from . import platform as _platform
 from .config import outcome_effects, recorded_finish_effects
@@ -45,6 +44,9 @@ def pointer_at(root, *, optional=False):
 
 
 def _validate_record_fields(record: dict) -> None:
+    # Lazy: project_config composition reaches back into this module.
+    from mizu_development import project_config as _codec
+
     if "parent" not in record:
         raise Denied("Missing parent snapshot ID")
     parent = record["parent"]
@@ -62,9 +64,9 @@ def _validate_record_fields(record: dict) -> None:
             or any(not isinstance(sid, str) or not DIGEST.fullmatch(sid) for sid in up)):
         raise Denied("Invalid snapshot ancestry")
     if "next_step" in record:
-        validate_next_step(record["next_step"])
+        _codec.validate_next_step(record["next_step"])
     if "progress" in record:
-        validate_progress(record["progress"], writer=True)
+        _codec.validate_progress(record["progress"], writer=True)
     recorded_finish_effects(record)
 
 
@@ -399,6 +401,8 @@ class Snapshots:
         (no current pointer); explicit IDs must already exist in this store.
         No pointer moves on creation or failure.
         """
+        from mizu_development import project_config as _codec
+
         if parent is _CURRENT_PARENT or parent is None:
             history = self._history_ids()
             if parent is None and history:
@@ -412,7 +416,7 @@ class Snapshots:
         else:
             ancestry = {"depth": 0, "up": []}
         if progress is not None:
-            validate_progress(progress, writer=True)
+            _codec.validate_progress(progress, writer=True)
         if author is not None and (not isinstance(author, str) or ID.fullmatch(author) is None):
             raise Denied("Invalid snapshot author")
         record = {**captured, "created_at": now(), "goal": goal,
@@ -431,7 +435,7 @@ class Snapshots:
         if progress is not None:
             record["progress"] = progress
         if next_step is not None:
-            record["next_step"] = validate_next_step(next_step)
+            record["next_step"] = _codec.validate_next_step(next_step)
         record["id"] = digest(canonical(record))
         write_json(self.root / "snapshots" / f"{record['id']}.json", record, exclusive=True)
         return record
@@ -464,7 +468,9 @@ class Snapshots:
                 self.get(record["parent"])
             if yielded_by is not None:
                 pending, finish = pending.extend(self, record, yielded_by)
-                authorize_handoff(self.config.roles.get(record["author"]), record, finish)
+                from mizu_development import project_config as _codec
+
+                _codec.authorize_handoff(self.config.roles.get(record["author"]), record, finish)
             metadata = pending.metadata()
             # This pointer is the commit point. The manifest and history exist
             # before they can be visible; keep the existing durability order.
