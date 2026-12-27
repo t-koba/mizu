@@ -10,6 +10,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu.cli import _cmd_editor_export
 from mizu.config import (Editor, MAX_EDITOR_SEARCH_MATCH_CHARS, TOML_INTEGER_MAX, load)
+from mizu import editor as editor_module
 from mizu.editor import (Capsule, EDITOR_SEARCH_RESPONSE_BYTES, EDITOR_SEARCH_SETTINGS_BYTES,
                          export, export_public_source, serve)
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
@@ -72,6 +73,30 @@ class EditorSearchTests(Fixture):
             with self.assertRaises(Denied):
                 export(self.project, failed, policy)
         self.assertFalse(failed.exists())
+        self.assertEqual(list(self.root.glob('.export-*')), [])
+
+    def test_export_refuses_dangling_and_concurrent_destinations(self):
+        target = self.root / 'through-link'
+        link = self.root / 'bundle-link'
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('Directory symlinks unavailable on this platform')
+        with self.assertRaises(Denied):
+            export(self.project, link)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(target.exists())
+
+        destination = self.root / 'concurrent-bundle'
+        rename = editor_module.rename_exclusive
+
+        def race(stage, path):
+            destination.mkdir()
+            rename(stage, path)
+
+        with patch.object(editor_module, 'rename_exclusive', race), self.assertRaises(Denied):
+            export(self.project, destination)
+        self.assertEqual(list(destination.iterdir()), [])
         self.assertEqual(list(self.root.glob('.export-*')), [])
 
     def test_settings_fail_closed(self):

@@ -16,7 +16,8 @@ from pathlib import Path
 from .config import Editor, editor_settings
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import (MAX_FRAME, PREVIEW_BYTES, loads_finite, atomic_write, canonical,
-                 digest, mkdir, now, relative_parts, safe_read, touch_directory, unique_object, write_json, page, lock)
+                 digest, mkdir, now, path_present, relative_parts, rename_exclusive,
+                 safe_read, sync_dir, touch_directory, unique_object, write_json, page, lock)
 from .project import Project
 from .protocol import MCP_VERSIONS, PAGE_FIELDS, obj, text, validate
 assert MCP_VERSIONS is not None  # re-exported: single-sourced in protocol.py, framed in mcp_loop.py
@@ -75,8 +76,9 @@ def export_public_source(snapshot: dict) -> dict:
 
 
 def export(project: Project, destination: Path, settings: Editor = Editor()) -> dict:
-    destination = destination.resolve()
-    if destination.exists():
+    # Resolve the containing directory, never a dangling final symlink.
+    destination = destination.parent.resolve() / destination.name
+    if path_present(destination):
         raise Denied("Export destination already exists")
     mkdir(destination.parent)
     stage = Path(tempfile.mkdtemp(prefix=".export-", dir=destination.parent))
@@ -93,7 +95,11 @@ def export(project: Project, destination: Path, settings: Editor = Editor()) -> 
                                            for item in project.snapshots.history(snapshot["id"])])
         atomic_write(stage / "PROJECT.md", snapshot["goal"].encode())
         atomic_write(stage / "STATE.md", snapshot["state"].encode())
-        os.rename(stage, destination)
+        try:
+            rename_exclusive(stage, destination)
+        except FileExistsError as exc:
+            raise Denied("Export destination already exists") from exc
+        sync_dir(destination.parent)
         return {"bundle": str(destination), "snapshot": snapshot["id"], "created_at": snapshot["created_at"],
                 "code_digest": snapshot["code_digest"],
                 "projection_schema": public_source["projection_schema"],

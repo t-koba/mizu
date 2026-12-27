@@ -17,7 +17,7 @@ identity (`public_source.json`) and effective search settings
 (`editor-search.json`). It does not include live writable code, all private
 conversations, operator credentials or control-plane APIs. Start a
 new export for a new question that requires newer state. An export never changes
-under an existing question. Every bundle carries `public_source.json` and
+under an existing question. The destination must be new: an existing path, dangling link, or path created during export is refused rather than replaced. Every bundle carries `public_source.json` and
 `editor-search.json`; the capsule refuses a bundle with a missing, unreadable,
 oversized or mismatched projection or search settings, and `get_status` always
 serves that explicit identity.
