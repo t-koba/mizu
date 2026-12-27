@@ -6,7 +6,7 @@ import unittest
 import uuid
 from unittest.mock import ANY, patch
 
-from support import Fixture
+from support import TOOL_DEFINITIONS, Fixture
 from mizu_development import vcs
 from mizu_development import vcs_proposals
 from mizu.errors import ConfigError, Denied
@@ -559,11 +559,11 @@ class VcsCloseIfAdoptedTests(Fixture):
         self.assertEqual(calls.read_text(), "1")
 
     def test_conditional_close_tool_schema_accepts_only_action_fields(self):
-        from mizu.protocol import DEFINITIONS, validate
-        validate(close_if_args(), DEFINITIONS["vcs_dispose"][1])
+        from mizu.protocol import validate
+        validate(close_if_args(), TOOL_DEFINITIONS["vcs_dispose"][1])
         with self.assertRaises(Denied):
             validate({**close_if_args(), "unexpected": True},
-                     DEFINITIONS["vcs_dispose"][1])
+                     TOOL_DEFINITIONS["vcs_dispose"][1])
 
     def test_conditional_close_rejects_invalid_pins_before_adapter(self):
         settings = {"command": ["/nonexistent-adapter"],

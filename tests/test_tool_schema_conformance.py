@@ -4,13 +4,12 @@ import subprocess
 import tempfile
 import unittest
 
-from support import ROOT
-from mizu.protocol import DEFINITIONS
+from support import TOOL_DEFINITIONS, ROOT
 
 
 class ToolSchemaConformanceTests(unittest.TestCase):
     def test_catalog_and_nested_diagnostic(self):
-        manifest = {"mizu_" + name: schema for name, (_, schema) in DEFINITIONS.items()}
+        manifest = {"mizu_" + name: schema for name, (_, schema) in TOOL_DEFINITIONS.items()}
         manifest["object_openness_fixture"] = {
             "type": "object", "properties": {
                 "default_closed": {"type": "object", "properties": {}},

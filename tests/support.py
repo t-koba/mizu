@@ -35,6 +35,10 @@ from mizu.fs import canonical, mkdir
 from mizu.process import run
 from mizu.project import initialize
 from mizu.runtime import Context
+from mizu.protocol import definitions
+from mizu_development import project_config
+
+TOOL_DEFINITIONS = definitions(project_config)
 
 
 def external_wait(project):

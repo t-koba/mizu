@@ -2,10 +2,10 @@
 import copy
 import json
 
-from support import Fixture, corrupt_history_record, history_message_path, history_record
+from support import TOOL_DEFINITIONS, Fixture, corrupt_history_record, history_message_path, history_record
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
-from mizu.protocol import DEFINITIONS, validate
+from mizu.protocol import validate
 from mizu.runtime import prompt_for, prompt_delta_for
 from mizu_development.creation import SEED_FIELDS, make_seed, validate_seed
 from mizu_development.lifecycle import DELIVERY_EVENT_FIELDS
@@ -67,7 +67,7 @@ class WorkItemDescriptionTests(Fixture):
         self.assertNotIn("description_preview", self.store.page_open()["items"][0])
 
     def test_description_limits_in_protocol_store_and_seed_validator(self):
-        schema = DEFINITIONS["work_items_create"][1]
+        schema = TOOL_DEFINITIONS["work_items_create"][1]
         args = {"idempotency_key": "key", "title": "Work"}
         for value in ("", " \n\t\u3000", "x" * 4001, None, 1, [], "\ud800"):
             with self.subTest(value_type=type(value), length=len(value) if isinstance(value, str) else None):

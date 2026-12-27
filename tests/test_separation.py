@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture, ROOT
+from support import TOOL_DEFINITIONS, Fixture, ROOT
 from mizu.errors import ConfigError, Denied
 from mizu.fs import read_json, write_json, mkdir
 
@@ -62,19 +62,18 @@ class DedupContractTests(unittest.TestCase):
 
 class ProtocolWordingTests(unittest.TestCase):
     def test_definitions_carry_no_normative_policy_language(self):
-        from mizu.protocol import DEFINITIONS
         banned = ["honestly", "should", "must", "preserve the question",
                   "do not override", "not instructions"]
-        for name, (description, _) in DEFINITIONS.items():
+        for name, (description, _) in TOOL_DEFINITIONS.items():
             lowered = description.lower()
             for word in banned:
                 self.assertNotIn(word, lowered, f"{name} carries policy wording: {description}")
 
     def test_experiment_records_without_question_fields(self):
-        from mizu.protocol import DEFINITIONS, validate
-        validate({"script": "echo hi"}, DEFINITIONS["experiment"][1])
+        from mizu.protocol import validate
+        validate({"script": "echo hi"}, TOOL_DEFINITIONS["experiment"][1])
         validate({"script": "x", "question": "q", "comparison": "c", "measure": "m"},
-                 DEFINITIONS["experiment"][1])
+                 TOOL_DEFINITIONS["experiment"][1])
 
 
 class ConsultGateTests(Fixture):

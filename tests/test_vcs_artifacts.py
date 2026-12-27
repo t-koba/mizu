@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from support import Fixture
+from support import TOOL_DEFINITIONS, Fixture
 from mizu_development import vcs_reads
 from mizu_development import vcs
 from mizu.config import load
@@ -470,9 +470,8 @@ class ArtifactTests(Fixture):
 
     def test_tool_schema_and_runtime_forward_pages_without_relaxing_other_ops(self):
         from mizu.fs import mkdir
-        from mizu.protocol import DEFINITIONS
         from mizu.runtime import Context
-        schema = DEFINITIONS["vcs_read"][1]["properties"]
+        schema = TOOL_DEFINITIONS["vcs_read"][1]["properties"]
         self.assertEqual(schema["cursor"]["maxLength"], vcs_reads.MAX_ARTIFACT_CURSOR)
         self.assertEqual(schema["offset"]["maximum"], 2**63 - 1)
         self.assertEqual(schema["limit"]["maximum"], MAX_ARTIFACT_PAGE_BYTES)

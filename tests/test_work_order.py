@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-from support import ci_binding, Fixture, ROOT, without_blocked_age
+from support import TOOL_DEFINITIONS, ci_binding, Fixture, ROOT, without_blocked_age
 from mizu_development import work_order as plan
 from mizu_development import open_pages, work_review
 from mizu.errors import Denied
@@ -563,10 +563,10 @@ class WorkOrderTests(Fixture):
             self.assertEqual(work_review.frozen_generation(self.context("worker")), changed["current_generation"])
 
     def test_protocol_accepts_absolute_revision(self):
-        from mizu.protocol import DEFINITIONS, validate
+        from mizu.protocol import validate
         validate({"items": ["wi_" + "0" * 32], "rationale": "reviewed",
                   "expected_rev": 257, "expected_generation": "0" * 64},
-                 DEFINITIONS["work_order"][1])
+                 TOOL_DEFINITIONS["work_order"][1])
 
     def test_nonempty_order_and_rationale_minima(self):
         item = self.project.work_items.create(

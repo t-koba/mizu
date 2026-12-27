@@ -6,11 +6,11 @@ from unittest.mock import ANY, patch
 
 from mizu_development import open_pages, work_order
 from mizu_development.work_queue_store import QueueWorkStore
-from support import Fixture, corrupt_history_record, forget_ledger
+from support import TOOL_DEFINITIONS, Fixture, corrupt_history_record, forget_ledger
 from mizu import report
 from mizu.errors import Denied
 from mizu.fs import canonical
-from mizu.protocol import DEFINITIONS, operation_allowed, tool_definitions
+from mizu.protocol import operation_allowed, tool_definitions
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
 
@@ -41,8 +41,8 @@ class StateReadTests(Fixture):
             caps = ordinary + ("review_verdict",)
             with self.subTest(capabilities=caps):
                 expected = [{"name": "mizu_" + name, "operation": name,
-                             "description": DEFINITIONS[name][0],
-                             "inputSchema": DEFINITIONS[name][1]} for name in operations]
+                             "description": TOOL_DEFINITIONS[name][0],
+                             "inputSchema": TOOL_DEFINITIONS[name][1]} for name in operations]
                 self.assertEqual(tool_definitions(ordinary), expected)
                 self.assertEqual(tool_definitions(caps), expected)
                 self.assertFalse(operation_allowed("review_verdict", caps))

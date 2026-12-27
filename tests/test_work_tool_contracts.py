@@ -2,11 +2,11 @@
 from dataclasses import replace
 from unittest.mock import patch
 
-from support import Fixture
+from support import TOOL_DEFINITIONS, Fixture
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, grant_aware_definition, tool_definitions
+from mizu.protocol import grant_aware_definition, tool_definitions
 from mizu_development import work_protocol
 
 
@@ -19,7 +19,7 @@ class WorkToolContracts(Fixture):
         installed = load(self.file)
         self.assertEqual(installed.work_tools, self.config.work_tools)
         for op in work_protocol.TOOLS:
-            self.assertEqual(grant_aware_definition(op, DEFINITIONS, installed), DEFINITIONS[op])
+            self.assertEqual(grant_aware_definition(op, TOOL_DEFINITIONS, installed), TOOL_DEFINITIONS[op])
         for bad in ('', 'source = "work"', 'source = "work_history"\nexec = {}',
                     'source = "work_history"\nwork_items_create.required = ["title"]',
                     'source = "work_history"\nwriter = "work_action"'):
@@ -94,7 +94,7 @@ enums.wait.kind = ["ci"]
         self.assertEqual(create['description'], 'Create scoped work.')
         self.assertEqual(set(create['inputSchema']['required']), {'idempotency_key', 'title', 'scope'})
         self.assertNotIn('origin', create['inputSchema']['properties'])
-        self.assertIn('origin', DEFINITIONS['work_items_create'][1]['properties'])
+        self.assertIn('origin', TOOL_DEFINITIONS['work_items_create'][1]['properties'])
         choices = tools['work_items_read']['inputSchema']['properties']['status']['enum']
         self.assertEqual(choices, ['done'])
         choices.append('dropped')  # A listing cannot mutate the loaded contract.
@@ -121,7 +121,7 @@ enums.wait.kind = ["ci"]
         self.assertNotIn('work_items_transition', {t['operation'] for t in tool_definitions(
             ctx.role.capabilities, role=ctx.role, config=required)})
         kinds.append('object_resolved')  # A listing cannot mutate the loaded contract.
-        self.assertEqual((DEFINITIONS['work_items_transition'][1]['properties']['wait']
+        self.assertEqual((TOOL_DEFINITIONS['work_items_transition'][1]['properties']['wait']
                           ['properties']['kind']['enum'])[:1], ['code_change'])
 
     def test_direct_calls_check_grants_contract_and_history(self):

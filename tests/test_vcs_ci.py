@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from support import Fixture
+from support import TOOL_DEFINITIONS, Fixture
 from mizu_development import vcs_reads
 from mizu_development import vcs
 from mizu.errors import Denied
@@ -95,8 +95,7 @@ class CiLogSelectorTests(Fixture):
             invoke.assert_not_called()
 
     def test_selector_rejected_on_every_other_read_op(self):
-        from mizu.protocol import DEFINITIONS
-        ops = DEFINITIONS["vcs_read"][1]["properties"]["op"]["enum"]
+        ops = TOOL_DEFINITIONS["vcs_read"][1]["properties"]["op"]["enum"]
         with patch("mizu_development.vcs.invoke") as invoke:
             for op in ops:
                 if op == "log":

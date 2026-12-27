@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from support import Fixture
 from mizu import doctor
+from mizu_development import project_config
 from mizu.errors import ConfigError
 
 
@@ -31,7 +32,7 @@ def make_config(root: Path, grants=()) -> SimpleNamespace:
         "worker": SimpleNamespace(capabilities=("check_job",) if "worker" in grants else ()),
         "reviewer": SimpleNamespace(capabilities=("check_job",) if "reviewer" in grants else ()),
     }
-    return SimpleNamespace(data=root, roles=roles)
+    return SimpleNamespace(data=root, roles=roles, deployment=project_config)
 
 
 def write_project(root: Path, name: str, roles) -> Path:

@@ -4,7 +4,7 @@ Uses disposable fixtures; no deployment or live ledger is touched.
 """
 from unittest.mock import patch
 
-from support import Fixture, bind_delivery
+from support import TOOL_DEFINITIONS, Fixture, bind_delivery
 from mizu_development import closed_pages, lifecycle
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES, MAX_PAGE_ROWS as MAX_CLOSED_PAGE_ROWS
 from mizu.errors import Denied
@@ -146,7 +146,6 @@ class ClosedPagingTests(Fixture):
             self.read(closed="yes")  # non-boolean selector
 
     def test_schema_declares_closed_mode_and_filters(self):
-        from mizu.protocol import DEFINITIONS
-        props = DEFINITIONS["work_items_read"][1]["properties"]
+        props = TOOL_DEFINITIONS["work_items_read"][1]["properties"]
         for key in ("closed", "status", "origin", "closed_after", "closed_before"):
             self.assertIn(key, props)

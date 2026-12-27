@@ -2,7 +2,7 @@
 import dataclasses
 
 from mizu_development import closed_pages, lifecycle, open_pages
-from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
+from support import TOOL_DEFINITIONS, HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
 from support import Fixture, corrupt_history_record, fill_history, forget_ledger
 from support import history_message_path, history_record
 from mizu import storage
@@ -12,7 +12,7 @@ from mizu_development import completion
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, validate
+from mizu.protocol import validate
 from mizu_development.waits import liveness
 
 
@@ -103,7 +103,7 @@ class CompletionReopenTests(Fixture):
         for bad in ('worker', {}, ['missing'], [False], ['worker', 'worker']):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 completion.parse(dict(base, reopen_roles=bad), roles)
-        schema = DEFINITIONS['work_items_reopen'][1]
+        schema = TOOL_DEFINITIONS['work_items_reopen'][1]
         args = {'id': 'wi_' + 'a' * 32, 'expected_rev': 1, 'reason': 'Challenge'}
         validate(args, schema)
         for fields in ({'actor': 'reviewer'}, {'policy': HOLDER_ATTESTATION}, {'expected_rev': 0},

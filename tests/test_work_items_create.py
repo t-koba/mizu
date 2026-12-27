@@ -4,12 +4,12 @@ import copy
 import dataclasses
 from unittest.mock import patch
 
-from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger, history_message_path
+from support import TOOL_DEFINITIONS, Fixture, bind_delivery, corrupt_history_record, forget_ledger, history_message_path
 from mizu.errors import Denied
 from mizu_development.work_history import MAX_EVENT_BYTES
 from mizu_development.work_queue_store import QueueWorkStore
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, validate
+from mizu.protocol import validate
 from mizu_development.creation import MAX_ORIGIN_CHARS, create_id
 from mizu.runtime import WRAP_UP_OPS
 from mizu.storage import audit, backup, restore
@@ -204,7 +204,7 @@ class DirectWorkItemTests(Fixture):
         from mizu_development.project_config import CAPABILITIES
         operation = "work_items_create"
         args = {"idempotency_key": "runtime-key", "title": "Runtime work"}
-        schema = DEFINITIONS[operation][1]
+        schema = TOOL_DEFINITIONS[operation][1]
         self.assertIn(operation, CAPABILITIES)
         self.assertNotIn(operation, WRAP_UP_OPS)
         for name, role in self.config.roles.items():
@@ -243,7 +243,7 @@ class DirectWorkItemTests(Fixture):
         self.assertEqual(self.store.explain(seed["id"])["history"][-1]["source_refs"], [])
 
     def test_origin_schema_rejects_malformed_at_protocol(self):
-        schema = DEFINITIONS["work_items_create"][1]
+        schema = TOOL_DEFINITIONS["work_items_create"][1]
         base = {"idempotency_key": "origin-key", "title": "Origin work"}
         parent = "wi_" + "a" * 32
         validate(dict(base), schema)

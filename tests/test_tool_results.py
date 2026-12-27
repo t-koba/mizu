@@ -2,10 +2,10 @@
 import dataclasses
 import json
 
-from support import Fixture
+from support import TOOL_DEFINITIONS, Fixture
 from mizu import tool_results
 from mizu.errors import Denied
-from mizu.protocol import DEFINITIONS, tool_definitions
+from mizu.protocol import tool_definitions
 from mizu.fs import canonical
 
 
@@ -107,7 +107,7 @@ class ToolResultTests(Fixture):
         self.assertEqual(json.loads(text), big)
 
     def test_only_the_one_continuation_tool_knows_cursors_and_it_is_tiny(self):
-        for name, (_, schema) in DEFINITIONS.items():
+        for name, (_, schema) in TOOL_DEFINITIONS.items():
             with self.subTest(tool=name):
                 self.assertNotIn("result_cursor", json.dumps(schema))
                 self.assertNotIn("result_offset", json.dumps(schema))

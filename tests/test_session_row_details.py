@@ -5,14 +5,14 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver
+from support import TOOL_DEFINITIONS, Fixture, ScriptDriver
 from mizu import check_jobs
 from mizu.engine_config import (PROMPT_STATE_BYTES, effective, read_prompt_state,
                                 save_session, session_record)
 from mizu.errors import Denied
 from mizu.fs import read_json, write_json
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, validate
+from mizu.protocol import validate
 from mizu.runtime import Engine, session_prompt
 from mizu.unit_prompts import _row_detail_projection, fitted_opening
 
@@ -90,7 +90,7 @@ class RowProjectionTests(Fixture):
             row = small[0]
             self.assertIs(row['details_unchanged'], True)
             ref = row['details_reference']
-            validate(ref['arguments'], DEFINITIONS[ref['tool'].removeprefix('mizu_')][1])
+            validate(ref['arguments'], TOOL_DEFINITIONS[ref['tool'].removeprefix('mizu_')][1])
             # Removing only declared bulky text preserves every other field.
             self.assertEqual({k: v for k, v in row.items() if not k.startswith('details_')},
                              {k: v for k, v in source[0].items()

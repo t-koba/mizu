@@ -2,7 +2,7 @@ import dataclasses
 import json
 import time
 from unittest.mock import patch
-from support import Fixture, ScriptDriver
+from support import TOOL_DEFINITIONS, Fixture, ScriptDriver
 from mizu.budget import Budget
 from mizu.config import load
 from mizu.errors import Busy, Cancelled, ConfigError, Denied, LimitExceeded, ProtocolError
@@ -106,7 +106,7 @@ class SnapshotTests(Fixture):
 
     def test_read_pages_large_files_pins_content_and_bounds_responses(self):
         from mizu.fs import canonical, digest, MAX_FRAME, PREVIEW_BYTES, READ_PAGE_CHARS
-        from mizu.protocol import DEFINITIONS, validate
+        from mizu.protocol import validate
         ctx = self.context()
         raw = b"a" * (PREVIEW_BYTES + 1000) + b"\xff\x00" + b"z" * 500
         (ctx.workspace / "large.txt").write_bytes(raw)
@@ -153,9 +153,9 @@ class SnapshotTests(Fixture):
         with self.assertRaises(LimitExceeded):
             limited._op_read({"path": "large.txt"})
         validate({"path": "large.txt", "content_id": "a" * 64,
-                  "offset": READ_PAGE_CHARS, "limit": READ_PAGE_CHARS}, DEFINITIONS["read"][1])
+                  "offset": READ_PAGE_CHARS, "limit": READ_PAGE_CHARS}, TOOL_DEFINITIONS["read"][1])
         with self.assertRaises(Denied):
-            validate({"path": "large.txt", "limit": READ_PAGE_CHARS + 1}, DEFINITIONS["read"][1])
+            validate({"path": "large.txt", "limit": READ_PAGE_CHARS + 1}, TOOL_DEFINITIONS["read"][1])
         controls = b"\x01" * READ_PAGE_CHARS
         (ctx.workspace / "controls.txt").write_bytes(controls)
         result = ctx._op_read({"path": "controls.txt"})
@@ -212,12 +212,12 @@ class ContextTests(Fixture):
 
     def test_retired_work_item_operations_have_no_runtime_surface(self):
         from mizu_development.project_config import CAPABILITIES
-        from mizu.protocol import DEFINITIONS, operation_allowed
+        from mizu.protocol import operation_allowed
         from mizu.runtime import OBSERVATIONAL_OPS, WRAP_UP_OPS
         ctx = self.context("worker")
         for operation in ("work_items_legacy_read", "work_items_reconcile"):
             with self.subTest(operation=operation):
-                for registry in (CAPABILITIES, DEFINITIONS, OBSERVATIONAL_OPS, WRAP_UP_OPS):
+                for registry in (CAPABILITIES, TOOL_DEFINITIONS, OBSERVATIONAL_OPS, WRAP_UP_OPS):
                     self.assertNotIn(operation, registry)
                 for role in self.config.roles.values():
                     self.assertNotIn(operation, role.capabilities)
@@ -352,14 +352,14 @@ class ContextTests(Fixture):
         self.assertLessEqual(len(canonical(done)), MAX_HISTORY_PAGE_BYTES)
 
     def test_work_items_read_by_id_rejects_invalid_combinations_and_cursors(self):
-        from mizu.protocol import DEFINITIONS, validate
+        from mizu.protocol import validate
         ctx = self.context("worker")
         item = self._accepted_work_item("Runtime invalid read")
-        validate({"id": item["id"], "after_rev": 0, "limit": 1}, DEFINITIONS["work_items_read"][1])
+        validate({"id": item["id"], "after_rev": 0, "limit": 1}, TOOL_DEFINITIONS["work_items_read"][1])
         for arguments in ({"id": "wi_wrong"}, {"id": item["id"], "after_rev": -1},
                           {"id": item["id"], "after_rev": 257}, {"id": item["id"], "after_rev": True}):
             with self.assertRaises(Denied):
-                validate(arguments, DEFINITIONS["work_items_read"][1])
+                validate(arguments, TOOL_DEFINITIONS["work_items_read"][1])
         with self.assertRaises(Denied):
             ctx.handle("work_items_read", {"id": item["id"], "cursor": "opaque"})
         with self.assertRaisesRegex(Denied, "ahead of current revision"):
