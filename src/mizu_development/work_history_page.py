@@ -26,17 +26,22 @@ def explain(store, item_id: str, *, after_rev=0, limit=25) -> dict:
     if after_rev > current["rev"]:
         raise Denied("Work-item history cursor is ahead of current revision")
 
+    def history_record(revision, prior=None):
+        record = store._history_record(item_id, revision, prior)
+        if record is not None and revision == 1:
+            return creation.validate_record(item_id, record)["work_item"]
+        return record
+
     history = []
     history_bytes = 0
     row_budget = work_bounds.MAX_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
     previous = None
     if after_rev == 0 and current["rev"]:
-        previous = store._history_record(item_id, 1)
+        previous = history_record(1)
         if previous is None:
             raise Denied("Missing work-item history seed")
-        previous = creation.validate_record(item_id, previous)["work_item"]
     elif 0 < after_rev < current["rev"]:
-        previous = store._history_record(item_id, after_rev)
+        previous = history_record(after_rev)
         if previous is None or previous.get("rev") != after_rev:
             raise Denied("Gapped work-item history")
 
@@ -70,7 +75,7 @@ def explain(store, item_id: str, *, after_rev=0, limit=25) -> dict:
         previous = record
 
     if not current_checked and "wait_resolution" in current:
-        predecessor = store._history_record(item_id, current["rev"] - 1)
+        predecessor = history_record(current["rev"] - 1)
         record = store._history_record(item_id, current["rev"], predecessor)
         if (predecessor is None or record is None
                 or canonical(record) != canonical(current)):

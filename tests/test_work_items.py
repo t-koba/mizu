@@ -211,7 +211,10 @@ class WorkItemTests(Fixture):
         with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get:
             first = self.store.explain(self.item_id, after_rev=0, limit=1)
             self.assertEqual([row["rev"] for row in first["history"]], [1])
+            self.assertEqual(first["next_cursor"], 1)
             get.assert_called_once_with(snapshots[2]["id"])
+        seed_page = self.store.explain(self.item_id, after_rev=first["next_cursor"], limit=1)
+        self.assertEqual([row["rev"] for row in seed_page["history"]], [2])
 
         with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get:
             selected = self.store.explain(self.item_id, after_rev=2, limit=2)
