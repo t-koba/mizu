@@ -324,7 +324,8 @@ def node_capability(config: Config) -> str:
     return result.stdout.strip()
 
 
-def check(config: Config, *, sandbox: bool = False) -> dict:
+def check(config: Config, *, sandbox: bool = False,
+          project: str | None = None) -> dict:
     checks = []
     def checked(name, function):
         try:
@@ -341,7 +342,7 @@ def check(config: Config, *, sandbox: bool = False) -> dict:
     checked("free disk reserve", lambda: free_disk(config))
     checked("budget file", lambda: budget_file(config))
     checked("service units", lambda: service_units())
-    checks.append(check_runner_row(config))
+    checks.append(check_runner_row(config, project=project))
     engines = {config.engine(p) for p in config.profiles}
     if "pi" in engines or "pi-durable" in engines:
         checked("node", lambda: node_capability(config))
@@ -487,153 +488,129 @@ def help_has_flag(text: str, flag: str) -> bool:
     return re.search(r"(?:^|\s)" + re.escape(flag) + r"(?:[\s,=]|$)", text) is not None
 
 
-def _check_job_projects(config: Config) -> tuple[list[str], list[str]]:
-    """Split initialized projects into this configuration's grants and unjudged projects.
+def _check_job_project(config: Config, project: str) -> tuple[bool, bool]:
+    """Return runner requirement and scope compatibility for one selected project.
 
-    Schema/bounds: ``config.data/projects/*/project.toml`` under a 64 KiB
-    bound. Trust: local project settings plus configured roles. Retry: none.
-    Evidence: project names. A project naming any role outside the supplied
-    configuration cannot be operated with it (project admission rejects it),
-    so its runner is unjudged rather than a failure of this configuration.
-    No configuration-to-project ownership record is available here, so this
-    check does not infer who owns it. Unreadable or malformed settings still
-    fail closed by name, so a broken project the supplied configuration would
-    otherwise judge is never silently read as having no grant.
+    Schema/bounds: ``config.data/projects/NAME/project.toml`` under a 64 KiB
+    bound. Trust: local project settings and the operator-selected project
+    name. Retry: none. Evidence: selected project name. A role absent from
+    this configuration makes the project unjudged; matching names alone are
+    never used to select projects from the shared data directory.
     """
-    projects_root = config.data / "projects"
+    name = identifier(project)
+    project_dir = config.data / "projects" / name
     try:
-        with os.scandir(projects_root) as scan:
-            entries = sorted((entry for entry in scan if not entry.name.startswith(".")),
-                             key=lambda entry: entry.name)
+        project_dir.lstat()
     except FileNotFoundError:
-        return [], []
+        raise ConfigError(f"{name}: initialized project does not exist") from None
     except OSError as exc:
-        raise ConfigError(f"Cannot list initialized projects: {exc}") from exc
-    needing: list[str] = []
-    unjudged: list[str] = []
+        raise ConfigError(f"{name}: cannot inspect project directory: {exc}") from exc
+    if project_dir.is_symlink():
+        raise ConfigError(f"{name}: project directory must not be a symlink")
+    if not project_dir.is_dir():
+        raise ConfigError(f"{name}: project path must be a directory")
+    config.deployment.check_project_root(project_dir)
+    settings_path = project_dir / "project.toml"
+    try:
+        settings_path.lstat()
+    except FileNotFoundError:
+        raise ConfigError(f"{name}: initialized project has no project.toml") from None
+    except OSError as exc:
+        raise ConfigError(f"{name}: cannot stat project settings: {exc}") from exc
     from .project import check_project_settings, settings_bytes
-
-    for candidate in entries:
-        try:
-            if candidate.is_symlink():
-                raise ConfigError(f"{candidate.name}: project directory must not be a symlink")
-            if not candidate.is_dir(follow_symlinks=False):
-                continue
-        except OSError as exc:
-            raise ConfigError(f"{candidate.name}: cannot inspect project directory: {exc}") from exc
-        entry = Path(candidate.path)
-        settings_path = entry / "project.toml"
-        try:
-            settings_path.lstat()
-        except FileNotFoundError:
-            # A directory without project.toml is not an initialized project.
-            continue
-        except OSError as exc:
-            raise ConfigError(f"{entry.name}: cannot stat project settings: {exc}") from exc
-        try:
-            raw = settings_bytes(entry)
-        except (OSError, ValueError, Denied, LimitExceeded) as exc:
-            raise ConfigError(f"{entry.name}: cannot read bounded project settings: {exc}") from exc
-        try:
-            settings = tomllib.loads(raw.decode("utf-8"))
-            roles, _, _ = check_project_settings(config.deployment, settings)
-            if not roles:
-                raise ConfigError("Project roles must refer to configured roles")
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError,
-                MizuError, TypeError) as exc:
-            raise ConfigError(f"{entry.name}: malformed project settings: {exc}") from exc
-        try:
-            name = identifier(entry.name)
-        except Denied as exc:
-            raise ConfigError(f"{entry.name}: invalid project name: {exc}") from exc
-        if any(role not in config.roles for role in roles):
-            # The settings name roles this configuration does not define.
-            # No ownership record is available, so report the project as
-            # unjudged rather than infer which other configuration owns it.
-            unjudged.append(name)
-            continue
-        if any("check_job" in config.roles[role].capabilities for role in roles):
-            needing.append(name)
-    return sorted(needing), sorted(unjudged)
+    try:
+        raw = settings_bytes(project_dir)
+    except (OSError, ValueError, Denied, LimitExceeded) as exc:
+        raise ConfigError(f"{name}: cannot read bounded project settings: {exc}") from exc
+    try:
+        settings = tomllib.loads(raw.decode("utf-8"))
+        roles, _, _ = check_project_settings(config.deployment, settings)
+        if not roles:
+            raise ConfigError("Project roles must not be empty")
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError,
+            MizuError, TypeError) as exc:
+        raise ConfigError(f"{name}: malformed project settings: {exc}") from exc
+    if any(role not in config.roles for role in roles):
+        return False, True
+    return any("check_job" in config.roles[role].capabilities for role in roles), False
 
 
-def _unjudged_projects_detail(unjudged: list[str]) -> str:
-    if not unjudged:
-        return ""
-    return (" Projects naming roles outside this configuration were not judged; "
-            "their owner is not established here: " + ", ".join(unjudged) + ".")
+def check_runner(config: Config, directory: Path | None = None, *,
+                 project: str | None = None, system: str | None = None) -> dict:
+    """Check one operator-selected project's check-job runner.
 
-
-def check_runner(config: Config, directory: Path | None = None, *, system: str | None = None) -> dict:
-    """Check-job runner presence for projects that grant ``check_job``.
-
-    No service manager is contacted and neither grants nor generated units
-    change here; this only inspects initialized projects and the standard
-    platform service directory. Projects naming roles outside the supplied
-    configuration are reported in ``unjudged_projects``; this check does not
-    establish who owns them. On Linux every judged granted project needs its full
-    generated runner set (check ``.service``, notification ``.path`` and
-    recovery ``.timer``); a missing file fails with the exact unit names.
-    On macOS/Windows the runner is operator-managed and generated service
-    definitions are absent by design (``docs/check-jobs.md``), so the result
-    carries ``state: manual`` and the caller reports ``not_run`` instead of
-    passing or failing on generated units. With no grant the result carries
-    ``state: no_grant``.
+    This never infers ownership from role-name matches. Without an explicit
+    project selection, the shared data directory cannot establish which
+    projects this configuration operates, so the result is ``unscoped``.
+    With a selected project, only that project's validated roles and runner
+    units are checked. No service manager is contacted and no unit is changed.
+    On macOS/Windows the runner is operator-managed, so a selected grant is
+    ``manual`` rather than a pass or failure on generated units.
     """
-    from .services import check_runner_units
-
     name = system or _platform.SYSTEM
     if name not in ("linux", "macos", "windows"):
         raise ConfigError(f"Unsupported service platform: {name}")
-    needing, unjudged = _check_job_projects(config)
-    if not needing:
-        return {"state": "no_grant", "projects": [], "unjudged_projects": unjudged,
-                "detail": ("No initialized project judged by this configuration grants "
-                           "check_job; no check-job runner is required for this configuration."
-                           + _unjudged_projects_detail(unjudged))}
+    if project is None:
+        return {"state": "unscoped", "scope": "none", "projects": [],
+                "unjudged_projects": [],
+                "detail": ("No project selected; this data directory does not establish "
+                           "which projects the supplied configuration operates. Role-name "
+                           "compatibility is not ownership. Run `mizu doctor --project "
+                           "PROJECT` to scope this runner check.")}
+    project_name = identifier(project)
+    needs_runner, unjudged = _check_job_project(config, project_name)
+    if unjudged:
+        return {"state": "unjudged", "scope": "selected", "projects": [],
+                "unjudged_projects": [project_name],
+                "detail": (f"Selected project {project_name} names roles outside this "
+                           "configuration; its runner was not judged and its owner is "
+                           "not established here.")}
+    if not needs_runner:
+        return {"state": "no_grant", "scope": "selected", "projects": [project_name],
+                "unjudged_projects": [],
+                "detail": (f"Selected project {project_name} has no check_job grant "
+                           "under the supplied configuration; no runner is required.")}
+    from .services import check_runner_units
     if name in ("macos", "windows"):
-        return {"state": "manual", "system": name, "projects": needing,
-                "unjudged_projects": unjudged,
+        return {"state": "manual", "scope": "selected", "system": name,
+                "projects": [project_name], "unjudged_projects": [],
                 "detail": ("Check-job runner is operator-managed on " + name + "; "
                            "generated service definitions are absent by design "
                            "(docs/check-jobs.md). Operate `mizu check-jobs PROJECT` "
-                           "from an operator-managed runner; doctor cannot verify it."
-                           + _unjudged_projects_detail(unjudged))}
+                           "from an operator-managed runner; doctor cannot verify it.")}
     service_dir = directory or _platform.service_dir(name)
+    units = check_runner_units(project_name)
     missing: list[str] = []
-    installed: list[str] = []
-    for project in needing:
-        for unit in check_runner_units(project):
-            try:
-                present = (service_dir / unit).is_file()
-            except OSError as exc:
-                raise ConfigError(f"Cannot inspect service directory {service_dir}: {exc}") from exc
-            (installed if present else missing).append(unit)
+    for unit in units:
+        try:
+            present = (service_dir / unit).is_file()
+        except OSError as exc:
+            raise ConfigError(f"Cannot inspect service directory {service_dir}: {exc}") from exc
+        if not present:
+            missing.append(unit)
     if missing:
         raise ConfigError(
-            "Missing check-job runner units in " + str(service_dir) + ": "
-            + ", ".join(sorted(missing))
-            + "; install and enable them before check_job use (docs/check-jobs.md)."
-            + _unjudged_projects_detail(unjudged))
-    return {"state": "ready", "system": name, "projects": needing,
-            "unjudged_projects": unjudged,
-            "directory": str(service_dir), "units": sorted(installed)}
+            "Missing check-job runner units for selected project " + project_name
+            + " in " + str(service_dir) + ": " + ", ".join(sorted(missing))
+            + "; install and enable them before check_job use (docs/check-jobs.md).")
+    return {"state": "ready", "scope": "selected", "system": name,
+            "projects": [project_name], "unjudged_projects": [],
+            "directory": str(service_dir), "units": sorted(units)}
 
 
 def check_runner_row(config: Config, directory: Path | None = None, *,
-                     system: str | None = None) -> dict:
-    """One doctor row for the check-job runner diagnostic.
+                     project: str | None = None, system: str | None = None) -> dict:
+    """One doctor row, with no coverage claim unless a project was selected.
 
-    ``pass`` carries the installed Linux definitions (and names any unjudged
-    projects this configuration could not judge), ``fail`` names the exact
-    missing unit files (or the malformed project that fails closed), and
-    ``not_run`` carries the explicit no-grant or manual-runner state.
+    ``fail`` names the selected project's exact missing unit files or its
+    malformed settings; ``not_run`` distinguishes unscoped, unjudged,
+    no-grant and operator-managed states.
     """
     try:
-        details = check_runner(config, directory, system=system)
+        details = check_runner(config, directory, project=project, system=system)
     except (MizuError, OSError, ValueError, TypeError, KeyError) as exc:
         return {"name": "check-job runner", "status": "fail", "details": str(exc)}
-    if details.get("state") in ("no_grant", "manual"):
+    if details.get("state") in ("unscoped", "unjudged", "no_grant", "manual"):
         return {"name": "check-job runner", "status": "not_run", "details": details}
     return {"name": "check-job runner", "status": "pass", "details": details}
 

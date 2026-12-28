@@ -317,20 +317,19 @@ enabling model use of the capability. Other platforms can invoke the same
 bounded command from an operator-managed runner; they do not yet have generated
 check-runner services.
 
-`mizu doctor` reports a `check-job runner` row for this runner. The row
-judges only initialized projects whose assigned roles all belong to the
-supplied configuration. A project naming a role outside that configuration
-is reported as unjudged because this check cannot evaluate its runner from
-the supplied roles. No configuration-to-project ownership record is
-available, so doctor does not claim which configuration owns it. It continues
-scanning and does not fail this configuration's runner check based on roles
-it cannot resolve. With no judged initialized project granting `check_job`
-the row is `not_run`. On Linux the row passes when every judged granted
-project's check service, notification path and recovery timer are installed
-in the standard service directory, and fails naming the exact missing unit
-files. On macOS/Windows the row is `not_run`: the runner is operator-managed
-there and generated definitions are absent by design, so there is nothing for
-the doctor to verify.
+`mizu doctor` reports a `check-job runner` row. Without `--project PROJECT`,
+the row is `not_run` with `state: unscoped`: the shared data directory does
+not establish which projects the supplied configuration operates, and matching
+role names are not evidence of ownership. Use `mizu doctor --project PROJECT`
+to scope this runner check to one project; the option records the operator's
+intended scope and does not claim a stored ownership binding. A selected
+project naming a role outside the configuration is reported as unjudged, not
+as a runner failure. With a selected project and no `check_job` grant, the row
+is `not_run`. On Linux a selected grant passes when that project's check
+service, notification path and recovery timer are installed in the standard
+service directory, and fails naming the exact missing unit files. On
+macOS/Windows the selected runner is operator-managed and generated
+`check-runner` services are absent by design, so the row is `not_run`.
 
 `limits.parallel_checks` (default 2, range 1–64) is a shared compute semaphore,
 separate from model admission. `limits.check_pending` (default 32, range 1–1024)

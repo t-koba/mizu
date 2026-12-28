@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from support import Fixture, ScriptDriver
 from mizu.cli import _with_sandbox_image, parser, execute
 from mizu.errors import Busy, ConfigError
@@ -62,9 +64,16 @@ class SandboxImageTests(Fixture):
         with self.assertRaises(ConfigError):
             _with_sandbox_image(self.config, "")
 
-    def test_doctor_parser_accepts_candidate_image(self):
-        args = parser().parse_args(["--config", str(self.file), "doctor", "--sandbox-image", "sha256:" + "c" * 64])
+    def test_doctor_parser_accepts_project_scoped_runner_diagnostic(self):
+        args = parser().parse_args(["--config", str(self.file), "doctor", "--sandbox-image", "sha256:" + "c" * 64, "--project", "demo"])
         self.assertTrue(args.sandbox_image.endswith("c" * 64))
+        self.assertEqual(args.project, "demo")
+
+    def test_doctor_execution_passes_project_scope(self):
+        args = parser().parse_args(["--config", str(self.file), "doctor", "--project", "demo"])
+        with patch("mizu.doctor.check", return_value={"ok": True}) as check:
+            execute(args)
+        self.assertEqual(check.call_args.kwargs["project"], "demo")
 
     def test_smoke_has_no_sandbox_image_flag(self):
         # Read-only probe never consults the sandbox image; the flag was removed

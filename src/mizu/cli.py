@@ -95,6 +95,7 @@ def _probe_commands(sub) -> None:
     p = sub.add_parser("doctor", help="Check platform, versions, isolation prerequisites and budget file")
     p.add_argument("--sandbox", action="store_true", help="Actually execute the rootless isolation smoke")
     p.add_argument("--sandbox-image", default=None, help="Ephemeral candidate image for this check only; never writes config")
+    p.add_argument("--project", help="Scope only the check-job runner diagnostic to this managed project")
     p = sub.add_parser("smoke", help="Paid read-only live probe; never touches a real project")
     p.add_argument("--live", action="store_true", required=True, help="Explicit consent to a paid, read-only Pi/provider probe")
     p.add_argument("--profile", help="Model profile for the probe")
@@ -537,7 +538,8 @@ def _execute(config, args):
         return inspect(config, args.profile, refresh=args.refresh)
     if args.command == "doctor":
         from .doctor import check
-        return check(_with_sandbox_image(config, getattr(args, "sandbox_image", None)), sandbox=args.sandbox)
+        return check(_with_sandbox_image(config, getattr(args, "sandbox_image", None)),
+                     sandbox=args.sandbox, project=args.project)
     if args.command == "smoke":
         from .smoke import live
         return live(config, profile=args.profile, role_name=_resolve_role(config, args.role))

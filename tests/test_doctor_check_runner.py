@@ -1,18 +1,13 @@
-"""Doctor check-job runner diagnostic: missing runner is a failed capability.
+"""Doctor runner diagnosis is scoped explicitly, never inferred from roles.
 
-A project can grant the ``check_job`` capability with no checks runner
-installed, and the queue then sits empty with no defect anywhere. The doctor
-names the runner the project needs: on Linux every granted project requires
-its full generated runner set (check ``.service``, notification ``.path``,
-recovery ``.timer``), and a missing file fails with the exact unit names. On
-macOS/Windows the runner is operator-managed and generated definitions are
-absent by design (docs/check-jobs.md), so the doctor reports ``not_run``
-instead of passing or failing on generated units. With no grant there is
-nothing for this configuration to verify. A project naming a role outside
-the supplied configuration cannot be judged by it; doctor lists the project
-as unjudged without inferring its owner, and continues scanning. Unreadable
-or malformed project settings still fail closed instead of reading as no
-grant.
+A project can grant ``check_job`` with no runner installed, leaving its queue
+empty without a visible defect. A selected project's missing Linux runner
+units fail with their exact names; macOS/Windows runners are operator-managed
+and report ``not_run``. Without an explicit project selection, shared project
+data cannot establish which configuration operates which project, even when
+role names match, so the diagnostic is unscoped rather than a health claim.
+Selected projects with roles outside the supplied configuration are unjudged;
+malformed selected settings still fail closed.
 """
 import sys
 import tempfile
@@ -58,22 +53,27 @@ class CheckRunnerDoctorTests(unittest.TestCase):
         self.units = self.root / "units"
         self.units.mkdir()
 
-    def test_no_initialized_project_is_not_run(self):
+    def test_unscoped_diagnostic_does_not_claim_runner_health(self):
         config = make_config(self.root, grants={"worker"})
+        write_project(self.root, "demo", ["worker"])
         report = doctor.check_runner(config, self.units, system="linux")
-        self.assertEqual(report["state"], "no_grant")
+        self.assertEqual(report["state"], "unscoped")
+        self.assertEqual(report["scope"], "none")
+        self.assertEqual(report["projects"], [])
+        self.assertIn("--project PROJECT", report["detail"])
         row = doctor.check_runner_row(config, self.units, system="linux")
         self.assertEqual((row["name"], row["status"]), ("check-job runner", "not_run"))
+        self.assertEqual(row["details"]["state"], "unscoped")
 
-    def test_project_without_grant_is_not_run(self):
+    def test_selected_project_without_grant_is_not_run(self):
         config = make_config(self.root, grants=set())
         write_project(self.root, "demo", ["worker"])
-        # An uninitialized directory carries no settings and is skipped.
-        (self.root / "projects" / "scratch").mkdir(parents=True)
-        report = doctor.check_runner(config, self.units, system="linux")
+        report = doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertEqual(report["state"], "no_grant")
-        self.assertEqual(
-            doctor.check_runner_row(config, self.units, system="linux")["status"], "not_run")
+        self.assertEqual(report["scope"], "selected")
+        self.assertEqual(report["projects"], ["demo"])
+        row = doctor.check_runner_row(config, self.units, project="demo", system="linux")
+        self.assertEqual(row["status"], "not_run")
 
     def test_per_project_lineage_target_is_valid_project_metadata(self):
         config = make_config(self.root, grants={"worker"})
@@ -85,45 +85,46 @@ class CheckRunnerDoctorTests(unittest.TestCase):
                 'target_ref = "refs/heads/main"\n'
                 'version = 1\n')
         write_project(self.root, "demo", text)
-        self.assertEqual(doctor._check_job_projects(config), (["demo"], []))
+        self.assertEqual(doctor._check_job_project(config, "demo"), (True, False))
 
-    def test_missing_linux_units_fail_with_exact_names(self):
+    def test_missing_selected_linux_units_fail_with_exact_names(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", ["worker"])
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         message = str(caught.exception)
         self.assertIn("mizu-4-demo-checks.service", message)
         self.assertIn("mizu-4-demo-checks.path", message)
         self.assertIn("mizu-4-demo-checks.timer", message)
-        row = doctor.check_runner_row(config, self.units, system="linux")
+        row = doctor.check_runner_row(config, self.units, project="demo", system="linux")
         self.assertEqual(row["status"], "fail")
         self.assertIn("mizu-4-demo-checks.path", row["details"])
 
-    def test_partial_linux_units_still_fail_on_the_missing_ones(self):
+    def test_partial_selected_linux_units_still_fail_on_the_missing_ones(self):
         from mizu.services import check_runner_units
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", ["worker"])
         service, path, timer = check_runner_units("demo")
         (self.units / service).write_text("unit", encoding="utf-8")
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         message = str(caught.exception)
         self.assertIn(path, message)
         self.assertIn(timer, message)
 
-    def test_complete_linux_units_pass_and_report_definitions(self):
+    def test_complete_selected_linux_units_pass_and_report_definitions(self):
         from mizu.services import check_runner_units
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", ["worker"])
         expected = sorted(check_runner_units("demo"))
         for unit in expected:
             (self.units / unit).write_text("unit", encoding="utf-8")
-        report = doctor.check_runner(config, self.units, system="linux")
+        report = doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertEqual(report["state"], "ready")
+        self.assertEqual(report["scope"], "selected")
         self.assertEqual(report["projects"], ["demo"])
         self.assertEqual(sorted(report["units"]), expected)
-        row = doctor.check_runner_row(config, self.units, system="linux")
+        row = doctor.check_runner_row(config, self.units, project="demo", system="linux")
         self.assertEqual(row["status"], "pass")
 
     def test_manual_platforms_are_not_run_without_touching_units(self):
@@ -131,83 +132,94 @@ class CheckRunnerDoctorTests(unittest.TestCase):
         write_project(self.root, "demo", ["worker"])
         missing = self.root / "does-not-exist"
         for system in ("macos", "windows"):
-            report = doctor.check_runner(config, missing, system=system)
+            report = doctor.check_runner(config, missing, project="demo", system=system)
             self.assertEqual(report["state"], "manual")
             self.assertEqual(report["projects"], ["demo"])
             self.assertIn("operator-managed", report["detail"])
             self.assertIn("check-jobs", report["detail"])
             # The manual diagnostic never consults the unit directory, so a
             # missing directory still reports not_run rather than failing.
-            row = doctor.check_runner_row(config, missing, system=system)
+            row = doctor.check_runner_row(config, missing, project="demo", system=system)
             self.assertEqual(row["status"], "not_run")
             self.assertIn("operator-managed", str(row["details"]))
 
-    def test_malformed_settings_fail_closed_and_name_the_project(self):
+    def test_selected_malformed_settings_fail_closed_and_name_the_project(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", "{not toml")
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertIn("demo", str(caught.exception))
-        row = doctor.check_runner_row(config, self.units, system="linux")
+        row = doctor.check_runner_row(config, self.units, project="demo", system="linux")
         self.assertEqual(row["status"], "fail")
         self.assertIn("demo", row["details"])
 
-    def test_unknown_role_is_unjudged_by_this_configuration(self):
+    def test_selected_project_with_unknown_role_is_unjudged(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "other", ["specialist"])
-        report = doctor.check_runner(config, self.units, system="linux")
-        self.assertEqual(report["state"], "no_grant")
-        self.assertEqual(report["projects"], [])
+        report = doctor.check_runner(config, self.units, project="other", system="linux")
+        self.assertEqual(report["state"], "unjudged")
         self.assertEqual(report["unjudged_projects"], ["other"])
-        self.assertIn("outside this configuration", report["detail"])
         self.assertIn("owner is not established here", report["detail"])
-        self.assertIn("other", report["detail"])
-        row = doctor.check_runner_row(config, self.units, system="linux")
+        row = doctor.check_runner_row(config, self.units, project="other", system="linux")
         self.assertEqual(row["status"], "not_run")
-        self.assertEqual(row["details"]["unjudged_projects"], ["other"])
 
-    def test_mixed_known_and_unjudged_roles_are_not_judged_here(self):
-        config = make_config(self.root, grants={"worker"})
-        write_project(self.root, "demo", ["worker", "specialist"])
-        needing, unjudged = doctor._check_job_projects(config)
-        self.assertEqual((needing, unjudged), ([], ["demo"]))
+    def test_shared_role_names_do_not_define_project_scope(self):
+        from mizu.services import check_runner_units
+        config_with_grant = make_config(self.root, grants={"worker"})
+        config_without_grant = make_config(self.root, grants=set())
+        write_project(self.root, "with-checks", ["worker"])
+        write_project(self.root, "without-checks", ["worker"])
+        for unit in check_runner_units("with-checks"):
+            (self.units / unit).write_text("unit", encoding="utf-8")
 
-    def test_unjudged_project_does_not_stop_missing_unit_inspection(self):
+        unscoped = doctor.check_runner(config_with_grant, self.units, system="linux")
+        self.assertEqual(unscoped["state"], "unscoped")
+        self.assertEqual(unscoped["projects"], [])
+        with_checks = doctor.check_runner(
+            config_with_grant, self.units, project="with-checks", system="linux")
+        self.assertEqual((with_checks["state"], with_checks["projects"]),
+                         ("ready", ["with-checks"]))
+        without_checks = doctor.check_runner(
+            config_without_grant, self.units, project="without-checks", system="linux")
+        self.assertEqual((without_checks["state"], without_checks["projects"]),
+                         ("no_grant", ["without-checks"]))
+
+    def test_unselected_project_does_not_affect_selected_missing_runner(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "a-unjudged", ["specialist"])
         write_project(self.root, "z-demo", ["worker"])
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="z-demo", system="linux")
         message = str(caught.exception)
         self.assertIn("mizu-6-z-demo-checks.service", message)
-        self.assertIn("a-unjudged", message)
-        row = doctor.check_runner_row(config, self.units, system="linux")
+        self.assertNotIn("a-unjudged", message)
+        row = doctor.check_runner_row(config, self.units, project="z-demo", system="linux")
         self.assertEqual(row["status"], "fail")
         self.assertIn("mizu-6-z-demo-checks.service", row["details"])
-        self.assertIn("a-unjudged", row["details"])
+        self.assertNotIn("a-unjudged", str(row["details"]))
 
-    def test_empty_project_roles_fail_closed(self):
+    def test_empty_selected_project_roles_fail_closed(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", [])
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertIn("demo", str(caught.exception))
         self.assertIn("Project roles", str(caught.exception))
 
-    def test_unknown_project_settings_key_fail_closed(self):
+    def test_unknown_selected_project_settings_key_fail_closed(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", 'roles = ["worker"]\nmisspelled = true\n')
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertIn("demo", str(caught.exception))
         self.assertIn("Unknown keys", str(caught.exception))
 
-    def test_project_toml_directory_is_not_ignored(self):
+    def test_selected_project_toml_directory_is_not_ignored(self):
         config = make_config(self.root, grants={"worker"})
         project = self.root / "projects" / "demo"
         (project / "project.toml").mkdir(parents=True)
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertIn("demo", str(caught.exception))
 
     def test_symlink_project_directory_fails_closed(self):
@@ -222,7 +234,7 @@ class CheckRunnerDoctorTests(unittest.TestCase):
         except OSError as exc:
             self.skipTest(f"directory symlinks unavailable: {exc}")
         with self.assertRaises(ConfigError) as caught:
-            doctor.check_runner(config, self.units, system="linux")
+            doctor.check_runner(config, self.units, project="demo", system="linux")
         self.assertIn("demo", str(caught.exception))
         self.assertIn("symlink", str(caught.exception))
 
