@@ -1,79 +1,91 @@
-"""One item's bounded history page, shared by every work store.
+"""One item's bounded history page, backed by direct history slots and a current view.
 
-The page is policy over a store that can replay one item's own chain
-(``store.history``): it validates the whole chain even after the page fills,
-checks completion proofs always and delivery manifests for the current item
-and the selected rows, and bounds both the rows and the response.
+The page validates the current projection from the exact derived view and
+replays only the requested history window. Full-chain validation remains an
+explicit audit and the authority for rebuilding derived state.
 """
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
 
-from . import completion, lifecycle, waits, work_bounds, work_rows
+from . import completion, creation, lifecycle, work_bounds, work_rows
 from .creation import ITEM_ID
 
 
 def explain(store, item_id: str, *, after_rev=0, limit=25) -> dict:
-    """Return current status plus a byte-bounded ascending history page.
-
-    ``after_rev`` is an exclusive revision cursor (0..MAX_REVISIONS); the
-    immutable seed is revision 1. The full chain is replayed and validated
-    even after the page fills or its response byte budget is reached. Completion
-    proofs are always checked; delivery manifests are checked for the
-    current item and selected history rows.
-    """
-    # Format ceilings of the work-item record, owned by the kernel module that
-    # defines the record; imported here so a store module can import this one.
-    from mizu_development.work_history import MAX_PROJECTION_BYTES, MAX_REVISIONS
+    """Return current status plus a byte-bounded ascending history page."""
+    from mizu_development.work_history import MAX_PROJECTION_BYTES
 
     if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
         raise Denied("Invalid work-item ID")
-    if type(after_rev) is not int or not 0 <= after_rev <= MAX_REVISIONS:
-        raise Denied(f"Work-item history cursor must be an integer in [0, {MAX_REVISIONS}]")
+    if type(after_rev) is not int or after_rev < 0:
+        raise Denied("Work-item history cursor must be a nonnegative integer")
     if type(limit) is not int or not 1 <= limit <= work_bounds.MAX_PAGE_ROWS:
         raise Denied("Work-item history limit must be an integer in [1, 100]")
 
+    current, since, blocked_since = store.current_details(item_id)
+    if after_rev > current["rev"]:
+        raise Denied("Work-item history cursor is ahead of current revision")
+
     history = []
     history_bytes = 0
-    stopped_for_bytes = False
-    # Reserve the maximum independently bounded current projection and
-    # ample fixed envelope space before admitting immutable history rows.
     row_budget = work_bounds.MAX_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
-    current = None
-    since = None
-    retirement = {}
-    for record in store.history(item_id, retirement=retirement, verify_snapshots=False):
-        current = record
-        since = lifecycle.doing_start(since, record)
-        revision = record["rev"]
-        if revision <= after_rev or len(history) >= limit or stopped_for_bytes:
-            continue
+    previous = None
+    if after_rev == 0 and current["rev"]:
+        previous = store._history_record(item_id, 1)
+        if previous is None:
+            raise Denied("Missing work-item history seed")
+        previous = creation.validate_record(item_id, previous)["work_item"]
+    elif 0 < after_rev < current["rev"]:
+        previous = store._history_record(item_id, after_rev)
+        if previous is None or previous.get("rev") != after_rev:
+            raise Denied("Gapped work-item history")
+
+    stopped_for_bytes = False
+    current_checked = False
+    stop = min(current["rev"], after_rev + limit)
+    for revision in range(after_rev + 1, stop + 1):
+        record = (previous if revision == 1 else
+                  store._history_record(item_id, revision, previous))
+        if record is None:
+            raise Denied("Gapped work-item history")
+        if revision == current["rev"]:
+            if canonical(record) != canonical(current):
+                raise Denied("Current work-item projection does not match history")
+            current_checked = True
+            if "wait_resolution" in record:
+                lifecycle.validate_transition(store, previous, record, verify_snapshots=False,
+                                              allow_missing_proof=True)
+        elif revision != 1:
+            lifecycle.validate_transition(store, previous, record, verify_snapshots=False,
+                                          allow_missing_proof=True)
         row_size = len(canonical(record))
         added = row_size + (1 if history else 0)
         if history_bytes + added > row_budget:
-            # Keep replaying to validate the entire chain and find the
-            # live current item; later rows cannot form a contiguous page.
             stopped_for_bytes = True
-            continue
+            if not history:
+                raise LimitExceeded("Work-item history row exceeds page byte bound")
+            break
         history.append(record)
         history_bytes += added
+        previous = record
 
-    if after_rev > current["rev"]:
-        raise Denied("Work-item history cursor is ahead of current revision")
-    terminal = retirement["record"]
+    if not current_checked and "wait_resolution" in current:
+        predecessor = store._history_record(item_id, current["rev"] - 1)
+        record = store._history_record(item_id, current["rev"], predecessor)
+        if (predecessor is None or record is None
+                or canonical(record) != canonical(current)):
+            raise Denied("Current work-item projection does not match history")
+        lifecycle.validate_transition(store, predecessor, record, verify_snapshots=False,
+                                      allow_missing_proof=True)
+
     completion.validate_page(store, current, history)
-    current = retirement["head"]
-    if terminal:
-        since = None
-    projection = work_rows.projection(current, since, waits.blocked_since(current),
-                                      MAX_PROJECTION_BYTES)
+    projection = work_rows.projection(current, since, blocked_since, MAX_PROJECTION_BYTES)
     history_total = current["rev"]
     last_returned = history[-1]["rev"] if history else after_rev
-    more = last_returned < history_total
+    more = stopped_for_bytes or last_returned < history_total
     result = {**projection, "history": history, "history_total": history_total,
               "cursor": after_rev, "next_cursor": last_returned if more else None,
               "truncated": more}
-    if terminal:
-        result["retirement"] = terminal
     if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Work-item history response exceeds byte bound")
     return result

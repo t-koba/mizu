@@ -333,8 +333,9 @@ At the existing per-project automatic-prune boundary, `snapshot_retention_days`
 and unreferenced manifests; no timer or pause is added. Current history,
 continuations/fences, runs, artifacts, pending
 editor submissions/claims, and every historical work-item delivery/done citation
-remain roots. Pending publication-CI wait anchors follow the retirement-projected
-current record, so a retired item keeps only its historical citations as roots.
+remain roots. Pending publication-CI wait anchors follow the current work-item
+record, so a closed item's cleared wait no longer pins receipt ancestry while
+historical bindings remain roots.
 Recent superseded histories also pin their IDs until expiry.
 Generation age uses immutable file mtime; manifest age uses validated
 `created_at`, strictly older than cutoff. Every reference root and recent manifest
@@ -582,15 +583,15 @@ notice recovery, conversion and revision digest pins.
 The writer takes `queues.lock` exclusively after `records.lock` and keeps it
 through the append. This prevents readers replaying the history under shared
 locks from starving the append.
-Reconstruction requires consecutive revisions, with at most 256 revisions
-including the seed and 128 KiB per seed/event record (plus up to 521 bytes
-for resolution metadata in full revisions). Omitted scope inherits
-its prior value. A scope edit needs no reason and may stand alone, accompany
-a delivery binding or be recorded at closure. The compact page rows
-carry the scope in force as a bounded preview. Unsafe links, unknown IDs,
-malformed/oversized records, gaps and exhausted bounds fail closed; a stale
-CAS writes nothing and must be re-read, not blindly retried. Writes
-recover interrupted queue appends through the queue intent; no temporary
+Reconstruction requires consecutive positive revisions and bounded seed/event
+records; there is no lifecycle count ceiling. Omitted scope inherits its prior
+value. A scope edit needs no reason and may stand alone, accompany a delivery
+binding or be recorded at closure. Compact page rows carry the scope in force
+as a bounded preview. Current reads use the derived view; by-ID history pages
+read only the requested slots. Explicit audit and view rebuild replay the full
+chain. Unsafe links, unknown IDs, malformed/oversized records and gaps fail
+closed; a stale CAS writes nothing and must be re-read, not blindly retried.
+Writes recover interrupted queue appends through the queue intent; no temporary
 file is promoted and no alias is recovered. Unknown queue gaps and unsafe
 links still fail closed. Delivery is an explicit same-status `doing` revision carrying `snapshot_id` with normal revision CAS; it accepts any scope in force, and a scope change needs no separate reason. The binding event stores
 `snapshot_id` as null and persists the delivery object; `snapshot_id` is otherwise accepted only for a required done proof.
@@ -674,9 +675,10 @@ supplied by the caller. The shipped development policy in
 `mizu_development.work_tools.reopen` owns the challenge: it checks the
 capability and allowlist, validates the nonblank 1–4000-character reason and
 builds the successor record with `mizu_development.lifecycle.reopen`, accepting
-only current done at revision <= 252. Above that cutoff it refuses for revision
-headroom: the four strict reopen/claim/bind/close appends must fit under the
-unchanged revision-256 ceiling. The host keeps only the atomic append point,
+only the exact current done revision; revision history has no count ceiling.
+Reopen, subsequent claim, delivery binding and closure append ordinary
+consecutive revisions without reserving fixed headroom. The host keeps only the
+atomic append point,
 `QueueWorkStore.append_successor`, which runs the same locked head re-read, exact
 revision CAS, recorded-contract replay and immutable `work_history` append as
 every other transition; it never interprets the reason or the challenge policy.
@@ -763,7 +765,7 @@ responses; there is no automatic retry. Atomic exclusive writes commit the seed
 before returning; a pre-commit temporary is never promoted. Replays validate
 the committed chain and do not count as tool progress. Direct items use the
 same open/closed pages, full/delta prompt inventory, by-ID reads, CAS/history,
-256-revision and record/page byte bounds, done-verification gates, event receipts
+record/page byte bounds, done-verification gates, event receipts
 and backup/restore tree as imported items.
 
 By-ID reads and history retain the full description. Compact open/closed rows,

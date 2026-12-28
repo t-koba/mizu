@@ -1,8 +1,8 @@
 """Successors and recorded transition authority for development work items."""
 from typing import NamedTuple
 
-from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
-from mizu.fs import PREVIEW_BYTES, canonical, digest, identifier, now
+from mizu.errors import Denied, MissingPublicationReceipt
+from mizu.fs import canonical, digest, identifier, now
 from mizu_development.creation import SEED_FIELDS, validate_origin, validate_scope
 from mizu.source_refs import validate_source_refs
 from . import completion, waits
@@ -19,7 +19,6 @@ def doing_start(previous, record):
     return (previous or record["updated_at"]) if record["status"] == "doing" else None
 
 
-MAX_REOPEN_REV = 252  # Leaves four appends for reopen/claim/bind/close before 256.
 _RESET = {**dict.fromkeys(completion.PROOF_FIELDS), "delivery_schema": 1}
 DELIVERY_EVENT_FIELDS = SEED_FIELDS | _RESET.keys() | {
     "actor", "transition", "reason", "wait", "scope", "blocked_since", "delivery"}
@@ -131,8 +130,11 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope,
 
     def bind_steps(current):
         # A synthetic claim must not satisfy an original-holder requirement.
-        if (current["status"] not in HOLDING or current.get("delivery") is not None
+        if (current["status"] not in HOLDING
                 or rule.require_holder and current["holder"] != actor):
+            return ()
+        delivered = (current.get("delivery") or {}).get("snapshot_id")
+        if delivered == snapshot_id:
             return ()
         claim = (step("doing", None),) if current["status"] == "blocked" else ()
         return (*claim, step("doing", snapshot_id))
@@ -142,13 +144,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope,
                 and snapshot_id is not None and wait is None)
     build = step(status, snapshot_id, reason, wait, scope, source_refs, evidence)
 
-    def request_retirement(expected_rev):
-        req = retirement_request(item_id, expected_rev, status, actor, reason)
-        if any(value is not None for value in (wait, snapshot_id, scope, source_refs)):
-            raise Denied("Retirement cannot change scope, evidence, references or waits")
-        return req
-
-    return build, publication, request_retirement, bind_steps if implicit else None
+    return build, publication, bind_steps if implicit else None
 
 
 def _valid_reason(reason):
@@ -163,8 +159,6 @@ def validate_reopen_reason(reason):
 def reopen(current, actor, reason):
     if current["status"] != "done":
         raise Denied("Completion reopening requires a done work item")
-    if current["rev"] > MAX_REOPEN_REV:
-        raise Denied("Completion reopening requires revision headroom: current rev must be <= 252")
     validate_reopen_reason(reason)
     record = successor(current, "open", actor, None, reason)
     record.update(delivery=None,
@@ -218,7 +212,7 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
     immutable chain and the store's retained waits, snapshots and receipts decide.
     Only replay tolerates absent proof bytes.
     """
-    from mizu_development.work_history import MAX_REVISIONS, _timestamp
+    from mizu_development.work_history import _timestamp
     from .wait_resolutions import validate_resolution
 
     if "blocked_since" not in record:
@@ -238,7 +232,6 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
     if reopening:
         marker, reason = record["reopen"], record["reason"]
         if (previous["status"] != "done" or record["status"] != "open"
-                or previous["rev"] > MAX_REOPEN_REV
                 or not isinstance(marker, dict)
                 or set(marker) != {"challenged_rev", "challenger", "reason_digest"}
                 or type(marker["challenged_rev"]) is not int
@@ -268,7 +261,6 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
     if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
             + (("description",) if "description" in previous else ()))
             or type(record["rev"]) is not int or record["rev"] != previous["rev"] + 1
-            or record["rev"] > MAX_REVISIONS
             or not _timestamp(record["updated_at"])
             or record["transition"] != {"from": previous["status"], "to": status}):
         raise Denied("Invalid work-item revision chain")
@@ -319,72 +311,3 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
                               verify_snapshots=verify_snapshots,
                               allow_missing_proof=allow_missing_proof)
     validate_policy(previous, record, facts)
-
-
-def retirement_request(item_id, expected_rev, status, actor, reason):
-    from mizu_development.work_history import MAX_REVISIONS
-    identifier(actor)
-    if (type(expected_rev) is not int or expected_rev != MAX_REVISIONS
-            or status != "dropped" or not _valid_reason(reason)):
-        raise Denied("Exhausted work requires explicit dropped retirement with a 1-4000 character reason")
-    try:
-        reason.encode("utf-8")
-    except UnicodeEncodeError:
-        raise Denied("Retirement reason must be valid UTF-8") from None
-    return {"id": item_id, "expected_rev": expected_rev, "status": status,
-            "actor": actor, "reason": reason.strip()}
-
-
-def _require_exhausted(current, actor):
-    from mizu_development.work_history import MAX_REVISIONS
-    if current["rev"] != MAX_REVISIONS or current["status"] not in OPEN_STATUS_ORDER:
-        raise Denied("Retirement requires an exhausted nonterminal work item")
-    _check_open_holder(current, actor)
-
-
-def replay_retirement(current, record, chain_sha256):
-    """Validate the optional final message against every replayed revision."""
-    from mizu_development.work_history import _timestamp
-    if record is None:
-        return current
-    fields = {"schema", "request", "request_sha256", "chain_sha256", "created_at"}
-    req = record.get("request")
-    if (set(record) != fields or type(record.get("schema")) is not int
-            or record["schema"] != 1 or not isinstance(req, dict)
-            or set(req) != {"id", "expected_rev", "status", "actor", "reason"}
-            or record.get("chain_sha256") != chain_sha256
-            or not _timestamp(record.get("created_at"))):
-        raise Denied("Invalid work-item retirement binding or fields")
-    normalized = retirement_request(current["id"], req["expected_rev"], req["status"], req["actor"], req["reason"])
-    if req != normalized or record["request_sha256"] != digest(canonical(normalized)):
-        raise Denied("Invalid work-item retirement request identity")
-    _require_exhausted(current, req["actor"])
-    return _project_retirement(current, record)
-
-
-def retire(current, req, state):
-    """Only exact retries may reuse the committed projection and timestamp."""
-    record = state["record"]
-    if record is not None:
-        if record["request"] != req:
-            raise Denied("Work-item retirement conflicts with the committed request")
-        return record, state["head"]
-    _require_exhausted(current, req["actor"])
-    record = {"schema": 1, "request": req, "request_sha256": digest(canonical(req)),
-              "chain_sha256": state["chain_sha256"], "created_at": now()}
-    if len(canonical(record)) > PREVIEW_BYTES:
-        raise LimitExceeded("Work-item retirement exceeds byte bound")
-    return record, _project_retirement(current, record)
-
-
-def _project_retirement(current, record):
-    req = record["request"]
-    projected = {**current, "status": "dropped", "holder": None, "wait": None,
-                 "actor": req["actor"], "reason": req["reason"], "updated_at": record["created_at"],
-                 "transition": {"from": current["status"], "to": "dropped"},
-                 "snapshot_id": None, "verification": None, "delivered_tree": None,
-                 "verification_scope": None}
-    projected.pop("wait_resolution", None)
-    if len(canonical(projected)) > PREVIEW_BYTES:
-        raise LimitExceeded("Work-item event exceeds byte bound")
-    return projected

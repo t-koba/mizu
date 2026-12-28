@@ -394,8 +394,8 @@ its active bounded history window, continuations/fences and all durable citation
 submissions, historical work-item delivery, wait and done bindings, declared
 configured queue snapshot references, host publisher outcomes, and retained
 snapshot-bearing publication receipts). Pending publication-CI wait anchors
-follow the retirement-projected current work-item record, so a retired item's
-cleared wait pins no receipt ancestry while its historical bindings stay roots.
+follow the current work-item record, so a closed item's cleared wait pins no
+receipt ancestry while its historical bindings stay roots.
 The receipt index must prove the inventory complete; ambiguous receipts still
 retain their snapshots. GC also keeps the ancestry reads needed by those
 receipts for waits and recorded supersession proofs. Superseded
@@ -783,16 +783,29 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    validated current wait when the condition is still needed. Resolve excess
    pins at source; never drop evidence to fit. Keep the status: notification
    does not reopen work. Superseded deadlines need no reminder.
-2. **Map slots.** Under `work-items/<id>/`, `create.json` becomes ordinal 1,
-   `2.json` through at most `256.json` are consecutive revisions and optional
-   `retirement.json` follows revision 256 at ordinal 257. Use the host-only
-   `[queues.work_history]` declaration from `config/config.example.toml`,
-   retaining any configured [lifted fields](configuration.md). Message ID is
+2. **Map slots.** Under `work-items/<id>/`, `create.json` becomes ordinal 1
+   and each subsequent ordinary revision uses its positive revision as the
+   ordinal; there is no lifecycle count ceiling or retirement sidecar in the
+   current format. If the old per-item `retirement.json` or an already queued
+   sidecar from the capped format is present, translate it to an ordinary
+   revision 257; an existing queued sidecar keeps its message identity. Before
+   changing it, validate its
+   normalized request digest and `chain_sha256` against the seed and revisions
+   1–256 (hash each canonical record plus the protocol's extra LF). Then apply
+   the ordinary drop successor to revision 256, with `expected_rev: 256`, the
+   stored actor, trimmed reason and `created_at` as the transition timestamp.
+   This yields revision 257, clears the active wait and completion proof, and
+   retains the delivery binding as an ordinary drop does. Preserve an existing
+   queued message ID and sequence; a file-based sidecar receives the
+   deterministic ordinal-257 ID and next queue sequence. In either case its
+   reference names revision 256. The host-only
+   `[queues.work_history]` declaration has no ordinal maximum; retain any
+   configured [lifted fields](configuration.md). Message ID is
    `digest(canonical(["work-history-v1", item_id, ordinal]))[:32]`; `refs`
    is empty for creation and otherwise names exactly the preceding ID.
    Body fields are `item`, `ordinal` and the canonical JSON string `record`
-   plus lifted fields. Preserve existing queue identities, order, references,
-   timestamps and expiry; recompute affected operation fingerprints.
+   plus lifted fields. Preserve queue order, timestamps and expiry; recompute
+   affected operation fingerprints.
 3. **Translate logical records.** Creation is `{kind: "direct", actor,
    idempotency_key, work_item}` or `{kind: "imported", work_item}`. Seed
    `description` and `scope` are optional; description presence and text
@@ -831,12 +844,14 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    with `max=64` and no `values`.
 4. **Rebind proofs.** Preserve wait baselines and receipt pins. Recompute
    affected object proofs and [compact requests and results](configuration.md#work-item-wait-resolution).
+   Any object-resolution proof that named a legacy retirement projection at
+   dropped revision 256 must instead name the ordinary dropped revision 257
+   and its canonical digest. Recompute dependent compact results, receipt
+   bindings and notices while preserving their queue identities and references.
    Only blocked registrations with waits use `wait_request`; doing waits and
    blocks without waits stay full revisions. `wait_result.request_digest`
-   hashes the canonical expanded blocked revision. Retirement `chain_sha256`
-   hashes the canonical seed (`work_item`) and each expanded revision,
-   each followed by a newline. Check affected terminal notices and receipts
-   against the translated heads before installing the queue.
+   hashes the canonical expanded blocked revision. Validate affected terminal
+   notices and receipts against the translated heads before installing the queue.
 
 Keep writers stopped through verification. Run `mizu work-items PROJECT
 --audit` and confirm it reports no corrupt chain; `--repair` discards the
@@ -876,8 +891,9 @@ For external reconciliation, paths are relative to `DATA/projects/NAME/`:
   The role and exact terminal revision mattered, not a queue or a later head.
 - `current.json` → `snapshot` selected `snapshots/<snapshot>.json`. Its
   `progress.role` identified the holder. `progress.wait_resolution_tokens`
-  listed up to 200 distinct `wi_<32 lowercase hex>:<wait_rev>` strings
-  (decimal 1–256, no padding; use `wait_resolution.wait_rev`, not head rev).
+  listed up to 200 distinct legacy `wi_<32 lowercase hex>:<wait_rev>` strings
+  (the old format's decimal 1–256, no padding; use
+  `wait_resolution.wait_rev`, not head rev).
   Exact matches survived set changes. Optional `progress.wait_resolution_high_water`
   was `{"signature":"<64 hex>","token":"<boundary>"}` (null token means no prefix).
   For the distinct tokens of **all** that holder's current open proofs, sum
@@ -1929,73 +1945,29 @@ after cancellation by reading the current revision first: an append may already
 have committed. These operations publish nothing and schedule no work.
 
 
-### Retire revision-exhausted work without claiming completion
+### Unbounded work-item history and bounded reads
 
-The ordinary immutable chain is capped at **256 revisions including its seed**.
-The final ordinary CAS (255 to 256) still works. A nonterminal item at 256 may
-only leave the ledger through an explicit `work_items_transition` to `dropped`,
-with `expected_rev: 256` and a required nonblank reason (1–4000 characters).
-Omit `scope`, `snapshot_id`, `wait`, and `source_refs`: retirement cannot set scope, delivery/verification evidence, waits or item-level reference lists. As with an ordinary drop, terminal status releases those
-source references from live retention while preserving their history. This
-is **not completion**, cannot create revision 257, and permits no later
-reopening/correction. Already terminal
-ordinary chains cannot be retired again. Unfinished scope still needs an explicit owner/replanning decision; retirement never infers delivery.
+Every seed is revision 1 and each later mutation is one consecutive immutable
+revision. There is no lifecycle count ceiling: drop, automatic wait resolution,
+completion reopening, delivery rebinding and closure remain ordinary audited
+revisions. Event and response byte limits still apply independently.
 
-The existing transition capability and runtime-bound actor authorize this
-operation; there is no caller-supplied actor or new grant. Under the same
-transition locks, the store fully validates the seed, every ordinary revision
-and retained delivery/verification evidence before appending ordinal 257 to
-`queues/work_history` (the retirement record). Its schema is exactly:
-`schema: 1`, `request`, `request_sha256`, `chain_sha256`, `created_at`.
-`request` contains exactly `id`, `expected_rev`, `status`, `actor`, `reason`;
-reason is trimmed before binding. Request identity is SHA-256 of canonical JSON.
-The chain hash appends `canonical(record) + b"\n"` for the seed and every
-ascending revision; because `canonical()` already ends in LF, this is two LF
-bytes after each record. `created_at` is a timezone-aware timestamp from the
-first commit. The sidecar has the existing
-bounded safe-file read limit, while its derived state retains the ordinary
-event byte limit. This is append-only authenticated store evidence, not a
-signature granting authority to external JSON writers.
+A `done` call naming the exact required snapshot can rebind a different older
+delivery in the same planned transition. If the item is blocked, the plan may
+also include a claim; each synthetic binding/claim event is validated under the
+transition locks before anything is appended. A validation refusal appends
+nothing. An I/O interruption can leave a valid intermediate revision, so
+re-read before retrying. A stale CAS is never blindly retried.
 
-Exact normalized same-request/same-actor retries after cancellation or an
-uncertain response return the original terminal state without rewriting it.
-Different reasons/actors, stale revisions, malformed/gapped/unsafe histories,
-wrong-chain or unsafe sidecars fail closed. No direct JSON repair is supported.
-Read-only scans and storage audits validate without recovery/writes; only locked
-reads recover an interrupted queue append through the queue intent. The fixed sidecar consumes no ordinary revision.
-
-The current projection has `status: dropped`, no holder/wait/doing age, and the
-same ordinary `rev: 256`; scope, origin, description, delivery and historical
-verification remain intact. By-ID history exposes `retirement` separately,
-keeps ascending revisions 1–256 and `history_total: 256`, and never invents a
-257th event. Open/ready/held-slot counts exclude the retired item, closed and
-terminal-event views include it, and a successful first retirement sends the
-ordinary non-authoritative terminal wake hint. No prior terminal event can
-share its identity, because only nonterminal ordinary chains may be retired.
-
-**Post-review operator recovery template for qpx:** the exact fields and full
-chain of `wi_f53ccb4ea4229eea2911746e3709e24a` are unavailable in this project.
-After review and the operator's normal supported runtime rollout, re-read that
-item through `work_items_read` in the supported qpx runtime. Verify that the
-full chain is valid, the current ordinary revision is exactly 256 and the item
-is nonterminal; inspect scope, holder, waits and delivery before deciding to
-retire it. From the authorized runtime role, use the existing transition tool:
-
-```json
-{
-  "id": "wi_f53ccb4ea4229eea2911746e3709e24a",
-  "expected_rev": 256,
-  "status": "dropped",
-  "reason": "Retire revision-exhausted tracking and release its hold; this is not completion and asserts no implementation or verification success."
-}
-```
-
-Re-read to confirm separate retirement evidence and slot release. On an uncertain
-response, retry only the identical normalized request under the same runtime
-actor; on any conflict or invalid chain, stop. Do not edit ledger JSON, mutate
-the qpx ledger from this repository, or patch an installed runtime. The template
-authorizes no deployment and does not assert that this recovery has been run.
-
+By-ID reads obtain the current projection from the derived current view and
+read only the requested history slots (plus the immediate predecessor needed
+to validate the slice). They do not replay the full history. Full-chain
+validation still runs on writes, when rebuilding the view, and through
+`mizu work-items PROJECT --audit`; `--repair` discards derived views only after
+a clean audit. Reopening a completion still requires the exact current `done`
+revision, the explicit capability and configured allowlist; it no longer
+requires revision headroom. A dropped-to-done correction still requires its
+recorded binding and independently retained acceptance.
 
 ## Work-load visibility
 

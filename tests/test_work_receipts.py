@@ -16,7 +16,6 @@ from mizu.message_acks import Source
 from mizu.project import Project
 from mizu_development import lifecycle
 from mizu_development.finish import progress_record
-from mizu_development.work_history import HISTORY_RETIREMENT_ORDINAL
 from test_work_notices import message_for
 
 DEV = Path(__file__).resolve().parents[1] / "examples/development"
@@ -201,22 +200,6 @@ class ReceiptTests(Fixture):
             self.drop(str(i))
         role = self.cli("--report")["roles"]["worker"]
         self.assertEqual((role["unknown_routing"], role["missing"], len(role["missing_ids"])), (1, 11, 10))
-
-    def test_retirement_requires_valid_sidecar(self):
-        seed = self.store.create(actor="worker", idempotency_key="a", title="a")["record"]["work_item"]
-        with patch("mizu_development.work_history.MAX_REVISIONS", 2), \
-            patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
-            self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
-            head = self.store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
-            original = history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL)
-            corrupt_history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL,
-                                   lambda value: {**value, "chain_sha256": "f" * 64})
-            before = self.tree()
-            self.cli("--apply", error="retirement binding")
-            self.assertEqual(self.tree(), before)
-            corrupt_history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL,
-                                   record=original)
-            self.assertEqual(self.cli("--apply")["built"], 1)
 
     def test_refuse_interrupted_notice_for_reopened_completion(self):
         captured = self.project.snapshots.capture_files(self.project.workspace)

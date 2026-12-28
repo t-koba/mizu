@@ -306,7 +306,7 @@ A transition is already one immutable message on the `work_history` queue, and
 the item index is a derived domain of that source (`Ledger.rebuild("items")`
 discards it and rebuilds from the records under the record lock).
 `QueueWorkStore._transition_cas` is the shared host write point - manual
-transitions, wait resolutions and exhaustion retirement all reach it: the
+transitions and wait resolutions all reach it: the
 shipped development policy builds the record, and the host re-reads the head,
 enforces the exact revision CAS, replays the recorded contract, checks
 liveness, and appends. So what the store still owns is serialization
@@ -340,11 +340,12 @@ under locked use, so dropping it from the transition path would weaken the
 index's crash-consistency rather than remove redundant code. The
 one-winner/no-partial-append contract is already pinned by
 `test_concurrent_same_revision_has_one_winner`. The shipped development
-policy produces every record - creation, reopening and every non-retirement
-transition, blocked, completion and wait registration included - and the host
+policy produces every record - creation, reopening, transition, blocked,
+completion and wait registration included - and the host
 applies the shipped wait and completion policy at the single write point, so
-no role needs driver access. Retirement at the revision ceiling stays native.
-The write point
+no role needs driver access. Every lifecycle change remains an ordinary
+append-only history revision; there is no exhaustion sidecar or forced
+retirement. The write point
 has moved to the queue-backed adapter
 (`mizu_development.work_queue_store.QueueWorkStore`), the native writer is
 deleted, and the history reader moved with it to

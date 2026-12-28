@@ -5,7 +5,7 @@ from types import MappingProxyType
 
 from mizu_development.driver_config import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
-from mizu_development.work_history import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
+from mizu_development.work_history import HISTORY_QUEUE, _history_decl
 from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
@@ -90,14 +90,15 @@ TOOLS = _encode({
                         "all matches after filters. By-ID reads any status with exclusive after_rev "
                         "instead of cursor; pass next_cursor as after_rev and use history_total. "
                         "Rows have bounded previews; by-ID adds full descriptions and scope "
-                        "from revision 1. Reads may stop at row or byte bounds; by-ID "
-                        "validates the full chain. A reopened wait_resolution row may keep a holder; "
-                        "only that holder transitions it. Blocked age is diagnostic; check "
-                        "ready-work liveness. Unsafe data fails closed.",
+                        "from revision 1. Reads may stop at row or byte bounds. By-ID pages validate "
+                        "only their bounded slice and current projection; full-chain validation "
+                        "remains an explicit audit. A reopened wait_resolution row may keep a "
+                        "holder; only that holder transitions it. Blocked age is diagnostic; check "
+                        "ready-work liveness. "
+                        "Unsafe data fails closed.",
                         obj({"id": ITEM_ID,
                              "cursor": text(MAX_CURSOR_CHARS),
-                             "after_rev": {"type": "integer", "minimum": 0,
-                                           "maximum": MAX_REVISIONS},
+                             "after_rev": {"type": "integer", "minimum": 0},
                              "limit": {"type": "integer", "minimum": 1,
                                        "maximum": MAX_PAGE_ROWS},
                              "closed": {"type": "boolean"},
@@ -127,8 +128,7 @@ TOOLS = _encode({
                           "again. The open revision clears holder, wait, active delivery and proof; "
                           "the audited closure remains in the item's history. "
                           "Requires work_items_reopen and membership in "
-                          "completion_evidence.reopen_roles. Supply the exact expected_rev (at most "
-                          "252, leaving room for reopen, claim, bind and close) and a nonblank "
+                          "completion_evidence.reopen_roles. Supply the exact expected_rev and a nonblank "
                           "reason. Re-read on a stale revision; there is no automatic retry. "
                           "Bind again if the new closure requires delivery. This tool "
                           "does not affect writer finish verification.",
@@ -141,10 +141,7 @@ TOOLS = _encode({
                               "changes may wake subscribers but do not assign or schedule work.\n\n"
                               "Use current expected_rev; re-read if stale. "
                               "Only its holder can transition an automatically reopened item; moving to open releases the holder. "
-                              "Drops need a nonempty reason. At revision 256, only retirement as dropped is allowed: "
-                              "omit scope, evidence, wait, snapshot_id, and source_refs. "
-                              "Retirement is separate from completion and revision; same-actor retries "
-                              "replay it, conflicts fail.\n\n"
+                              "Drops need a nonempty reason. Revisions have no lifecycle count limit.\n\n"
                               "Omit scope/source_refs to inherit; pass [] to release pins. "
                               "Pin replacement can be same-status. Doing-to-doing can register a wait "
                               "without losing delivery.\n\n"

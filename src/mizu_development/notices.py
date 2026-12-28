@@ -17,7 +17,6 @@ RESOLUTION_FIELDS = {"item": "string", "rev": "integer", "work_resolution": "str
 
 
 def _routes(queues, marker, required, payload, minimum):
-    from mizu_development.work_history import MAX_REVISIONS
     for name, decl in queues.items():
         fields = decl.fields
         if marker not in fields:
@@ -25,8 +24,9 @@ def _routes(queues, marker, required, payload, minimum):
         if ({k: f.type for k, f in fields.items() if f.required} != required
                 or decl.name != name or decl.snapshot_refs or decl.receipt_refs):
             raise Denied(f"Invalid work-notice schema for {name}")
-        fields["rev"].validate(2)
-        fields["rev"].validate(MAX_REVISIONS)
+        fields["rev"].validate(1)
+        if fields["rev"].max is not None:
+            raise Denied(f"Invalid work-notice revision constraints for {name}")
         for key, size in (("item", len("wi_") + 32), (payload, minimum)):
             field = fields[key]
             if field.values or (field.max is not None and field.max < size):
@@ -201,10 +201,9 @@ def receipt_heads(items, selected, resolutions):
     else:
         histories = [(selected, items._history_revisions_locked(selected, recover=False))]
     for key, revisions in histories:
-        retirement = {}
-        for _ in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
+        head = None
+        for head in items._iter_chain(key, history_revisions=revisions):
             pass
-        head = retirement["head"]
         if resolutions:
             if _has_resolution(head) and head["holder"] is not None:
                 yield head

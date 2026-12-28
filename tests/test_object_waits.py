@@ -78,7 +78,7 @@ class ObjectWaitTests(Fixture):
                 with self.assertRaises(Denied):
                     self.store.transition(waiter['id'], expected_rev=opened['rev'], status='doing', actor='reviewer')
 
-    def test_dropped_to_done_correction_preserves_old_proof_and_retirement_resolves(self):
+    def test_dropped_to_done_correction_preserves_old_proof_and_long_drop_resolves(self):
         target = self.create('corrected')
         snapshots = self.project.snapshots
         files = snapshots.capture_files(self.project.workspace)
@@ -105,17 +105,19 @@ class ObjectWaitTests(Fixture):
         resolutions.validate_resolution(self.store, waiter, opened)
         self.assertEqual(opened['wait_resolution']['evidence']['state'], 'dropped')
 
-        exhausted = self.create('exhausted')
-        waiter = self.block(self.create('retirement-wait'), self.subject(exhausted))
-        exhausted = self.store.transition(exhausted['id'], expected_rev=1, actor='worker', status='doing')
-        for rev in range(3, 257):
-            exhausted = {**exhausted, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Refine scope',
+        long_item = self.create('long-drop')
+        waiter = self.block(self.create('long-drop-wait'), self.subject(long_item))
+        long_item = self.store.transition(long_item['id'], expected_rev=1, actor='worker', status='doing')
+        for rev in range(3, 301):
+            long_item = {**long_item, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Refine scope',
                          'transition': {'from': 'doing', 'to': 'doing'}}
-            self.store._append_history(exhausted['id'], rev, exhausted)
-        self.store.transition(exhausted['id'], expected_rev=256, actor='worker', status='dropped', reason='Retired')
+            self.store._append_history(long_item['id'], rev, long_item)
+        dropped = self.store.transition(long_item['id'], expected_rev=300, actor='worker',
+                                        status='dropped', reason='No longer needed')
+        self.assertEqual((dropped['rev'], dropped['status']), (301, 'dropped'))
         self.reconcile()
         opened = self.store.get(waiter['id'])
-        self.assertEqual(opened['wait_resolution']['evidence']['rev'], 256)
+        self.assertEqual(opened['wait_resolution']['evidence']['rev'], 301)
         resolutions.validate_resolution(self.store, waiter, opened)
 
     def test_held_doing_wait_blocks_cycle_until_cleared(self):

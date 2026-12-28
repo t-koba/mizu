@@ -194,23 +194,21 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual(qs._message_by_id(mid)["body"]["detail"], "unrelated")
             self.assertEqual(store.current(seed["id"])["rev"], 2)
 
-    def test_retirement_recovery_uses_retirement_message_not_previous_revision(self):
+    def test_notice_recovery_uses_the_committed_drop_revision(self):
         store = self.make_store(queues_for())
         seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
         store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
-        with patch("mizu_development.work_history.MAX_REVISIONS", 2), \
-            patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
-            append = QueueStore.append
-            def interrupt(qs, queue, *args, **kwargs):
-                if queue == "nq":
-                    raise Denied("stop")
-                return append(qs, queue, *args, **kwargs)
-            with patch.object(QueueStore, "append", interrupt), self.assertRaisesRegex(Denied, "stop"):
-                store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
-            with patch.object(QueueStore, "remove", side_effect=AssertionError):
-                notices.recover(store)
-            mid = notices.message_id("nq", seed["id"], 2)
-            self.assertEqual(QueueStore(store.root, store.queues)._message_by_id(mid)["body"]["rev"], 2)
+        append = QueueStore.append
+        def interrupt(qs, queue, *args, **kwargs):
+            if queue == "nq":
+                raise Denied("stop")
+            return append(qs, queue, *args, **kwargs)
+        with patch.object(QueueStore, "append", interrupt), self.assertRaisesRegex(Denied, "stop"):
+            store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
+        with patch.object(QueueStore, "remove", side_effect=AssertionError):
+            notices.recover(store)
+        mid = notices.message_id("nq", seed["id"], 3)
+        self.assertEqual(QueueStore(store.root, store.queues)._message_by_id(mid)["body"]["rev"], 3)
 
     def test_unconfigured_store_is_noop(self):
         store = self.make_store({HISTORY_QUEUE: _HISTORY_DECL})
@@ -450,24 +448,21 @@ class ResolutionNoticeTests(unittest.TestCase):
         qs = QueueStore(store.root, store.queues)
         self.assertIsNotNone(qs._message_by_id(notices.message_id("rq", opened["id"], opened["rev"])))
 
-    def test_retirement_withdraws_resolution(self):
-        from mizu_development import work_history as wi
+    def test_drop_withdraws_a_wait_resolution(self):
         store = self.make_store(self.res_queues())
         subj = self.drop_subject(store)
         blocked = self.block_object_wait(store, "w1", subj["id"])
-        from mizu_development import work_queue_store
-        with patch.object(wi, "MAX_REVISIONS", 3), patch.object(work_queue_store, "MAX_REVISIONS", 3):
-            resealed = self.auto_resolve(store, blocked)
-            self.assertEqual(resealed["rev"], 3)
-            qs = QueueStore(store.root, store.queues)
-            mid = notices.message_id("rq", resealed["id"], resealed["rev"])
-            self.assertIsNotNone(qs._message_by_id(mid))
-            retired = store.transition(resealed["id"], expected_rev=3, status="dropped",
-                                       actor="worker", reason="exhausted")
-            self.assertEqual(retired["status"], "dropped")
-            self.assertIsNone(qs._message_by_id(mid))
-            self.assertFalse((store.root / notices.INTENT_NAME).exists())
-
+        resealed = self.auto_resolve(store, blocked)
+        self.assertEqual(resealed["rev"], 3)
+        qs = QueueStore(store.root, store.queues)
+        mid = notices.message_id("rq", resealed["id"], resealed["rev"])
+        self.assertIsNotNone(qs._message_by_id(mid))
+        dropped = store.transition(resealed["id"], expected_rev=3, status="dropped",
+                                   actor="worker", reason="No longer needed")
+        self.assertEqual(dropped["rev"], 4)
+        self.assertEqual(dropped["status"], "dropped")
+        self.assertIsNone(qs._message_by_id(mid))
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
 
 

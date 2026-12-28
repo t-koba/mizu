@@ -19,7 +19,7 @@ from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
 from mizu_development.work_rows import MAX_ROW_BYTES, timestamp_order
 from mizu_development.work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_BYTES as MAX_HISTORY_PAGE_BYTES
-from mizu_development.work_history import MAX_EVENT_BYTES, MAX_PROJECTION_BYTES, MAX_REVISIONS
+from mizu_development.work_history import MAX_EVENT_BYTES, MAX_PROJECTION_BYTES
 
 
 class WorkItemTests(Fixture):
@@ -208,12 +208,10 @@ class WorkItemTests(Fixture):
             current = self.change("open" if current["status"] == "doing" else "doing",
                                   expected_rev=current["rev"])
 
-        with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get, \
-                patch.object(lifecycle, "validate_transition", wraps=lifecycle.validate_transition) as validate:
+        with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get:
             first = self.store.explain(self.item_id, after_rev=0, limit=1)
             self.assertEqual([row["rev"] for row in first["history"]], [1])
             get.assert_called_once_with(snapshots[2]["id"])
-            self.assertEqual(validate.call_count, 16)
 
         with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get:
             selected = self.store.explain(self.item_id, after_rev=2, limit=2)
@@ -552,18 +550,45 @@ class WorkItemTests(Fixture):
         with self.assertRaises(Denied):
             self.change("open", expected_rev=2)
 
-    def test_revision_bound_includes_seed(self):
+    def test_history_and_current_projection_remain_usable_after_many_revisions(self):
         template = self.change()
-        fill_history(self.project.work_items, template, MAX_REVISIONS)
-        self.change(expected_rev=MAX_REVISIONS - 1)
-        self.assertEqual(self.store.get(self.item_id)["rev"], MAX_REVISIONS)
-        with self.assertRaises(Denied):
-            self.change("open", expected_rev=MAX_REVISIONS)
-        self.assertNotIn(MAX_REVISIONS + 1, self.ordinals())
-        self.project.work_items._append_history(self.item_id, MAX_REVISIONS + 1, template)
-        forget_work_view(self.project.root)
-        with self.assertRaises(Denied):
-            self.store.get(self.item_id)
+        fill_history(self.project.work_items, template, 300)
+        self.change("doing", expected_rev=299, scope="Long-lived item")
+        current = self.change("open", expected_rev=300, scope="Latest state")
+        self.assertEqual(current["rev"], 301)
+        self.assertEqual(self.ordinals(), list(range(1, 302)))
+
+        # The materialized current view serves point reads without replaying
+        # the full chain; a by-ID page reads only its cursor predecessor and
+        # the two requested records.
+        self.assertEqual(self.store.current(self.item_id), current)
+        with patch.object(self.store, "_iter_chain", side_effect=AssertionError("full replay")):
+            self.assertEqual(self.store.get(self.item_id), current)
+            with patch.object(self.store, "_history_record", wraps=self.store._history_record) as read:
+                page = self.store.explain(self.item_id, after_rev=299, limit=2)
+                self.assertEqual([row["rev"] for row in page["history"]], [300, 301])
+                self.assertEqual(page["history_total"], 301)
+                self.assertLessEqual(read.call_count, 3)
+
+        self.assertTrue(self.store.audit()["consistent"])
+
+    def test_done_rebinds_an_older_delivery_after_many_revisions(self):
+        older = self.snapshot("valid")
+        final = self.snapshot("valid")
+        self.change("doing", expected_rev=1)
+        bound = self.change("doing", expected_rev=2, snapshot_id=older["id"])
+        template = self.change("doing", expected_rev=3, scope="Continue work")
+        fill_history(self.project.work_items, template, 300)
+        current = self.change("doing", expected_rev=299, scope="Final work")
+        self.assertEqual((current["rev"], current["delivery"]["snapshot_id"]),
+                         (300, older["id"]))
+
+        done = self.change("done", expected_rev=300, snapshot_id=final["id"], reason="Delivered")
+        self.assertEqual(done["rev"], 302)
+        self.assertEqual(done["snapshot_id"], final["id"])
+        self.assertEqual(done["delivery"]["snapshot_id"], final["id"])
+        self.assertEqual(self.store.get(self.item_id), done)
+        self.assertTrue(self.store.audit()["consistent"])
 
     def symlink(self, target, link, **kwargs):
         try:

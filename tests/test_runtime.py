@@ -356,14 +356,15 @@ class ContextTests(Fixture):
         ctx = self.context("worker")
         item = self._accepted_work_item("Runtime invalid read")
         validate({"id": item["id"], "after_rev": 0, "limit": 1}, TOOL_DEFINITIONS["work_items_read"][1])
+        validate({"id": item["id"], "after_rev": 1000}, TOOL_DEFINITIONS["work_items_read"][1])
         for arguments in ({"id": "wi_wrong"}, {"id": item["id"], "after_rev": -1},
-                          {"id": item["id"], "after_rev": 257}, {"id": item["id"], "after_rev": True}):
+                          {"id": item["id"], "after_rev": True}):
             with self.assertRaises(Denied):
                 validate(arguments, TOOL_DEFINITIONS["work_items_read"][1])
         with self.assertRaises(Denied):
             ctx.handle("work_items_read", {"id": item["id"], "cursor": "opaque"})
         with self.assertRaisesRegex(Denied, "ahead of current revision"):
-            ctx.handle("work_items_read", {"id": item["id"], "after_rev": 2})
+            ctx.handle("work_items_read", {"id": item["id"], "after_rev": 1000})
         with self.assertRaisesRegex(Denied, "after_rev requires id"):
             ctx.handle("work_items_read", {"after_rev": 0})
 

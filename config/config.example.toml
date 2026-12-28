@@ -136,7 +136,7 @@ replace = []
 remove = []
 [queues.work_history.schema]
 item = {type = "string", max = 35, required = true}
-ordinal = {type = "integer", min = 1, max = 257, required = true}
+ordinal = {type = "integer", min = 1, required = true}
 record = {type = "string", max = 131593, required = true}
 # Optional top-level event field, stored outside record. See docs/configuration.md.
 status = {type = "string", max = 7, values = ["open", "doing", "blocked", "done", "dropped"]}
@@ -208,7 +208,7 @@ query_live_indexes = ["wait_event"]
 kind = {type = "string", values = ["ci", "ci_cancelled", "publication_recorded", "publication_outcome", "proposal_merged"], required = true}
 work_item = {type = "string", max = 35, required = true}
 wait_event = {type = "id", required = true}
-wait_rev = {type = "integer", min = 1, max = 256, required = true}
+wait_rev = {type = "integer", min = 1, required = true}
 holder = {type = "principal", required = true}
 wait_digest = {type = "digest", required = true}
 source_digest = {type = "digest", required = true}

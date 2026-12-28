@@ -304,7 +304,6 @@ def prepare(consumer, selected, project, role_name, effective, *, role):
         if attempts == limit:
             break
         if (item['status'] != 'blocked' or item['holder'] != role_name
-                or item['rev'] == work_history.MAX_REVISIONS
                 or (item.get('wait') or {}).get('kind') not in kinds):
             continue
         try:

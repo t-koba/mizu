@@ -430,12 +430,11 @@ configuration loading. Neither setting grants the other, and a missing grant
 or allowlist membership produces a specific refusal. No role in the example
 configuration has the capability.
 
-Arguments are `id` (35 characters), `expected_rev` (integer >= 1), and `reason`
-(nonblank, 1–4000 characters); unknown fields, including actor and policy, are
-refused. Only the exact current `done` revision may reopen. Revisions above
-252 refuse for headroom: the four strict reopen/claim/bind/close revisions
-must fit under the unchanged revision-256 ceiling. Stale CAS requires a fresh
-read, not an automatic retry.
+Arguments are `id` (35 characters), `expected_rev` (positive integer), and
+`reason` (nonblank, 1–4000 characters); unknown fields, including actor and
+policy, are refused. Only the exact current `done` revision may reopen. There
+is no revision-count ceiling or reserved headroom; stale CAS still requires a
+fresh read, not an automatic retry.
 
 The append preserves identity, scope and immutable history, clears the holder,
 wait, active delivery and all completion/snapshot evidence, and records the
@@ -2019,7 +2018,7 @@ tool boundary, never the meaning of a message or the outcome of work.
 | `vcs_request` | Request CI for a published commit, named by `branch` (its current published head), by `publication_id`, or by the `snapshot_id` whose code has exactly one recorded publication. Requires this role capability and an operator-declared host-only `[drivers.ci_dispatch]` (host-writable `observation_queue`, no `roles`), not a separate human approval. An operation-only driver without a queue cannot release a CI wait and is refused before reservation or invocation. The normalized per-workflow outcomes are also exposed through that queue; it is a bounded projection, not authority for retry or wait settlement. A refusal before dispatch (`pre_dispatch_refusal`) also reports the branch's latest recorded publication under `latest_publication` (`publication_id`, `published_sha`, and `snapshot_id` when recorded), so a retry on the current head needs no extra status read |
 | `research_read`, `research` | Read and replace this role's bounded current research-state record |
 | `materialize`, `command_evidence_read`, `experiment_evidence_read`, `result_read` | Apply digest-bound offline inputs and read exact retained command, experiment or tool-result evidence |
-| `work_items_read` | Read an open-item page (optional cursor up to 128 characters; limit 1-100, default 25), a closed-item page over `done`/`dropped` items (`closed=true`, narrowed by `status`, `origin`, `closed_after` and `closed_before`; no `after_rev`), or one exact seeded item by ID in any status, including terminal states, with paged immutable history (`after_rev` exclusive 0-256, default 0; limit 1-100, default 25). Closed-page `total` counts all rows after filters; each response is capped at 1 MiB and is a fresh live view, not a frozen snapshot. This read grant does not imply transition authority |
+| `work_items_read` | Read an open-item page (optional cursor up to 128 characters; limit 1-100, default 25), a closed-item page over `done`/`dropped` items (`closed=true`, narrowed by `status`, `origin`, `closed_after` and `closed_before`; no `after_rev`), or one exact seeded item by ID in any status, including terminal states, with paged immutable history (`after_rev` exclusive nonnegative integer, default 0; it must not exceed the current revision; limit 1-100, default 25). Closed-page `total` counts all rows after filters; each response is capped at 1 MiB and is a fresh live view, not a frozen snapshot. This read grant does not imply transition authority |
 | `work_items_create`, `work_items_transition`, `work_items_reopen`, `work_order` | Create immutable seeds, append CAS transitions, audited reopening, record the writer's ordered plan |
 | `input_history` | Opt-in private exact-input history: persist this role's final Mizu unit prompts, Mizu-owned adapter context/tool schemas, and final model-facing declared-tool results under host-owned `sessions/<role>/input-history/`, and expose `mizu_input_history_list` / `mizu_input_history_read` for the same role only. Without this grant nothing is persisted and no history tool is offered (default-off) |
 
@@ -2825,8 +2824,9 @@ queue requires both the host-produced `work_wait_results`
 queue and host acknowledgement queue with the shipped exact result fields,
 `wait_event` indexes, exactly one named role for both read and wake, `until_ack = true`, and
 removal binding and no replacement. The result schema must accept every
-result kind, 35-character work IDs, revisions 1–256 and the full 131072-byte
-detail without requiring additional fields. These contracts cover CI, publication-notice,
+result kind, 35-character work IDs, positive unbounded revisions and the full
+131072-byte detail without requiring additional fields. These contracts cover
+CI, publication-notice,
 publisher-outcome and proposal wait delivery; removing or weakening them fails
 configuration loading. The result queue's wake role (`worker` in the example)
 receives queued results for its own waits; other holders use direct delivery.
@@ -4497,8 +4497,9 @@ unheld. The immutable `wait_resolution` member records `wait_rev`, SHA-256
 and `evidence` (exact `snapshot_id`/`code_digest`, plus `publication_id` and
 canonical `receipt_digest` for supersession; for object resolution, immutable
 `event`, canonical `digest`, exact target `rev` and resolving `state`). The
-prior wait digest binds the exact target identity. A work-item proof pins the exact terminal history revision (or retirement
-projection); older stored object proofs remain historical evidence only.
+prior wait digest binds the exact target identity. A work-item proof pins the
+exact terminal history revision; older stored object proofs remain historical
+evidence only.
 Replay does not consult the current target decision/status or answer catalog,
 so later revisions, additional answers and dropped-to-done corrections do not
 revoke an earlier valid resolution. Item identity is the enclosing

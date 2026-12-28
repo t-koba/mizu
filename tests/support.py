@@ -176,21 +176,8 @@ def history_fingerprint(project):
             for path in root.rglob("*") if path.is_file()}
 
 
-def extend_history(store, item, template):
-    """Alternate open/doing until one revision below exhaustion, then reindex."""
-    from mizu_development.work_history import MAX_REVISIONS
-    previous = template["status"]
-    for rev in range(template["rev"] + 1, MAX_REVISIONS):
-        status = "open" if previous == "doing" else "doing"
-        store._append_history(item, rev, {**template, "rev": rev, "status": status,
-                              "holder": "worker" if status == "doing" else None,
-                              "transition": {"from": previous, "to": status}})
-        previous = status
-    forget_work_view(store.root)
-
-
 def history_record(project, item_id, ordinal):
-    """Read an immutable slot without replay or recovery (seed 1, retirement 257)."""
+    """Read one immutable history slot without replay or recovery."""
     return project.work_items._history_record(item_id, ordinal)
 
 

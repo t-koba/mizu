@@ -678,8 +678,6 @@ class CollectionTests(RetentionFixture):
                                       newest["publication_id"]})
         self.assertNotIn(middle["publication_id"], self.ids())
 
-    @patch("mizu_development.work_history.MAX_REVISIONS", 2)
-    @patch("mizu_development.work_queue_store.MAX_REVISIONS", 2)
     def test_retired_publication_wait_pins_history_not_pending_ancestry(self):
         from mizu_development.publication_retention import work_snapshot_roots
 

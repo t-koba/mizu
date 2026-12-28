@@ -18,7 +18,6 @@ from mizu.fs import DIGEST, canonical, digest, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore
 from mizu_development.publication import Publication
 from mizu.shared_records import RECEIPT_BYTES, KindPolicy, SharedRecords
-from mizu_development.work_history import MAX_REVISIONS
 from mizu_development import lifecycle, wait_delivery
 from mizu_development import vcs
 from mizu_development import vcs_responses
@@ -147,7 +146,7 @@ def _record_id(item):
 
 def _validate(subject, payload):
     if (set(subject) != {"work_item", "rev", "holder"}
-            or type(subject["rev"]) is not int or not 1 <= subject["rev"] <= MAX_REVISIONS
+            or type(subject["rev"]) is not int or subject["rev"] < 1
             or set(payload) != {"kind", "trust", "work_item", "rev", "holder", "wait", "state"}
             or payload["kind"] != KIND or payload["state"] != "merged"
             or payload["trust"] != "external-untrusted"

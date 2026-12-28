@@ -989,25 +989,6 @@ class CiWaitTests(CiWaitFixture):
         self.assert_ack_denied(old)
         self.assertEqual(self.store.current(current["id"]), current)
 
-    def test_exact_exhausted_retirement_replays_missed_ci_cleanup(self):
-        # Exercise the real exhaustion path with a short, validated chain.
-        with patch("mizu_development.work_history.MAX_REVISIONS", 3), \
-            patch("mizu_development.work_queue_store.MAX_REVISIONS", 3):
-            current, _, _, old_envelope, old_receipt = self.interrupted_ci_supersession()
-            _, envelope, receipt = self.receipted_wait()
-            retire = {"expected_rev": 3, "status": "dropped", "actor": "worker", "reason": "Exhausted"}
-            with patch.object(ci_waits, "retire_waiter", side_effect=OSError("interrupted after retirement")):
-                with self.assertRaisesRegex(OSError, "interrupted after retirement"):
-                    self.store.transition(current["id"], **retire)
-            retired = self.store.get(current["id"])
-            self.assertEqual(retired["status"], "dropped")
-            paths = (old_envelope, old_receipt, envelope, receipt)
-            self.assertTrue(all(path.is_file() for path in paths))
-            with self.assertRaisesRegex(Denied, "conflicts with the committed request"):
-                self.store.transition(current["id"], **{**retire, "reason": "Different request"})
-            self.assertTrue(all(path.is_file() for path in paths))
-            self.assertEqual(self.store.transition(current["id"], **retire), retired)
-            self.assertFalse(any(path.exists() for path in paths))
 
     def test_registration_rollback_and_retry_through_supersession(self):
         item = self.block()

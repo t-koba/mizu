@@ -128,20 +128,15 @@ class WaitResultShape(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 validate_result(altered, wait_event(), holder=WORKER)
 
-    def test_revision_ceiling_boundaries(self):
-        with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-            from mizu_development import work_records
-        self.assertEqual(work_records.MAX_REVISIONS, 256)
-        event = wait_event(rev=work_records.MAX_REVISIONS)
+    def test_wait_result_accepts_revisions_above_the_old_lifecycle_limit(self):
+        event = wait_event(rev=1000)
         result = build(event=event)
-        self.assertEqual(result["body"]["wait_rev"], work_records.MAX_REVISIONS)
+        self.assertEqual(result["body"]["wait_rev"], 1000)
         self.assertEqual(validate_result(envelope(result), event, holder=WORKER),
                          {"publication_id": PUBLICATION})
-        with self.assertRaises(ValueError):
-            build(event=wait_event(rev=work_records.MAX_REVISIONS + 1))
 
     def test_bounds_and_types(self):
-        for rev in (0, 257, True, "1"):
+        for rev in (0, True, "1"):
             with self.subTest(rev=rev), self.assertRaises(ValueError):
                 build(event=wait_event(rev=rev))
         for holder in ("worker", "role:*", "role:UPPER"):
@@ -199,7 +194,7 @@ class DeclaredWaitResults(unittest.TestCase):
             "observed_at": "instant", "detail": "string",
         })
         self.assertEqual((queue.fields["work_item"].max, queue.fields["detail"].max), (35, MAX_DETAIL))
-        self.assertEqual((queue.fields["wait_rev"].min, queue.fields["wait_rev"].max), (1, 256))
+        self.assertEqual((queue.fields["wait_rev"].min, queue.fields["wait_rev"].max), (1, None))
         self.assertEqual(queue.ack_queue, ACK_QUEUE)
         ack = self.queues[queue.ack_queue]
         self.assertEqual((ack.wake, ack.retain_days, ack.query_indexes), ((), 0, ("ack_token", "source_id")))

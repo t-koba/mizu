@@ -305,7 +305,7 @@ receipt bindings; unresolved receipt effects are never replayed.
 
 ### Wait delivery retirement
 
-After a work-item revision or exhaustion sidecar commits, the writer retires
+After a work-item revision commits, the writer retires
 superseded `ci.wait` and `proposal.wait` deliveries. For proposal merges the
 host checks the complete envelope against the exact historical wait; only a
 current wait needs that observation for readiness. A durable native queue
@@ -319,10 +319,9 @@ source. A later publisher outcome can suppress new publication notices without
 invalidating the exact receipt binding needed to retire an old notice. Missing
 or ambiguous proof retains the affected copy. If interrupted,
 a later transition or stale CAS retries cleanup of older waiters using only
-that item's validated history. The stale CAS still appends no revision. An exact
-exhaustion-retirement retry also retries cleanup of the waiter superseded by
-the sidecar, without rewriting it. The writer validates each exact projection
-against its old wait evidence. When no registered manifest pins it,
+that item's validated history. A stale CAS still appends no revision. The
+writer validates each exact projection against its old wait evidence. When no
+registered manifest pins it,
 the writer removes its sole holder acknowledgement receipt, if any, before
 removing the envelope. Acknowledgement alone cannot authorize removal, and stale
 acknowledgement tokens remain invalid even while a manifest pins the envelope.

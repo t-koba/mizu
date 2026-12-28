@@ -175,30 +175,22 @@ class CompletionReopenTests(Fixture):
                 self.reopen(item)
             self.assertEqual(self.store.current(item['id']), item)
 
-    def test_real_revision_boundaries_preserve_existing_ceiling(self):
-        # 252 is the last completion with room for reopen, bind and finish;
-        # 253 is the first refusal, so later revisions repeat the same guard.
-        snapshot = self.snapshot('Reopen boundary')
-        for source_rev in (252, 253):
-            seed = self.seed()
-            template = self.change(self.change(seed, 'doing'), 'doing', snapshot_id=snapshot['id'])
-            # Seed ordinary middle revisions without per-record fsync; the
-            # boundary closures, reopening and refusal still use real CAS writes.
-            fill_history(self.project.work_items, template, source_rev)
-            previous = history_record(self.project, seed['id'], source_rev - 1)
-            done = self.change(previous, 'done', snapshot_id=snapshot['id'])
-            if source_rev == 253:
-                before = [history_record(self.project, seed['id'], rev)
-                          for rev in range(1, done['rev'] + 1)]
-                with self.assertRaisesRegex(Denied, 'headroom'):
-                    self.reopen(done)
-                self.assertEqual([history_record(self.project, seed['id'], rev)
-                                  for rev in range(1, done['rev'] + 1)], before)
-                self.assertEqual(self.store.current(seed['id']), done)
-                continue
-            opened = self.reopen(done)
-            bound = self.change(self.change(opened, 'doing'), 'doing', snapshot_id=snapshot['id'])
-            self.assertEqual(self.change(bound, 'done', snapshot_id=snapshot['id'])['rev'], 256)
+    def test_long_history_can_reopen_and_close_again(self):
+        snapshot = self.snapshot('Reopen after a long history')
+        seed = self.seed()
+        template = self.change(self.change(seed, 'doing'), 'doing', snapshot_id=snapshot['id'])
+        fill_history(self.project.work_items, template, 301)
+        before_claim = history_record(self.project, seed['id'], 300)
+        claimed = self.change(before_claim, 'doing')
+        done = self.change(claimed, 'done', snapshot_id=snapshot['id'])
+        opened = self.reopen(done)
+        reclaimed = self.change(opened, 'doing')
+        rebound = self.change(reclaimed, 'doing', snapshot_id=snapshot['id'])
+        closed = self.change(rebound, 'done', snapshot_id=snapshot['id'])
+
+        self.assertEqual((done['rev'], opened['rev'], closed['rev']), (302, 303, 306))
+        self.assertEqual(self.store.current(seed['id']), closed)
+        self.assertTrue(self.store.audit()['consistent'])
 
     def test_replay_rejects_tampered_marker_and_uncleared_state(self):
         self.configure(HOLDER_ATTESTATION)

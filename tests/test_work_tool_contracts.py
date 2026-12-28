@@ -1,4 +1,5 @@
 """Deployment narrowing must survive both dispatch paths."""
+import json
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -11,6 +12,14 @@ from mizu_development import work_protocol
 
 
 class WorkToolContracts(Fixture):
+    def test_work_item_revision_inputs_have_no_ceiling(self):
+        for op, field in (("work_items_read", "after_rev"),
+                          ("work_items_reopen", "expected_rev"),
+                          ("work_items_transition", "expected_rev")):
+            schema = json.loads(work_protocol.TOOLS[op][1])
+            with self.subTest(op=op):
+                self.assertNotIn("maximum", schema["properties"][field])
+
     def test_source_and_narrowing(self):
         text = self.file.read_text()
         start = text.index('[work_tools]')
@@ -37,7 +46,9 @@ class WorkToolContracts(Fixture):
                 load(self.file)
         route = text[queue_start:queue_end]
         for old, new in (('read = [', 'read = ["role:reviewer", '),
-                         ('max = 256', 'max = 2'), ('kind = {', 'kind = {max = 2, '),
+                         ('wait_rev = {type = "integer", min = 1, required = true}',
+                          'wait_rev = {type = "integer", min = 1, max = 2, required = true}'),
+                         ('kind = {', 'kind = {max = 2, '),
                          ('detail = {', 'extra = {type = "id", required = true}\ndetail = {')):
             self.file.write_text(text[:queue_start] + route.replace(old, new, 1) + text[queue_end:])
             with self.subTest(narrowing=new), self.assertRaisesRegex(ConfigError, 'work_wait_results'):

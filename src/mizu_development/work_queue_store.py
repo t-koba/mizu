@@ -22,9 +22,9 @@ from mizu.config import wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest, identifier, lock, record_lock, reuse_owned_locks
 from mizu.kernel import QueueStore
-from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
-                             MAX_REVISIONS, WorkItems, _event_bound, _history_decl, _link,
-                             _pointer, _predecessors, history_id, replay_settings)
+from mizu_development.work_history import (HISTORY_QUEUE, MAX_PROJECTION_BYTES, WorkItems,
+                             _event_bound, _history_decl, _link, _pointer, _predecessors,
+                             history_id, replay_settings)
 from mizu_development import (ci_dispatch, closed_index, creation, history_fields, lifecycle, notices, open_pages, waits,
                               work_bounds, work_current_view, work_notices, work_rows)
 from mizu_development.wait_resolutions import reduce_message
@@ -82,17 +82,11 @@ class QueueWorkStore(WorkItems):
         """
         return HISTORY_QUEUE, self.change_head()
 
-    def history(self, item_id, *, retirement=None, verify_snapshots=True):
-        """Each validated revision of one item, from its own history chain.
-
-        The chain walk reads the history queue alone; the replay
-        and retirement binding are the writer's own routine, so reads
-        and writes validate identically.
-        """
+    def history(self, item_id, *, verify_snapshots=True):
+        """Each validated revision of one item, from its own history chain."""
         revisions = self._history_revisions(item_id)
         yield from self._iter_chain(item_id, history_revisions=revisions,
-                                          retirement=retirement,
-                                          verify_snapshots=verify_snapshots)
+                                    verify_snapshots=verify_snapshots)
 
     def change_row(self, item_id):
         """(item, doing start) of one item, read from that item's own history.
@@ -301,34 +295,23 @@ class QueueWorkStore(WorkItems):
             yield
 
     def _transition_hints(self, item_id: str):
-        """Peek once for CI reachability and whether to skip implicit binding.
-
-        A binding hint may only disable synthetic steps. The locked completion
-        still requires and validates the exact binding. For the CI hint,
-        ``None`` means the durable index could not be verified; an empty
-        mapping means the target is not a held CI waiter. Otherwise the
-        mapping holds one exact wait identity and its answer, where ``None``
-        is a legitimate still-pending result from an adapter query.
-        """
+        """Peek once for CI reachability; locked liveness checks the exact wait."""
         from mizu_development import ci_waits
         bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
         try:
             item = self._head_record(item_id, verify_snapshots=False)
         except bounded:
-            return None, False
-        bound = item.get("delivery") is not None
+            return None
         wait = item.get("wait")
         if (item.get("status") not in lifecycle.HOLDING
                 or not isinstance(wait, dict)
                 or wait.get("kind") not in ("ci", "publication_ci")):
-            return {}, bound
+            return {}
         try:
             reason = ci_waits.unreachable(self, item)
         except (*bounded, KeyError):
-            # An unanswered adapter keeps the wait pending; only an
-            # unverifiable index may justify refusing a held CI waiter.
             reason = None
-        return {waits.ci_wait_identity(item): reason}, bound
+        return {waits.ci_wait_identity(item): reason}
 
     def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
         """Run one userland-built successor against the locked head and append it.
@@ -356,9 +339,8 @@ class QueueWorkStore(WorkItems):
         with publication, commit:
             self._append_history(previous["id"], ordinal, message)
 
-    def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None,
-                        bind_steps=None):
-        """Build against locked exact history, validate and append one successor."""
+    def _transition_cas(self, item_id, expected_rev, build, *, publication, bind_steps=None):
+        """Build against locked exact history, validate and append each successor."""
         from mizu_development import ci_waits, proposal_waits
 
         def retire_waiter(item):
@@ -366,65 +348,44 @@ class QueueWorkStore(WorkItems):
             if kind in ci_waits.KINDS:
                 ci_waits.retire_waiter(self, item)
             elif kind == proposal_waits.KIND:
-                # Never turn a committed transition into a failed CAS. The
-                # validated history names this exact source for retry.
                 with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
                     proposal_waits.retire_source(self, item)
 
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
-        # Only the target peek may query CI. Locked liveness checks its identity.
-        ci_unreachable, bound = self._transition_hints(item_id)
-        if bound:
-            bind_steps = None
+        ci_unreachable = self._transition_hints(item_id)
         guard = (lock(self.snapshots.root / "locks" / "publication.lock")
                  if publication or bind_steps is not None else contextlib.nullcontext())
         with guard, record_lock(self.root):
-            commit = self.committing([item_id])  # recover pending history before reading
+            commit = self.committing([item_id])
             work_notices.recover_locked(self)
             superseded_waits = []
-            if expected_rev == MAX_REVISIONS:
-                if retirement is None:
-                    raise Denied("Transition requires explicit retirement")
-                request = retirement(expected_rev)
-                state = {}
-                for current in self._iter_chain(item_id, retirement=state, superseded_waits=superseded_waits):
-                    pass
-                message, record = lifecycle.retire(current, request, state)
-                if state["record"] is None:
-                    self._append_transition(current, record, commit, HISTORY_RETIREMENT_ORDINAL, message)
-            else:
-                blocked_waiter = {}
-                current, _, _ = self._current_hold(
-                    item_id, blocked_waiter=blocked_waiter,
-                    superseded_waits=superseded_waits)
-                if current["rev"] != expected_rev:
-                    for waiter in superseded_waits:
-                        retire_waiter(waiter)
-                    raise Denied("Work item changed; re-read before transitioning")
-                # Plan and validate every sequenced record against the
-                # locked head before appending any of them, so a refused
-                # later step appends nothing.
-                planned = []
-                previous = current
-                prefix = bind_steps(current) if bind_steps is not None else ()
-                if expected_rev + len(prefix) + 1 > MAX_REVISIONS:
-                    prefix = ()  # Ordinary completion reports the missing binding.
-                for offset, step in enumerate((*prefix, build)):
-                    message = step(previous)
-                    record = reduce_message(message, lambda previous=previous: previous,
-                                            item_id, expected_rev + 1 + offset)
-                    planned.append((previous, message, record))
-                    previous = record
-                lifecycle.check_blocked_liveness(
-                    self, current, blocked_waiter, ci_unreachable,
-                    status=planned[-1][2]["status"], reason=planned[-1][2]["reason"])
-                for previous, _message, record in planned:
-                    self._validate_record(previous, record)
-                for index, (previous, message, record) in enumerate(planned):
-                    if index:  # Each queue intent context is single-use.
-                        commit = self.committing([item_id])
-                    self._append_transition(previous, record, commit, record["rev"], message)
+            blocked_waiter = {}
+            current, _, _ = self._current_hold(
+                item_id, blocked_waiter=blocked_waiter,
+                superseded_waits=superseded_waits)
+            if current["rev"] != expected_rev:
+                for waiter in superseded_waits:
+                    retire_waiter(waiter)
+                raise Denied("Work item changed; re-read before transitioning")
+            planned = []
+            previous = current
+            prefix = bind_steps(current) if bind_steps is not None else ()
+            for offset, step in enumerate((*prefix, build)):
+                message = step(previous)
+                record = reduce_message(message, lambda previous=previous: previous,
+                                        item_id, expected_rev + 1 + offset)
+                planned.append((previous, message, record))
+                previous = record
+            lifecycle.check_blocked_liveness(
+                self, current, blocked_waiter, ci_unreachable,
+                status=planned[-1][2]["status"], reason=planned[-1][2]["reason"])
+            for previous, _message, record in planned:
+                self._validate_record(previous, record)
+            for index, (previous, message, record) in enumerate(planned):
+                if index:
+                    commit = self.committing([item_id])
+                self._append_transition(previous, record, commit, record["rev"], message)
             retire_waiter(current)
             for waiter in superseded_waits:
                 retire_waiter(waiter)
@@ -442,16 +403,14 @@ class QueueWorkStore(WorkItems):
         deployment contract. Inline evidence, delivery and snapshot proof
         are independent requirements. A doing-to-doing snapshot_id binds
         delivery; done must match it when both delivery and proof are required.
-        A done call from doing or blocked with no binding yet plans the
-        intermediate claim/binding revision(s) and the done revision
-        together in this one call: every record is built and validated
-        against the locked head before any append, so a validation
-        refusal appends nothing. The synthetic claim/binding revisions
-        make the caller the holder, exactly as the explicit calls would;
-        a contract requiring the holder still refuses a caller who is
-        not the original holder, before anything is planned. An existing
-        binding is never replaced implicitly, so a done snapshot
-        differing from it is still refused. Only an I/O failure between
+        A done call from doing or blocked with a required snapshot plans
+        the exact delivery binding and done revisions together when the
+        current binding differs, including replacement of an older binding.
+        Every record is built and validated against the locked head before
+        any append, so a validation refusal appends nothing. Synthetic
+        claim/binding revisions make the caller the holder, exactly as
+        explicit calls would; a holder-required contract still refuses a
+        caller who is not the current holder. Only an I/O failure between
         the appends themselves can leave the intermediate revisions
         committed; a retry of done then succeeds.
         Binding, snapshot-only proof and published waits validate retained
@@ -464,12 +423,12 @@ class QueueWorkStore(WorkItems):
         transitions never carry wait-resolution proof; automatic reopening
         lives only in the shipped development wait policy.
         """
-        build, publication, retirement, bind_steps = lifecycle.manual(
+        build, publication, bind_steps = lifecycle.manual(
             self, item_id, status=status, actor=actor, reason=reason, wait=wait,
             snapshot_id=snapshot_id, scope=scope,
             source_refs=source_refs, evidence=evidence)
         return self._transition_cas(item_id, expected_rev, build, publication=publication,
-                                    retirement=retirement, bind_steps=bind_steps)
+                                    bind_steps=bind_steps)
 
     def audit(self, *, repair=False):
         """Replay every chain strictly and report corruption.

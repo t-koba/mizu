@@ -8,7 +8,7 @@ import stat
 from collections.abc import Callable, Mapping
 from functools import partial
 
-from mizu_development import lifecycle, work_records
+from mizu_development import lifecycle
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu_development import vcs
 from mizu_development import vcs_responses
@@ -90,11 +90,12 @@ def validate_queues(queues, roles):
     if (set(fields["kind"].values) != kinds or fields["work_item"].values or fields["detail"].values
             or fields["detail"].max is None or fields["detail"].max < MAX_DETAIL):
         raise ConfigError("work_wait_results kind or detail bounds do not match the result contract")
+    if fields["wait_rev"].max is not None:
+        raise ConfigError("work_wait_results must accept unbounded positive revisions")
     try:
         fields["kind"].validate(max(kinds, key=len))
         fields["work_item"].validate("wi_" + "0" * 32)
         fields["wait_rev"].validate(1)
-        fields["wait_rev"].validate(work_records.MAX_REVISIONS)
     except Denied as exc:
         raise ConfigError(f"work_wait_results cannot represent a producer value: {exc}") from exc
 
@@ -215,7 +216,7 @@ def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
     rev = record.get("rev")
     wait = record.get("wait")
     if (not isinstance(item, str) or not _ITEM.fullmatch(item)
-            or type(ordinal) is not int or not 1 <= ordinal <= work_records.MAX_REVISIONS
+            or type(ordinal) is not int or ordinal < 1
             or event.get("id") != history_id(item, ordinal)
             or record.get("id") != item or rev != ordinal
             or type(rev) is not int or record.get("status") not in ("blocked", "doing")
@@ -773,7 +774,7 @@ def _native_history_event(project, item_id: str, record: dict) -> dict:
     from .work_history import history_id
 
     revision = record.get("rev")
-    if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
+    if type(revision) is not int or revision < 1:
         raise ValueError("invalid native work-history revision")
     identifier = history_id(item_id, revision)
     row = project.kernel_queues.message(identifier, "host")
@@ -798,7 +799,7 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
     item_id, revision = item.get("id"), item.get("rev")
     if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
         raise ValueError("wait result has no exact work-item id")
-    if type(revision) is not int or not 1 <= revision <= work_records.MAX_REVISIONS:
+    if type(revision) is not int or revision < 1:
         raise ValueError("wait result has no exact work revision")
     rows = []
     with record_lock(project.root):

@@ -62,7 +62,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(history.fields["ordinal"].type, "integer")
         self.assertTrue(history.fields["ordinal"].required)
         self.assertEqual(history.fields["ordinal"].min, 1)
-        self.assertEqual(history.fields["ordinal"].max, 257)
+        self.assertIsNone(history.fields["ordinal"].max)
         self.assertEqual(history.fields["record"].type, "string")
         self.assertTrue(history.fields["record"].required)
         self.assertEqual(history.fields["record"].max, 131593)

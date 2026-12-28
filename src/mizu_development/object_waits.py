@@ -108,16 +108,13 @@ def validate(store, wait, holder, proof):
         raise Denied('Work-item resolution identity/state mismatch')
     # Stop at the selected immutable revision: later dropped-to-done
     # corrections neither revoke nor replace the old terminal proof.
-    from mizu_development.work_history import MAX_REVISIONS
-    record = None
     with reading(subject['id']):
-        for candidate in store.history(subject['id']):
-            if candidate['rev'] == rev:
-                record = candidate
-                break
-    if rev == MAX_REVISIONS and state == 'dropped' and record and record['status'] != 'dropped':
-        record = target(store, subject['id'])  # immutable retirement sidecar
-    if record is None or (record['rev'], record['status']) != (rev, state):
+        record = store._history_record(subject['id'], rev)
+        if record is not None and rev == 1:
+            record = store._seed(subject['id'])
+    if (not isinstance(record, dict) or record.get('id') != subject['id']
+            or type(record.get('rev')) is not int or record['rev'] != rev
+            or record.get('status') != state):
         raise Denied('Work-item resolution revision/state mismatch')
     if digest(canonical(record)) != proof['digest']:
         raise Denied('Object resolution digest mismatch')

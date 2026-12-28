@@ -3,13 +3,12 @@
 Seeds are immutable creation records in the durable ``work_history`` queue
 (ordinal 1): a ``direct`` record created by a role (its ID is bound to the
 actor and idempotency key), or an ``imported`` record written by host
-tooling. Reads follow an item's own chain, so their cost is proportional to
-that item's history; pages share a derived view of the current entries
-(:mod:`mizu_development.work_current_view`). Full-chain validation runs when a
-record is written and when a chain is replayed, including in
-:meth:`WorkItems.audit`. Hold ages and wait liveness are computed from current
-records on every read. An item's origin is an opaque reference and is never
-interpreted. Writes are owned by
+tooling. Point reads and open/closed pages use a derived current view
+(:mod:`mizu_development.work_current_view`); by-ID history pages read only the
+requested deterministic slots. Full-chain validation runs when a record is
+written, when the view is rebuilt and in :meth:`WorkItems.audit`. Hold ages and
+wait liveness are computed from current records on every read. An item's origin
+is an opaque reference and is never interpreted. Writes are owned by
 :class:`mizu_development.work_queue_store.QueueWorkStore`.
 """
 from __future__ import annotations
@@ -17,7 +16,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime as dt
-import hashlib
 import json
 import stat
 from pathlib import Path
@@ -31,18 +29,15 @@ from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock, path_present,
                  can_reuse_lock, shared_lock)
 from mizu.kernel import Queue, QueueField, QueueStore
 
-from .work_records import MAX_REVISIONS
-
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
 open_placeholders = ",".join("?" * len(lifecycle.OPEN_STATUSES))
 
 HISTORY_QUEUE = "work_history"
 HISTORY_DOMAIN = "work-history-v1"
-HISTORY_RETIREMENT_ORDINAL = 257
 _HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replace=(), fields={
     "item": QueueField("item", "string", required=True, max=35),
-    "ordinal": QueueField("ordinal", "integer", required=True, min=1, max=HISTORY_RETIREMENT_ORDINAL),
+    "ordinal": QueueField("ordinal", "integer", required=True, min=1),
     "record": QueueField("record", "string", required=True, max=MAX_EVENT_BYTES)})
 _HISTORY_MAX_DECL = dataclasses.replace(
     _HISTORY_DECL, fields={**_HISTORY_DECL.fields, **history_fields.SUPPORTED})
@@ -52,7 +47,7 @@ def history_id(item_id: str, ordinal: int) -> str:
     """Deterministic domain-separated queue id for one item and ordinal."""
     if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
         raise Denied("Invalid work-item ID")
-    if type(ordinal) is not int or not 1 <= ordinal <= HISTORY_RETIREMENT_ORDINAL:
+    if type(ordinal) is not int or ordinal < 1:
         raise Denied("Invalid work-item history ordinal")
     return digest(canonical([HISTORY_DOMAIN, item_id, ordinal]))[:32]
 
@@ -109,8 +104,7 @@ def _check_source(root, queues) -> bool:
 def _predecessors(item_id, ordinal):
     if ordinal == 1:
         return []
-    previous = MAX_REVISIONS if ordinal == HISTORY_RETIREMENT_ORDINAL else ordinal - 1
-    return [history_id(item_id, previous)]
+    return [history_id(item_id, ordinal - 1)]
 
 
 def _pointer(store, hid):
@@ -173,7 +167,7 @@ def _history_get(root, queues, item_id, ordinal, prior):
         store._check_history_intent(HISTORY_QUEUE)
         for previous in _predecessors(item_id, ordinal):
             store._check_expected_tail(HISTORY_QUEUE, previous)
-    elif ordinal not in (1, HISTORY_RETIREMENT_ORDINAL):
+    elif ordinal != 1:
         def predecessor():
             return prior if prior is not None else _record(store, item_id, ordinal - 1)
         expanded = reduce_message(record, predecessor, item_id, ordinal)
@@ -213,8 +207,7 @@ def _queue_inventory(store, *, name_limit=None):
         previous = 0
         ordinals = sorted(slots)
         for index, ordinal in enumerate(ordinals, 1):
-            expected = HISTORY_RETIREMENT_ORDINAL if index == MAX_REVISIONS + 1 else index
-            if index > MAX_REVISIONS + 1 or ordinal != expected or slots[ordinal] <= previous:
+            if ordinal != index or slots[ordinal] <= previous:
                 raise Denied("Gapped or unordered work-item history")
             previous = slots[ordinal]
     return found
@@ -314,8 +307,7 @@ class WorkItems:
     def revision_sets(self, *, name_limit: int | None = None):
         """Inventory physical coverage now; each chain replay validates its own seed."""
         inventory = history_inventory(self.root, self.queues, name_limit=name_limit)
-        return ((key, set(inventory[key]) - {1, HISTORY_RETIREMENT_ORDINAL})
-                for key in sorted(inventory))
+        return ((key, set(inventory[key]) - {1}) for key in sorted(inventory))
 
     def _seed(self, item_id: str) -> dict:
         if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
@@ -354,17 +346,17 @@ class WorkItems:
         revisions = set()
         if prefix or seq > head:
             raise Denied("Invalid work-item history boundary")
-        for index in range(2, MAX_REVISIONS + 2):
-            ordinal = index if index <= MAX_REVISIONS else HISTORY_RETIREMENT_ORDINAL
+        ordinal = 2
+        while True:
             successor = history_id(item_id, ordinal)
             following = _pointer(store, successor)
             if following is None:
                 break
             if not seq < following <= head:
                 raise Denied("Unordered work-item history")
-            if ordinal != HISTORY_RETIREMENT_ORDINAL:
-                revisions.add(ordinal)
+            revisions.add(ordinal)
             seq, hid = following, successor
+            ordinal += 1
         store._check_expected_tail(HISTORY_QUEUE, hid)
         return revisions
 
@@ -372,20 +364,12 @@ class WorkItems:
         from mizu.acceptance import get
         return get(self.root, receipt_id, deployment=self.snapshots.codec)
 
-    def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
+    def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET,
                     verify_snapshots: bool = True, superseded_waits=None, seed=None):
         if history_revisions is _HISTORY_UNSET:
             history_revisions = self._history_revisions(item_id)
-        chain_hash = hashlib.sha256()
-        for current in self._validated_revisions(item_id, history_revisions, verify_snapshots,
-                                                 superseded_waits, seed=seed):
-            chain_hash.update(canonical(current) + b"\n")
-            yield current
-        chain_sha256 = chain_hash.hexdigest()
-        terminal = self._history_record(item_id, HISTORY_RETIREMENT_ORDINAL)
-        head = lifecycle.replay_retirement(current, terminal, chain_sha256)
-        if retirement is not None:
-            retirement.update(chain_sha256=chain_sha256, record=terminal, head=head)
+        yield from self._validated_revisions(item_id, history_revisions, verify_snapshots,
+                                             superseded_waits, seed=seed)
 
     def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_waits, *, seed=None):
         # The ledger already validated this exact creation record; reuse it
@@ -416,23 +400,19 @@ class WorkItems:
                       seed=None) -> tuple:
         since = None
         current = None
-        retirement = {}
-        for current in self._iter_chain(item_id, history_revisions=history_revisions, retirement=retirement,
+        for current in self._iter_chain(item_id, history_revisions=history_revisions,
                                         verify_snapshots=verify_snapshots, superseded_waits=superseded_waits,
                                         seed=seed):
             if blocked_waiter is not None:
-                if current["status"] == "open":
+                if current["status"] in ("open", "blocked"):
                     blocked_waiter.clear()
-                elif current["status"] == "blocked":
-                    blocked_waiter.clear()
-                    blocked_waiter.update(current, blocked_since=waits.blocked_since(current))
+                    if current["status"] == "blocked":
+                        blocked_waiter.update(current, blocked_since=waits.blocked_since(current))
             since = lifecycle.doing_start(since, current)
-        terminal = retirement["record"]
-        if (verify_current_delivery and not verify_snapshots and terminal is None
+        if (verify_current_delivery and not verify_snapshots
                 and current["status"] in lifecycle.OPEN_STATUS_ORDER and current.get("delivery") is not None):
             completion.validate_page(self, current)
-        return (retirement["head"],
-                None if terminal else since, waits.blocked_since(current))
+        return current, since, waits.blocked_since(current)
 
     def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False) -> tuple:
         creation = self._creation_record(item_id)
@@ -471,12 +451,11 @@ class WorkItems:
             if item_id in skip:
                 continue
             try:
-                revisions = set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
+                revisions = set(inventory[item_id]) - {1}
                 row = self._ledger_row(item_id, revisions, strict=strict)
                 if with_sequences:
                     # The inventory validated this item's ordinals and their
-                    # sequences under the same stable lock; its maximum is
-                    # the retirement sequence when present, else the head's.
+                    # sequences under the same stable lock; its maximum is the head.
                     yield ("item", row, max(inventory[item_id].values()))
                 else:
                     yield ("item", row)
@@ -493,8 +472,16 @@ class WorkItems:
         return item, since
 
     def current(self, item_id: str) -> dict:
-        """Current record of one item, without locks or writes."""
-        return self._plain(item_id)
+        """Current record from the exact derived view; audit replays the full chain."""
+        current = self.current_details(item_id)[0]
+        if current["status"] in lifecycle.OPEN_STATUS_ORDER and current.get("delivery") is not None:
+            completion.validate_page(self, current)
+        return current
+
+    def current_details(self, item_id: str) -> tuple:
+        """Current record and its derived hold ages for one item."""
+        from mizu_development.work_current_view import current_details
+        return current_details(self, item_id)
 
     def _plain(self, item_id: str) -> dict:
         """Current record of one item, replayed and validated from its history.
@@ -514,9 +501,8 @@ class WorkItems:
             return self._current_hold(item_id, history_revisions=revisions,
                                       verify_snapshots=verify_snapshots)[0]
 
-    def history(self, item_id: str, *, retirement=None, verify_snapshots: bool = True):
-        return self._iter_chain(item_id, retirement=retirement,
-                                verify_snapshots=verify_snapshots)
+    def history(self, item_id: str, *, verify_snapshots: bool = True):
+        return self._iter_chain(item_id, verify_snapshots=verify_snapshots)
 
     def validated_live_heads(self):
         """Yield validated nonterminal heads under queue lock.
@@ -535,12 +521,10 @@ class WorkItems:
                 if self._seed(item_id)["status"] not in lifecycle.OPEN_STATUS_ORDER:
                     continue
             else:
-                if last == HISTORY_RETIREMENT_ORDINAL:
-                    continue
                 record = self._history_record(item_id, last)
                 if record is None or record.get("status") not in lifecycle.OPEN_STATUS_ORDER:
                     continue
-            revisions = set(slots) - {1, HISTORY_RETIREMENT_ORDINAL}
+            revisions = set(slots) - {1}
             head = self._current_hold(item_id, history_revisions=revisions,
                                       verify_snapshots=False)[0]
             if head["status"] in lifecycle.OPEN_STATUS_ORDER:
@@ -555,7 +539,7 @@ class WorkItems:
         """
         with lock(self.root / "locks" / "records.lock"):
             self._recover_history()
-            return self._plain(item_id)
+            return self.current(item_id)
 
 
     def change_head(self) -> int:

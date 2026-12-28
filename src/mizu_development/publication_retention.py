@@ -109,11 +109,9 @@ def work_snapshot_roots(project):
     for item_id, revisions in histories:
         try:
             references = set()
-            retirement: dict = {}
             current = None
             proofs = []
-            for record in store._iter_chain(item_id, history_revisions=revisions,
-                                            retirement=retirement):
+            for record in store._iter_chain(item_id, history_revisions=revisions):
                 evidence = (record.get("wait_resolution") or {}).get("evidence", {})
                 if "snapshot_id" in evidence:
                     references.add(evidence["snapshot_id"])
@@ -132,7 +130,6 @@ def work_snapshot_roots(project):
                         raise Denied("Invalid completed snapshot reference")
                     references.add(snapshot)
                 current = record
-            current = retirement["head"]
             for publication, anchor, delivery in proofs:
                 resolved.setdefault(publication, set()).update((anchor, delivery))
             if wait := _live_wait(current):
@@ -210,14 +207,13 @@ def _work_item_refs(items, policy, candidates):
             remaining -= 1 + len(revisions)  # seed and ordinary revisions
             if remaining < 0:
                 raise Uncertain
-            retirement = {}
-            for current in items._iter_chain(item_id, history_revisions=revisions,
-                                             retirement=retirement):
+            current = None
+            for current in items._iter_chain(item_id, history_revisions=revisions):
                 evidence = (current.get("wait_resolution") or {}).get("evidence")
                 for value in (current.get("wait"), evidence):
                     if isinstance(value, dict) and value.get("publication_id") in candidates:
                         pinned.add(value["publication_id"])
-            if wait := _live_wait(retirement["head"]):
+            if wait := _live_wait(current):
                 anchors.add((wait["branch"], wait["code_digest"], wait["snapshot_id"]))
     except (Busy, *UNCERTAIN) as exc:
         raise Uncertain from exc

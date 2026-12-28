@@ -1241,10 +1241,9 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         self.assertEqual(self.store.get(blocked['id']), blocked)
 
-    def test_exhausted_held_open_can_only_be_retired_by_its_holder(self):
+    def test_long_held_open_item_can_be_dropped_by_its_holder(self):
         item = self.block()
-        # Exact fixture history without quadratic transition API replay.
-        for rev in range(item['rev'] + 1, 256):
+        for rev in range(item['rev'] + 1, 301):
             item = {**item, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Revise scope',
                     'transition': {'from': 'blocked', 'to': 'blocked'}}
             self.store._append_history(item['id'], rev, item)
@@ -1252,13 +1251,14 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
-        self.assertEqual((opened['rev'], opened['status'], opened['holder']), (256, 'open', 'worker'))
+        self.assertEqual((opened['rev'], opened['status'], opened['holder']), (301, 'open', 'worker'))
         self.reconcile()
         with self.assertRaises(Denied):
-            self.store.transition(item['id'], expected_rev=256, status='dropped', actor='reviewer', reason='Cannot take')
-        retired = self.store.transition(item['id'], expected_rev=256, status='dropped', actor='worker', reason='Explicit retirement')
-        self.assertNotIn('wait_resolution', retired)
-        self.assertEqual(retired['status'], 'dropped')
+            self.store.transition(item['id'], expected_rev=301, status='dropped',
+                                  actor='reviewer', reason='Cannot take')
+        dropped = self.store.transition(item['id'], expected_rev=301, status='dropped',
+                                        actor='worker', reason='No longer needed')
+        self.assertEqual((dropped['rev'], dropped['status']), (302, 'dropped'))
 
     def test_resolution_growth_is_exact_and_snapshot_is_a_storage_root(self):
         from mizu.storage import audit

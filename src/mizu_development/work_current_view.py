@@ -35,7 +35,7 @@ from contextlib import closing, contextmanager
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, lock, read_json, write_json
 from mizu.kernel.queues import QueueStore
-from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL,
+from mizu_development.work_history import (HISTORY_QUEUE,
                              _decode_history, _event_bound, _history_decl, _link, _pointer,
                              _queue_read_stable, history_id)
 
@@ -46,7 +46,7 @@ from .work_records import IDENTIFIER, ITEM_ID, MESSAGE_ID
 
 NAME = "work-view.json"
 TERMINAL = closed_index.NAME
-SCHEMA = 7
+SCHEMA = 8
 #: Derived receipt-wait discovery index beside the current-item view.
 RECEIPT_WAIT_NAME = "work-receipt-waits.sqlite3"
 RECEIPT_WAIT_LOCK = "work-receipt-waits.lock"
@@ -118,6 +118,30 @@ def known(work, item_id):
         if "replayed" not in view:
             view = _rebuild(work, work.change_head())
         return item_id in view["items"] or item_id in view["replayed"]
+
+def current_details(work, item_id):
+    """Return one current item and its hold ages from the exact derived view."""
+    if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
+        raise Denied("Invalid work-item ID")
+    view = _current(work)
+    entry = view["items"].get(item_id)
+    if entry is None:
+        if "replayed" in view:
+            entry = view["replayed"].get(item_id)
+        else:
+            try:
+                with closed_index.archive(work.root / TERMINAL, view["terminal_digest"]) as index:
+                    entry = index.entry(item_id)
+            except Unfoldable:
+                view = _rebuild(work, work.change_head())
+                entry = view["items"].get(item_id) or view["replayed"].get(item_id)
+    if entry is None:
+        raise Denied(f"Work item {item_id} has no immutable seed")
+    _checked_entry(item_id, entry)
+    record = json.loads(entry[_RECORD])
+    if not isinstance(record, dict) or record.get("id") != item_id or record.get("rev") != entry[_REV]:
+        raise Denied("Malformed current work-item projection")
+    return record, entry[_DOING], entry[_BLOCKED]
 
 
 def rows(work):
@@ -225,7 +249,7 @@ def _checked_entry(item_id, entry):
             or not isinstance(entry[_RECORD], str)
             or any(value is not None and not isinstance(value, str)
                    for value in entry[_CREATOR:_REV])
-            or type(entry[_REV]) is not int or not 1 <= entry[_REV] <= HISTORY_RETIREMENT_ORDINAL
+            or type(entry[_REV]) is not int or entry[_REV] < 1
             or type(entry[_SEQ]) is not int or entry[_SEQ] < 1):
         raise ValueError("work view entry")
 
@@ -370,9 +394,6 @@ def _fold(work, store, view, row, state):
         return
     if entry is None or ordinal != entry[_REV] + 1:
         raise Unfoldable("work history does not continue the view")
-    if ordinal == HISTORY_RETIREMENT_ORDINAL:
-        _place(view, state, item_id, _retire(work, item_id, row["seq"]))
-        return
     current = json.loads(entry[_RECORD])
     expanded = reduce_message(record, lambda: current, item_id, ordinal)
     if expanded is not record and len(canonical(expanded)) > _event_bound(expanded):
@@ -383,14 +404,6 @@ def _fold(work, store, view, row, state):
            [canonical(expanded).decode(), entry[_CREATOR],
             lifecycle.doing_start(entry[_DOING], expanded),
             waits.blocked_since(expanded), ordinal, row["seq"]])
-
-
-def _retire(work, item_id, seq):
-    # One item's own chain, not the whole ledger: retirement is rare and the
-    # exact row must come from the validating replay. The caller holds the
-    # shared queue lock, so the locked chain walk runs directly.
-    row = work._ledger_row(item_id, work._history_revisions_locked(item_id))
-    return [row[11], row[7], row[9], row[10], json.loads(row[11])["rev"], seq]
 
 
 # -- Receipt-wait discovery index ------------------------------------------------
@@ -450,10 +463,6 @@ def _history_event(work, store, row):
     if ordinal == 1:
         created = creation.validate_record(item_id, record)
         return item_id, ordinal, created["work_item"]
-    if ordinal == HISTORY_RETIREMENT_ORDINAL:
-        revisions = work._history_revisions_locked(item_id)
-        work._current_hold(item_id, history_revisions=revisions, verify_snapshots=False)
-        return item_id, ordinal, None
     previous = _receipt_previous(work, item_id, ordinal)
     expanded = reduce_message(record, lambda: previous, item_id, ordinal)
     if expanded is not record and len(canonical(expanded)) > _event_bound(expanded):
@@ -467,7 +476,7 @@ def _history_event(work, store, row):
 
 def _receipt_wait_row(work, store, row):
     item_id, ordinal, record = _history_event(work, store, row)
-    if record is None or record.get("status") not in lifecycle.HOLDING:
+    if record.get("status") not in lifecycle.HOLDING:
         return item_id, None
     wait = record.get("wait")
     if not isinstance(wait, dict) or wait.get("kind") not in RECEIPT_WAIT_KINDS:

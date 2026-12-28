@@ -1184,7 +1184,6 @@ def bind_coverage(records, pin):
     and SHA. Only the check names vary between waits.
     """
     from .creation import ITEM_ID
-    from .work_records import MAX_REVISIONS
 
     if not isinstance(records, list) or len(records) > MAX_COVERED_ITEMS:
         raise Denied(f"A CI request covers at most {MAX_COVERED_ITEMS} work items")
@@ -1197,7 +1196,7 @@ def bind_coverage(records, pin):
     for record in records:
         if (not isinstance(record, dict) or record.keys() != fields
                 or not isinstance(record["id"], str) or not ITEM_ID.fullmatch(record["id"])
-                or type(record["rev"]) is not int or not 1 <= record["rev"] < MAX_REVISIONS):
+                or type(record["rev"]) is not int or record["rev"] < 1):
             raise Denied("Invalid covered work item or revision")
         if record["id"] in seen:
             raise Denied("Duplicate covered work item")
