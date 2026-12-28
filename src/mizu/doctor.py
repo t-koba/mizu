@@ -488,16 +488,17 @@ def help_has_flag(text: str, flag: str) -> bool:
 
 
 def _check_job_projects(config: Config) -> tuple[list[str], list[str]]:
-    """Split initialized projects into this configuration's grants and foreign projects.
+    """Split initialized projects into this configuration's grants and unjudged projects.
 
     Schema/bounds: ``config.data/projects/*/project.toml`` under a 64 KiB
     bound. Trust: local project settings plus configured roles. Retry: none.
     Evidence: project names. A project naming any role outside the supplied
-    configuration is not operated by that configuration (project admission
-    rejects it), so it is returned as foreign and unjudged rather than
-    failing this configuration's doctor. Unreadable or malformed settings
-    still fail closed by name, so a broken project the supplied configuration
-    would otherwise judge is never silently read as having no grant.
+    configuration cannot be operated with it (project admission rejects it),
+    so its runner is unjudged rather than a failure of this configuration.
+    No configuration-to-project ownership record is available here, so this
+    check does not infer who owns it. Unreadable or malformed settings still
+    fail closed by name, so a broken project the supplied configuration would
+    otherwise judge is never silently read as having no grant.
     """
     projects_root = config.data / "projects"
     try:
@@ -509,7 +510,7 @@ def _check_job_projects(config: Config) -> tuple[list[str], list[str]]:
     except OSError as exc:
         raise ConfigError(f"Cannot list initialized projects: {exc}") from exc
     needing: list[str] = []
-    foreign: list[str] = []
+    unjudged: list[str] = []
     from .project import check_project_settings, settings_bytes
 
     for candidate in entries:
@@ -546,21 +547,21 @@ def _check_job_projects(config: Config) -> tuple[list[str], list[str]]:
         except Denied as exc:
             raise ConfigError(f"{entry.name}: invalid project name: {exc}") from exc
         if any(role not in config.roles for role in roles):
-            # Another configuration sharing this data directory operates this
-            # project. The supplied configuration neither grants its roles
-            # nor can judge its runner, so name it and keep scanning.
-            foreign.append(name)
+            # The settings name roles this configuration does not define.
+            # No ownership record is available, so report the project as
+            # unjudged rather than infer which other configuration owns it.
+            unjudged.append(name)
             continue
         if any("check_job" in config.roles[role].capabilities for role in roles):
             needing.append(name)
-    return sorted(needing), sorted(foreign)
+    return sorted(needing), sorted(unjudged)
 
 
-def _foreign_projects_detail(foreign: list[str]) -> str:
-    if not foreign:
+def _unjudged_projects_detail(unjudged: list[str]) -> str:
+    if not unjudged:
         return ""
-    return (" Projects naming roles outside this configuration were not judged: "
-            + ", ".join(foreign) + ".")
+    return (" Projects naming roles outside this configuration were not judged; "
+            "their owner is not established here: " + ", ".join(unjudged) + ".")
 
 
 def check_runner(config: Config, directory: Path | None = None, *, system: str | None = None) -> dict:
@@ -569,8 +570,8 @@ def check_runner(config: Config, directory: Path | None = None, *, system: str |
     No service manager is contacted and neither grants nor generated units
     change here; this only inspects initialized projects and the standard
     platform service directory. Projects naming roles outside the supplied
-    configuration are reported in ``foreign_projects`` and not judged by it.
-    On Linux every granted project needs its full
+    configuration are reported in ``unjudged_projects``; this check does not
+    establish who owns them. On Linux every judged granted project needs its full
     generated runner set (check ``.service``, notification ``.path`` and
     recovery ``.timer``); a missing file fails with the exact unit names.
     On macOS/Windows the runner is operator-managed and generated service
@@ -584,20 +585,20 @@ def check_runner(config: Config, directory: Path | None = None, *, system: str |
     name = system or _platform.SYSTEM
     if name not in ("linux", "macos", "windows"):
         raise ConfigError(f"Unsupported service platform: {name}")
-    needing, foreign = _check_job_projects(config)
+    needing, unjudged = _check_job_projects(config)
     if not needing:
-        return {"state": "no_grant", "projects": [], "foreign_projects": foreign,
+        return {"state": "no_grant", "projects": [], "unjudged_projects": unjudged,
                 "detail": ("No initialized project judged by this configuration grants "
                            "check_job; no check-job runner is required for this configuration."
-                           + _foreign_projects_detail(foreign))}
+                           + _unjudged_projects_detail(unjudged))}
     if name in ("macos", "windows"):
         return {"state": "manual", "system": name, "projects": needing,
-                "foreign_projects": foreign,
+                "unjudged_projects": unjudged,
                 "detail": ("Check-job runner is operator-managed on " + name + "; "
                            "generated service definitions are absent by design "
                            "(docs/check-jobs.md). Operate `mizu check-jobs PROJECT` "
                            "from an operator-managed runner; doctor cannot verify it."
-                           + _foreign_projects_detail(foreign))}
+                           + _unjudged_projects_detail(unjudged))}
     service_dir = directory or _platform.service_dir(name)
     missing: list[str] = []
     installed: list[str] = []
@@ -613,9 +614,9 @@ def check_runner(config: Config, directory: Path | None = None, *, system: str |
             "Missing check-job runner units in " + str(service_dir) + ": "
             + ", ".join(sorted(missing))
             + "; install and enable them before check_job use (docs/check-jobs.md)."
-            + _foreign_projects_detail(foreign))
+            + _unjudged_projects_detail(unjudged))
     return {"state": "ready", "system": name, "projects": needing,
-            "foreign_projects": foreign,
+            "unjudged_projects": unjudged,
             "directory": str(service_dir), "units": sorted(installed)}
 
 
@@ -623,8 +624,8 @@ def check_runner_row(config: Config, directory: Path | None = None, *,
                      system: str | None = None) -> dict:
     """One doctor row for the check-job runner diagnostic.
 
-    ``pass`` carries the installed Linux definitions (and names any foreign
-    projects this configuration did not judge), ``fail`` names the exact
+    ``pass`` carries the installed Linux definitions (and names any unjudged
+    projects this configuration could not judge), ``fail`` names the exact
     missing unit files (or the malformed project that fails closed), and
     ``not_run`` carries the explicit no-grant or manual-runner state.
     """

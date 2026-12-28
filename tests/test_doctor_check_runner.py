@@ -9,10 +9,10 @@ macOS/Windows the runner is operator-managed and generated definitions are
 absent by design (docs/check-jobs.md), so the doctor reports ``not_run``
 instead of passing or failing on generated units. With no grant there is
 nothing for this configuration to verify. A project naming a role outside
-the supplied configuration belongs to another configuration sharing the data
-directory: doctor names it as foreign and unjudged instead of failing this
-configuration or stopping the scan. Unreadable or malformed project settings
-still fail closed instead of reading as no grant.
+the supplied configuration cannot be judged by it; doctor lists the project
+as unjudged without inferring its owner, and continues scanning. Unreadable
+or malformed project settings still fail closed instead of reading as no
+grant.
 """
 import sys
 import tempfile
@@ -152,38 +152,39 @@ class CheckRunnerDoctorTests(unittest.TestCase):
         self.assertEqual(row["status"], "fail")
         self.assertIn("demo", row["details"])
 
-    def test_unknown_role_is_foreign_to_this_configuration(self):
+    def test_unknown_role_is_unjudged_by_this_configuration(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "other", ["specialist"])
         report = doctor.check_runner(config, self.units, system="linux")
         self.assertEqual(report["state"], "no_grant")
         self.assertEqual(report["projects"], [])
-        self.assertEqual(report["foreign_projects"], ["other"])
+        self.assertEqual(report["unjudged_projects"], ["other"])
         self.assertIn("outside this configuration", report["detail"])
+        self.assertIn("owner is not established here", report["detail"])
         self.assertIn("other", report["detail"])
         row = doctor.check_runner_row(config, self.units, system="linux")
         self.assertEqual(row["status"], "not_run")
-        self.assertEqual(row["details"]["foreign_projects"], ["other"])
+        self.assertEqual(row["details"]["unjudged_projects"], ["other"])
 
-    def test_mixed_known_and_foreign_roles_are_not_judged_here(self):
+    def test_mixed_known_and_unjudged_roles_are_not_judged_here(self):
         config = make_config(self.root, grants={"worker"})
         write_project(self.root, "demo", ["worker", "specialist"])
-        needing, foreign = doctor._check_job_projects(config)
-        self.assertEqual((needing, foreign), ([], ["demo"]))
+        needing, unjudged = doctor._check_job_projects(config)
+        self.assertEqual((needing, unjudged), ([], ["demo"]))
 
-    def test_foreign_project_does_not_stop_missing_unit_inspection(self):
+    def test_unjudged_project_does_not_stop_missing_unit_inspection(self):
         config = make_config(self.root, grants={"worker"})
-        write_project(self.root, "a-foreign", ["specialist"])
+        write_project(self.root, "a-unjudged", ["specialist"])
         write_project(self.root, "z-demo", ["worker"])
         with self.assertRaises(ConfigError) as caught:
             doctor.check_runner(config, self.units, system="linux")
         message = str(caught.exception)
         self.assertIn("mizu-6-z-demo-checks.service", message)
-        self.assertIn("a-foreign", message)
+        self.assertIn("a-unjudged", message)
         row = doctor.check_runner_row(config, self.units, system="linux")
         self.assertEqual(row["status"], "fail")
         self.assertIn("mizu-6-z-demo-checks.service", row["details"])
-        self.assertIn("a-foreign", row["details"])
+        self.assertIn("a-unjudged", row["details"])
 
     def test_empty_project_roles_fail_closed(self):
         config = make_config(self.root, grants={"worker"})

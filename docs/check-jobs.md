@@ -320,15 +320,17 @@ check-runner services.
 `mizu doctor` reports a `check-job runner` row for this runner. The row
 judges only initialized projects whose assigned roles all belong to the
 supplied configuration. A project naming a role outside that configuration
-belongs to another configuration sharing the data directory: doctor lists it
-as foreign and unjudged, continues scanning, and does not fail this
-configuration for it. With no judged initialized project granting
-`check_job` the row is `not_run`. On Linux the row passes when every judged
-granted project's check service, notification path and recovery timer are
-installed in the standard service directory, and fails naming the exact
-missing unit files. On macOS/Windows the row is `not_run`: the runner is
-operator-managed there and generated definitions are absent by design, so
-there is nothing for the doctor to verify.
+is reported as unjudged because this check cannot evaluate its runner from
+the supplied roles. No configuration-to-project ownership record is
+available, so doctor does not claim which configuration owns it. It continues
+scanning and does not fail this configuration's runner check based on roles
+it cannot resolve. With no judged initialized project granting `check_job`
+the row is `not_run`. On Linux the row passes when every judged granted
+project's check service, notification path and recovery timer are installed
+in the standard service directory, and fails naming the exact missing unit
+files. On macOS/Windows the row is `not_run`: the runner is operator-managed
+there and generated definitions are absent by design, so there is nothing for
+the doctor to verify.
 
 `limits.parallel_checks` (default 2, range 1–64) is a shared compute semaphore,
 separate from model admission. `limits.check_pending` (default 32, range 1–1024)
