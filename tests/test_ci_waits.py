@@ -2654,6 +2654,40 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.external_snapshot_receipt(newer, sha='f' * 40)
         self.assertEqual(self.selected_candidates(('published', '4' * 40)), [children[0]['id']])
 
+    def test_warm_poll_reuses_long_retained_snapshot_line_without_manifest_rereads(self):
+        snapshots = self.project.snapshots
+        anchor = self.snapshot['id']
+        self.block()
+        line = [self.descendant(f'warm-{i}') for i in range(40)]
+        self.publish_descendant(line[-1])
+        pending = Mock(return_value={'checks': self.rows('pending')})
+
+        def counted_poll():
+            with (patch.object(snapshots, 'get', wraps=snapshots.get) as reads,
+                  patch.object(snapshots, 'binding', wraps=snapshots.binding) as binds):
+                result, _ = self.poll(reader=pending)
+            read_ids = [call.args[0] for call in reads.call_args_list]
+            bind_ids = [call.args[0] for call in binds.call_args_list]
+            self.assertLessEqual(read_ids.count(anchor), bind_ids.count(anchor))
+            return result, read_ids
+
+        result, _ = self.poll(reader=pending)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['observed'], 0)
+
+        result, read_ids = counted_poll()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['observed'], 0)
+        self.assertEqual([sid for sid in read_ids if sid != anchor], [])
+
+        newer = self.descendant('warm-new')
+        self.publish_descendant(newer)
+        result, read_ids = counted_poll()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['observed'], 0)
+        self.assertIn(newer['id'], read_ids)
+        self.assertEqual(set(read_ids) - {anchor, newer['id']}, set())
+
     def test_rolling_snapshot_bindings_survive_history_eviction(self):
         for unbound in (False, True):
             if unbound:
