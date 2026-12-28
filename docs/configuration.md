@@ -3851,9 +3851,16 @@ response metadata `sha`, `complete`, `truncated`, `scan_stopped` and `cursor`.
 It records an exact branch/revision binding only when the response names a valid
 SHA, explicitly declares `complete=true` for the full available status view,
 has no truncation, stopped scan or cursor, and every returned check row names
-that SHA, and all check states must be `success` or `failure`, the states
-currently represented in head observations. An absent/false completeness
-marker or any pending/opaque state cannot establish a complete projection.
+that SHA, and every check row must be terminal: when a row includes `terminal`, it must
+be `true`; without it, the legacy `state` must be `success` or `failure`.
+Provider-specific final states such as `skipped` can complete the view only
+with `terminal=true`. Only rows whose state is `success` count as passes and
+can supersede an older failure for that same check when publication order or
+proven Git ancestry establishes the failed revision is older. A terminal
+skipped check cannot clear its own prior failure, while any nonterminal row
+keeps the whole head incomplete. An absent/false completeness marker, a row
+with `terminal=false`, or an unrecognized state without explicit terminal
+truth cannot establish a complete projection.
 The queried branch binds the branch dimension; a returned branch echo, when
 present, must match it.
 Other validated rows still contribute positive cached facts, but a response

@@ -264,7 +264,11 @@ class CiStatusTests(Fixture):
         def reader(_settings, _op, params):
             sha = head["sha"]
             return {"branch": params["branch"], "sha": sha, "complete": True,
-                    "checks": [{"check": "unit", "state": "success", "sha": sha}]}
+                    "checks": [
+                        {"check": "unit", "state": "success", "sha": sha},
+                        {"check": "integration", "state": "skipped", "sha": sha,
+                         "terminal": True},
+                    ]}
 
         state = {"failures": {"main": [
             {"sha": failed_sha, "check": "unit"},
@@ -290,6 +294,24 @@ class CiStatusTests(Fixture):
         self.assertEqual(state["ci_check_summaries"], {})
         write_json(self.project.root / "vcs-poll.json", state)
         self.assertEqual(wake_ci_observation(self.project, config), ([], []))
+
+        # A nonterminal row keeps the whole head incomplete even when another
+        # check passed there, so it cannot clear cached red by ancestry.
+        state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}
+
+        def running_reader(_settings, _op, params):
+            data = reader(_settings, _op, params)
+            data["checks"][1]["terminal"] = False
+            return data
+
+        with patch("mizu_development.ci_polling.repository_ancestors",
+                   wraps=repository_ancestors) as ancestry:
+            event = poll_ci(config, self.project, state, now=250, interval=10,
+                            branches=["main"], reader=running_reader)
+        self.assertTrue(event["ok"])
+        ancestry.assert_not_called()
+        self.assertEqual(state["failures"], {"main": [
+            {"sha": failed_sha, "check": "unit"}]})
 
         # An unrelated commit and a partial head envelope cannot clear red CI.
         state = {"failures": {"main": [{"sha": failed_sha, "check": "unit"}]}}

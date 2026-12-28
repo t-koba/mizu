@@ -193,9 +193,15 @@ def _exact_head_coverage(data, branch, checks, polled_at):
             or data.get("cursor") is not None):
         return None
     sha = data.get("sha")
-    if (not isinstance(sha, str) or not _vcs.SHA.fullmatch(sha)
-            or any(row.get("sha") != sha for row in checks)
-            or any(row.get("state") not in ("success", "failure") for row in checks)):
+    if not isinstance(sha, str) or not _vcs.SHA.fullmatch(sha):
+        return None
+    if any(row.get("sha") != sha for row in checks):
+        return None
+    # Explicit terminal flags cover provider-specific final states such as
+    # skipped; legacy rows fall back to the two known terminal state names.
+    if not all(row.get("terminal") is True if "terminal" in row
+               else row.get("state") in ("success", "failure")
+               for row in checks):
         return None
     return {"sha": sha, "polled_at": float(polled_at)}
 
