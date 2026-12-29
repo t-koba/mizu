@@ -27,8 +27,8 @@ from .config import (recorded_finish_effects,
 from .context_lifecycle import WRAP_UP_OPS
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denied,
-                     DrainYieldExceeded, InfraExceeded, LimitExceeded, MissingFinish,
-                     MizuError, ModelFailure, ProtocolError, RequestYieldExceeded,
+                     DrainYieldExceeded, DurableRecoveryRefused, InfraExceeded, LimitExceeded,
+                     MissingFinish, MizuError, ModelFailure, ProtocolError, RequestYieldExceeded,
                      RunDeadlineExceeded, ToolYieldExceeded)
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .fs import canonical, digest, lock, mkdir
@@ -889,6 +889,8 @@ class EngineRunMixin:
                      **(context.run_evidence() if context is not None else {}),
                      **({"selection": decision} if decision else {}),
                      **({"model_failure": exc.evidence} if isinstance(exc, ModelFailure) else {}),
+                     **({"durable_recovery_refusal": context.durable_recovery_refusal}
+                        if context is not None and getattr(context, "durable_recovery_refusal", None) else {}),
                      **({"selection_action": handled} if handled else {}),
                      **({"selection_retries": selection_retries} if selection_retries else {}),
                      **({"missing_finish": getattr(exc, "evidence", None)
@@ -1185,6 +1187,7 @@ class EngineRunMixin:
         fallback_attempt = 0
         fallback_wait_deadline = None
         retry_budgets: dict = {}
+        last_provider_failure = None
         selection_dispatches = 0
         from .selection import DEFAULT_ON_ERROR_RETRIES as _default_retries
         from .selection import MAX_ON_ERROR_RETRIES as _max_retries
@@ -1199,9 +1202,6 @@ class EngineRunMixin:
         while True:
             context.execution_attempt += 1
             selection_dispatches += 1
-            if selection_dispatches > 1:
-                # A failed dispatch may compact or reselect another session.
-                prompt = context.complete_opening
             try:
                 if recovery is not None:
                     recovery_input = {"source_run": recovery["source_run"],
@@ -1220,7 +1220,14 @@ class EngineRunMixin:
                 else:
                     model_result = self._execute(context, driver, prompt)
                     state.model_result = model_result
+            except (AuthorityGrantMismatch, DurableRecoveryRefused) as refusal:
+                if last_provider_failure is None:
+                    raise
+                context.durable_recovery_refusal = {
+                    "type": type(refusal).__name__, "message": str(refusal)}
+                raise last_provider_failure from refusal
             except ModelFailure as exc:
+                last_provider_failure = exc
                 # A matched on_error rule falls back within this
                 # dispatch: the block just recorded applies to the
                 # re-selection, so a transient provider error costs a
@@ -1285,6 +1292,11 @@ class EngineRunMixin:
                         context.verification = None
                         context.commentary = None
                         driver = self.resolve(role.profile)
+                        if self.config.engine(role.profile) != "pi-durable":
+                            # Other engines intentionally start from the full
+                            # opening after a failed dispatch. A durable retry
+                            # must retain the exact bytes already recorded.
+                            prompt = context.complete_opening
                         if getattr(driver, "requires_sandbox", True) and any(
                                 c in role.capabilities for c in ("exec", "experiment", "verify")):
                             container_runtime(self.config)
@@ -1374,6 +1386,7 @@ class EngineRunMixin:
                 context.verification = None
                 context.commentary = None
                 driver = self.resolve(role.profile)
+                prompt = context.complete_opening
                 if getattr(driver, "requires_sandbox", True) and any(
                         c in role.capabilities for c in ("exec", "experiment", "verify")):
                     container_runtime(self.config)

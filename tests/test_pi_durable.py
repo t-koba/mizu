@@ -7,8 +7,10 @@ from support import Fixture
 from mizu import pi_durable
 from mizu.drivers import driver_for
 from mizu.engine_config import effective
-from mizu.errors import AuthorityGrantMismatch, ConfigError, LimitExceeded, ModelFailure, ProtocolError
+from mizu.errors import (AuthorityGrantMismatch, ConfigError, DurableRecoveryRefused,
+                         LimitExceeded, ModelFailure, ProtocolError)
 from mizu.engine_config import rotate_session, rotation_due, session_generation
+from mizu.fs import digest
 from mizu.pi_durable_store import (begin_run, check_grant, complete_run, complete_turn,
                                    grant_digest, open_store as _open_store, project_context,
                                    prune, prune_generations, record_turn, store_path_for)
@@ -945,6 +947,209 @@ class PolicyTests(Fixture):
         self.assertEqual(record2["usage"], {"tokens": 30})
 
 
+
+
+class EngineRetryTests(Fixture):
+    def _retry_state(self, *, action="retry", retries=1, alternate_session="ephemeral"):
+        import dataclasses
+        from mizu.engine_run import _RunState
+        from mizu.runtime import Engine
+
+        primary = {**self.config.profiles["primary"],
+                   "engine": "pi-durable", "session": "persistent"}
+        alternate = {**self.config.profiles["alternate"],
+                     "engine": "pi-durable", "session": alternate_session}
+        spec = {"on_error": [{
+            "when": {"path": "error.code", "op": "eq", "value": "synthetic-exhausted"},
+            "scope": "profile", "seconds": 60, "action": action, "retries": retries}]}
+        config = dataclasses.replace(
+            self.config, profiles={**self.config.profiles,
+                                   "primary": primary, "alternate": alternate},
+            selectors={"dynamic": spec})
+        self.config = self.project.config = config
+        context = self.context()
+        context.complete_opening = "complete opening: all current sections"
+        selection_role = dataclasses.replace(context.role, profile="", selector="dynamic")
+        decision = {"profile": "primary", "selector": "dynamic", "rule": 0,
+                    "group": "primary", "facts": {"project": self.project.name,
+                                                     "role": context.role.name}}
+        driver = pi_durable.PiDurableDriver(config)
+        driver.requires_sandbox = False
+        engine = Engine(config, driver=driver)
+        state = _RunState(
+            project=self.project, role_name=context.role.name, continuation=None,
+            dispatch_state={"failure_events": []}, snapshot=context.snapshot,
+            run_id=context.run_dir.name, run_dir=context.run_dir,
+            workspace=context.workspace, role=context.role, context=context,
+            decision=decision, driver=driver, prompt="delta opening: changed sections",
+            selection_role=selection_role, max_selection_attempts=3)
+        return engine, state, driver
+
+    @staticmethod
+    def _seal(ctx):
+        ctx.handle("_hello", {})
+        ctx.handle("_budget", {"sequence": 1})
+        ctx.handle("_request_done", {"sequence": 1})
+        ctx.handle("finish", {"outcome": "wait", "summary": "retry succeeded",
+                               "state": "Keep the recorded work.",
+                               "next_step": "Continue from the saved work."})
+        return {"engine": "pi-durable", "requests": 1, "usage": []}
+
+    def test_delta_opening_same_candidate_retry_reuses_real_submission(self):
+        import dataclasses
+        from pathlib import Path
+        from unittest.mock import patch
+        from mizu.fs import read_json
+        from mizu.runtime import Engine
+
+        primary = {**self.config.profiles["primary"],
+                   "engine": "pi-durable", "session": "persistent"}
+        alternate = {**self.config.profiles["alternate"],
+                     "engine": "pi-durable", "session": "ephemeral"}
+        config = dataclasses.replace(self.config, profiles={
+            **self.config.profiles, "primary": primary, "alternate": alternate})
+        self.config = self.project.config = config
+        driver = pi_durable.PiDurableDriver(config)
+        driver.requires_sandbox = False
+
+        def seed(ctx, settings, model, prompt, profile, run_key, store_path):
+            self._seal(ctx)
+            return {"engine": "pi-durable", "requests": 1, "usage": [], "opening_head": 0}
+
+        driver._run_once = seed
+        first = Engine(config, driver=driver).run(self.project, "worker")
+        self.assertEqual(first["status"], "completed")
+
+        role = dataclasses.replace(config.roles["worker"], profile="", selector="dynamic",
+                                   on_change=False)
+        spec = {"retry_seconds": 30,
+                "rules": [{"candidates": [
+                    {"profile": "primary", "group": "primary"},
+                    {"profile": "alternate", "group": "alternate"}]}],
+                "on_error": [{
+                    "when": {"path": "error.code", "op": "eq", "value": "synthetic-exhausted"},
+                    "scope": "profile", "seconds": 60, "action": "retry", "retries": 1}]}
+        config = dataclasses.replace(config, roles={**config.roles, "worker": role},
+                                     selectors={"dynamic": spec})
+        self.config = self.project.config = driver.config = config
+        failure = ModelFailure("pi-durable", kind="error", code="synthetic-exhausted",
+                               message="provider temporarily unavailable")
+        dispatches = []
+
+        def retry(ctx, settings, model, prompt, profile, run_key, store_path):
+            dispatches.append({"prompt": prompt, "complete": ctx.complete_opening,
+                               "request_id": ctx._durable_request_id,
+                               "run_key": run_key, "store": str(store_path)})
+            if len(dispatches) == 1:
+                raise failure
+            return self._seal(ctx)
+
+        driver._run_once = retry
+        def skip_wait(_engine, context, *_args, **_kwargs):
+            context._slot_lease = True
+        with patch.object(Engine, "_selection_retry_wait", skip_wait):
+            result = Engine(config, driver=driver).run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(dispatches), 2)
+        projection = read_json(self.project.root / "runs" / result["run"] / "prompt_projection.json")
+        self.assertEqual(projection["prompt_mode"], "delta")
+        self.assertNotEqual(dispatches[0]["prompt"], dispatches[0]["complete"])
+        self.assertEqual(dispatches[0]["prompt"], dispatches[1]["prompt"])
+        self.assertEqual(dispatches[0]["request_id"], dispatches[1]["request_id"])
+        self.assertEqual(dispatches[0]["store"], dispatches[1]["store"])
+        conn = open_store(Path(dispatches[0]["store"]))
+        try:
+            record = load_run(conn, dispatches[0]["run_key"])
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual([turn["state"] for turn in record["turns"]], ["completed"])
+            self.assertEqual(record["turns"][0]["payload"]["prompt_digest"],
+                             digest(dispatches[0]["prompt"].encode()))
+        finally:
+            conn.close()
+
+    def test_fallback_to_new_session_uses_complete_opening_and_new_store(self):
+        from contextlib import ExitStack
+        from pathlib import Path
+        from unittest.mock import patch
+        from mizu.runtime import Engine
+
+        engine, state, driver = self._retry_state(action="fallback", retries=0,
+                                                  alternate_session="ephemeral")
+        failure = ModelFailure("pi-durable", kind="error", code="synthetic-exhausted",
+                               message="provider temporarily unavailable")
+        alternate = {"profile": "alternate", "selector": "dynamic", "rule": 0,
+                     "group": "alternate", "facts": {"project": self.project.name,
+                                                        "role": state.context.role.name}}
+        dispatches = []
+
+        def turn(ctx, settings, model, prompt, profile, run_key, store_path):
+            dispatches.append({"prompt": prompt, "profile": profile,
+                               "run_key": run_key, "store": str(store_path)})
+            if len(dispatches) == 1:
+                raise failure
+            return self._seal(ctx)
+
+        driver._run_once = turn
+        with patch("mizu.classification.prepare", return_value=alternate):
+            engine._execute_loop(state, ExitStack(), {}, False)
+
+        self.assertEqual([row["profile"] for row in dispatches], ["primary", "alternate"])
+        self.assertEqual(dispatches[0]["prompt"], "delta opening: changed sections")
+        self.assertEqual(dispatches[1]["prompt"], "complete opening: all current sections")
+        self.assertNotEqual(dispatches[0]["store"], dispatches[1]["store"])
+        self.assertEqual(state.context.role.profile, "alternate")
+        for expected, item in zip(("delta opening: changed sections",
+                                   "complete opening: all current sections"), dispatches):
+            conn = open_store(Path(item["store"]))
+            try:
+                record = load_run(conn, item["run_key"])
+                self.assertEqual(record["turns"][0]["payload"]["prompt_digest"],
+                                 digest(expected.encode()))
+            finally:
+                conn.close()
+
+    def test_recovery_refusal_keeps_provider_error_and_records_refusal(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from mizu.runtime import Engine
+        from mizu.fs import read_json
+
+        engine, state, driver = self._retry_state(action="retry", retries=1)
+        failure = ModelFailure("pi-durable", kind="error", code="synthetic-exhausted",
+                               message="original provider error")
+        calls = []
+
+        def turn(ctx, settings, model, prompt, profile, run_key, store_path):
+            calls.append({"prompt": prompt, "run_key": run_key, "store": str(store_path)})
+            if len(calls) == 1:
+                raise failure
+            self.fail("A refused durable retry must not reach the launcher")
+
+        driver._run_once = turn
+        def settle_turn_as_completed(_engine, context, *_args, **_kwargs):
+            conn = open_store(calls[0]["store"])
+            try:
+                complete_turn(conn, calls[0]["run_key"], 1, {"settled_elsewhere": True})
+            finally:
+                conn.close()
+            context._slot_lease = True
+        with patch.object(Engine, "_selection_retry_wait", settle_turn_as_completed):
+            try:
+                engine._execute_loop(state, ExitStack(), {}, False)
+            except ModelFailure as exc:
+                self.assertIs(exc, failure)
+                self.assertIsInstance(exc.__cause__, DurableRecoveryRefused)
+                settled = engine._settle_error(state, exc)
+            else:
+                self.fail("The provider failure should remain the reported outcome")
+
+        self.assertEqual(settled["status"], "deferred")
+        self.assertEqual(len(calls), 1)
+        error = read_json(state.run_dir / "error.json")
+        self.assertEqual(error["error"], "original provider error")
+        self.assertEqual(error["model_failure"]["message"], "original provider error")
+        self.assertEqual(error["durable_recovery_refusal"]["type"], "DurableRecoveryRefused")
+        self.assertIn("turn settled", error["durable_recovery_refusal"]["message"])
 
 
 class SessionContinuityTests(Fixture):

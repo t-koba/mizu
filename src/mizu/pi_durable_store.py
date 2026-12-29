@@ -21,7 +21,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from .errors import AuthorityGrantMismatch, ConfigError
+from .errors import AuthorityGrantMismatch, ConfigError, DurableRecoveryRefused
 from .fs import (DIGEST, canonical, digest, loads_finite, managed_directory,
                  prepare_sqlite_path, unique_object)
 
@@ -262,7 +262,7 @@ def begin_run(conn: sqlite3.Connection, *, run_key: str, session_key: str,
                           FROM durable_runs WHERE run_key=?""", (run_key,)).fetchone()
     if row is not None:
         if row[:3] != (session_key, project, role):
-            raise ConfigError("Durable resume refused: persisted session, project or role differs")
+            raise DurableRecoveryRefused("Durable resume refused: persisted session, project or role differs")
         if row[3] != grant:
             raise AuthorityGrantMismatch("Durable resume refused: current authority differs from persisted grant")
         status, raw = row[4:]

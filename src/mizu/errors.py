@@ -74,6 +74,10 @@ class AuthorityGrantMismatch(ConfigError):
     """Durable grant authority changed mid-run; bounded, not a fault."""
 
 
+class DurableRecoveryRefused(ConfigError):
+    """A recorded durable submission cannot be resumed under this request."""
+
+
 class InfraExceeded(LimitExceeded):
     """Deferrable infrastructure limit: daily budget or disk reserve.
 

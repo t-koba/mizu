@@ -25,8 +25,9 @@ from .drivers import EVENT_RECORD_BYTES, require_pi_admission
 from .engine_config import (adapter_digest, effective, pi_session_tokens,
                              save_session, session_generation, session_record,
                              validate_compaction_summary_instructions)
-from .errors import RequestYieldExceeded
-from .errors import Cancelled, ConfigError, LimitExceeded, ProtocolError, ModelFailure, RunDeadlineExceeded, DeadlineWrapUp, DrainYieldExceeded
+from .errors import (Cancelled, ConfigError, DeadlineWrapUp, DrainYieldExceeded,
+                     DurableRecoveryRefused, LimitExceeded, ModelFailure, ProtocolError,
+                     RequestYieldExceeded, RunDeadlineExceeded)
 from .fs import atomic_write, canonical, digest, mkdir, prepare_sqlite_path, write_json
 from .pi_durable_store import (BACKENDS, RESUME_MODES, complete_run, complete_turn,
                                begin_run, check_grant, grant_digest, last_prompt, latest_opening,
@@ -281,7 +282,7 @@ class PiDurableDriver:
         context.turn_continuation = False  # Consume the host's one-dispatch permission.
         try:
             if policy["resume"] == "fresh" and not continuing and run_status(conn, run_key) is not None:
-                raise ConfigError("Durable resume mode is fresh; retry with a new run")
+                raise DurableRecoveryRefused("Durable resume mode is fresh; retry with a new run")
             started_record = begin_run(conn, run_key=run_key, session_key=session_key,
                                        project=project_name, role=context.role.name, grant=grant)
             if (started_record.get("resumed") and started_record.get("status") == "completed"
@@ -320,14 +321,14 @@ class PiDurableDriver:
                 if (last["state"] not in ("started", "unknown")
                         or not last["payload"].get("request_id")
                         or any(last["payload"].get(k) != v for k, v in payload.items())):
-                    raise ConfigError("Durable recovery refused: prompt or turn grant differs, or turn settled")
+                    raise DurableRecoveryRefused("Durable recovery refused: prompt or turn grant differs, or turn settled")
                 seq = last["seq"]
                 payload = last["payload"]
             else:
                 seq = 1
             request_id = run_key if seq == 1 else f"{run_key}-t{seq}"
             if "request_id" in payload and payload["request_id"] != request_id:
-                raise ConfigError("Durable recovery refused: submission identity differs")
+                raise DurableRecoveryRefused("Durable recovery refused: submission identity differs")
             payload["request_id"] = request_id
             reaped = None
             if policy["retention_days"]:

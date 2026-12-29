@@ -378,6 +378,8 @@ class SelectionTests(SelectionFixture):
         self.assertEqual(result['selection']['profile'], 'alternate')
         self.assertEqual(attempted, ['primary', 'primary', 'primary', 'alternate'])
         self.assertEqual(len(driver.calls), 4)
+        self.assertEqual([prompt for _, prompt, _ in driver.calls[:3]],
+                         [driver.calls[0][0].complete_opening] * 3)
         self.assertEqual(len(waits), 2)
         self.assertTrue(all(wait > 0 for wait in waits))
         self.assertEqual(leases_during_wait, [False, False])

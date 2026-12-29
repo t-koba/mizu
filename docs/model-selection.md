@@ -279,10 +279,15 @@ requestId while retaining the same durable session/store and grant/resume
 checks. Launcher, protocol, cancellation, admission, and other uncertain errors
 do not advance it, so a changed authority still fails closed against the old
 run row. The ordinal is not derived from model or grant identity, and repeated
-calls for one candidate keep the same identity. If no candidate remains
-eligible, or no rule matches, the run fails as before (deferred with the block,
-or raised). Whether to fall back stays configuration: the selector's
-candidates and rules decide, never a built-in retry.
+calls for one candidate keep the same identity. A pi-durable same-candidate
+retry also resends the exact prompt bytes recorded for that interrupted
+submission; replacing a sparse opening would violate its stored prompt digest.
+A fallback that selects another session uses the complete opening. If durable
+recovery is refused, error evidence retains the initiating provider failure and
+a separate typed refusal detail. If no candidate remains eligible, or no rule
+matches, the run fails as before (deferred with the block, or raised). Whether
+to fall back stays configuration: the selector's candidates and rules decide,
+never a built-in retry.
 
 ## Facts and predicates
 
