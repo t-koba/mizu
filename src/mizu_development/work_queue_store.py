@@ -142,7 +142,7 @@ class QueueWorkStore(WorkItems):
                 for entry in page["items"]:
                     if entry["kind"] not in kinds or (holder is not None and entry["holder"] != holder):
                         continue
-                    item = self._head_record(entry["item"], verify_snapshots=True)
+                    item = self.current(entry["item"])
                     wait = item.get("wait")
                     if (item.get("status") not in lifecycle.HOLDING
                             or item.get("rev") != entry["rev"]

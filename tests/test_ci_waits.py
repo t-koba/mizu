@@ -978,6 +978,25 @@ class CiWaitTests(CiWaitFixture):
                                       status="blocked", actor="worker", wait=self.wait)
         self.assertEqual(self.store.get(resumed["id"]), resumed)
 
+    def test_receipt_wait_selection_does_not_replay_a_long_history(self):
+        seed = self.store.create(actor="worker", idempotency_key="long-receipt-wait",
+                                 title="Long receipt waiter")["record"]["work_item"]
+        current = self.store.transition(seed["id"], expected_rev=seed["rev"], status="doing",
+                                        actor="worker", wait=self.wait)
+        for index in range(100):
+            current = self.store.transition(seed["id"], expected_rev=current["rev"], status="doing",
+                                            actor="worker", wait=self.wait,
+                                            scope=f"receipt-revision-{index}")
+        selected = None
+        for _ in range(4):
+            selected = self.store.receipt_wait_items(wait_kinds=ci_waits.KINDS, holder="worker")
+            if selected is not None:
+                break
+        self.assertIsNotNone(selected)
+        with patch.object(self.store, "_head_record", side_effect=AssertionError("full replay")):
+            items = list(selected)
+        self.assertEqual([(item["id"], item["rev"]) for item in items], [(seed["id"], current["rev"])])
+
     def test_suppressed_retirement_io_error_replays_on_later_transition(self):
         seed = self.store.create(actor="worker", idempotency_key="suppressed-retire",
                                  title="Observe CI")["record"]["work_item"]
