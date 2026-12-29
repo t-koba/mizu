@@ -448,7 +448,8 @@ class EngineRunMixin:
         context.message_acks.delivered.update(message_tokens)
         try:
             body_progress = queue_facts.deliver_opening(
-                project, role_name, queues, context.run_dir.name)
+                project, role_name, queues, context.run_dir.name,
+                new_deliveries=context.queue_deliveries)
         except (Denied, OSError, ValueError):
             # Settlement failed partway through; preserve wake
             # eligibility rather than infer that the handoff made no progress.
@@ -459,7 +460,8 @@ class EngineRunMixin:
             queue_facts.record_prompt_notices(
                 project, role_name, queues,
                 getattr(context, "_prompt_budget_notice_bindings", {}),
-                context.run_dir.name, body_progress=body_progress is not False)
+                context.run_dir.name, body_progress=body_progress is not False,
+                new_notices=context.queue_notices)
         except (Denied, OSError, ValueError):
             pass
         try:
@@ -798,6 +800,22 @@ class EngineRunMixin:
             finally:
                 self._close_run(state)
 
+    @staticmethod
+    def _release_failed_inputs(context, project, role_name: str, run_id: str) -> None:
+        """Keep handed queue and routed-failure input pending after no finish."""
+        if context is None:
+            return
+        role = project.config.roles.get(role_name)
+        queue_facts.release_failed_deliveries(
+            project, role_name, run_id, getattr(context, "queue_deliveries", ()),
+            getattr(context, "queue_notices", ()),
+            wake=bool(role is not None and (role.daemon or "queue" in role.event_wakes
+                                             or any(rule.queue is not None or rule.event == "queue"
+                                                    for rule in role.wake_rules))))
+        with contextlib.suppress(Exception):
+            failure_events.release_delivery(
+                project, role_name, getattr(context, "failure_events", ()))
+
     def _settle_error(self, state: _RunState, exc: BaseException):
         """Classify a failed run, record its evidence and re-raise it."""
         from .context_protocol import is_deferred
@@ -844,9 +862,11 @@ class EngineRunMixin:
                 # handling (including health accounting) if that fails.
                 exc = record_error
             else:
-                record_deferred_unit(project, role_name)
+                self._release_failed_inputs(context, project, role_name, run_id)
+                record_deferred_unit(project, role_name, run_id)
                 _observe_unit(self.config, state, result)
                 return result
+        self._release_failed_inputs(context, project, role_name, run_id)
         if isinstance(exc, ModelFailure) and context is not None and context.admission_error:
             if getattr(context, "admission_wait", False):
                 exc = InfraExceeded(f"{self.config.timezone} daily model-request budget exhausted")
@@ -928,15 +948,16 @@ class EngineRunMixin:
                 _pace_uncredited_opening_failure()
                 _record_health_failure(project, role_name, run_id, exc,
                                        self.config.reaction_rules, cause=cause,
-                                       resolved=resolved)
+                                       resolved=resolved,
+                                       sealed=bool(context is not None and context.finished is not None))
             else:
-                record_deferred_unit(project, role_name)
+                record_deferred_unit(project, role_name, run_id)
             return {"run": run_id, "role": role_name, "status": "deferred",
                     "error": str(exc), "selection": decision, "selection_action": handled,
                     **({"selection_retries": selection_retries} if selection_retries else {}),
                     "next_evaluation_at": time.time() + role_cooldown_seconds(self.config, role)}
         if is_deferred(exc, context):
-            record_deferred_unit(project, role_name)
+            record_deferred_unit(project, role_name, run_id)
         else:
             counted = (not isinstance(exc, MissingFinish)
                        or self.config.limits.missing_finish_counts_as_failure)
@@ -944,7 +965,8 @@ class EngineRunMixin:
                 _pace_uncredited_opening_failure()
             _record_health_failure(project, role_name, run_id, exc,
                                    self.config.reaction_rules, cause=cause,
-                                   resolved=resolved, counted=counted)
+                                   resolved=resolved, counted=counted,
+                                   sealed=bool(context is not None and context.finished is not None))
         raise exc
 
     def _close_run(self, state: _RunState) -> None:

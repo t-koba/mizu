@@ -177,6 +177,25 @@ def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
     return ready
 
 
+def held_work_due(store, role_name: str, *, writer_roles=None) -> bool:
+    """Whether this role holds actionable ``doing`` work it can continue."""
+    if role_name is None:
+        return False
+    identifier(role_name)
+    selection = ReadySelection(store, role_name=role_name, writer_roles=writer_roles)
+    if not store.check_source():
+        return False
+    selection.ci_unreachable = store._ci_unreachable_hints(role_name=role_name)
+    with lock(store.root / "locks" / "records.lock"):
+        if selection.writer_roles is None and store.writer_roles_lookup is not None:
+            selection.writer_roles = store.writer_roles_lookup()
+        for entry in store._active_rows():
+            item, _, view = store._project(entry)
+            if item["status"] == "doing" and selection.project(item, view) is not None:
+                return True
+    return False
+
+
 def ready_work_event_signature(store, queue_name: str) -> str | None:
     """Fingerprint the host history head and bounded content-addressed snapshot ID."""
     try:

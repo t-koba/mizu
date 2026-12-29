@@ -80,7 +80,7 @@ def next_delivery_at(project, role_name: str) -> float | None:
     return min(deadlines) if deadlines else None
 
 
-def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> bool | None:
+def deliver_opening(project, role_name: str, rows: list[dict], unit: str, *, new_deliveries=None) -> bool | None:
     """Record deliveries for shown bodies and report new delivery (None if uncertain).
 
     ``rows`` is the queues projection actually serialized into the dispatched
@@ -105,7 +105,8 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> boo
             try:
                 # The handoff establishes the fact: this body was serialized
                 # into the opening, so a deadline crossing cannot make it unseen.
-                fact = store.record_delivery(queue, message["seq"], actor, unit, handed=True)
+                fact = store.record_delivery(queue, message["seq"], actor, unit, handed=True,
+                                             new_deliveries=new_deliveries)
                 if isinstance(fact, dict) and fact.get("unit") == unit:
                     body_progress = True
             except (Denied, OSError, ValueError):
@@ -126,8 +127,27 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str) -> boo
     return body_progress
 
 
+def release_failed_deliveries(project, role_name: str, unit: str, deliveries,
+                              notices=(), *, wake=False) -> None:
+    """Return queue facts handed by an unsealed unit to pending state."""
+    from .errors import Denied, LimitExceeded
+
+    store = project.kernel_queues
+    actor = principal(role_name)
+    for queue, seq in tuple(deliveries or ()):
+        try:
+            store.release_delivery(queue, seq, actor, unit, wake=wake)
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
+            pass
+    for queue, seq in tuple(notices or ()):
+        try:
+            store.release_prompt_notice(queue, seq, actor, unit, wake=wake)
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
+            pass
+
+
 def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: dict,
-                          unit: str, *, body_progress: bool) -> None:
+                          unit: str, *, body_progress: bool, new_notices=None) -> None:
     """Record retrieval notices for exact prompt-budget stubs in a handed opening.
 
     Only stubs actually serialized into the dispatched prompt are recorded;
@@ -165,8 +185,12 @@ def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: d
                         and message.get("seq", seq) == seq
                         and message.get("id") == message_id):
                     try:
-                        store.record_prompt_notice(bound_queue, seq, actor, unit, id=message_id,
-                                                   body_digest=body_digest, refs_digest=refs_digest)
+                        record = store.record_prompt_notice(
+                            bound_queue, seq, actor, unit, id=message_id,
+                            body_digest=body_digest, refs_digest=refs_digest)
+                        if (new_notices is not None and isinstance(record, dict)
+                                and record.get("unit") == unit):
+                            new_notices.append((bound_queue, seq))
                     except (Denied, OSError, ValueError):
                         pass
         refers = message.get("refers")

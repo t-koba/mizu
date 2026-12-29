@@ -851,8 +851,8 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(queues["notes"]["messages"][0]["body"]["title"], "Observed upstream release")
         self.assertEqual(set(queues["notes"]), {"queue", "count", "more", "messages", "through"})
 
-    def test_waking_message_keeps_no_finish_intent_when_interrupted(self):
-        """An interrupted finish leaves no intent; opening delivery still consumes the wake."""
+    def test_failed_unit_keeps_its_opening_message_pending(self):
+        """A handed message remains a wake until a unit reaches a durable finish."""
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(
             roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
@@ -886,11 +886,13 @@ class QueueFactsTests(QueueFixture):
         self.assertEqual(first_prompts[0]["queues"][0]["messages"][0]["body"]["title"],
                          "Observed upstream release")
         self.assertFalse(list((self.project.root / "runs").rglob("finish-intent.json")))
-        # Delivery was recorded at dispatch, before the finish was interrupted:
-        # the message is no longer due or in a later opening, and no wake loops.
-        self.assertFalse(queue_facts.due(self.project, "worker"))
-        self.assertEqual(queue_facts.opening(self.project, "worker"), [])
-        self.assertTrue(self.project.kernel_queues.delivered("notes", 1, "role:worker"))
+        # No new queue append or operator wake occurred; the failed unit's
+        # delivery is released and the retained message remains actionable.
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+        self.assertEqual(queue_facts.opening(self.project, "worker")[0]["messages"][0]["body"]["title"],
+                         "Observed upstream release")
+        self.assertFalse(self.project.kernel_queues.delivered("notes", 1, "role:worker"))
 
         prompts = []
 
@@ -899,9 +901,34 @@ class QueueFactsTests(QueueFixture):
             ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read queue", "state": "Next."})
 
         Engine(config, driver=ScriptDriver(observer)).run(self.project, "worker")
-        self.assertEqual(prompts[0]["queues"], [])
+        self.assertEqual(prompts[0]["queues"][0]["messages"][0]["body"]["title"],
+                         "Observed upstream release")
         self.assertFalse(queue_facts.due(self.project, "worker"))
         self.assertEqual(queue_facts.opening(self.project, "worker"), [])
+
+    def test_failed_unit_releases_queue_read_deliveries(self):
+        roles = dict(self.config.roles)
+        roles["worker"] = dataclasses.replace(
+            roles["worker"], capabilities=(*roles["worker"].capabilities, "queues"))
+        config = dataclasses.replace(self.config, roles=roles)
+        self.project = Project(config, self.project.name)
+        opening = self.write("Opening message")
+        read_ids = []
+
+        def fail_after_read(ctx, prompt, profile=None):
+            read = self.project.kernel_queues.append(
+                "notes", {"title": "Arrived during unit"}, "operator")
+            result = ctx.handle("queue_read", {"queue": "notes", "limit": 1})
+            read_ids.extend(message["id"] for message in result["messages"])
+            self.assertEqual(read_ids, [read["id"]])
+            raise ProtocolError("failed after queue read")
+
+        with self.assertRaisesRegex(ProtocolError, "failed after queue read"):
+            Engine(config, driver=ScriptDriver(fail_after_read)).run(self.project, "worker")
+        self.assertEqual(len(read_ids), 1)
+        self.assertFalse(self.project.kernel_queues.delivered("notes", opening["seq"], "role:worker"))
+        self.assertFalse(self.project.kernel_queues.delivered("notes", opening["seq"] + 1, "role:worker"))
+        self.assertTrue(queue_facts.due(self.project, "worker"))
 
     def test_finished_unit_is_not_rewoken_by_messages_its_opening_delivered(self):
         roles = dict(self.config.roles)

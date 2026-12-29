@@ -445,7 +445,7 @@ def _recorded_capture_cause(health, exc, cause, resolved):
 
 
 def _record_health_failure(project, role_name, run_id, exc, rules, cause=None,
-                           resolved=False, *, counted=True):
+                           resolved=False, *, counted=True, sealed=False):
     """Record terminal observations even when exempt from failure pacing."""
     matched = {FAILURE_COUNT_FACT} if counted else set()
     if isinstance(exc, MissingFinish):
@@ -458,7 +458,8 @@ def _record_health_failure(project, role_name, run_id, exc, rules, cause=None,
                                     unchanged=() if counted else (FAILURE_COUNT_FACT,))
             recorded = _recorded_capture_cause(health, exc, cause, resolved)
             saved = _write_health(project, role_name, {
-                **counts, "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
+                **counts, "last_run": run_id, "last_unit_finished": bool(sealed),
+                "updated_at": now(), **_failure_fact(exc),
                 **({"capture_limit": recorded} if recorded else {})})
             if saved and counted:
                 apply_failure_reaction(project, role_name, exc, rules,
@@ -466,12 +467,13 @@ def _record_health_failure(project, role_name, run_id, exc, rules, cause=None,
     emit_failure_event(project, role_name, run_id, exc)
 
 
-def record_deferred_unit(project, role_name):
-    """Deferrals break only the missing-finish sequence; avoid no-op writes."""
+def record_deferred_unit(project, role_name, run_id):
+    """Record a unit that ended without a finish and break missing-finish streaks."""
     health = read_health(project, role_name)
-    if health is not None and health.get(MISSING_FINISH_COUNT_FACT, 0) != 0:
-        _write_health(project, role_name,
-                      {**health, MISSING_FINISH_COUNT_FACT: 0, "updated_at": now()})
+    if health is not None:
+        _write_health(project, role_name, {
+            **health, MISSING_FINISH_COUNT_FACT: 0, "last_run": run_id,
+            "last_unit_finished": False, "updated_at": now()})
 
 
 def _finish_only(activity) -> bool | None:
@@ -504,7 +506,9 @@ def record_sealed_unit(project, role_name, run_id, activity, *, at=None):
         return
     matched = (FINISH_ONLY_COUNT_FACT,) if finish_only_activity(activity) else ()
     counts = outcome_counts(health, matched=matched)
-    _write_health(project, role_name, {**counts, "last_run": run_id, "updated_at": at or now()})
+    _write_health(project, role_name, {**counts, "last_run": run_id,
+                                       "last_unit_finished": True,
+                                       "updated_at": at or now()})
 
 
 # The run-entry policy window lives in [usage]. These fixed safety ceilings

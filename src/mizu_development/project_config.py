@@ -295,6 +295,25 @@ def rotation_allowed(project, role):
     return _has_ready_work(project, role)
 
 
+def held_work_due(project, role) -> bool:
+    """Admission signal for actionable work already held by this role."""
+    from .open_pages import held_work_due as probe
+
+    if role is None or "work_items_transition" not in role.capabilities:
+        return False
+    from mizu.run_health import read_health
+
+    health = read_health(project, role.name)
+    if (not isinstance(health, dict) or type(health.get("last_unit_finished")) is not bool
+            or health["last_unit_finished"] or not isinstance(health.get("last_run"), str)
+            or not health["last_run"]):
+        return False
+    try:
+        return probe(project.work_items, role.name)
+    except Exception:
+        return False
+
+
 def add_cli_commands(sub):
     """Deployment CLI subcommands for host parser construction."""
     from . import publication_cli, work_cli

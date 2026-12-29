@@ -37,10 +37,13 @@ def queue_write(context, args: dict) -> dict:
 def _consume(context, read, args):
     """Count first delivery facts from this locked read, never history replay."""
     created = []
-    result = read(actor=_actor(context), unit=context.run_dir.name, new_deliveries=created, **args)
-    if created:
-        context.progress_message = True
-    return result
+    try:
+        return read(actor=_actor(context), unit=context.run_dir.name,
+                    new_deliveries=created, **args)
+    finally:
+        if created:
+            context.progress_message = True
+            context.queue_deliveries.extend(created)
 
 
 def queue_read(context, args: dict) -> dict:

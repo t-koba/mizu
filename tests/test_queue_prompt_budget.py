@@ -336,6 +336,19 @@ class PromptBudgetTrimTests(QueuePromptBudgetFixture):
         self.assertTrue(view["more"])
         self.assertFalse(self.store.due("notes", "role:worker", now=now))
 
+    def test_failed_handoff_releases_its_prompt_budget_notice(self):
+        written = self.store.append("notes", {"title": "only", "body": "z" * 900}, "operator")
+
+        def fail(ctx, prompt, profile=None):
+            raise RuntimeError("driver failed after receiving opening")
+
+        driver = CappedDriver(fail, keep=0)
+        with self.assertRaisesRegex(RuntimeError, "driver failed"):
+            self.dispatch(driver, event_trigger=True)
+        self.assertFalse(self.store._notice("notes", written["seq"], "role:worker"))
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        self.assertEqual(self.store.pending("notes", "role:worker")["count"], 1)
+
     def test_event_trigger_stub_notice_suppresses_repeat_wake(self):
         written = self.store.append("notes", {"title": "only", "body": "z" * 900}, "operator")
         prompts = []

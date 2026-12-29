@@ -260,6 +260,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 if ordinary_after and time.monotonic() >= ordinary_after:
                     ordinary_after = 0.0
                     hold_fingerprint = None
+                unit_dispatched = False
                 try:
                     updated = load(config.file)
                     if updated.data != config.data:
@@ -314,6 +315,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                         else:
                             ready = not control.get("draining")
                     if ready and time.monotonic() >= ordinary_after:
+                        unit_dispatched = True
                         result = Engine(config, stop=stop).run(project, role_name, probes_serviced=True,
                                         enqueue_busy=True)
                         print(run_log_line(role_name, result), flush=True)
@@ -339,6 +341,12 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                                     ordinary_after = min(ordinary_after, max(spacing_after, delivery))
                 except (MizuError, OSError, ValueError) as exc:
                     admission_wait = isinstance(exc, Busy)
+                    if unit_dispatched and not admission_wait:
+                        # A failed unit leaves its original demand pending, but
+                        # retries still obey the same spacing as sealed runs.
+                        spacing_after = time.monotonic() + spacing
+                        ordinary_after = max(ordinary_after, spacing_after)
+                        hold_fingerprint = None
                     queue_file = admission.queue_state_path(config)
                     if admission_wait and queue_file not in input_files:
                         # This pass's baseline predates the queue watch, so the

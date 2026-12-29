@@ -10,6 +10,11 @@ def evaluate_daemon(read) -> bool:
             or read('wait_due') or read('messages_due')):
         return True
     effects = read('effects')
+    # A held doing item is a recovery signal only after a recorded unsealed
+    # unit. The deployment establishes that fact; a successful wait, terminal
+    # outcome or no-progress finish must not be undone by held work alone.
+    if read('held_work_due'):
+        return True
     if effects is None or effects.get('terminal'):
         return False
     return bool(read('routed_events_due') or read('wait_expired') or read('wake_rule_due')

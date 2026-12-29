@@ -12,13 +12,14 @@ from support import external_wait, Fixture, deadline_wait, ScriptDriver
 from mizu_development import work_history as work_items_module
 from mizu_development import open_pages, waits
 from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, _ready_work_age
-from mizu.errors import ConfigError, Denied
+from mizu.errors import ConfigError, Denied, ProtocolError
 from mizu.project import Project
 from mizu.config import role_no_progress_backoff_seconds
 from mizu.fs import canonical, digest, read_json
 from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
 from mizu.runtime import Engine, daemon, prompt_delta_for, prompt_for, should_run
+from mizu import run_health
 from mizu_development.finish import progress_record
 
 
@@ -70,19 +71,72 @@ class ReadyWorkTests(Fixture):
         self.assertEqual(open_pages.page_ready(store, limit=1, role_name='worker')['next_cursor'],
                          store.page_open(limit=1)['next_cursor'])
 
-    def test_open_and_doing_ready_work_does_not_wake_done_wait_or_no_progress(self):
+    def test_only_actionable_held_doing_work_re_admits_after_unsealed_unit(self):
         for outcome in ("done", "wait", "continue", "bounded"):
             snapshot = self.parked(outcome)
+            run_health.record_sealed_unit(
+                self.project, "worker", "a" * 32,
+                {"counts": {"tool_call:finish": 1}}, at="2026-01-01T00:00:00+00:00")
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
             item = self.item(outcome)
-            for status, rev in (("open", 1), ("doing", 2)):
-                if status == "doing":
-                    self.project.work_items.transition(item["id"], expected_rev=1,
-                                                       status=status, actor="worker")
-                self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+            self.project.work_items.transition(item["id"], expected_rev=1,
+                                               status="doing", actor="worker")
+            self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+            run_health._record_health_failure(
+                self.project, "worker", "b" * 32, ProtocolError("unit failed"), ())
+            self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
             self.project.work_items.transition(
-                item["id"], expected_rev=rev, status="blocked", actor="worker",
+                item["id"], expected_rev=2, status="blocked", actor="worker",
                 wait=external_wait(self.project))
+            self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+
+    def test_successful_terminal_finish_does_not_re_admit_held_work(self):
+        self.item("parked-doing", "doing")
+
+        def park(ctx, prompt, profile=None):
+            ctx.verification = {"passed": True, "code_digest": ctx.snapshot["code_digest"]}
+            ctx.handle("finish", {"outcome": "done", "summary": "Finish this unit",
+                                   "state": "No further work now."})
+
+        Engine(self.config, driver=ScriptDriver(park)).run(self.project, "worker")
+        self.assertTrue(run_health.read_health(self.project, "worker")["last_unit_finished"])
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+
+    def test_successful_wait_does_not_re_admit_held_work(self):
+        role = self.config.roles["worker"]
+        self.config.roles["worker"] = dataclasses.replace(role, ready_work_bare_wait="allow")
+        self.item("wait-doing", "doing")
+
+        def park(ctx, prompt, profile=None):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Park the held item",
+                                   "state": "Wait for independent input."})
+
+        Engine(self.config, driver=ScriptDriver(park)).run(self.project, "worker")
+        self.assertTrue(run_health.read_health(self.project, "worker")["last_unit_finished"])
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+
+    def test_successful_no_progress_finish_does_not_re_admit_held_work(self):
+        self.item("blocked-doing", "doing")
+
+        def park(ctx, prompt, profile=None):
+            ctx.handle("finish", {"outcome": "blocked", "summary": "Park the unit",
+                                   "state": "No further progress until a real wake."})
+
+        Engine(self.config, driver=ScriptDriver(park)).run(self.project, "worker")
+        self.assertTrue(run_health.read_health(self.project, "worker")["last_unit_finished"])
+        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+
+    def test_failed_unit_re_admits_held_work_without_a_new_event(self):
+        self.item("failed-doing", "doing")
+
+        def fail(ctx, prompt, profile=None):
+            raise ProtocolError("provider failed after opening")
+
+        with self.assertRaisesRegex(ProtocolError, "provider failed"):
+            Engine(self.config, driver=ScriptDriver(fail)).run(self.project, "worker")
+        health = run_health.read_health(self.project, "worker")
+        self.assertFalse(health["last_unit_finished"])
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
 
     def test_drain_bounded_finish_preserves_ready_work_for_next_independent_wake(self):
         item = self.item("drain-bound")

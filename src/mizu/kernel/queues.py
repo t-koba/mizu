@@ -2848,13 +2848,13 @@ class QueueStore:
             self._invalidate_query_key(queue)
         record = {"unit": unit, "at": at}
         self._write_once(self._delivery_path(queue, seq, actor), record)
+        if new_deliveries is not None:
+            new_deliveries.append((queue, seq))
         if page is None:
             self._extend_skip(queue, actor, [message])
         else:
             page.setdefault(queue, []).append(message)
         self._discard_notice(queue, seq, actor)
-        if new_deliveries is not None:
-            new_deliveries.append((queue, seq))
         return record
 
     def _notice_dir(self, queue: str, seq: int) -> Path:
@@ -3051,6 +3051,22 @@ class QueueStore:
         if stored["until"] != (latest[1] if latest else None):
             return (), ()
         return tuple(runs), tuple(gates)
+
+    def _unskip_delivery(self, queue: str, actor: str, seq: int) -> None:
+        """Remove one released message from this reader's delivery index."""
+        path = self._skip_path(queue, actor)
+        runs, gates = self._skip_index(queue, actor, self._head(queue))
+        remaining = list(runs)
+        for index, (start, end) in enumerate(remaining):
+            if start <= seq <= end:
+                remaining[index:index + 1] = [(lo, hi) for lo, hi in
+                                               ((start, seq - 1), (seq + 1, end)) if lo <= hi]
+                gates = tuple(gate for gate in gates if gate[0] != seq)
+                if remaining:
+                    self._save_skip(path, remaining, gates, None)
+                else:
+                    self._unlink_synced(path)
+                return
 
     def _extend_skip(self, queue: str, actor: str, messages, *, ack=None) -> None:
         """Merge committed facts into sorted runs once, under the queue lock."""
@@ -3384,7 +3400,7 @@ class QueueStore:
         return self._delivery(queue, seq, actor) is not None
 
     def record_delivery(self, queue: str, seq: int, actor: str, unit: str,
-                        *, now=None, handed=False) -> dict:
+                        *, now=None, handed=False, new_deliveries=None) -> dict:
         """Record that ``seq`` was delivered to ``actor``; idempotent, first write wins.
 
         ``handed`` is set only by the opening handoff path, which has just
@@ -3404,7 +3420,77 @@ class QueueStore:
                 raise Denied("No message to deliver")
             if not handed and not self._due(message, stamp):
                 raise Denied("Cannot record delivery for an undelivered message")
-            return self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"))
+            return self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"),
+                                         new_deliveries=new_deliveries)
+
+    def release_delivery(self, queue: str, seq: int, actor: str, unit: str, *, wake=False) -> bool:
+        """Restore one failed unit's newly handed message to pending state.
+
+        Only the exact first delivery written by ``unit`` can be released.
+        Existing deliveries, acknowledgements and later queue mutations remain
+        authoritative. The skip index is narrowed before removing the durable
+        delivery, so interruption can only leave the message conservatively
+        delivered; a missing or malformed index already falls back to a live
+        scan. ``wake`` is a caller-owned scheduling choice, never queue policy.
+        """
+        declaration = self._grant(queue, actor, write=False)
+        _delivery_seq(seq)
+        _delivery_unit(unit)
+        if type(wake) is not bool:
+            raise Denied("wake must be a boolean")
+        with self._locked():
+            if seq > self._head(declaration.name):
+                return False
+            message = self._message(declaration.name, seq)
+            if message is None:
+                return False
+            existing = self._delivery(declaration.name, seq, actor)
+            if existing is None or existing["unit"] != unit:
+                return False
+            self._invalidate_query_key(declaration.name)
+            if declaration.pending_ack(actor) is None:
+                self._unskip_delivery(declaration.name, actor, seq)
+            path = self._delivery_path(declaration.name, seq, actor)
+            self._unlink_synced(path)
+            try:
+                path.parent.rmdir()
+                sync_dir(path.parent.parent)
+            except OSError:
+                pass
+            pending = (self._due(message, _instant(clock(), "now"))
+                       and self._wakes(declaration, message, actor)
+                       and self._awaits(message, actor, declaration.pending_ack(actor)))
+            if wake and pending:
+                self._touch_wake(actor)
+            return True
+
+    def release_prompt_notice(self, queue: str, seq: int, actor: str, unit: str, *, wake=False) -> bool:
+        """Remove one failed unit's exact prompt-budget retrieval notice."""
+        declaration = self._grant(queue, actor, write=False)
+        _delivery_seq(seq)
+        _delivery_unit(unit)
+        if type(wake) is not bool:
+            raise Denied("wake must be a boolean")
+        with self._locked():
+            if seq > self._head(declaration.name):
+                return False
+            message = self._message(declaration.name, seq)
+            notice = self._notice(declaration.name, seq, actor)
+            if notice is None or notice["unit"] != unit:
+                return False
+            path = self._notice_path(declaration.name, seq, actor)
+            self._unlink_synced(path)
+            try:
+                path.parent.rmdir()
+                sync_dir(path.parent.parent)
+            except OSError:
+                pass
+            pending = (message is not None and self._due(message, _instant(clock(), "now"))
+                       and self._wakes(declaration, message, actor)
+                       and self._awaits(message, actor, declaration.pending_ack(actor)))
+            if wake and pending:
+                self._touch_wake(actor)
+            return True
 
     def next_delivery(self, queue: str, actor: str, *, now=None) -> dt.datetime | None:
         """The aware ``deliver_at`` of the first future message ``actor``'s

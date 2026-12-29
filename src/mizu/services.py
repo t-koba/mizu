@@ -141,8 +141,8 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
     coarse wake hints and ``mizu run --event`` admits only on something due
     for that role. Unscheduled ``on_change`` roles additionally watch the
     published pointer (``current.json``). Roles subscribing to ``unit_failure``
-    additionally watch ``health/events`` as a coarse hint; admission still
-    requires a new unacknowledged fact for that observer. Daemon roles need no
+    additionally watch other roles' exact failure-event files; their own
+    failures never trigger self-routing. Daemon roles need no
     file trigger (their loop re-checks admission via should_run). Roles with
     none of these get no watch. Periodic discovery stays independent policy: timers and
     calendar entries keep their own schedules unchanged.
@@ -168,9 +168,10 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
             if "check_job" in role.capabilities:
                 paths.append(str(project.root / "check-jobs"))
         if "unit_failure" in role.event_wakes:
-            # Coarse, non-authoritative hint: admission still requires a new
-            # undelivered fact for this observer.
-            paths.append(str(project.root / "health" / "events"))
+            # Watch only other sources. A failed unit's own event must not
+            # become a self-trigger when its retained queue input is released.
+            paths.extend(str(project.root / "health" / "events" / f"{source}.json")
+                         for source in project.roles if source != name)
         if unscheduled_on_change or any(rule.event == "code" for rule in role.wake_rules):
             # Coarse published-code pointer: the persisted level state whose
             # change wakes ``mizu run --event``; admission still compares the

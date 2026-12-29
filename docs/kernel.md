@@ -390,11 +390,15 @@ its policy meaning, and the source check and append are atomic.
   other handoff.
 - Appending a due message, or a delayed message becoming due, touches
   `wake/<role>` for each role in the queue's `wake` list. A queue wakes while it
-  holds a due, wake-eligible message pending for that reader. A dispatched unit records delivery for exactly
-  the queue messages its serialized opening showed; a role whose prompt omits
-  the optional `queues` section is handed no queue content, is not woken by
-  queues, and credits nothing, so a shown message wakes once and an unshown
-  one stays pending. A reader is not woken
+  holds a due, wake-eligible message pending for that reader. At the actual
+  driver handoff, the host records delivery for exactly the queue bodies in the
+  serialized opening; a role whose prompt omits the optional `queues` section
+  is handed no queue content and credits nothing. If a unit exits without a
+  durable finish, the host removes only that unit's newly created delivery
+  facts and prompt-budget notices, leaving the exact inputs pending for another
+  admission. A successful finish keeps delivery; explicit acknowledgements
+  remain separate. Consuming reads record delivery as they return bodies, and
+  an unsealed unit releases only the new facts it created. A reader is not woken
   by its own message, except a delayed one, which is a wake its author asked
   for. A reply also wakes the author of the message it refers to (see `refs`).
   The service manager watches the wake files (systemd PathChanged, launchd

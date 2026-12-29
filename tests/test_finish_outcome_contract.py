@@ -84,7 +84,8 @@ class FinishOutcomeContractTests(Fixture):
         base = dict(effects={"terminal": True, "continuation": True},
                     goal_changed=False, operator_woke=False,
                     consumer_wake="", wait_due=False, messages_due=False,
-                    routed_events_due=True, wait_expired=True, progress_admits=True)
+                    routed_events_due=True, wait_expired=True, progress_admits=True,
+                    held_work_due=False)
         self.assertFalse(evaluate_daemon(base.__getitem__))
         for field, phrase in (("goal_changed", "changed goal"),
                               ("operator_woke", "operator wake"),

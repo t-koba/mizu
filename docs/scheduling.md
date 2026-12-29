@@ -110,10 +110,17 @@ then supplies readiness, subject to the producer veto. See [the registry](#inter
 Otherwise `mizu_development.scheduling` requests facts once in order, stopping
 at the first decisive fact: changed goal digest, operator wake generation,
 queue-consumer wake, owned check result or direct receipt wait, then pending
-messages on queues that wake the role. Queue-consumer wakes never admit writers; the installed
-`ready_set` evaluator supplies the `ready_work` label. Owned check
-results and queue messages are checked before the `done` gate; the existing
-project wake-generation cursor remains a separate signal.
+messages on queues that wake the role, then actionable work already held by
+this role. Queue-consumer wakes never admit writers; the installed `ready_set`
+evaluator supplies the `ready_work` label. Held doing work is a separate
+writer signal: only a transition-capable holder with actionable work is
+re-admitted, while open work and unresolved waits do not self-admit. After an
+unsealed unit, only that unit's newly recorded queue deliveries and prompt-budget
+notices and routed failure-event generations are released, so retained input
+can re-admit without a new append; a failed unit still observes ordinary daemon
+spacing. Owned check results, queue
+messages and held work are checked before the `done` gate;
+the existing project wake-generation cursor remains a separate signal.
 `mizu arm` and explicit `mizu wake` advance the operator wake generation.
 `mizu resume` resets health and clears pause/drain; a true-to-false drain
 transition advances the generation once, so work preserved by a drain-bounded
@@ -498,9 +505,12 @@ choices.
 The resident `signals` daemon evaluates readiness only when it wakes — on a
 writer-published state change or an exact deadline (cooldown, delayed delivery,
 check wait, failure retry or explicit wake) — rather than on a fixed idle tick.
-A `unit_failure` subscriber watches its own delivery record. When an attempted
-handoff did not deliver a generation, the same admission read supplies the
-earliest configured retry time; zero spacing arms no retry. A wake is only
+A `unit_failure` subscriber watches exact failure files from other roles,
+never its own; the observer's durable `seen` record tracks generations handed
+to it. If the observer's unit fails before finishing, its exact generation is
+unmarked so daemon readiness can reconsider it after ordinary spacing. When an
+attempted handoff did not deliver a generation, the same admission read supplies
+the earliest configured retry time; zero spacing arms no retry. A wake is only
 a reason to recheck: admission still reads durable state and decides whether a
 role may run. A negative admission result is reused while the state fingerprint
 and configuration are unchanged and no deadline has lapsed. Queue deadlines (including FIFO

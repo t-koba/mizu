@@ -321,7 +321,7 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(self.page("reviewer")["events"][0]["event"],
                          "unit_failure:worker:1")
 
-    def test_failed_subscriber_does_not_retrigger_on_same_generation(self):
+    def test_failed_subscriber_keeps_same_generation_pending(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
 
@@ -333,10 +333,12 @@ class FailureEventRoutingTests(Fixture):
             engine.run(self.project, "reviewer")
         state = read_json(self.ack_path("reviewer"))
         self.assertEqual(state["acked"], {})
-        self.assertEqual(state["seen"], {"worker": 0})
+        self.assertEqual(state["seen"], {})
+        self.assertEqual(self.page("reviewer")["events"][0]["event"],
+                         "unit_failure:worker:0")
         self.assertEqual(engine._dispatch_state(
             self.project, "reviewer", engine.config.roles["reviewer"],
-            event_trigger=True)["skip"]["skipped"], "no-event")
+            event_trigger=True)["_dispatch"].admission, "unit_failure")
         emit_failure_event(self.project, "worker", "r2", ProtocolError("again"))
         self.assertEqual(engine._dispatch_state(
             self.project, "reviewer", engine.config.roles["reviewer"],
@@ -522,7 +524,7 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(read_failure_event(self.project, "worker")["generation"], 0)
         self.assertEqual(read_failure_event(self.project, "reviewer")["generation"], 0)
 
-    def test_successful_handoff_never_records_an_attempt(self):
+    def test_failed_handoff_releases_generation_without_attempt(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
 
@@ -534,7 +536,7 @@ class FailureEventRoutingTests(Fixture):
             engine.run(self.project, "reviewer")
         state = read_json(self.ack_path("reviewer"))
         self.assertEqual(state["acked"], {})
-        self.assertEqual(state["seen"], {"worker": 0})
+        self.assertEqual(state["seen"], {})
         self.assertEqual(state["attempted"], {})
 
     def test_configured_retry_reopens_both_admission_paths(self):
@@ -558,13 +560,15 @@ class FailureEventRoutingTests(Fixture):
                 self.assertEqual("skip" not in dispatch, due)
                 self.assertEqual(_role_events_due(self.project, "reviewer"), due)
 
-    def test_coarse_watch_follows_the_subscription(self):
+    def test_failure_watch_excludes_the_role_itself(self):
         from mizu.services import event_watches
-        watch = str(self.project.root / "health" / "events")
         self.subscribe("reviewer", ("unit_failure",))
-        self.assertIn(watch, event_watches(self.config, self.project)["reviewer"])
+        watches = event_watches(self.config, self.project)["reviewer"]
+        self.assertIn(str(self.project.root / "health" / "events" / "worker.json"), watches)
+        self.assertNotIn(str(self.project.root / "health" / "events" / "reviewer.json"), watches)
         self.subscribe("reviewer", ())
-        self.assertNotIn(watch, event_watches(self.config, self.project).get("reviewer", []))
+        self.assertFalse(any("health" in path and "events" in path for path in
+                             event_watches(self.config, self.project).get("reviewer", [])))
 
 
 class SignalsDaemonAdmissionTests(Fixture):

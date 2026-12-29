@@ -200,6 +200,8 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         elif needed == "messages_due":
             project.prepare_queues(role_name, effective)
             value = queue_facts.due(project, role_name, deadlines=deadlines)
+        elif needed == "held_work_due":
+            value = effective.deployment.held_work_due(project, role)
         elif needed == "effects":
             if base.observer and not base.record:
                 return {}  # No completed unit yet.

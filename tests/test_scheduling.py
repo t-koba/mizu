@@ -31,8 +31,12 @@ class DaemonEvaluatorTests(unittest.TestCase):
             self.assertTrue(evaluate_daemon({**facts, name: True}.__getitem__))
             facts[name] = False
         for effects in (None, {"terminal": True}):
-            self.assertFalse(evaluate_daemon({**facts, "effects": effects}.__getitem__))
+            self.assertFalse(evaluate_daemon(
+                {**facts, "effects": effects, "held_work_due": False}.__getitem__))
+        self.assertTrue(evaluate_daemon(
+            {**facts, "effects": {"terminal": True}, "held_work_due": True}.__getitem__))
         facts["effects"] = {}
+        facts["held_work_due"] = False
         for name in ("routed_events_due", "wait_expired", "wake_rule_due"):
             self.assertTrue(evaluate_daemon({**facts, name: True}.__getitem__))
             facts[name] = False

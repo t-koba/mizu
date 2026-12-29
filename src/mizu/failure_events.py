@@ -330,9 +330,9 @@ def acknowledgement_payload(observer, event):
 def record_delivery(project, observer, events):
     """Bind delivered event generations without acknowledging them.
 
-    Host-only, at the prompt handoff boundary. A fact handed to a unit is a
-    delivered fact whether the unit succeeds or fails; recording it here keeps
-    a failed opt-in observer from re-admitting on the same source generation.
+    Host-only, at the prompt handoff boundary. A completed unit can settle a
+    delivered fact with an explicit acknowledgement; an unsealed unit releases
+    its exact generation so retained input stays pending.
     """
     identifier(observer)
     if not isinstance(events, list):
@@ -351,6 +351,38 @@ def record_delivery(project, observer, events):
             if generation > state["seen"].get(source, -1):
                 state["seen"][source] = generation
                 changed = True
+        if changed:
+            _write_acks(project, observer, state)
+
+
+def release_delivery(project, observer, events):
+    """Unmark routed facts handed to a unit that did not complete a finish.
+
+    A failed observer did not settle or acknowledge the event. Reopening only
+    its exact delivered generation preserves newer facts and another unit's
+    delivery; source roles are still never routed to themselves.
+    """
+    identifier(observer)
+    if not isinstance(events, list):
+        raise Denied("Invalid unit-failure delivery batch")
+    if not events:
+        return
+    selected = [_validated_attempt(observer, event) for event in events]
+    with record_lock(project.root):
+        state = _read_acks(project, observer)
+        changed = False
+        for payload in selected:
+            source = payload["role"]
+            generation = payload["generation"]
+            if (state["acked"].get(source, -1) >= generation
+                    or state["seen"].get(source) != generation):
+                continue
+            previous = state["acked"].get(source)
+            if previous is None:
+                state["seen"].pop(source, None)
+            else:
+                state["seen"][source] = previous
+            changed = True
         if changed:
             _write_acks(project, observer, state)
 

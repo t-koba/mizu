@@ -312,6 +312,9 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.message_acks = message_acks.UnitHandoffs()
         #: Queue facts stated in this unit's opening (queue_facts.opening).
         self.queues: list = []
+        #: Newly delivered bodies and prompt-budget notices, released on an unsealed run.
+        self.queue_deliveries: list[tuple[str, int]] = []
+        self.queue_notices: list[tuple[str, int]] = []
         #: Current operator-authored previews for this unit opening (queue_facts.operator_messages).
         self.operator_messages: list = []
         self._operator_messages_ready: bool = False
