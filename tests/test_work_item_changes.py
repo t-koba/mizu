@@ -126,6 +126,18 @@ class WorkItemChangesTests(Fixture):
         self.assertEqual(page["items"][0]["item"]["rev"], 2)
         self.assertEqual(work_changes.page(store, cursor=page["next_cursor"])["items"], [])
 
+    def test_selected_change_row_does_not_replay_a_long_item_history(self):
+        item = self.item()
+        current = self.store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
+        for index in range(100):
+            current = self.store.transition(item["id"], expected_rev=current["rev"],
+                                            status="doing", actor="worker", scope=f"revision-{index}")
+        with (patch.object(WorkItems, "_history_revisions", side_effect=AssertionError("history scan")),
+              patch.object(WorkItems, "_iter_chain", side_effect=AssertionError("full replay"))):
+            page = self.page(limit=1)
+        row, = page["items"]
+        self.assertEqual((row["item"]["id"], row["item"]["rev"]), (item["id"], current["rev"]))
+
     def test_unchanged_poll_reads_no_history(self):
         self.item()
         cursor = self.page()["next_cursor"]

@@ -546,12 +546,12 @@ in one transaction. A failed rebuild leaves the previous generation intact.
 Unlocked readers replay pending intents in a private copy, or rebuild directly
 from job and wait files in memory when the index is missing or outdated.
 
-The CLI's change feed reads the work history, not any index: it takes each
-item's latest sequence from the validated history inventory, orders by
-increasing position under a per-request fence, and returns coalesced current
-records read from the same replay. This is coalesced current state, not an
-immutable snapshot across requests or a promise to deliver every intermediate
-revision. See the CLI response/retry contract in [operations](operations.md).
+The CLI's change feed takes each item's latest sequence from the exact
+current view, orders by increasing position under a per-request fence, and
+returns coalesced records from that view after it catches up to the current
+history head. This is current state, not an immutable snapshot across requests
+or a promise to deliver every intermediate revision. See the CLI response/retry
+contract in [operations](operations.md).
 
 The produce surface is the host's own tool dispatch:
 `mizu_development.work_tools` handlers are registered in the Context operation

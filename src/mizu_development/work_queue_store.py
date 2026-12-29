@@ -88,15 +88,12 @@ class QueueWorkStore(WorkItems):
                                     verify_snapshots=verify_snapshots)
 
     def change_row(self, item_id):
-        """(item, doing start) of one item, read from that item's own history.
+        """(item, doing start) from the exact current view, not a history replay.
 
-        The change feed's cursor must never pass a row it did not deliver, so
-        this read is current even when this store view predates the position
-        that selected the row; a newer row is then delivered again.
+        The view catches up before serving; an update beyond the page's fence
+        is therefore delivered again at the next cursor position.
         """
-        revisions = self._history_revisions(item_id)
-        item, since, _ = self._current_hold(
-            item_id, history_revisions=revisions, verify_snapshots=False)
+        item, since, _ = self.current_details(item_id)
         return item, since
 
 
