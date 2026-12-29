@@ -132,6 +132,32 @@ class WorkItemTests(Fixture):
         self.assertEqual(self.store.get(self.item_id), blocked)
         self.assertNotIn(6, self.ordinals())
 
+    def test_reblocking_after_resume_keeps_prior_wait_liveness(self):
+        doing = self.change("doing")
+        blocked = self.change("blocked", expected_rev=doing["rev"],
+                              wait={"kind": "code_change"})
+        pending = {"state": "pending", "reason": None}
+        with patch("mizu_development.waits.liveness", return_value=pending):
+            resumed = self.change("doing", expected_rev=blocked["rev"], reason="Resume")
+        self.assertEqual(resumed["status"], "doing")
+        terminal = {"state": "terminal", "reason": "the original wait completed"}
+        for rebuild in (False, True):
+            with self.subTest(rebuild=rebuild):
+                if rebuild:
+                    forget_work_view(self.project.root)
+                with patch("mizu_development.waits.liveness", return_value=terminal) as liveness:
+                    with self.assertRaisesRegex(Denied, "Reopen blocked work with a reason"):
+                        self.change("blocked", expected_rev=resumed["rev"],
+                                    wait={"kind": "code_change"})
+                self.assertEqual(liveness.call_args.kwargs["item"]["rev"], blocked["rev"])
+        opened = self.change("open", expected_rev=resumed["rev"], reason="Reopen the wait")
+        forget_work_view(self.project.root)
+        with patch("mizu_development.waits.liveness", return_value=terminal) as liveness:
+            reblocked = self.change("blocked", expected_rev=opened["rev"],
+                                    wait={"kind": "code_change"})
+        self.assertEqual(reblocked["status"], "blocked")
+        liveness.assert_not_called()
+
     def test_status_projections_still_validate_delivery_and_transition_fields(self):
         self.change("doing")
         self.bind(self.snapshot("valid"))

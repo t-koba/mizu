@@ -375,9 +375,7 @@ class QueueWorkStore(WorkItems):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
             current = self.current(item_id)
-            blocked_waiter = {}
-            if current["status"] == "blocked":
-                blocked_waiter.update(current, blocked_since=waits.blocked_since(current))
+            blocked_waiter = work_current_view.blocked_waiter(self, item_id) or {}
             self._retire_pending_waiters(item_id, current["rev"])
             if current["rev"] != expected_rev:
                 raise Denied("Work item changed; re-read before transitioning")

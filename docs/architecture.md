@@ -509,10 +509,13 @@ it exclusively and replaces an incompatible or corrupt database only after
 closing it. Contention or I/O failure leaves the cache in place and the
 reader uses history instead. Delivery validation depends on current
 snapshots rather than the log, so it runs again on every serve: an unchanged
-position never serves a snapshot-stale answer. The view also tracks exact
-superseded waiter revisions while their delivery evidence remains, allowing
-ordinary transitions to retry interrupted cleanup without replaying the item.
-A missing, malformed or mismatched view costs a validating replay and rebuild.
+position never serves a snapshot-stale answer. The current projection also
+retains the latest blocked revision through `doing`, clearing it only on
+`open`, so writer liveness can evaluate a resumed wait without replaying the
+item. It tracks exact superseded waiter revisions while their delivery
+evidence remains, allowing ordinary transitions to retry interrupted cleanup
+without replaying the item. A missing, malformed or mismatched view costs a
+validating replay and rebuild.
 
 The separate derived receipt-wait index `work-receipt-waits.sqlite3` enumerates
 only current active `ci`, `publication_ci` and `proposal_merged` waits from

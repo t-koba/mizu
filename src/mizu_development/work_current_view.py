@@ -12,7 +12,9 @@ read advances it by folding the messages appended since, and anything it
 cannot fold exactly falls back to the validating replay, which replaces it.
 Delivery validation depends on current snapshots rather than the log, so it
 runs again on every serve: an unchanged position never serves a
-snapshot-stale answer.
+snapshot-stale answer. The current view preserves the latest blocked revision
+through `doing` and clears it only on `open`, so transition liveness needs no
+full-chain replay.
 
 The view also retains exact superseded waiter revisions while their delivery
 evidence still exists, so interrupted cleanup is retried without scanning the
@@ -47,7 +49,7 @@ from .work_records import IDENTIFIER, ITEM_ID, MESSAGE_ID
 
 NAME = "work-view.json"
 TERMINAL = closed_index.NAME
-SCHEMA = 9
+SCHEMA = 10
 #: Derived receipt-wait discovery index beside the current-item view.
 RECEIPT_WAIT_NAME = "work-receipt-waits.sqlite3"
 RECEIPT_WAIT_LOCK = "work-receipt-waits.lock"
@@ -59,9 +61,9 @@ _CURSOR_PREFIX = "wr1"
 # rebuilt from the replay, never an error.
 MAX_BYTES = closed_index.MAX_BYTES
 _KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items", "retirements")
-#: One item entry: current record, creator, doing start, blocked start,
-#: latest revision and the history sequence that wrote it.
-_RECORD, _CREATOR, _DOING, _BLOCKED, _REV, _SEQ = range(6)
+#: Current record, creator, doing start, blocked start, prior blocked revision,
+#: current revision and the history sequence that wrote it.
+_RECORD, _CREATOR, _DOING, _BLOCKED, _BLOCKED_REV, _REV, _SEQ = range(7)
 
 
 def active(work):
@@ -157,6 +159,37 @@ def current_details(work, item_id):
     if record["status"] == "done":
         completion.validate_completion(work, record)
     return record, entry[_DOING], entry[_BLOCKED]
+
+
+def blocked_waiter(work, item_id):
+    """Exact last blocked revision retained across doing revisions, until open."""
+    view = _current(work)
+    entry = view["items"].get(item_id)
+    if entry is None:
+        return None
+    revision = entry[_BLOCKED_REV]
+    if revision is None:
+        if json.loads(entry[_RECORD])["status"] == "blocked":
+            raise Denied("Current blocked work item lacks its waiter revision")
+        return None
+    current = json.loads(entry[_RECORD])
+    if revision > current["rev"]:
+        raise Denied("Invalid blocked-waiter projection")
+    item = work._history_record(item_id, revision)
+    if revision == 1 and item is not None:
+        item = creation.validate_record(item_id, item)["work_item"]
+    if item is None or item.get("rev") != revision or item.get("status") != "blocked":
+        raise Denied("Invalid blocked-waiter history revision")
+    if revision > 1:
+        previous = work._history_record(item_id, revision - 1)
+        if revision == 2 and previous is not None:
+            previous = creation.validate_record(item_id, previous)["work_item"]
+        if previous is None:
+            raise Denied("Blocked-waiter history lacks its predecessor")
+        lifecycle.validate_transition(work, previous, item, verify_snapshots=False,
+                                      allow_missing_proof=True)
+    item["blocked_since"] = waits.blocked_since(item)
+    return item
 
 
 def retirement_revisions(work, item_id):
@@ -290,13 +323,20 @@ def _checked(raw):
 
 def _checked_entry(item_id, entry):
     if (not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None
-            or not isinstance(entry, list) or len(entry) != 6
+            or not isinstance(entry, list) or len(entry) != 7
             or not isinstance(entry[_RECORD], str)
             or any(value is not None and not isinstance(value, str)
-                   for value in entry[_CREATOR:_REV])
+                   for value in entry[_CREATOR:_BLOCKED_REV])
             or type(entry[_REV]) is not int or entry[_REV] < 1
+            or entry[_BLOCKED_REV] is not None
+            and (type(entry[_BLOCKED_REV]) is not int or not 1 <= entry[_BLOCKED_REV] <= entry[_REV])
             or type(entry[_SEQ]) is not int or entry[_SEQ] < 1):
         raise ValueError("work view entry")
+    record = json.loads(entry[_RECORD])
+    if (not isinstance(record, dict) or record.get("id") != item_id or record.get("rev") != entry[_REV]
+            or record.get("status") == "open" and entry[_BLOCKED_REV] is not None
+            or record.get("status") == "blocked" and entry[_BLOCKED_REV] != entry[_REV]):
+        raise ValueError("work view blocked-waiter projection")
 
 
 def _head_id(work, position):
@@ -314,12 +354,13 @@ def _row(work, entry):
     return work._index_row(item, entry[_CREATOR], entry[_DOING], entry[_BLOCKED])
 
 
-def _entries(work, rows):
-    """View entries for replayed rows, using each row's validated sequence."""
+def _entries(work, rows, blocked_waiters):
+    """View entries for replayed rows, using validated sequence and block history."""
     entries = {}
     for item_id, (entry, seq) in rows.items():
         rev = json.loads(entry[11])["rev"]
-        entries[item_id] = [entry[11], entry[7], entry[9], entry[10], rev, seq]
+        entries[item_id] = [entry[11], entry[7], entry[9], entry[10],
+                            blocked_waiters.get(item_id), rev, seq]
     return entries
 
 
@@ -337,10 +378,12 @@ def _write(work, view):
 def _rebuild(work, position):
     """The validating replay, stored only when its exact position is known."""
     superseded_waits = []
+    blocked_waiters = {}
     rows = {entry[0]: (entry, seq)
             for _, entry, seq in work.ledger_entries(
-                with_sequences=True, superseded_waits=superseded_waits)}
-    entries = _entries(work, rows)
+                with_sequences=True, superseded_waits=superseded_waits,
+                blocked_waiters=blocked_waiters)}
+    entries = _entries(work, rows, blocked_waiters)
     view = _empty_view()
     for item in superseded_waits:
         if _retirement_pending(work, item):
@@ -456,6 +499,7 @@ def _fold(work, store, view, row, state):
         _place(view, state, item_id,
                [canonical(item).decode(), created.get("actor"),
                 lifecycle.doing_start(None, item), waits.blocked_since(item),
+                item["rev"] if item["status"] == "blocked" else None,
                 item["rev"], row["seq"]])
         return
     if entry is None or ordinal != entry[_REV] + 1:
@@ -471,10 +515,15 @@ def _fold(work, store, view, row, state):
         if current["rev"] not in revisions:
             revisions.append(current["rev"])
             revisions.sort()
+    blocked_revision = entry[_BLOCKED_REV]
+    if expanded["status"] == "open":
+        blocked_revision = None
+    elif expanded["status"] == "blocked":
+        blocked_revision = expanded["rev"]
     _place(view, state, item_id,
            [canonical(expanded).decode(), entry[_CREATOR],
-            lifecycle.doing_start(entry[_DOING], expanded),
-            waits.blocked_since(expanded), ordinal, row["seq"]])
+            lifecycle.doing_start(entry[_DOING], expanded), waits.blocked_since(expanded),
+            blocked_revision, ordinal, row["seq"]])
 
 
 # -- Receipt-wait discovery index ------------------------------------------------
