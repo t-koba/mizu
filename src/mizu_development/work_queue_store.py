@@ -294,23 +294,30 @@ class QueueWorkStore(WorkItems):
             yield
 
     def _transition_hints(self, item_id: str):
-        """Peek once for CI reachability; locked liveness checks the exact wait."""
+        """Peek CI reachability for current and resumed waiters; lock checks identity."""
         from mizu_development import ci_waits
-        bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
+        bounded = (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
         try:
-            item = self.current_details(item_id)[0]
+            current = self.current_details(item_id)[0]
+            prior = work_current_view.blocked_waiter(self, item_id, current)
         except bounded:
             return None
-        wait = item.get("wait")
-        if (item.get("status") not in lifecycle.HOLDING
-                or not isinstance(wait, dict)
-                or wait.get("kind") not in ("ci", "publication_ci")):
-            return {}
-        try:
-            reason = ci_waits.unreachable(self, item)
-        except (*bounded, KeyError):
-            reason = None
-        return {waits.ci_wait_identity(item): reason}
+        candidates = []
+        for item in (current, prior):
+            wait = item.get("wait") if item is not None else None
+            if (item is not None and item.get("status") in lifecycle.HOLDING
+                    and isinstance(wait, dict) and wait.get("kind") in ("ci", "publication_ci")):
+                candidates.append(item)
+        hints = {}
+        for item in candidates:
+            identity = waits.ci_wait_identity(item)
+            if identity in hints:
+                continue
+            try:
+                hints[identity] = ci_waits.unreachable(self, item)
+            except (*bounded, KeyError):
+                hints[identity] = None
+        return hints
 
     def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
         """Run one userland-built successor against the locked head and append it.
@@ -375,7 +382,7 @@ class QueueWorkStore(WorkItems):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
             current = self.current(item_id)
-            blocked_waiter = work_current_view.blocked_waiter(self, item_id) or {}
+            blocked_waiter = work_current_view.blocked_waiter(self, item_id, current) or {}
             self._retire_pending_waiters(item_id, current["rev"])
             if current["rev"] != expected_rev:
                 raise Denied("Work item changed; re-read before transitioning")

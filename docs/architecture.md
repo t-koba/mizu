@@ -576,14 +576,18 @@ ordinal 1 to `queues/work_history`; a pre-existing queue record for the ID is
 refused. Committed
 retries use a shared storage/chain validator.
 
-Mutations share `locks/records.lock` with seed creation. A positive non-bool expected revision must match against a full
-replay of the item's queue chain; each change atomically appends one message
-to `queues/work_history` at the next ordinal.
-A blocked wait is a self-contained request. Automatic results refer to it
-by logical revision digest. A standalone read needs at most the preceding
-slot; chain replay reuses the previous revision. The same policy reducer
-reconstructs the full revision for validation,
-notice recovery, conversion and revision digest pins.
+Mutations share `locks/records.lock` with seed creation. Under that lock,
+the current item comes from the exact derived view and is checked against its
+history slot; the positive non-bool expected revision must match before the
+successor is validated and appended at the next ordinal.
+A blocked wait is a self-contained request. The current view retains the last
+blocked revision through `doing` and clears it on `open`, so liveness checks
+can use the exact old wait without replaying the chain. Automatic results
+refer to a wait by logical revision digest. A standalone history read needs
+at most the preceding slot; the same policy reducer reconstructs full
+revisions for validation, notice recovery, conversion and revision digest
+pins. CI reachability peeks include retained blocked waits and the locked
+transition checks the hint's exact revision/wait identity.
 The writer takes `queues.lock` exclusively after `records.lock` and keeps it
 through the append. This prevents readers replaying the history under shared
 locks from starving the append.

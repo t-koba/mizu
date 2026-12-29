@@ -177,8 +177,7 @@ def check_blocked_liveness(store, current, blocked_waiter, ci_unreachable, *, st
         if ci_unreachable is None:
             raise Denied("Cannot verify CI wait reachability: work-item change index "
                          "unavailable; retry after locked recovery")
-        if (current["status"] == "blocked"
-                and waits.ci_wait_identity(blocked_waiter) not in ci_unreachable):
+        if waits.ci_wait_identity(blocked_waiter) not in ci_unreachable:
             raise Denied("Cannot verify CI wait reachability: the blocked wait changed; "
                          "re-read and retry")
     hints = ci_unreachable if ci_unreachable is not None else {}

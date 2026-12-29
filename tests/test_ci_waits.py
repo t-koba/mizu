@@ -961,6 +961,23 @@ class CiWaitTests(CiWaitFixture):
             with self.subTest(stale_retry=stale_retry):
                 self.check_ci_retirement_replay(stale_retry=stale_retry, label=f"interruption-{stale_retry}")
 
+    def test_resumed_ci_wait_rechecks_reachability_before_reblocking(self):
+        blocked = self.block("resumed-impossible")
+        with patch.object(ci_waits, "unreachable", return_value=None):
+            resumed = self.store.transition(blocked["id"], expected_rev=blocked["rev"],
+                                            status="doing", actor="worker", reason="Resume")
+        unreachable = "published head is no longer reachable"
+        with patch.object(ci_waits, "unreachable", return_value=unreachable) as probe:
+            with self.assertRaisesRegex(Denied, "Reopen blocked work with a reason"):
+                self.store.transition(resumed["id"], expected_rev=resumed["rev"],
+                                      status="blocked", actor="worker", wait=self.wait)
+        self.assertEqual(probe.call_args.args[1]["rev"], blocked["rev"])
+        with patch.object(self.store, "_transition_hints", return_value={}):
+            with self.assertRaisesRegex(Denied, "the blocked wait changed"):
+                self.store.transition(resumed["id"], expected_rev=resumed["rev"],
+                                      status="blocked", actor="worker", wait=self.wait)
+        self.assertEqual(self.store.get(resumed["id"]), resumed)
+
     def test_suppressed_retirement_io_error_replays_on_later_transition(self):
         seed = self.store.create(actor="worker", idempotency_key="suppressed-retire",
                                  title="Observe CI")["record"]["work_item"]

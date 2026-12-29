@@ -161,8 +161,12 @@ def current_details(work, item_id):
     return record, entry[_DOING], entry[_BLOCKED]
 
 
-def blocked_waiter(work, item_id):
+def blocked_waiter(work, item_id, current=None):
     """Exact last blocked revision retained across doing revisions, until open."""
+    if current is not None and current["status"] == "blocked":
+        item = dict(current)
+        item["blocked_since"] = waits.blocked_since(item)
+        return item
     view = _current(work)
     entry = view["items"].get(item_id)
     if entry is None:
