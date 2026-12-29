@@ -946,14 +946,15 @@ def mirror_page(project, *, cursor=None, limit: int = 10,
     role = queue_role(project.kernel_queues.queues)
     if role is None:
         return {"rows": [], "next_cursor": None, "ready": True, "done": True}
-    page = work_current_view.receipt_wait_page(project.work_items, cursor=cursor, limit=limit)
+    page = work_current_view.receipt_wait_page(
+        project.work_items, cursor=cursor, limit=limit, include_records=True)
     if not page["ready"]:
         return {"rows": [], "next_cursor": page["next_cursor"], "ready": False, "done": False}
     items = []
     for indexed in page["items"]:
         if indexed["holder"] != role:
             continue
-        item = project.work_items.current(indexed["item"])
+        item = indexed["record"]
         wait = item.get("wait") or {}
         if (item.get("status") in lifecycle.HOLDING
                 and item.get("rev") == indexed["rev"]

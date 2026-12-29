@@ -150,6 +150,16 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         self.assertEqual(rows, [{"id": "current-observation-result"}])
         self.assertEqual(calls, [(current["rev"], {"kind": "test-observation"})])
 
+    def test_mirror_page_uses_validated_records_without_per_wait_current_view_reload(self):
+        self.block("mirror-page-current-first")
+        self.block("mirror-page-current-second")
+        with (patch.object(self.store, "current", side_effect=AssertionError("current view reload")),
+              patch.object(work_wait_results, "_mirror_direct_waits", return_value=[])):
+            page = mirror_page(self.project, limit=10, clock=lambda: STAMP)
+        self.assertTrue(page["ready"])
+        self.assertTrue(page["done"])
+        self.assertEqual(page["rows"], [])
+
     def test_stale_index_candidate_cannot_append_for_a_superseded_wait(self):
         item = self.block("stale-index-candidate")
         polled, _ = self.poll()
