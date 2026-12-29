@@ -21,7 +21,7 @@ from . import delegation_gates, delivery_settlement, editor
 from . import platform as _platform
 from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
-from . import check_jobs, message_acks, tool_results
+from . import check_jobs, message_acks, run_health, tool_results, unit_handoffs
 from . import dispatch_evidence, safe_point
 from .budget import Budget
 from .config import (MAX_NO_PROGRESS_BACKOFF_SECONDS,
@@ -315,6 +315,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         #: Newly delivered bodies and prompt-budget notices, released on an unsealed run.
         self.queue_deliveries: list[tuple[str, int]] = []
         self.queue_notices: list[tuple[str, int]] = []
+        self._input_handoff_open = False
         #: Current operator-authored previews for this unit opening (queue_facts.operator_messages).
         self.operator_messages: list = []
         self._operator_messages_ready: bool = False
@@ -343,6 +344,21 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                        decoder=sandbox_decoder(config.sandbox, project.root, run_dir, role.name,
                                                cancel=self.tools_cancelled),
                        run=run_dir.name)
+
+    def _begin_input_handoff(self) -> bool:
+        """Durably mark this unit unsealed before any prompt input is consumed."""
+        if self._input_handoff_open:
+            return True
+        if not run_health.record_unsealed_unit(self.project, self.role.name, self.run_dir.name):
+            return False
+        self._input_handoff_open = True
+        return True
+
+    def _record_input_handoff(self, family: str, item: dict) -> None:
+        """Journal one exact wake fact before its durable delivery marker."""
+        if not self._begin_input_handoff():
+            raise Denied("Could not persist unsealed unit handoff")
+        unit_handoffs.record(self.project, self.role.name, self.run_dir.name, family, item)
 
     def _protocol_inputs(self, operation: str, arguments: dict) -> context_protocol.ProtocolInputs:
         """Compose one host call's inputs from live gate and state holders."""

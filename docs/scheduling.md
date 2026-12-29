@@ -113,11 +113,15 @@ queue-consumer wake, owned check result or direct receipt wait, then pending
 messages on queues that wake the role, then actionable work already held by
 this role. Queue-consumer wakes never admit writers; the installed `ready_set`
 evaluator supplies the `ready_work` label. Held doing work is a separate
-writer signal: only a transition-capable holder with actionable work is
-re-admitted, while open work and unresolved waits do not self-admit. After an
-unsealed unit, only that unit's newly recorded queue deliveries and prompt-budget
-notices and routed failure-event generations are released, so retained input
-can re-admit without a new append; a failed unit still observes ordinary daemon
+writer recovery signal: only a transition-capable holder with actionable work
+is re-admitted when durable role health records that the last unit ended without
+a finish. A successful wait, terminal or no-progress finish cannot be undone by
+held work alone; open work and unresolved waits do not self-admit. After an
+unsealed unit, durable per-unit journals let role-locked recovery release only
+that unit's newly recorded queue deliveries, prompt-budget notices and routed
+failure-event generations, including after restart. Retained input can then
+re-admit without a new append; a durable finish preserves its deliveries, and a
+failed unit still observes ordinary daemon
 spacing. Owned check results, queue
 messages and held work are checked before the `done` gate;
 the existing project wake-generation cursor remains a separate signal.

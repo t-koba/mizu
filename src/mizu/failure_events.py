@@ -327,7 +327,7 @@ def acknowledgement_payload(observer, event):
     return _validated_payload(identifier(observer), event)
 
 
-def record_delivery(project, observer, events):
+def record_delivery(project, observer, events, *, before_delivery=None):
     """Bind delivered event generations without acknowledging them.
 
     Host-only, at the prompt handoff boundary. A completed unit can settle a
@@ -349,6 +349,8 @@ def record_delivery(project, observer, events):
             if generation <= state["acked"].get(source, -1):
                 continue
             if generation > state["seen"].get(source, -1):
+                if before_delivery is not None:
+                    before_delivery(payload)
                 state["seen"][source] = generation
                 changed = True
         if changed:

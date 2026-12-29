@@ -2826,7 +2826,8 @@ class QueueStore:
         return stored
 
     def _write_delivery(self, message, actor: str, unit: str, at: str, *,
-                        replay: bool = False, new_deliveries=None, page=None) -> dict:
+                        replay: bool = False, new_deliveries=None, page=None,
+                        before_delivery=None) -> dict:
         """Commit one fact. A locked page shares invalidation and index work.
 
         Until the page finishes, including after a partial write failure, the
@@ -2843,6 +2844,8 @@ class QueueStore:
                 sync_dir(directory.parent)
                 self._extend_skip(queue, actor, [message])
             return existing
+        if before_delivery is not None:
+            before_delivery(queue, seq)
         # Retire joined continuations before the new fact becomes visible.
         if page is None or queue not in page:
             self._invalidate_query_key(queue)
@@ -2921,7 +2924,8 @@ class QueueStore:
             pass  # retirement also clears any remaining notices
 
     def record_prompt_notice(self, queue: str, seq: int, actor: str, unit: str, *,
-                             id: str, body_digest: str, refs_digest: str, now=None) -> dict | None:
+                             id: str, body_digest: str, refs_digest: str, now=None,
+                             before_notice=None) -> dict | None:
         """Record that a prompt-budget stub for ``seq`` was handed to ``actor``.
 
         The notice suppresses only the repeat wake for that exact unchanged
@@ -2970,7 +2974,11 @@ class QueueStore:
             managed_directory(self.root, path.parent.relative_to(self.root).as_posix(), create=True)
             existing = self._notice(declaration.name, seq, actor)
             if existing is not None and all(existing[k] == record[k] for k in ("id", "body_digest", "refs_digest")):
+                if before_notice is not None:
+                    before_notice(declaration.name, seq)
                 return existing
+            if before_notice is not None:
+                before_notice(declaration.name, seq)
             if existing is not None:
                 atomic_write(path, canonical(record))
                 sync_dir(path.parent.parent)
@@ -3138,7 +3146,7 @@ class QueueStore:
         return None
 
     def read(self, queue: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
-             unit=None, now=None, new_deliveries=None) -> dict:
+             unit=None, now=None, new_deliveries=None, before_delivery=None) -> dict:
         """Return one page of messages, recording delivery for the rows returned.
 
         ``cursor`` is only a page position; without it the scan starts at the
@@ -3202,7 +3210,7 @@ class QueueStore:
                 else:
                     if unit is not None:
                         self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"), page=page,
-                                             new_deliveries=new_deliveries)
+                                             new_deliveries=new_deliveries, before_delivery=before_delivery)
                     rows.append(self._view(message))
                 if len(rows) == limit:
                     seq = candidate
@@ -3400,7 +3408,8 @@ class QueueStore:
         return self._delivery(queue, seq, actor) is not None
 
     def record_delivery(self, queue: str, seq: int, actor: str, unit: str,
-                        *, now=None, handed=False, new_deliveries=None) -> dict:
+                        *, now=None, handed=False, new_deliveries=None,
+                        before_delivery=None) -> dict:
         """Record that ``seq`` was delivered to ``actor``; idempotent, first write wins.
 
         ``handed`` is set only by the opening handoff path, which has just
@@ -3421,7 +3430,8 @@ class QueueStore:
             if not handed and not self._due(message, stamp):
                 raise Denied("Cannot record delivery for an undelivered message")
             return self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"),
-                                         new_deliveries=new_deliveries)
+                                         new_deliveries=new_deliveries,
+                                         before_delivery=before_delivery)
 
     def release_delivery(self, queue: str, seq: int, actor: str, unit: str, *, wake=False) -> bool:
         """Restore one failed unit's newly handed message to pending state.
@@ -3549,7 +3559,7 @@ class QueueStore:
         return message
 
     def message(self, id: str, actor: str, *, unit=None, now=None, new_deliveries=None,
-                no_recovery: bool = False) -> dict:
+                before_delivery=None, no_recovery: bool = False) -> dict:
         """Resolve one readable, due message, optionally recording its delivery.
 
         ``unit`` names the consuming operation; without it no delivery fact is
@@ -3577,7 +3587,8 @@ class QueueStore:
                 raise Denied("Message is not due yet")
             if unit is not None:
                 self._write_delivery(message, actor, unit, stamp.isoformat(timespec="seconds"),
-                                     new_deliveries=new_deliveries)
+                                     new_deliveries=new_deliveries,
+                                     before_delivery=before_delivery)
             return self._view(message)
 
     def peek_ref(self, id: str, actor: str, *, max_bytes: int, now=None) -> dict:
@@ -3634,7 +3645,7 @@ class QueueStore:
                     "record_bytes": len(raw), "size_refused": False, "due": due}
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
-             unit=None, now=None, new_deliveries=None) -> dict:
+             unit=None, now=None, new_deliveries=None, before_delivery=None) -> dict:
         """List readable references to ``id``, or those ``id`` refers to.
 
         Pending references stay discoverable, but their bodies are withheld
@@ -3686,7 +3697,7 @@ class QueueStore:
                     continue
                 if unit is not None:
                     self._write_delivery(referred, actor, unit, stamp.isoformat(timespec="seconds"), page=page,
-                                         new_deliveries=new_deliveries)
+                                         new_deliveries=new_deliveries, before_delivery=before_delivery)
                 rows.append(self._view(referred))
             for name, delivered in page.items():
                 self._extend_skip(name, actor, delivered)

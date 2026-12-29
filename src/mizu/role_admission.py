@@ -10,8 +10,7 @@ import datetime as dt
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, failure_events,
-               queue_facts)
+from . import (check_jobs, failure_events, queue_facts, unit_handoffs)
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import recorded_finish_effects
@@ -169,11 +168,13 @@ def should_run(project: Project, snapshot: dict, role_name: str, *,
         return False
     control = project.control()
     base = project.config.deployment.wake_base(project, role, snapshot)
-    if check_jobs.waiting(project, role_name):
-        return False
     paused = _scoped_pause.gate_paused(project, role_name, current_time=current_time,
                                        control=control, facts=observed_facts(project))
     if not control.get("armed") or paused or control.get("draining"):
+        return False
+    if not unit_handoffs.recover_role(project, role_name):
+        return False
+    if check_jobs.waiting(project, role_name):
         return False
     if project.config.deployment.committed_handoff(project, role) is not None:
         return True

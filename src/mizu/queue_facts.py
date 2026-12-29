@@ -80,7 +80,8 @@ def next_delivery_at(project, role_name: str) -> float | None:
     return min(deadlines) if deadlines else None
 
 
-def deliver_opening(project, role_name: str, rows: list[dict], unit: str, *, new_deliveries=None) -> bool | None:
+def deliver_opening(project, role_name: str, rows: list[dict], unit: str, *,
+                    new_deliveries=None, before_delivery=None) -> bool | None:
     """Record deliveries for shown bodies and report new delivery (None if uncertain).
 
     ``rows`` is the queues projection actually serialized into the dispatched
@@ -106,10 +107,11 @@ def deliver_opening(project, role_name: str, rows: list[dict], unit: str, *, new
                 # The handoff establishes the fact: this body was serialized
                 # into the opening, so a deadline crossing cannot make it unseen.
                 fact = store.record_delivery(queue, message["seq"], actor, unit, handed=True,
-                                             new_deliveries=new_deliveries)
+                                             new_deliveries=new_deliveries,
+                                             before_delivery=before_delivery)
                 if isinstance(fact, dict) and fact.get("unit") == unit:
                     body_progress = True
-            except (Denied, OSError, ValueError):
+            except (Denied, LimitExceeded, OSError, ValueError):
                 # A handed body with an unsettled fact leaves progress uncertain;
                 # do not suppress another pending stub's wake on that basis.
                 if not body_progress:
@@ -147,7 +149,8 @@ def release_failed_deliveries(project, role_name: str, unit: str, deliveries,
 
 
 def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: dict,
-                          unit: str, *, body_progress: bool, new_notices=None) -> None:
+                          unit: str, *, body_progress: bool, new_notices=None,
+                          before_notice=None) -> None:
     """Record retrieval notices for exact prompt-budget stubs in a handed opening.
 
     Only stubs actually serialized into the dispatched prompt are recorded;
@@ -187,11 +190,12 @@ def record_prompt_notices(project, role_name: str, rows: list[dict], bindings: d
                     try:
                         record = store.record_prompt_notice(
                             bound_queue, seq, actor, unit, id=message_id,
-                            body_digest=body_digest, refs_digest=refs_digest)
+                            body_digest=body_digest, refs_digest=refs_digest,
+                            before_notice=before_notice)
                         if (new_notices is not None and isinstance(record, dict)
                                 and record.get("unit") == unit):
                             new_notices.append((bound_queue, seq))
-                    except (Denied, OSError, ValueError):
+                    except (Denied, LimitExceeded, OSError, ValueError):
                         pass
         refers = message.get("refers")
         if isinstance(refers, list):

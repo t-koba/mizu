@@ -18,6 +18,7 @@ import time
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, pending_units, engine_admission, delegation_gates, delivery_settlement,
+               unit_handoffs, run_health,
                dispatch_evidence, editor, failure_events,
                lock_diagnostics, queue_facts, safe_point)
 from . import platform as _platform
@@ -445,12 +446,16 @@ class EngineRunMixin:
     def _credit_opening_handoff(self, context, project: Project, role_name: str, run_id: str, *,
                                 message_tokens, queues, failures, results, deliveries) -> None:
         """Credit the opening prompt's deliveries once the handoff boundary is reached."""
+        if not context._begin_input_handoff():
+            return
         context.message_acks.delivered.update(message_tokens)
         try:
             body_progress = queue_facts.deliver_opening(
                 project, role_name, queues, context.run_dir.name,
-                new_deliveries=context.queue_deliveries)
-        except (Denied, OSError, ValueError):
+                new_deliveries=context.queue_deliveries,
+                before_delivery=lambda queue, seq: context._record_input_handoff(
+                    "deliveries", {"queue": queue, "seq": seq}))
+        except (Denied, LimitExceeded, OSError, ValueError):
             # Settlement failed partway through; preserve wake
             # eligibility rather than infer that the handoff made no progress.
             body_progress = None
@@ -461,12 +466,16 @@ class EngineRunMixin:
                 project, role_name, queues,
                 getattr(context, "_prompt_budget_notice_bindings", {}),
                 context.run_dir.name, body_progress=body_progress is not False,
-                new_notices=context.queue_notices)
-        except (Denied, OSError, ValueError):
+                new_notices=context.queue_notices,
+                before_notice=lambda queue, seq: context._record_input_handoff(
+                    "notices", {"queue": queue, "seq": seq}))
+        except (Denied, LimitExceeded, OSError, ValueError):
             pass
         try:
-            failure_events.record_delivery(project, role_name, _durable_event_rows(failures))
-        except (Denied, OSError, ValueError, TypeError):
+            failure_events.record_delivery(
+                project, role_name, _durable_event_rows(failures),
+                before_delivery=lambda event: context._record_input_handoff("failures", event))
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
             pass
         try:
             check_jobs.mark_wake_delivered(project, role_name, results, run_id)
@@ -546,6 +555,14 @@ class EngineRunMixin:
             with contextlib.suppress(OSError):
                 check_jobs.clear_wait(project, role_name)
         record_sealed_unit(project, role_name, run_id, context.activity_summary())
+        health = run_health.read_health(project, role_name)
+        if (isinstance(health, dict) and health.get("last_run") == run_id
+                and health.get("last_unit_finished") is True):
+            with contextlib.suppress(Exception):
+                unit_handoffs.seal(project, role_name, run_id)
+        else:
+            with contextlib.suppress(Exception):
+                unit_handoffs.preserve_finished(project, role_name, run_id)
         # A sealed unit is the durable success fact that a fact-ended
         # scoped pause waits for. Best-effort: bookkeeping never fails
         # the run it observes.
@@ -716,6 +733,8 @@ class EngineRunMixin:
                                         facts=observed_facts(project))):
             raise Denied("Project is unarmed or paused")  # Before any maintenance or probe.
         DelegationJobs.guard(project.root)
+        if not unit_handoffs.recover_role(project, role_name):
+            raise Busy("Role is active or its interrupted handoff could not be recovered")
         self._maintain(project)
         # Any top-level run services due recovery probes first — daemon,
         # one-shot, or smoke — so block recovery never depends on a resident
@@ -747,6 +766,8 @@ class EngineRunMixin:
                 record_admission=evidence.record, bind_admission=evidence.bind)
             if early is not None:
                 return early
+            if not unit_handoffs.recover_pending(project, role_name):
+                raise Denied("Interrupted unit handoff could not be recovered")
             if continuation is not None:
                 recovered = pending_units.recover(project.snapshots, continuation)
                 if recovered is not None:
@@ -806,6 +827,8 @@ class EngineRunMixin:
         if context is None:
             return
         role = project.config.roles.get(role_name)
+        with contextlib.suppress(Exception):
+            unit_handoffs.recover(project, role_name, run_id)
         queue_facts.release_failed_deliveries(
             project, role_name, run_id, getattr(context, "queue_deliveries", ()),
             getattr(context, "queue_notices", ()),

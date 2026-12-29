@@ -7,15 +7,18 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
 from support import (Fixture, ROOT, ScriptDriver, corrupt_history_record,
                      history_record)
-from mizu import cli, dispatch_evidence, queue_facts, unit_finish
+from mizu import (cli, dispatch_evidence, failure_events, queue_facts, run_health,
+                  unit_finish, unit_handoffs)
 from mizu.config import load
 from mizu.errors import ConfigError, Denied, ProtocolError
+from mizu.fs import canonical, digest
 from mizu.kernel import parse_queues
 from mizu.project import Project
 from mizu.role_admission import should_run
@@ -98,6 +101,88 @@ class UnitObservationTests(Fixture):
             self.assertGreaterEqual(parse(bodies[2]["started_at"]), parse(bodies[1]["finished_at"]))
 
         Engine(config, driver=ScriptDriver(read_history)).run(self.project, "worker")
+
+
+class RestartHandoffTests(QueueFixture):
+    def test_restart_releases_only_the_routed_failure_generation(self):
+        run_health.emit_failure_event(self.project, "reviewer", "source-run",
+                                      ProtocolError("source failed"))
+        page = failure_events.pending(
+            self.project, "worker", roles=("worker", "reviewer"),
+            subscribed=True, current_time=time.time())
+        event = failure_events.delivery("worker", page)["events"][0]
+        ctx = self.context("worker")
+        failure_events.record_delivery(
+            self.project, "worker", [event], before_delivery=lambda row:
+                ctx._record_input_handoff("failures", row))
+        self.assertEqual(failure_events.pending(
+            self.project, "worker", roles=("worker", "reviewer"),
+            subscribed=True, current_time=time.time())["events"], [])
+        self.assertTrue(unit_handoffs.recover_role(self.project, "worker"))
+        self.assertEqual(len(failure_events.pending(
+            self.project, "worker", roles=("worker", "reviewer"),
+            subscribed=True, current_time=time.time())["events"]), 1)
+
+    def test_restart_releases_only_the_unsealed_units_exact_queue_delivery(self):
+        msg = self.project.kernel_queues.append(
+            "notes", {"title": "Keep this input"}, "host")
+        ctx = self.context("worker")
+        unit = ctx.run_dir.name
+        store = self.project.kernel_queues
+        store.record_delivery(
+            "notes", msg["seq"], "role:worker", unit,
+            before_delivery=lambda queue, seq: ctx._record_input_handoff(
+                "deliveries", {"queue": queue, "seq": seq}))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+        self.assertFalse(store.delivered("notes", msg["seq"], "role:worker"))
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+        self.assertFalse(run_health.read_health(self.project, "worker")["last_unit_finished"])
+
+    def test_restart_releases_only_the_unsealed_prompt_notice(self):
+        body = {"title": "Budget stub"}
+        msg = self.project.kernel_queues.append("notes", body, "host")
+        ctx = self.context("worker")
+        store = self.project.kernel_queues
+        store.record_prompt_notice(
+            "notes", msg["seq"], "role:worker", ctx.run_dir.name,
+            id=msg["id"], body_digest=digest(canonical(body)),
+            refs_digest=digest(canonical([])),
+            before_notice=lambda queue, seq: ctx._record_input_handoff(
+                "notices", {"queue": queue, "seq": seq}))
+        self.assertFalse(store.due("notes", "role:worker"))
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+        self.assertTrue(store.due("notes", "role:worker"))
+
+    def test_restart_preserves_input_from_a_retained_finish_marker(self):
+        msg = self.project.kernel_queues.append(
+            "notes", {"title": "Finished input"}, "host")
+        ctx = self.context("worker")
+        store = self.project.kernel_queues
+        store.record_delivery(
+            "notes", msg["seq"], "role:worker", ctx.run_dir.name,
+            before_delivery=lambda queue, seq: ctx._record_input_handoff(
+                "deliveries", {"queue": queue, "seq": seq}))
+        unit_handoffs.preserve_finished(self.project, "worker", ctx.run_dir.name)
+        should_run(self.project, self.project.snapshots.get(), role_name="worker")
+        self.assertTrue(store.delivered("notes", msg["seq"], "role:worker"))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
+
+    def test_restart_keeps_deliveries_from_a_durable_finish(self):
+        msg = self.project.kernel_queues.append(
+            "notes", {"title": "Finished input"}, "host")
+        ctx = self.context("worker")
+        unit = ctx.run_dir.name
+        store = self.project.kernel_queues
+        store.record_delivery(
+            "notes", msg["seq"], "role:worker", unit,
+            before_delivery=lambda queue, seq: ctx._record_input_handoff(
+                "deliveries", {"queue": queue, "seq": seq}))
+        from mizu.fs import write_json
+        write_json(ctx.run_dir / "finish-intent.json", {"outcome": "wait"})
+        should_run(self.project, self.project.snapshots.get(), role_name="worker")
+        self.assertTrue(store.delivered("notes", msg["seq"], "role:worker"))
+        self.assertFalse(queue_facts.due(self.project, "worker"))
 
 
 class QueueCliTests(QueueFixture):

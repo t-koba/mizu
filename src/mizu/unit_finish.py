@@ -1,7 +1,9 @@
 """Own unit-finish validation, acknowledgement selection and writer handoff."""
 from __future__ import annotations
 
-from . import check_jobs, failure_events
+import contextlib
+
+from . import check_jobs, failure_events, run_health, unit_handoffs
 from .config import BOUND_OUTCOME, outcome_effects
 from .errors import Denied, LimitExceeded
 from .fs import now, write_json
@@ -142,5 +144,11 @@ class ContextFinishMixin:
         if self._pending_drafts:
             self.abandon_drafts()
         write_json(self.run_dir / "finish-intent.json", finished)
+        if run_health.record_finish_intent(self.project, self.role.name, self.run_dir.name):
+            with contextlib.suppress(Exception):
+                unit_handoffs.seal(self.project, self.role.name, self.run_dir.name)
+        else:
+            with contextlib.suppress(Exception):
+                unit_handoffs.preserve_finished(self.project, self.role.name, self.run_dir.name)
         self.finished = finished
         return {"sealed": True}

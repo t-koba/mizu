@@ -39,7 +39,9 @@ def _consume(context, read, args):
     created = []
     try:
         return read(actor=_actor(context), unit=context.run_dir.name,
-                    new_deliveries=created, **args)
+                    new_deliveries=created,
+                    before_delivery=lambda queue, seq: context._record_input_handoff(
+                        "deliveries", {"queue": queue, "seq": seq}), **args)
     finally:
         if created:
             context.progress_message = True

@@ -467,6 +467,26 @@ def _record_health_failure(project, role_name, run_id, exc, rules, cause=None,
     emit_failure_event(project, role_name, run_id, exc)
 
 
+def record_finish_intent(project, role_name, run_id):
+    """Record that the durable finish-intent boundary has been written."""
+    health = read_health(project, role_name)
+    if health is None:
+        return False
+    return _write_health(project, role_name, {
+        **health, "last_run": run_id, "last_unit_finished": True,
+        "updated_at": now()})
+
+
+def record_unsealed_unit(project, role_name, run_id):
+    """Pin the current delivered unit before any wake fact can be consumed."""
+    health = read_health(project, role_name)
+    if health is None:
+        return False
+    return _write_health(project, role_name, {
+        **health, "last_run": run_id, "last_unit_finished": False,
+        "updated_at": now()})
+
+
 def record_deferred_unit(project, role_name, run_id):
     """Record a unit that ended without a finish and break missing-finish streaks."""
     health = read_health(project, role_name)
