@@ -11,7 +11,7 @@ from mizu_development.work_history import WorkItems, history_inventory
 from mizu_development import closed_index, closed_pages, work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
-KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items")
+KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items", "retirements")
 
 
 class WorkCurrentViewTests(Fixture):
@@ -62,8 +62,7 @@ class WorkCurrentViewTests(Fixture):
         alpha, _, _ = self.populate()
         work_current_view.rows(self.work())
         position = self.work().change_head()
-        self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
-                               wait={"kind": "code_change"})
+        current_seq = self.work().change_positions()[0][alpha]
         opened = []
         real = QueueStore._message
 
@@ -72,9 +71,11 @@ class WorkCurrentViewTests(Fixture):
             return real(store, queue, seq)
 
         with patch.object(QueueStore, "_message", counting):
+            self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
+                                   wait={"kind": "code_change"})
             work_current_view.rows(self.work())
         self.assertTrue(opened)
-        self.assertTrue(all(seq > position for seq in opened), opened)
+        self.assertTrue(all(seq == current_seq or seq > position for seq in opened), opened)
 
     def test_an_entry_that_cannot_fold_is_rebuilt_instead_of_failing(self):
         alpha, _, _ = self.populate()
@@ -301,6 +302,6 @@ class WorkCurrentViewTests(Fixture):
         self.assertEqual(work_current_view.rows(self.work()), {})
         self.assertEqual(self.stored(), {"schema": work_current_view.SCHEMA, "position": 0, "head_id": None,
                                          "terminal_digest": digest(canonical([])),
-                                         "terminal_seq": 0, "items": {},
+                                         "terminal_seq": 0, "items": {}, "retirements": {},
                                          "digest": self.stored()["digest"]})
         self.assertEqual(work_current_view.rows(self.work()), {})

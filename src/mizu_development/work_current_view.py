@@ -14,9 +14,10 @@ Delivery validation depends on current snapshots rather than the log, so it
 runs again on every serve: an unchanged position never serves a
 snapshot-stale answer.
 
-The view is derived state and holds no fact of its own: a missing, malformed
-or mismatched view only costs a replay, and the full replay remains the audit
-that proves it.
+The view also retains exact superseded waiter revisions while their delivery
+evidence still exists, so interrupted cleanup is retried without scanning the
+item's history. A missing, malformed or mismatched view only costs a replay,
+and the full replay remains the audit that proves it.
 
 Beside it, ``work-receipt-waits.sqlite3`` is a separate fail-closed derived index
 of current active receipt waits (``ci``, ``publication_ci`` and
@@ -32,7 +33,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical, digest, lock, read_json, write_json
 from mizu.kernel.queues import QueueStore
 from mizu_development.work_history import (HISTORY_QUEUE,
@@ -46,7 +47,7 @@ from .work_records import IDENTIFIER, ITEM_ID, MESSAGE_ID
 
 NAME = "work-view.json"
 TERMINAL = closed_index.NAME
-SCHEMA = 8
+SCHEMA = 9
 #: Derived receipt-wait discovery index beside the current-item view.
 RECEIPT_WAIT_NAME = "work-receipt-waits.sqlite3"
 RECEIPT_WAIT_LOCK = "work-receipt-waits.lock"
@@ -57,7 +58,7 @@ _CURSOR_PREFIX = "wr1"
 # A declared read bound, not a capacity target: a larger view is ignored and
 # rebuilt from the replay, never an error.
 MAX_BYTES = closed_index.MAX_BYTES
-_KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items")
+_KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items", "retirements")
 #: One item entry: current record, creator, doing start, blocked start,
 #: latest revision and the history sequence that wrote it.
 _RECORD, _CREATOR, _DOING, _BLOCKED, _REV, _SEQ = range(6)
@@ -137,11 +138,45 @@ def current_details(work, item_id):
                 entry = view["items"].get(item_id) or view["replayed"].get(item_id)
     if entry is None:
         raise Denied(f"Work item {item_id} has no immutable seed")
-    _checked_entry(item_id, entry)
-    record = json.loads(entry[_RECORD])
-    if not isinstance(record, dict) or record.get("id") != item_id or record.get("rev") != entry[_REV]:
-        raise Denied("Malformed current work-item projection")
+    try:
+        _checked_entry(item_id, entry)
+        record = json.loads(entry[_RECORD])
+        if not isinstance(record, dict) or record.get("id") != item_id or record.get("rev") != entry[_REV]:
+            raise ValueError("work view record")
+        source = work._history_record(item_id, entry[_REV])
+        if entry[_REV] == 1 and source is not None:
+            source = creation.validate_record(item_id, source)["work_item"]
+        if source is None or canonical(source) != canonical(record):
+            raise ValueError("work view differs from exact history head")
+    except (KeyError, TypeError, ValueError, RecursionError):
+        view = _rebuild(work, work.change_head())
+        entry = view["items"].get(item_id) or view.get("replayed", {}).get(item_id)
+        if entry is None:
+            raise Denied(f"Work item {item_id} has no immutable seed") from None
+        record = json.loads(entry[_RECORD])
+    if record["status"] == "done":
+        completion.validate_completion(work, record)
     return record, entry[_DOING], entry[_BLOCKED]
+
+
+def retirement_revisions(work, item_id):
+    """Exact superseded waiter revisions whose delivery cleanup still needs retry."""
+    view = _current(work)
+    return tuple(view["retirements"].get(item_id, ()))
+
+
+def clear_retirement(work, item_id, revision):
+    """Forget one resolved cleanup candidate in the derived current view."""
+    view = _current(work)
+    revisions = view["retirements"].get(item_id)
+    if revisions is None or revision not in revisions:
+        return
+    remaining = [rev for rev in revisions if rev != revision]
+    if remaining:
+        view["retirements"][item_id] = remaining
+    else:
+        del view["retirements"][item_id]
+    _write(work, view)
 
 
 def rows(work):
@@ -176,7 +211,8 @@ def positions(work, after=None, limit=None):
 
 def _empty_view():
     return {"schema": SCHEMA, "position": 0, "head_id": None,
-            "terminal_digest": closed_index.EMPTY, "terminal_seq": 0, "items": {}}
+            "terminal_digest": closed_index.EMPTY, "terminal_seq": 0, "items": {},
+            "retirements": {}}
 
 
 def _current(work):
@@ -238,6 +274,15 @@ def _checked(raw):
         raise ValueError("work view items")
     for item_id, entry in items.items():
         _checked_entry(item_id, entry)
+    retirements = raw["retirements"]
+    if not isinstance(retirements, dict):
+        raise ValueError("work retirement view")
+    for item_id, revisions in retirements.items():
+        if (not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None
+                or not isinstance(revisions, list) or not revisions
+                or any(type(rev) is not int or rev < 1 for rev in revisions)
+                or revisions != sorted(set(revisions))):
+            raise ValueError("work retirement view")
     if raw["digest"] != digest(canonical({key: raw[key] for key in _KEYS})):
         raise ValueError("work view checksum")
     return raw
@@ -291,10 +336,15 @@ def _write(work, view):
 
 def _rebuild(work, position):
     """The validating replay, stored only when its exact position is known."""
+    superseded_waits = []
     rows = {entry[0]: (entry, seq)
-            for _, entry, seq in work.ledger_entries(with_sequences=True)}
+            for _, entry, seq in work.ledger_entries(
+                with_sequences=True, superseded_waits=superseded_waits)}
     entries = _entries(work, rows)
     view = _empty_view()
+    for item in superseded_waits:
+        if _retirement_pending(work, item):
+            view["retirements"].setdefault(item["id"], []).append(item["rev"])
     closed = {}
     for item_id, entry in entries.items():
         if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
@@ -365,6 +415,22 @@ def _place(view, state, item_id, entry):
         state[item_id] = entry
 
 
+def _retirement_pending(work, item):
+    """Keep only exact superseded waits with retained delivery evidence."""
+    kind = (item.get("wait") or {}).get("kind")
+    try:
+        if kind in ("ci", "publication_ci"):
+            from . import ci_waits
+            return ci_waits.retirement_pending(work, item)
+        if kind == "proposal_merged":
+            from . import proposal_waits
+            return proposal_waits.retirement_pending(work, item)
+        return False
+    except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
+            KeyError, AttributeError, OverflowError, RecursionError):
+        return True
+
+
 def _fold(work, store, view, row, state):
     if "removed" in row or row.get("replaced_by") is not None:
         raise Unfoldable("work history row is no longer live")
@@ -400,6 +466,11 @@ def _fold(work, store, view, row, state):
         raise Denied("Expanded work-item event exceeds byte bound")
     lifecycle.validate_transition(work, current, expanded, verify_snapshots=False,
                                   allow_missing_proof=True)
+    if _retirement_pending(work, current):
+        revisions = view["retirements"].setdefault(item_id, [])
+        if current["rev"] not in revisions:
+            revisions.append(current["rev"])
+            revisions.sort()
     _place(view, state, item_id,
            [canonical(expanded).decode(), entry[_CREATOR],
             lifecycle.doing_start(entry[_DOING], expanded),

@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from mizu_development.ci_observation import POLL_STATE_FILE
-from mizu.errors import Denied
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore
 from mizu_development.publication import Publication
@@ -246,13 +246,29 @@ def merge_record(store, item):
     return observed
 
 
+def retirement_pending(store, item):
+    """Whether this exact superseded proposal wait still has source evidence."""
+    if item.get("status") not in lifecycle.HOLDING or (item.get("wait") or {}).get("kind") != KIND:
+        return False
+    try:
+        return evidence(store, item) is not None
+    except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
+            KeyError, AttributeError, OverflowError, RecursionError):
+        return True
+
+
 def retire_source(store, item):
     """Caller holds records.lock after durable queue append or supersession."""
     if item.get("status") not in lifecycle.HOLDING or (item.get("wait") or {}).get("kind") != KIND:
-        return
-    observed = evidence(store, item)
-    if observed is not None:
-        wait_delivery.retire(shared_store(store), *observed)
+        return True
+    try:
+        observed = evidence(store, item)
+        if observed is not None:
+            wait_delivery.retire(shared_store(store), *observed)
+        return True
+    except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
+            KeyError, AttributeError, OverflowError, RecursionError):
+        return False
 
 
 def delivery(store, role, *, limit=10):

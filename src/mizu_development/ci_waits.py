@@ -961,30 +961,42 @@ _SNAPSHOT_PROOF = ":snapshot-proof-v2"
 _SNAPSHOT_RELATION = ":snapshot-relation-v1"
 
 
+def retirement_pending(store, item):
+    """Whether this exact superseded wait may still own delivered evidence."""
+    kind = (item.get("wait") or {}).get("kind")
+    if item.get("status") not in lifecycle.HOLDING or kind not in KINDS:
+        return False
+    shared = shared_store(store)
+    try:
+        return shared._parents(shared.record_name(_delivery_id(item["id"], item["rev"])))
+    except (Denied, OSError):
+        return True
+
+
 def retire_waiter(store, item):
     """Retire exact projections after queue-durable supersession, not their sources."""
     kind = (item.get("wait") or {}).get("kind")
     if item["status"] not in lifecycle.HOLDING or kind not in KINDS:
-        return
+        return True
     shared = shared_store(store)
     base = _delivery_id(item["id"], item["rev"])
     # Historical replay checks only this revision's possible paths. Avoid
     # resolving receipts and ancestry for absent or already retired copies.
     try:
         if not shared._parents(shared.record_name(base)):
-            return
+            return True
     except (Denied, OSError):
-        return
+        return False
 
     def present(suffix):
         return path_present(shared.root / shared.record_name(base + suffix))
 
     terminal = ("", _SNAPSHOT_PROOF, _SNAPSHOT_RELATION) if kind == "publication_ci" else ("",)
+    failed = False
     for notice in (True, False):
         # Validate independently. A stale or ambiguous projection stays put
         # without rejecting an already committed transition.
-        with contextlib.suppress(Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError,
-                                 TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        try:
             if not notice:
                 if not any(map(present, terminal)):
                     continue
@@ -1001,6 +1013,10 @@ def retire_waiter(store, item):
             if observed is None or observed[1] is None:
                 continue
             wait_delivery.retire(shared, *observed)
+        except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError,
+                TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+            failed = True
+    return not failed
 
 
 def _envelope(item, event):

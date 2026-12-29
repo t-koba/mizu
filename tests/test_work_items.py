@@ -128,7 +128,7 @@ class WorkItemTests(Fixture):
             with self.assertRaisesRegex(Denied, "snapshot unavailable"):
                 self.change("done", expected_rev=5, snapshot_id=current_snapshot["id"])
             self.assertTrue(get.call_args_list)
-            self.assertTrue(all(c.args[0] == historical["id"] for c in get.call_args_list))
+            self.assertTrue(all(c.args[0] == current_snapshot["id"] for c in get.call_args_list))
         self.assertEqual(self.store.get(self.item_id), blocked)
         self.assertNotIn(6, self.ordinals())
 
@@ -571,9 +571,22 @@ class WorkItemTests(Fixture):
                 page = self.store.explain(self.item_id, after_rev=299, limit=2)
                 self.assertEqual([row["rev"] for row in page["history"]], [300, 301])
                 self.assertEqual(page["history_total"], 301)
-                self.assertLessEqual(read.call_count, 3)
+                self.assertLessEqual(read.call_count, 4)
 
         self.assertTrue(self.store.audit()["consistent"])
+
+        with (patch.object(self.store, "_iter_chain", side_effect=AssertionError("full replay")),
+              patch.object(self.store, "_history_record", wraps=self.store._history_record) as read):
+            current = self.store.transition(self.item_id, expected_rev=current["rev"],
+                                            status="doing", actor="worker")
+            self.assertEqual(current["rev"], 302)
+            self.assertLessEqual(read.call_count, 6)
+        with (patch.object(self.store, "_iter_chain", side_effect=AssertionError("full replay")),
+              patch.object(self.store, "_history_record", wraps=self.store._history_record) as read):
+            with self.assertRaisesRegex(Denied, "Work item changed"):
+                self.store.transition(self.item_id, expected_rev=301, status="open",
+                                      actor="worker", reason="stale request")
+            self.assertLessEqual(read.call_count, 6)
 
     def test_done_rebinds_an_older_delivery_after_many_revisions(self):
         older = self.snapshot("valid")

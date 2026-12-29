@@ -1,11 +1,11 @@
-"""Read-only work-items CLI view: open plus newest-closed, no record locks or history recovery."""
+"""Read-only work-items CLI view: open plus newest-closed, no ledger mutation or history recovery."""
 import json
 import os
 import subprocess
 import sys
 from unittest.mock import patch
 
-from support import Fixture, ROOT, bind_delivery
+from support import Fixture, ROOT, bind_delivery, forget_work_view
 from mizu.cli import parser, execute
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical
@@ -208,10 +208,13 @@ class WorkItemsCliViewTests(Fixture):
                               actor="worker", reason="No longer needed")
 
         def contents():
-            return {path.relative_to(self.project.root).as_posix():
-                    (path.stat().st_mtime_ns, path.read_bytes())
-                    for path in self.project.root.rglob("*") if path.is_file()}
+            return {relative: (path.stat().st_mtime_ns, path.read_bytes())
+                    for path in self.project.root.rglob("*") if path.is_file()
+                    and not (relative := path.relative_to(self.project.root).as_posix()).startswith("locks/")}
 
+        # The writer keeps the current projection warm; explicitly drop it to
+        # exercise the read-only rebuild path below.
+        forget_work_view(self.project.root)
         before = contents()
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
@@ -232,7 +235,6 @@ class WorkItemsCliViewTests(Fixture):
         self.assertIn(work_current_view.NAME, after)
         after.pop(work_current_view.NAME)
         after.pop(work_current_view.TERMINAL, None)
-        after.pop("locks/work-closed.lock", None)
         self.assertEqual(after, before)
 
     def test_closed_limit_zero_counts_without_cursor(self):

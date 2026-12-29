@@ -8,11 +8,11 @@ to the history. The store subclasses the history reader
 (:class:`mizu_development.work_history.WorkItems`), so reads and writes
 share one configuration.
 
-Pages share one derived current-item view (``work_current_view``): rows are
-served at one exact history position, advanced by the messages appended
-since, and rebuilt by the validating replay when anything does not match.
-Single-item reads follow that item's own chain instead of the view, so their
-cost is proportional to the item's history, not the project's.
+Pages, current reads and ordinary transitions share one derived current-item
+view (``work_current_view``): it is bound to one exact history position,
+advanced by appended messages and rebuilt by validating replay when something
+does not match. By-ID history pages read only the selected revisions; full
+replay remains the authority for audit and rebuild.
 """
 
 import contextlib
@@ -33,10 +33,9 @@ from mizu_development.wait_resolutions import reduce_message
 class QueueWorkStore(WorkItems):
     """The project's work store: the history reader plus the write surface.
 
-    Reads are lock-free: the history is append-only and every record
-    immutable, so one stable replay already sees a consistent state. One
-    object holds the configuration, so read replay and write commits
-    validate against the same settings.
+    Reads do not take the project record lock; the append-only history and
+    exact derived view provide a consistent projection. One object holds the
+    configuration, so read validation and write commits use the same settings.
     """
 
     def __init__(self, project, *, queues=None):
@@ -299,7 +298,7 @@ class QueueWorkStore(WorkItems):
         from mizu_development import ci_waits
         bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
         try:
-            item = self._head_record(item_id, verify_snapshots=False)
+            item = self.current_details(item_id)[0]
         except bounded:
             return None
         wait = item.get("wait")
@@ -339,18 +338,34 @@ class QueueWorkStore(WorkItems):
         with publication, commit:
             self._append_history(previous["id"], ordinal, message)
 
-    def _transition_cas(self, item_id, expected_rev, build, *, publication, bind_steps=None):
-        """Build against locked exact history, validate and append each successor."""
+    def _retire_pending_waiters(self, item_id, current_revision):
+        """Retry only exact superseded waiter revisions retained by the current view."""
         from mizu_development import ci_waits, proposal_waits
 
-        def retire_waiter(item):
+        for revision in work_current_view.retirement_revisions(self, item_id):
+            if revision >= current_revision:
+                raise Denied("Invalid pending work-item waiter retirement")
+            item = self._history_record(item_id, revision)
+            if revision == 1 and item is not None:
+                item = creation.validate_record(item_id, item)["work_item"]
+                previous = None
+            else:
+                previous = self._history_record(item_id, revision - 1)
+                if revision == 2 and previous is not None:
+                    previous = creation.validate_record(item_id, previous)["work_item"]
+            if item is None or item.get("rev") != revision:
+                raise Denied("Invalid pending work-item waiter retirement")
+            if previous is not None:
+                lifecycle.validate_transition(self, previous, item, verify_snapshots=False,
+                                              allow_missing_proof=True)
             kind = (item.get("wait") or {}).get("kind")
-            if kind in ci_waits.KINDS:
-                ci_waits.retire_waiter(self, item)
-            elif kind == proposal_waits.KIND:
-                with contextlib.suppress(Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
-                    proposal_waits.retire_source(self, item)
+            retired = (ci_waits.retire_waiter(self, item) if kind in ci_waits.KINDS else
+                       proposal_waits.retire_source(self, item) if kind == proposal_waits.KIND else True)
+            if retired:
+                work_current_view.clear_retirement(self, item_id, revision)
 
+    def _transition_cas(self, item_id, expected_rev, build, *, publication, bind_steps=None):
+        """Build against the locked current view and append exact validated successors."""
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
         ci_unreachable = self._transition_hints(item_id)
@@ -359,14 +374,12 @@ class QueueWorkStore(WorkItems):
         with guard, record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
-            superseded_waits = []
+            current = self.current(item_id)
             blocked_waiter = {}
-            current, _, _ = self._current_hold(
-                item_id, blocked_waiter=blocked_waiter,
-                superseded_waits=superseded_waits)
+            if current["status"] == "blocked":
+                blocked_waiter.update(current, blocked_since=waits.blocked_since(current))
+            self._retire_pending_waiters(item_id, current["rev"])
             if current["rev"] != expected_rev:
-                for waiter in superseded_waits:
-                    retire_waiter(waiter)
                 raise Denied("Work item changed; re-read before transitioning")
             planned = []
             previous = current
@@ -386,9 +399,10 @@ class QueueWorkStore(WorkItems):
                 if index:
                     commit = self.committing([item_id])
                 self._append_transition(previous, record, commit, record["rev"], message)
-            retire_waiter(current)
-            for waiter in superseded_waits:
-                retire_waiter(waiter)
+            # Folding the committed suffix records any exact waiter retirement
+            # interrupted after append; only those outstanding candidates are retried.
+            current = self.current_details(item_id)[0]
+            self._retire_pending_waiters(item_id, current["rev"])
             return record
 
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,

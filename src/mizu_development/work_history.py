@@ -414,14 +414,15 @@ class WorkItems:
             completion.validate_page(self, current)
         return current, since, waits.blocked_since(current)
 
-    def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False) -> tuple:
+    def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False,
+                    superseded_waits=None) -> tuple:
         creation = self._creation_record(item_id)
         if creation is None:
             raise Denied(f"Work item {item_id} has no immutable seed")
         creator = creation.get("actor")
         item, since, blocked_since = self._current_hold(
             item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True,
-            seed=creation["work_item"])
+            superseded_waits=superseded_waits, seed=creation["work_item"])
         return self._index_row(item, creator, since, blocked_since)
 
     @staticmethod
@@ -435,24 +436,31 @@ class WorkItems:
                 canonical(item).decode())
 
     def ledger_entries(self, *, recover: bool = False, skip=frozenset(), strict=False, errors=None,
-                       with_sequences: bool = False):
+                       with_sequences: bool = False, superseded_waits=None):
         if recover:
             self._recover_history()
             yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors,
-                                                   with_sequences=with_sequences)
+                                                   with_sequences=with_sequences,
+                                                   superseded_waits=superseded_waits)
         else:
             with _queue_read_stable(self.root):
                 yield from self._ledger_entries_stable(skip=skip, strict=strict, errors=errors,
-                                                       with_sequences=with_sequences)
+                                                       with_sequences=with_sequences,
+                                                       superseded_waits=superseded_waits)
 
-    def _ledger_entries_stable(self, *, skip=frozenset(), strict=False, errors=None, with_sequences=False):
+    def _ledger_entries_stable(self, *, skip=frozenset(), strict=False, errors=None,
+                               with_sequences=False, superseded_waits=None):
         inventory = history_inventory(self.root, self.queues)
         for item_id in sorted(inventory):
             if item_id in skip:
                 continue
             try:
                 revisions = set(inventory[item_id]) - {1}
-                row = self._ledger_row(item_id, revisions, strict=strict)
+                item_waits = [] if superseded_waits is not None else None
+                row = self._ledger_row(item_id, revisions, strict=strict,
+                                       superseded_waits=item_waits)
+                if superseded_waits is not None:
+                    superseded_waits.extend(item_waits)
                 if with_sequences:
                     # The inventory validated this item's ordinals and their
                     # sequences under the same stable lock; its maximum is the head.
@@ -472,9 +480,9 @@ class WorkItems:
         return item, since
 
     def current(self, item_id: str) -> dict:
-        """Current record from the exact derived view; audit replays the full chain."""
+        """Current exact record and attached proof from the derived view."""
         current = self.current_details(item_id)[0]
-        if current["status"] in lifecycle.OPEN_STATUS_ORDER and current.get("delivery") is not None:
+        if current.get("delivery") is not None:
             completion.validate_page(self, current)
         return current
 

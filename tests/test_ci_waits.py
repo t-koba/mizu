@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
-                     with_vcs_wait_driver)
+                     forget_work_view, with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement
 from mizu_development import vcs
 from mizu_development import wait_delivery
@@ -933,6 +933,7 @@ class CiWaitTests(CiWaitFixture):
         shared = ci_waits.shared_store(self.store)
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
             if stale_retry:
+                forget_work_view(self.project.root)
                 self.poll()
                 before, = self.delivery_context().wait_events
                 live_envelope = self.project.root / shared.record_name(before["record_id"])

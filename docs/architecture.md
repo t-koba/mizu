@@ -509,9 +509,10 @@ it exclusively and replaces an incompatible or corrupt database only after
 closing it. Contention or I/O failure leaves the cache in place and the
 reader uses history instead. Delivery validation depends on current
 snapshots rather than the log, so it runs again on every serve: an unchanged
-position never serves a snapshot-stale answer. The view is a cache that holds
-no fact of its own; a missing, malformed or mismatched view only costs a
-replay.
+position never serves a snapshot-stale answer. The view also tracks exact
+superseded waiter revisions while their delivery evidence remains, allowing
+ordinary transitions to retry interrupted cleanup without replaying the item.
+A missing, malformed or mismatched view costs a validating replay and rebuild.
 
 The separate derived receipt-wait index `work-receipt-waits.sqlite3` enumerates
 only current active `ci`, `publication_ci` and `proposal_merged` waits from
@@ -678,10 +679,12 @@ builds the successor record with `mizu_development.lifecycle.reopen`, accepting
 only the exact current done revision; revision history has no count ceiling.
 Reopen, subsequent claim, delivery binding and closure append ordinary
 consecutive revisions without reserving fixed headroom. The host keeps only the
-atomic append point,
-`QueueWorkStore.append_successor`, which runs the same locked head re-read, exact
-revision CAS, recorded-contract replay and immutable `work_history` append as
-every other transition; it never interprets the reason or the challenge policy.
+atomic append point, `QueueWorkStore.append_successor`. It reads the exact
+current record from the derived view, checks that record against its history
+slot, applies the exact revision CAS and validates the planned successor under
+the recorded contract before appending. Ordinary transitions fold only new
+history; full-chain replay remains the authority for audits and view rebuilds.
+The host never interprets the reason or challenge policy.
 
 The immutable full-state open revision preserves identity/title/origin/
 description/creation time/scope and delivery schema, but clears holder, wait,
@@ -860,23 +863,23 @@ alongside `resolved`, and `unresolved` takes precedence over `resolved`.
 The same explicitly granted `work_items_read` operation also accepts an exact
 seeded `id` to read an item in any current status, including terminal `done` and
 `dropped`. This mode cannot be combined with open-page `cursor`; `after_rev`
-is exclusive and requires `id` (exact integer 0–256, default 0), while `limit`
-is 1–100 (default 25). It returns the live immutable current item plus the
-same current-origin staleness projection described above, and an ascending page
-of full revisions, starting with seed revision 1. Thus each
-record retains its actual reason, structured wait, or completion snapshot and
-verification evidence; the reader does not synthesize a narrative. `history_total`
-is the current revision, `cursor` echoes `after_rev`, and `next_cursor` is the
-last returned revision only when more records remain. History is append-only,
-but each call replays the complete chain and reports a live current projection,
-not a frozen snapshot. The complete response is at most 1 MiB and the page is
+is exclusive and requires `id` (a nonnegative integer with no lifetime ceiling,
+default 0), while `limit` is 1–100 (default 25). It returns the live immutable
+current item plus the same current-origin staleness projection described above,
+and an ascending page of full revisions, starting with seed revision 1. Thus
+each record retains its actual reason, structured wait, or completion snapshot
+and verification evidence; the reader does not synthesize a narrative.
+`history_total` is the current revision, `cursor` echoes `after_rev`, and
+`next_cursor` is the last returned revision only when more records remain.
+History is append-only, but the page reads and validates only its requested
+window and the predecessor needed to validate it; the current item comes from
+the exact derived view. The complete response is at most 1 MiB and the page is
 bounded by 100 rows (each full row uses the existing 128 KiB bounded record
 reader). On reaching the byte bound the reader stops retaining contiguous page
-rows but continues replaying and validating the chain/current status. It retains
-only the current record and bounded page under the existing maximum of 256
-revisions. This read uses recognized temporary recovery under
-`records.lock`, preserves fail-closed seed/chain validation, and remains
-observational: it does not account progress or affect scheduling/wakeup.
+rows. Full-chain replay remains the authority for audits and view rebuilds.
+This read uses recognized temporary recovery under `records.lock`, preserves
+fail-closed seed/chain validation, and remains observational: it does not
+account progress or affect scheduling/wakeup.
 
 The same `work_items_read` grant selects a third mode with `closed=true`:
 `closed_pages.page(store, cursor=None, limit=25, status=None, origin=None,
