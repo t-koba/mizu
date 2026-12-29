@@ -9,7 +9,7 @@ from support import Fixture
 from mizu import acceptance
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock
-from support import corrupt_history_record, history_message_path, remove_history_message
+from support import corrupt_history_record, fill_history, history_message_path, remove_history_message
 from support import history_write_json as write_json
 
 
@@ -144,11 +144,31 @@ class RetainedDeliveryTests(Fixture):
         bound = self.step("doing", snapshot_id=snapshot["id"], scope="Different")
         self.assertEqual(bound["scope"], "Different")
         self.assertEqual(set(bound["delivery"]), {"snapshot_id", "code_digest", "binding_rev"})
-        newer = self.snapshot()
-        with self.assertRaises(Denied):
-            self.step("done", snapshot_id=newer["id"])
         self.step("doing", scope="Edited scope")
         self.step("done", snapshot_id=snapshot["id"])
+
+    def test_long_history_rebinds_old_delivery_when_completing(self):
+        old = self.snapshot()
+        bound = self.bind(old)
+        fill_history(self.store, bound, 301)
+        self.item = self.store.current(self.item["id"])
+        self.assertEqual(self.item["rev"], 300)
+        self.assertEqual(self.item["delivery"]["snapshot_id"], old["id"])
+        self.step("doing")
+
+        final = self.snapshot()
+        before_done = self.item["rev"]
+        completed = self.step("done", snapshot_id=final["id"])
+        self.assertEqual(completed["rev"], before_done + 2)
+        self.assertEqual(completed["status"], "done")
+        self.assertEqual(completed["delivery"]["binding_rev"], before_done + 1)
+        self.assertEqual(completed["delivery"]["snapshot_id"], final["id"])
+        self.assertEqual(completed["delivered_tree"], final["code_digest"])
+        self.assertTrue(self.store.audit()["consistent"])
+        with (patch.object(self.store, "_history_revisions", side_effect=AssertionError("history scan")),
+              patch.object(self.store, "_iter_chain", side_effect=AssertionError("history replay")),
+              patch.object(self.store, "_head_record", side_effect=AssertionError("head replay"))):
+            self.assertEqual(self.store.current(self.item["id"]), completed)
 
     def test_bound_published_tree_closes_after_workspace_changes_and_eviction(self):
         snapshot = self.snapshot()
