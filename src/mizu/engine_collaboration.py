@@ -299,10 +299,11 @@ class EngineCollaborationMixin:
                     role = self._child_profile(parent.project, role, route)
                     write_json(run_dir / "started.json", {**attempt, "profile": role.profile})
                     identity["profile"] = role.profile
+            if "queues" in role.capabilities and not live:
+                resources.enter_context(delegate_guard(parent, role))
             if not live:
                 resources.callback(shutil.rmtree, workspace, ignore_errors=True)
-                # Isolated consultants have no role exclusion but can share
-                # the role's history. Contention fails only this child.
+                # Input history has a separate role-level exclusion.
                 if "input_history" in role.capabilities:
                     resources.enter_context(shared_lock(
                         session_exclusion(parent.project.root, role.name), blocking=False))

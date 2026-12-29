@@ -4,12 +4,15 @@ import json
 import unittest
 from unittest.mock import patch
 from support import Fixture, ScriptDriver
+from mizu import queue_facts
 from mizu.errors import (AuthorityGrantMismatch, Cancelled, ConfigError, Denied,
                          DeadlineWrapUp, DrainYieldExceeded, InfraExceeded, LimitExceeded,
                          ModelFailure, RequestYieldExceeded, RunDeadlineExceeded,
                          ToolYieldExceeded)
 from mizu.admission import role_exclusion
 from mizu.drivers import admit_invocation
+from mizu.kernel import parse_queues
+from mizu.run_health import read_health
 from mizu.fs import held, lock, read_json, write_json
 from mizu.protocol import tool_definitions
 from mizu.runtime import Engine
@@ -24,6 +27,31 @@ def _configured(fixture):
     roles["helper"] = dataclasses.replace(
         searcher, name="helper", child_modes=("delegate",), capabilities=("files", "read", "finish"))
     return dataclasses.replace(fixture.config, roles=roles)
+
+
+def _queue_child_config(fixture):
+    config = _configured(fixture)
+    roles = dict(config.roles)
+
+    def grant(role, *capabilities):
+        return dataclasses.replace(
+            role, capabilities=tuple(dict.fromkeys((*role.capabilities, *capabilities))))
+
+    worker = roles["worker"]
+    roles["worker"] = dataclasses.replace(
+        grant(worker, "delegate", "consult"),
+        child_modes=tuple(dict.fromkeys((*worker.child_modes, "delegate", "consult"))))
+    for name in ("helper", "consult"):
+        roles[name] = grant(roles[name], "queues")
+        # Model a deployment that explicitly permits queue grants in
+        # children without widening the shipped deployment policy.
+        object.__setattr__(roles[name], "child_reads", roles[name].child_reads | {"queues"})
+    queues = parse_queues({"notes": {
+        "write": ["host"], "read": ["role:helper", "role:consult", "host"],
+        "wake": ["role:helper", "role:consult"],
+        "schema": {"title": {"type": "string", "max": 80, "required": True}},
+    }})
+    return dataclasses.replace(config, roles=roles, queues=queues)
 
 
 class _AdmitDriver:
@@ -110,6 +138,87 @@ class DelegateTests(Fixture):
         self.assertEqual(set(configured_capabilities) - set(seen["capabilities"]), {"check_job", "consult"})
         self.assertEqual(set(configured_capabilities) - set(seen["tools"]), {"check_job", "consult"})
         self.assertFalse(check_jobs.pending(self.project, "helper"))
+
+    def test_ephemeral_children_read_queues_without_consuming_root_wakes(self):
+        config = _queue_child_config(self)
+        self.config = config
+        self.replace_project(config)
+
+        listed = self.project.kernel_queues.append("notes", {"title": "listed"}, "host")
+        direct = self.project.kernel_queues.append("notes", {"title": "direct"}, "host")
+        target = self.project.kernel_queues.append("notes", {"title": "target"}, "host")
+        referrer = self.project.kernel_queues.append(
+            "notes", {"title": "referrer"}, "host", refs=[target["id"]])
+        child_health = {name: read_health(self.project, name) for name in ("helper", "consult")}
+        seen = {}
+
+        def callback(ctx, prompt, profile):
+            if ctx.role.name == "worker":
+                root_health = read_health(self.project, "worker")
+                ctx.handle("child", {"mode": "delegate", "roles": ["helper"],
+                                      "request": "Read granted queue messages"})
+                self.assertEqual(read_health(self.project, "worker"), root_health)
+                ctx.handle("child", {"mode": "consult", "roles": ["consult"],
+                                      "request": "Read granted queue messages"})
+                self.assertEqual(read_health(self.project, "worker"), root_health)
+                ctx.handle("finish", {"outcome": "wait", "summary": "Children read queues",
+                                      "state": "Checked", "next_step": "Continue the work"})
+                return
+            self.assertTrue(ctx.ephemeral)
+            if ctx.role.name == "helper":
+                page = ctx.handle("queue_read", {"queue": "notes", "limit": 1})
+                message = ctx.handle("message_read", {"id": direct["id"]})
+                refs = ctx.handle("message_refs", {"id": target["id"], "direction": "to"})
+                seen["helper"] = [page["messages"][0]["body"]["title"],
+                                  message["body"]["title"], refs["messages"][0]["body"]["title"]]
+            else:
+                page = ctx.handle("queue_read", {"queue": "notes", "limit": 1})
+                seen["consult"] = [page["messages"][0]["body"]["title"]]
+            ctx.handle("finish", {"summary": "Child read queues"})
+
+        result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(seen, {"helper": ["listed", "direct", "referrer"],
+                                "consult": ["listed"]})
+        self.assertEqual({name: read_health(self.project, name) for name in child_health}, child_health)
+        for role, message in (("helper", listed), ("helper", direct),
+                              ("helper", referrer), ("consult", listed)):
+            self.assertFalse(self.project.kernel_queues.delivered(
+                "notes", message["seq"], f"role:{role}"))
+        self.assertTrue(queue_facts.due(self.project, "helper"))
+        self.assertTrue(queue_facts.due(self.project, "consult"))
+
+    def test_failed_child_queue_read_leaves_root_wake_pending(self):
+        config = _queue_child_config(self)
+        self.config = config
+        self.replace_project(config)
+        message = self.project.kernel_queues.append("notes", {"title": "recover me"}, "host")
+        self.assertTrue(queue_facts.due(self.project, "helper"))
+        child_health = read_health(self.project, "helper")
+        root_health = {}
+
+        def callback(ctx, prompt, profile):
+            if ctx.role.name == "worker":
+                root_health.update(read_health(self.project, "worker"))
+                result = ctx.handle("child", {"mode": "delegate", "roles": ["helper"],
+                                               "request": "Read then fail"})
+                self.assertEqual(result["status"], "interrupted")
+                self.assertTrue(queue_facts.due(self.project, "helper"))
+                self.assertFalse(self.project.kernel_queues.delivered(
+                    "notes", message["seq"], "role:helper"))
+                self.assertEqual(read_health(self.project, "worker"), root_health)
+                ctx.handle("finish", {"outcome": "wait", "summary": "Root sealed",
+                                      "state": "Checked", "next_step": "Continue the work"})
+                return
+            ctx.handle("queue_read", {"queue": "notes", "limit": 1})
+            raise RuntimeError("child stopped after queue read")
+
+        result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(queue_facts.due(self.project, "helper"))
+        self.assertFalse(self.project.kernel_queues.delivered(
+            "notes", message["seq"], "role:helper"))
+        self.assertEqual(read_health(self.project, "helper"), child_health)
 
     def test_children_inherit_parent_charter_after_operator_goal_changes(self):
         from mizu.config import system_context_text

@@ -411,15 +411,14 @@ DEFINITIONS = {
                          "deliver_at": text(64), "id": KERNEL_ID_SCHEMA,
                          "replaces": KERNEL_ID_SCHEMA},
                         ("queue", "body"))),
-    "queue_read": ("Read pending due messages from a declared queue, recording what you read "
-                   "as delivered to your role. On until_ack queues, delivered messages remain "
-                   "pending until explicitly acknowledged. Reads are bounded; next, head and more locate the "
-                   "page, including a delayed flag when delivery stops at a not-yet-due message. "
-                   "cursor is only a page position through history; the rows it returns are "
-                   "still recorded delivered, like any read. History pages may include minimal "
-                   "removed rows while their removal facts are retained; they carry no body and "
-                   "cannot be delivered. "
-                   "The host binds the role and the queue's read grant is enforced by the kernel.",
+    "queue_read": ("Read pending due messages from a declared queue. Root-unit reads record "
+                   "delivery; child reads are non-consuming. On until_ack queues, delivered "
+                   "messages remain pending until explicitly acknowledged. Reads are bounded; "
+                   "next, head and more locate the page, including a delayed flag when delivery "
+                   "stops at a not-yet-due message. cursor is only a history page position. "
+                   "History pages may include minimal removed rows while their removal facts are "
+                   "retained; they carry no body and cannot be delivered. The host binds the role "
+                   "and the queue's read grant is enforced by the kernel.",
                    obj({"queue": KERNEL_NAME_SCHEMA,
                         "cursor": KERNEL_CURSOR_SCHEMA,
                         "limit": {"type": "integer", "minimum": 1, "maximum": QUEUE_PAGE_MAX}},
@@ -450,13 +449,14 @@ DEFINITIONS = {
                     obj({"queue": KERNEL_NAME_SCHEMA,
                          "query": {"type": "object", "maxProperties": 6, "additionalProperties": True},
                          "cursor": text(QUEUE_QUERY_CURSOR_CHARS)}, ("queue",))),
-    "message_read": ("Read one message by its 32-hex id if your role may read its queue. The host "
-                     "binds the role; no author or queue argument is accepted.",
+    "message_read": ("Read one message by its 32-hex id if your role may read its queue. Root-unit "
+                     "reads record delivery; child reads are non-consuming. The host binds the "
+                     "role; no author or queue argument is accepted.",
                      obj({"id": KERNEL_ID_SCHEMA}, ("id",))),
     "message_refs": ("List messages referring to id, or that id refers to, in either direction "
                      "('to' or 'from'), bounded and paged by message id. Only messages your role "
-                     "may read are returned; pending bodies are withheld until they are due, and "
-                     "due bodies handed back are recorded as delivered.",
+                     "may read are returned; pending bodies are withheld until they are due. Root-unit "
+                     "reads record delivery; child reads are non-consuming.",
                      obj({"id": KERNEL_ID_SCHEMA,
                           "direction": {"type": "string", "enum": ["to", "from"]},
                           "cursor": KERNEL_ID_SCHEMA,

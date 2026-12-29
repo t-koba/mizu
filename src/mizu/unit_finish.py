@@ -144,11 +144,12 @@ class ContextFinishMixin:
         if self._pending_drafts:
             self.abandon_drafts()
         write_json(self.run_dir / "finish-intent.json", finished)
-        if run_health.record_finish_intent(self.project, self.role.name, self.run_dir.name):
-            with contextlib.suppress(Exception):
-                unit_handoffs.seal(self.project, self.role.name, self.run_dir.name)
-        else:
-            with contextlib.suppress(Exception):
-                unit_handoffs.preserve_finished(self.project, self.role.name, self.run_dir.name)
+        if not self.ephemeral:
+            if run_health.record_finish_intent(self.project, self.role.name, self.run_dir.name):
+                with contextlib.suppress(Exception):
+                    unit_handoffs.seal(self.project, self.role.name, self.run_dir.name)
+            else:
+                with contextlib.suppress(Exception):
+                    unit_handoffs.preserve_finished(self.project, self.role.name, self.run_dir.name)
         self.finished = finished
         return {"sealed": True}

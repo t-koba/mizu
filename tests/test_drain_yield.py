@@ -425,7 +425,10 @@ class DrainYieldTests(Fixture):
                 if ending != "wall_return":
                     self.assertIsNone(ctx.missing_finish_evidence)
                 self.assertEqual(self.project.snapshots.get()["id"], before["id"])
-                self.assertEqual(read_json(self.project.root / "health/worker.json"), health)
+                settled_health = read_json(self.project.root / "health/worker.json")
+                self.assertEqual(settled_health["consecutive_failures"], health["consecutive_failures"])
+                self.assertEqual(settled_health["last_run"], result["run"])
+                self.assertIs(settled_health["last_unit_finished"], False)
 
     def test_drain_faults_keep_their_classification(self):
         for fault in (ModelFailure("pi", kind="error", message="fake provider fault"),

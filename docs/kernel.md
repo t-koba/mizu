@@ -381,13 +381,13 @@ its policy meaning, and the source check and append are atomic.
   or clock rollback, scans recheck that minimum and inspect only appended rows,
   rescanning if the minimum retires. Prompt notices are always checked live.
   `cursor` is only a page position through history: it chooses where a read
-  starts, and the rows any read returns are recorded delivered, cursor or
-  not. Messages already removed by retention leave a gap that reads cross.
-  A by-id `message_read` hands over a body only when it is due, including a
-  body embedded in a response's referred thread. `message_refs` stays a
-  listing: an authorized reader can find a pending reference, but its body is
-  withheld until due; a due body returned by the listing is credited like any
-  other handoff.
+  starts, and root-unit reads record delivery for rows they return, cursor or
+  not. Ephemeral child reads do not create delivery facts. Messages already
+  removed by retention leave a gap that reads cross. A by-id `message_read`
+  hands over a body only when it is due, including a body embedded in a
+  response's referred thread. `message_refs` stays a listing: an authorized
+  reader can find a pending reference, but its body is withheld until due; a
+  due body returned to a root unit is credited like any other handoff.
 - Appending a due message, or a delayed message becoming due, touches
   `wake/<role>` for each role in the queue's `wake` list. A queue wakes while it
   holds a due, wake-eligible message pending for that reader. At the actual
@@ -397,7 +397,10 @@ its policy meaning, and the source check and append are atomic.
   the host durably journals that exact queue sequence under its unit. The role
   lock lets the next admission release only journaled deliveries, notices and
   routed failure generations from a unit without a durable finish; a finish
-  intent preserves them across restart. Successful finish keeps delivery, and
+  intent preserves root-unit deliveries across restart. A child granted queue
+  access uses the target role's exclusion but reads without creating delivery
+  facts, so the root role keeps its own wake until a root unit reads the message.
+  Successful root finish keeps delivery, and
   explicit acknowledgements remain separate. Consuming reads journal before
   recording delivery as they return bodies. A reader is not woken
   by its own message, except a delayed one, which is a wake its author asked
@@ -702,10 +705,10 @@ authority or publication right. They do not replace work wait results.
 | Tool | Effect |
 |---|---|
 | `queue_write(queue, body, refs?, deliver_at?, id?, replaces?)` | Append a message only to a queue with `generic_write = true` that the role may write to; `replaces` rewrites or withdraws the role's own latest message there. Trusted programmatic appends (`QueueStore.append` and the native work tools) stay governed by the `write` grant alone |
-| `queue_read(queue, cursor?, limit?)` | Read the oldest due messages pending for the role, bounded, recording delivery; `cursor` only sets the page start (returned rows are still delivered); returns `next`, `head`, `more`, `delayed` |
+| `queue_read(queue, cursor?, limit?)` | Read the oldest due messages pending for the role, bounded; root units record delivery, while ephemeral child reads leave the root wake pending; `cursor` sets the page start; returns `next`, `head`, `more`, `delayed` |
 | `queue_query(queue, query?, cursor?)` | Query retained message facts in descending sequence order without recording delivery |
-| `message_read(id)` | Read one due message the role may read, recording delivery |
-| `message_refs(id, direction)` | List readable references bounded and paged; pending bodies are withheld, due bodies are recorded as delivered |
+| `message_read(id)` | Read one due message the role may read; root units record delivery, while ephemeral child reads leave the root wake pending |
+| `message_refs(id, direction)` | List readable references bounded and paged; pending bodies are withheld; root-unit reads record due bodies as delivered, while ephemeral child reads leave the root wake pending |
 
 Grants: the `queues` capability in the role's capability list, and the
 per-queue `write` and `read` principals. No role holds either by default. The

@@ -347,6 +347,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
 
     def _begin_input_handoff(self) -> bool:
         """Durably mark this unit unsealed before any prompt input is consumed."""
+        if self.ephemeral:
+            return False
         if self._input_handoff_open:
             return True
         if not run_health.record_unsealed_unit(self.project, self.role.name, self.run_dir.name):
@@ -355,7 +357,12 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         return True
 
     def _record_input_handoff(self, family: str, item: dict) -> None:
-        """Journal one exact wake fact before its durable delivery marker."""
+        """Journal root-unit wake facts before their durable delivery markers."""
+        if self.ephemeral:
+            # Ephemeral units have no root handoff to recover. Queue tools
+            # keep their reads non-consuming rather than recording delivery
+            # facts under the target role.
+            return
         if not self._begin_input_handoff():
             raise Denied("Could not persist unsealed unit handoff")
         unit_handoffs.record(self.project, self.role.name, self.run_dir.name, family, item)

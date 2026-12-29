@@ -35,7 +35,9 @@ def queue_write(context, args: dict) -> dict:
 
 
 def _consume(context, read, args):
-    """Count first delivery facts from this locked read, never history replay."""
+    """Record root deliveries; child reads leave the role's wake pending."""
+    if context.ephemeral:
+        return read(actor=_actor(context), unit=None, **args)
     created = []
     try:
         return read(actor=_actor(context), unit=context.run_dir.name,

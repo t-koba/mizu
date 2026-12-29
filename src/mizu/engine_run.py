@@ -554,19 +554,20 @@ class EngineRunMixin:
         else:
             with contextlib.suppress(OSError):
                 check_jobs.clear_wait(project, role_name)
-        record_sealed_unit(project, role_name, run_id, context.activity_summary())
-        health = run_health.read_health(project, role_name)
-        if (isinstance(health, dict) and health.get("last_run") == run_id
-                and health.get("last_unit_finished") is True):
-            with contextlib.suppress(Exception):
-                unit_handoffs.seal(project, role_name, run_id)
-        else:
-            with contextlib.suppress(Exception):
-                unit_handoffs.preserve_finished(project, role_name, run_id)
-        # A sealed unit is the durable success fact that a fact-ended
-        # scoped pause waits for. Best-effort: bookkeeping never fails
-        # the run it observes.
-        emit_success_event(project, role_name, run_id)
+        if not context.ephemeral:
+            record_sealed_unit(project, role_name, run_id, context.activity_summary())
+            health = run_health.read_health(project, role_name)
+            if (isinstance(health, dict) and health.get("last_run") == run_id
+                    and health.get("last_unit_finished") is True):
+                with contextlib.suppress(Exception):
+                    unit_handoffs.seal(project, role_name, run_id)
+            else:
+                with contextlib.suppress(Exception):
+                    unit_handoffs.preserve_finished(project, role_name, run_id)
+            # A sealed unit is the durable success fact that a fact-ended
+            # scoped pause waits for. Best-effort: bookkeeping never fails
+            # the run it observes.
+            emit_success_event(project, role_name, run_id)
         delivery_settlement.finalized(context)
 
     def _probe_selection(self, project: Project, role_name: str, role, snapshot, attributes,
