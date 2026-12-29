@@ -132,7 +132,8 @@ class QueueWorkStore(WorkItems):
             raise Denied("Invalid receipt-wait kind selection")
         if not self.check_source():
             return iter(())
-        page = work_current_view.receipt_wait_page(self, limit=work_bounds.MAX_PAGE_ROWS)
+        page = work_current_view.receipt_wait_page(self, limit=work_bounds.MAX_PAGE_ROWS,
+                                                   include_records=True)
         if not page["ready"]:
             return None
 
@@ -142,9 +143,10 @@ class QueueWorkStore(WorkItems):
                 for entry in page["items"]:
                     if entry["kind"] not in kinds or (holder is not None and entry["holder"] != holder):
                         continue
-                    item = self.current(entry["item"])
+                    item = entry["record"]
                     wait = item.get("wait")
-                    if (item.get("status") not in lifecycle.HOLDING
+                    if (item.get("id") != entry["item"]
+                            or item.get("status") not in lifecycle.HOLDING
                             or item.get("rev") != entry["rev"]
                             or item.get("holder") != entry["holder"]
                             or not isinstance(wait, dict) or wait.get("kind") != entry["kind"]
@@ -155,7 +157,7 @@ class QueueWorkStore(WorkItems):
                 if cursor is None:
                     return
                 page = work_current_view.receipt_wait_page(
-                    self, cursor=cursor, limit=work_bounds.MAX_PAGE_ROWS)
+                    self, cursor=cursor, limit=work_bounds.MAX_PAGE_ROWS, include_records=True)
                 if not page["ready"]:
                     raise Denied("Receipt-wait index changed during enumeration")
 

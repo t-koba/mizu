@@ -601,15 +601,16 @@ def _history_event(work, store, row):
 def _receipt_wait_row(work, store, row):
     item_id, ordinal, record = _history_event(work, store, row)
     if record.get("status") not in lifecycle.HOLDING:
-        return item_id, None
+        return item_id, None, record
     wait = record.get("wait")
     if not isinstance(wait, dict) or wait.get("kind") not in RECEIPT_WAIT_KINDS:
-        return item_id, None
+        return item_id, None, record
     holder = record.get("holder")
     if not isinstance(holder, str) or IDENTIFIER.fullmatch(holder) is None:
         raise Denied("Malformed active receipt-wait holder")
-    return item_id, {"item": item_id, "kind": wait["kind"], "event": row["id"], "seq": row["seq"],
-                     "rev": ordinal, "holder": holder, "wait_digest": digest(canonical(wait))}
+    candidate = {"item": item_id, "kind": wait["kind"], "event": row["id"], "seq": row["seq"],
+                 "rev": ordinal, "holder": holder, "wait_digest": digest(canonical(wait))}
+    return item_id, candidate, record
 
 
 def _receipt_history_head(work, store, *, validate):
@@ -655,7 +656,7 @@ def _receipt_index(work, limit, *, page=False, pinned=None):
                     if not isinstance(row, dict):
                         raise Denied("Work history sequence is missing")
                     event = row["id"]
-                    item_id, candidate = _receipt_wait_row(work, store, row)
+                    item_id, candidate, _ = _receipt_wait_row(work, store, row)
                     if candidate is None:
                         db.execute("DELETE FROM waits WHERE item = ?", (item_id,))
                     else:
@@ -705,16 +706,20 @@ def _receipt_cursor_token(head_seq, head_id, after_item):
     return token
 
 
-def receipt_wait_page(work, *, cursor=None, limit=25, advance_limit=CATCH_UP_LIMIT) -> dict:
+def receipt_wait_page(work, *, cursor=None, limit=25, advance_limit=CATCH_UP_LIMIT,
+                       include_records=False) -> dict:
     """Page current active receipt waits from the exact pinned history head.
 
     The page is keyset ordered by item ID and bound to ``(head_seq, head_id)``
     in its cursor. It returns no candidates until the index has reached that
     exact pinned head; a cursor from an older or different head fails closed
     and the caller reopens without a cursor. Malformed source or index state,
-    pruning, gaps and head mismatches fail closed.
+    pruning, gaps and head mismatches fail closed. ``include_records`` returns
+    each exact validated current record within the same byte-bounded page.
     """
     work_bounds.validate_page_limit(limit)
+    if type(include_records) is not bool:
+        raise Denied("Invalid work receipt-wait record selection")
     pinned = _receipt_cursor(cursor)
     with _receipt_index(work, advance_limit, page=True, pinned=pinned) as (db, store, index, head_id):
         head = index["head_seq"]
@@ -732,16 +737,18 @@ def receipt_wait_page(work, *, cursor=None, limit=25, advance_limit=CATCH_UP_LIM
             seq = entry["seq"]
             if type(seq) is not int or not 1 <= seq <= head:
                 raise Denied("Malformed work receipt-wait index sequence")
-            item_id, row = _receipt_wait_row(work, store, store._retained_row(HISTORY_QUEUE, seq))
+            item_id, row, record = _receipt_wait_row(
+                work, store, store._retained_row(HISTORY_QUEUE, seq))
             if (row is None or row != dict(entry) or type(entry["rev"]) is not int
                     or _pointer(store, history_id(item_id, row["rev"] + 1)) is not None):
                 raise Denied("Malformed work receipt-wait index binding")
-            row_bytes = len(canonical(row))
+            selected_row = {**row, "record": record} if include_records else row
+            row_bytes = len(canonical(selected_row))
             if size + row_bytes + 1 > work_bounds.MAX_PAGE_BYTES:
                 if not selected:
                     raise LimitExceeded("Work receipt-wait row exceeds page byte bound")
                 break
-            selected.append(row)
+            selected.append(selected_row)
             size += row_bytes + 1
     more = len(eligible) > len(selected)
     result = {"items": selected, "cursor": cursor,

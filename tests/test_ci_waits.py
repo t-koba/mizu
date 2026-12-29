@@ -993,9 +993,20 @@ class CiWaitTests(CiWaitFixture):
             if selected is not None:
                 break
         self.assertIsNotNone(selected)
-        with patch.object(self.store, "_head_record", side_effect=AssertionError("full replay")):
+        with patch.object(self.store, "_head_record", side_effect=AssertionError("full replay")), \
+                patch.object(self.store, "current", side_effect=AssertionError("full current-view reload")):
             items = list(selected)
         self.assertEqual([(item["id"], item["rev"]) for item in items], [(seed["id"], current["rev"])])
+
+    def test_receipt_wait_selection_uses_page_records_across_pages(self):
+        first = self.block("receipt-page-first")
+        second = self.block("receipt-page-second")
+        with patch("mizu_development.work_queue_store.work_bounds.MAX_PAGE_ROWS", 1):
+            selected = self.store.receipt_wait_items(wait_kinds=ci_waits.KINDS, holder="worker")
+            self.assertIsNotNone(selected)
+            with patch.object(self.store, "current", side_effect=AssertionError("current view reload")):
+                items = list(selected)
+        self.assertEqual([item["id"] for item in items], sorted([first["id"], second["id"]]))
 
     def test_suppressed_retirement_io_error_replays_on_later_transition(self):
         seed = self.store.create(actor="worker", idempotency_key="suppressed-retire",
