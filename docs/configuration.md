@@ -3348,13 +3348,17 @@ a cursor that only records an observed input without a typed verdict remains
 review-pending. It can be retried by the role's existing schedule or event
 recovery cadence. No immediate internal retry is added. A typed
 `changes_requested` verdict completes review of that exact input but never
-approves publication. A later missing verdict never falls back to older
-approval. The current cursor keeps the reviewed input in `snapshot` and the
-immutable receipt ID in `review_receipt`; a cursor that puts the receipt in
-`snapshot` or omits `review_receipt` is not a review and cannot authorize.
-Invalid cursors do not supply a review diff base; normal snapshot ancestry
-remains available. Review receipt and input snapshots and the run receipt remain
-retained while the current cursor references them; replacing it releases those
+approves publication. A no-verdict finish retains an already validated receipt
+only when the code digest is unchanged; it advances other observation fields
+without changing the review fact. The cursor keeps the reviewed input in
+`snapshot` and immutable receipt ID in `review_receipt`; a no-verdict finish
+on a different digest clears the prior receipt and stays review-pending, while
+a new typed verdict replaces the current receipt for its reviewed digest. A
+cursor that puts the receipt in `snapshot` or omits
+`review_receipt` is not a review and cannot authorize. Invalid cursors do not
+supply a review diff base; normal snapshot ancestry remains available. Review
+receipt and input snapshots and the run receipt remain retained while the
+current cursor references them; replacing or clearing that review releases those
 roots.
 Interrupted finalization does not
 advance the cursor. Reads are constant-count per selected holder, receipt/cursor

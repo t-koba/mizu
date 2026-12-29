@@ -2,9 +2,10 @@
 
 The observed cursor keeps the reviewed input snapshot as evidence alongside
 its immutable review-receipt snapshot. Only a validated typed receipt marks
-that code reviewed for scheduling and publication; an observed attempt without
-a verdict remains pending. A same-code successor needs no new verdict, while a
-changed digest does. Neither prose nor queue messages are approval evidence.
+that code reviewed for scheduling and publication; a no-verdict finish cannot
+create or change that fact. A same-digest finish retains an existing validated
+receipt, while a changed digest requires a new verdict. Neither prose nor queue
+messages are approval evidence.
 """
 from __future__ import annotations
 

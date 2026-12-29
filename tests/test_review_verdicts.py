@@ -15,6 +15,7 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.protocol import tool_definitions
 from mizu_development.publication import Publication
+from mizu.project import Project
 from mizu.runtime import Engine
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
@@ -447,7 +448,7 @@ class ReviewVerdictTests(PublishFixture):
         stale = self.context("reviewer").handle("diff", {})
         self.assertEqual(stale["base_snapshot"], previous["id"])
 
-    def test_missing_legacy_and_changes_requested_never_approve(self):
+    def test_legacy_and_changes_requested_never_approve_but_no_verdict_keeps_approval(self):
         self.denied()
         self.review(None, summary="APPROVED. approve. No findings. Ready for publication.")
         self.denied()
@@ -455,10 +456,16 @@ class ReviewVerdictTests(PublishFixture):
         self.denied()
         self.review()
         self.review("changes_requested")
-        self.denied()  # Never fall back to an older approval.
+        self.denied()
+        requested = read_json(self.project.root / "observed" / "reviewer.json")
+        self.review(None)
+        self.assertEqual(read_json(self.project.root / "observed" / "reviewer.json")["review"],
+                         requested["review"])
+        self.denied()
         self.review()
         self.review(None, summary="approve")
-        self.denied()
+        self.assertEqual(len(self.approvals()), 1)
+        self.assertTrue(self.publish()["published"])
 
     def test_review_binding_requires_same_digest_and_live_tree(self):
         self.review()
@@ -541,6 +548,63 @@ class ReviewVerdictTests(PublishFixture):
         publication = self.publish()
         self.assertTrue(publication["published"])
         self.assertEqual(publication["review"][0]["review"]["reviewed_snapshot"], reviewed["id"])
+
+    def test_same_digest_no_verdict_finish_preserves_approval_after_reopen(self):
+        roles = dict(self.config.roles)
+        roles["reviewer"] = dataclasses.replace(roles["reviewer"], on_change=True)
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        self.review()
+        reviewed = self.project.snapshots.get()
+        cursor_path = self.project.root / "observed" / "reviewer.json"
+        approved = read_json(cursor_path)
+
+        roles["reviewer"] = dataclasses.replace(roles["reviewer"], event_wakes=("operator", "queue"))
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        successor = self.project.snapshots.create(
+            {key: reviewed[key] for key in ("files", "code_digest", "skipped", "bytes")},
+            goal=reviewed["goal"], state="Operator state, same code", run=None,
+            outcome="wait", summary="Same-code operator successor", parent=reviewed["id"])
+        self.project.snapshots.publish(successor)
+        self.project.set_control(wake_generation="operator-resume")
+
+        def no_verdict(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work",
+                                  "summary": "Handled the operator wake."})
+        resumed = Engine(self.config, driver=ScriptDriver(no_verdict)).run(
+            self.project, "reviewer", event_trigger=True)
+        self.assertEqual(resumed.get("status"), "completed", resumed)
+        started = read_json(self.project.root / "runs" / resumed["run"] / "started.json")
+        self.assertEqual(started["admission"], "operator")
+
+        cursor = read_json(cursor_path)
+        self.assertEqual(cursor["snapshot"], approved["snapshot"])
+        self.assertEqual(cursor["review_receipt"], approved["review_receipt"])
+        self.assertEqual(cursor["review"], approved["review"])
+        self.assertEqual(len(self.approvals()), 1)
+
+        from mizu.kernel import parse_queues
+        queues = dict(self.config.queues or {})
+        queues["review-wake"] = parse_queues({"review-wake": {
+            "write": ["host"], "read": ["role:reviewer"], "wake": ["role:reviewer"]
+        }})["review-wake"]
+        self.config = dataclasses.replace(self.config, queues=queues)
+        self.project = Project(self.config, self.project.name)
+        self.project.kernel_queues.append("review-wake", {"text": "Wake reviewer"}, "host")
+        queued = Engine(self.config, driver=ScriptDriver(no_verdict)).run(
+            self.project, "reviewer", event_trigger=True)
+        self.assertEqual(queued.get("status"), "completed", queued)
+        started = read_json(self.project.root / "runs" / queued["run"] / "started.json")
+        self.assertEqual(started["admission"], "queue")
+        cursor = read_json(cursor_path)
+        self.assertEqual(cursor["snapshot"], approved["snapshot"])
+        self.assertEqual(cursor["review_receipt"], approved["review_receipt"])
+
+        self.project = Project(self.config, self.project.name)
+        same = Engine(self.config, driver=ScriptDriver()).run(
+            self.project, "reviewer", event_trigger=True)
+        self.assertEqual(same.get("skipped"), "no-event", same)
 
     def test_changed_digest_requires_new_verdict_and_rejects_old_approval(self):
         self.review()
@@ -694,7 +758,7 @@ class ReviewVerdictTests(PublishFixture):
         self.assertFalse((self.project.root / "runs" / result["run"] / "review.json").exists())
         self.denied()
 
-    def test_cursor_owns_review_evidence_only_until_replaced(self):
+    def test_cursor_keeps_review_evidence_until_digest_changes(self):
         result = self.review()
         roots = storage._audit_collect(self.project)["live_ids"]
         self.assertIn(result["snapshot"], roots)
@@ -709,6 +773,18 @@ class ReviewVerdictTests(PublishFixture):
             plan = storage_runs.plan(self.project)
             self.assertTrue(plan["complete"], plan)
             self.assertNotIn(result["run"], plan["runs"])
+            self.review(None)
+            plan = storage_runs.plan(self.project)
+            self.assertTrue(plan["complete"], plan)
+            self.assertNotIn(result["run"], plan["runs"])
+
+            source = self.project.snapshots.get()
+            (self.project.workspace / "app.py").write_text("VALUE = 3\n")
+            changed = self.project.snapshots.create(
+                self.project.snapshots.capture_files(self.project.workspace),
+                goal=source["goal"], state="Changed code", run=None,
+                outcome="wait", summary="Changed code", parent=source["id"])
+            self.project.snapshots.publish(changed)
             self.review(None)
             plan = storage_runs.plan(self.project)
             self.assertTrue(plan["complete"], plan)

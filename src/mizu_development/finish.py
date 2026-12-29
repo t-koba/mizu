@@ -188,6 +188,17 @@ class WakeBase(WakeSample):
         receipt, notify = reviews.record(context, finished, deadline)
         if receipt is not None:
             cursor.update(review_receipt=receipt["id"], review=receipt["review"])
+        elif self.cursor.get("code_digest") == source["code_digest"]:
+            # A no-verdict unit updates observation state, not the review fact.
+            try:
+                retained, review, _ = reviews.cursor_review(
+                    context.project, context.role.name, self.cursor, source)
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError,
+                    Busy, Denied, LimitExceeded):
+                pass  # Invalid or unavailable evidence cannot be carried forward.
+            else:
+                cursor.update(snapshot=review["reviewed_snapshot"],
+                              review_receipt=retained["id"], review=review)
         return receipt or source, cursor, notify
 
 

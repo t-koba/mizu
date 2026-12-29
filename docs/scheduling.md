@@ -22,9 +22,10 @@ elapsed-time facts; they do not suppress an existing schedule or the separate
 role satisfies it once). See [wake-rule configuration](configuration.md).
 
 `on_change` skips same-code snapshots on scheduled/explicit runs, including for
-every `review_verdict` capability holder: a typed approval on the reviewed code
-digest transfers to a same-code successor, so a state-only republication needs no
-new review while a changed digest re-arms it. For an unscheduled role, `on_change`
+every `review_verdict` capability holder: a valid typed receipt remains attached
+to its reviewed code digest across no-verdict finishes and same-code successors,
+so state-only republication needs no new review while a changed digest re-arms it.
+For an unscheduled role, `on_change`
 also selects the published-change event wake; for an unscheduled capability
 holder, that wake likewise observes the code digest rather than the exact
 snapshot ID. Pending role-readable queue messages are a separate role-addressed event
