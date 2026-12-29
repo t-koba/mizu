@@ -468,7 +468,7 @@ class EngineRunMixin:
                 context.run_dir.name, body_progress=body_progress is not False,
                 new_notices=context.queue_notices,
                 before_notice=lambda queue, seq: context._record_input_handoff(
-                    "notices", {"queue": queue, "seq": seq}))
+                    "prompt-notices", {"queue": queue, "seq": seq}))
         except (Denied, LimitExceeded, OSError, ValueError):
             pass
         try:

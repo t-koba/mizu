@@ -17,7 +17,7 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, canonical, digest, iden
                  loads_finite, managed_directory, path_present, safe_read, sync_dir)
 
 _RUN = re.compile(r"[0-9a-f]{32}\Z")
-_FAMILIES = frozenset({"deliveries", "notices", "failures"})
+_FAMILIES = frozenset({"deliveries", "prompt-notices", "failures"})
 MAX_ENTRY_BYTES = 8192
 
 
@@ -124,7 +124,7 @@ def _entries(project, role, run):
                         or type(row["schema"]) is not int or row["schema"] != 1
                         or row["role"] != role or row["run"] != run or row["family"] != family
                         or not isinstance(row["item"], dict)
-                        or (family in ("deliveries", "notices") and
+                        or (family in ("deliveries", "prompt-notices") and
                             (set(row["item"]) != {"queue", "seq"}
                              or not isinstance(row["item"]["queue"], str)
                              or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", row["item"]["queue"])
@@ -248,7 +248,7 @@ def recover(project, role, run) -> bool:
     store = project.kernel_queues
     for row in items["deliveries"]:
         store.release_delivery(row["queue"], row["seq"], actor, run, wake=wake)
-    for row in items["notices"]:
+    for row in items["prompt-notices"]:
         store.release_prompt_notice(row["queue"], row["seq"], actor, run, wake=wake)
     if items["failures"]:
         from .failure_events import release_delivery

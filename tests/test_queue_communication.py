@@ -149,7 +149,7 @@ class RestartHandoffTests(QueueFixture):
             id=msg["id"], body_digest=digest(canonical(body)),
             refs_digest=digest(canonical([])),
             before_notice=lambda queue, seq: ctx._record_input_handoff(
-                "notices", {"queue": queue, "seq": seq}))
+                "prompt-notices", {"queue": queue, "seq": seq}))
         self.assertFalse(store.due("notes", "role:worker"))
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
         self.assertTrue(store.due("notes", "role:worker"))

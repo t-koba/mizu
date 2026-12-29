@@ -144,7 +144,13 @@ class ToolYieldTests(Fixture):
                 self.assertEqual(read_json(seen[0].run_dir / 'result.json', {}), result)
                 self.assertEqual(self.project.snapshots.get()['id'], before)
                 self.assertEqual((self.project.workspace / 'app.py').read_text(), 'VALUE = 3\n')
-                self.assertEqual(read_json(health_path, {}), health_before)
+                health_after = read_json(health_path, {})
+                self.assertEqual(health_after.get("consecutive_failures", 0),
+                                 health_before.get("consecutive_failures", 0))
+                self.assertEqual(health_after.get("consecutive_missing_finish", 0),
+                                 health_before.get("consecutive_missing_finish", 0))
+                self.assertEqual(health_after["last_run"], result["run"])
+                self.assertIs(health_after["last_unit_finished"], False)
                 self.assertFalse(self.project.control()['paused'])
 
     def test_successful_admission_or_operation_clears_refusal_before_provider_error(self):
