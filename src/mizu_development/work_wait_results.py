@@ -804,17 +804,13 @@ def _append_current_observations(project, item: dict, observations: tuple[dict, 
     rows = []
     with record_lock(project.root):
         with work_store.committing([item_id]):
-            records = list(work_store.history(item_id))
-            matches = [record for record in records if record.get("rev") == revision]
-            if len(matches) != 1:
-                raise ValueError("wait revision is not present in validated work history")
-            record = matches[0]
-            event = _native_history_event(project, item_id, record)
-            binding, _ = _wait_binding(event, holder)
-            current = work_store._head_record(item_id, verify_snapshots=True)
+            current = work_store.current(item_id)
             if (current.get("rev") != revision or current.get("status") not in ("blocked", "doing")
-                    or current.get("holder") != role or current.get("wait") is None
-                    or digest(canonical(current["wait"])) != binding["wait_digest"]):
+                    or current.get("holder") != role or current.get("wait") is None):
+                return rows
+            event = _native_history_event(project, item_id, current)
+            binding, _ = _wait_binding(event, holder)
+            if digest(canonical(current["wait"])) != binding["wait_digest"]:
                 return rows
             for observation in observations:
                 try:
@@ -1017,11 +1013,12 @@ def mirror_pending(project, *, limit: int = 10, clock: Callable[[], str] = now,
                    on_error: Callable[[], None] | None = None) -> list[dict]:
     """Produce queued wait results directly from native history and host evidence.
 
-    The current work-history index only locates candidates. Each append replays
-    the exact history row, rechecks that the revision/wait is still current,
-    then validates its CI/publication receipt or complete proposal observation.
-    Retained cancellation and merge observations are host evidence, not
-    SharedRecords deliveries to the queue holder.
+    The exact current view selects each candidate; append rechecks its current
+    revision and wait, then binds the native history row before validating its
+    CI/publication receipt or complete proposal observation. Retained
+    cancellation and merge observations are host evidence, not SharedRecords
+    deliveries to the queue holder. Already-retained results still validate
+    their historical wait revision against the full chain.
     """
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("invalid receipt-backed queue result limit")

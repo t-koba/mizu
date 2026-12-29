@@ -20,7 +20,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     )
 
 from mizu_development import ci_waits
-from mizu_development import proposal_waits
+from mizu_development import proposal_waits, work_wait_results
 from mizu_development.work_wait_result_views import observe_project_wait_results
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
@@ -125,6 +125,30 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         view = observe_project_wait_results(self.project, item["id"])
         self.assertEqual(view["candidates"][0]["acknowledgement"]["status"], "live_receipt")
         self.assertEqual(mirror_pending(self.project, limit=10, clock=lambda: STAMP), [])
+
+    def test_current_observation_mirroring_does_not_replay_long_history(self):
+        blocked = self.block("long-current-observation")
+        current = self.store.transition(blocked["id"], expected_rev=blocked["rev"], status="doing",
+                                        actor="worker", wait=self.wait)
+        for index in range(100):
+            current = self.store.transition(current["id"], expected_rev=current["rev"], status="doing",
+                                            actor="worker", wait=self.wait,
+                                            scope=f"observation-revision-{index}")
+        calls = []
+
+        def append(store, event, observation, **kwargs):
+            calls.append((event["record"]["rev"], observation))
+            return {"id": "current-observation-result"}, True
+
+        with (patch.object(self.store, "_history_revisions", side_effect=AssertionError("history scan")),
+              patch.object(self.store, "_iter_chain", side_effect=AssertionError("history replay")),
+              patch.object(self.store, "_head_record", side_effect=AssertionError("head replay")),
+              patch.object(work_wait_results, "_append_observation", side_effect=append)):
+            rows = work_wait_results._append_current_observations(
+                self.project, current, ({"kind": "test-observation"},),
+                receipt_lookup=lambda _key: None, clock=lambda: STAMP, limit=1, on_error=None)
+        self.assertEqual(rows, [{"id": "current-observation-result"}])
+        self.assertEqual(calls, [(current["rev"], {"kind": "test-observation"})])
 
     def test_stale_index_candidate_cannot_append_for_a_superseded_wait(self):
         item = self.block("stale-index-candidate")
