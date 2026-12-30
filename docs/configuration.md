@@ -3471,19 +3471,25 @@ Every retained receipt owns a bounded writer-built seek proof,
 publication writer creates the empty proof before the receipt is exposed,
 under the existing publication, key-index and CI writer locks, so no dispatch
 can commit a marker in between and no read ever certifies or rebuilds a
-proof. Before creation the writer durably records one JSON publication ID in
-`evidence/publication-keys/create-pending.json`. A failed write or the next
-writer after interruption checks only that ID. It removes an empty proof
-only if neither receipt nor reservation exists, never resets a grown proof,
-and clears the journal after cleanup or receipt commit. Invalid journal data
-or a sync failure stops the write. Later dispatches grow the same
-proof under that lock after preflighting the full batch within `record_limit`
-and 64 KiB; an over-budget batch is refused without partial proof, marker
-loss or adapter spend. An interrupted retired-ID re-exposure keeps its old
-line assertion and retirement witness until the replacement archive/index
-commit; replay that receipt before another receipt write. Recovery of an
-uncommitted reservation still requires this preflight because it would invoke
-the provider. A missing or invalid proof fails closed without spending a run.
+proof. Before creation the writer durably records a checksummed schema-1
+record in `evidence/publication-keys/create-pending.json`, bound to one
+publication ID. Its optional `history_transition` binds a retired receipt's
+old branch-history stat, count and digest, the replacement receipt digest, and
+the expected new history count and digest. The transition is written before
+receipt exposure. On replay, only the exact old or prepared new archive
+matching that proof is accepted; an unrelated archive change remains a hard
+failure. A failed write or the next writer after interruption checks only that
+record. It removes an empty proof only if neither receipt nor reservation
+exists, never resets a grown proof, and clears the journal after cleanup or
+receipt commit. Invalid journal data or a sync failure stops the write. Later
+dispatches grow the same proof under that lock after preflighting the full
+batch within `record_limit` and 64 KiB; an over-budget batch is refused without
+partial proof, marker loss or adapter spend. An interrupted retired-ID
+re-exposure keeps its old line assertion and retirement witness until the
+replacement archive/index commit; replay that receipt before another receipt
+write, or finish it with `complete-lines --apply`. Recovery of an uncommitted
+reservation still requires this preflight because it would invoke the provider.
+A missing or invalid proof fails closed without spending a run.
 
 Ledger scans exclude the `seek/` directory and refuse obsolete flat files
 `evidence/ci-requests/seek-<publication_id>.json` without converting or

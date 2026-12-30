@@ -189,6 +189,9 @@ KEY_INDEX_LOCK = "receipt-key-index.lock"
 KEY_INDEX_SCHEMA = 6
 BRANCH_HEADS_FILE = "branch-heads.json"
 BRANCH_LINE_ASSERTIONS_DIR = "branch-line-assertions"
+CREATE_PENDING_FILE = "create-pending.json"
+CREATE_PENDING_SCHEMA = 1
+HISTORY_TRANSITION_SCHEMA = 1
 BRANCH_LINE_ASSERTION_SCHEMA = 1
 _BRANCH_HEAD_FIELDS = {"schema", "stamp", "index_stat", "entries", "histories",
                        "incomplete", "live_digest", "checksum"}
@@ -634,6 +637,87 @@ def _history_stat(info):
     if not isinstance(checksum, str) or not DIGEST.fullmatch(checksum):
         raise Denied("Invalid publication branch history")
     return stat_value, count, checksum
+
+
+def _validate_history_transition(value, publication_id):
+    """Validate one exact pending branch-archive replacement proof."""
+    fields = {"schema", "publication_id", "kind", "receipt_sha256", "retired_sha256",
+              "branch", "old_stat", "old_count", "old_digest", "new_count", "new_digest"}
+    if (not isinstance(value, dict) or set(value) != fields
+            or type(value["schema"]) is not int
+            or value["schema"] != HISTORY_TRANSITION_SCHEMA
+            or value["publication_id"] != publication_id
+            or value["kind"] not in ("external", "receipt")):
+        raise Denied("Invalid publication history transition")
+    if (not isinstance(publication_id, str) or not DIGEST.fullmatch(publication_id)
+            or not isinstance(value["receipt_sha256"], str)
+            or not DIGEST.fullmatch(value["receipt_sha256"])
+            or not isinstance(value["retired_sha256"], str)
+            or not DIGEST.fullmatch(value["retired_sha256"])):
+        raise Denied("Invalid publication history transition")
+    check_branch(value["branch"])
+    if (not isinstance(value["old_stat"], list) or len(value["old_stat"]) != 4
+            or any(type(part) is not int for part in value["old_stat"])):
+        raise Denied("Invalid publication history transition")
+    if (type(value["old_count"]) is not int or value["old_count"] < 1
+            or type(value["new_count"]) is not int
+            or value["new_count"] != value["old_count"]
+            or not isinstance(value["old_digest"], str)
+            or not DIGEST.fullmatch(value["old_digest"])
+            or not isinstance(value["new_digest"], str)
+            or not DIGEST.fullmatch(value["new_digest"])):
+        raise Denied("Invalid publication history transition")
+    return value
+
+
+def _create_pending_record(publication_id, history_transition=None):
+    """Bind a pending create to its only permitted archive transition, if any."""
+    if not isinstance(publication_id, str) or not DIGEST.fullmatch(publication_id):
+        raise Denied("Invalid pending publication ID")
+    if history_transition is not None:
+        _validate_history_transition(history_transition, publication_id)
+    payload = {"schema": CREATE_PENDING_SCHEMA, "publication_id": publication_id,
+               "history_transition": history_transition}
+    return {**payload, "checksum": digest(canonical(payload))}
+
+
+def _read_create_pending(store):
+    """Read one exact pending-create record or return absence."""
+    directory, _, _ = _key_index_paths(store)
+    path = directory / CREATE_PENDING_FILE
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Denied("Unavailable publication create pending") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Denied("Invalid publication create pending")
+    try:
+        value = loads_finite(safe_read(directory, path.name, RECORD_BYTES))
+    except (Denied, LimitExceeded, OSError, ValueError, RecursionError) as exc:
+        raise Denied("Invalid publication create pending") from exc
+    if (not isinstance(value, dict)
+            or set(value) != {"schema", "publication_id", "history_transition", "checksum"}
+            or type(value["schema"]) is not int
+            or value["schema"] != CREATE_PENDING_SCHEMA
+            or not isinstance(value["checksum"], str)
+            or value["checksum"] != digest(canonical(
+                {key: part for key, part in value.items() if key != "checksum"}))):
+        raise Denied("Invalid publication create pending")
+    _create_pending_record(value["publication_id"], value["history_transition"])
+    return value
+
+
+def _clear_create_pending(store, publication_id):
+    """Remove only this writer's pending record and make the removal durable."""
+    directory, _, _ = _key_index_paths(store)
+    pending = _read_create_pending(store)
+    if pending is not None:
+        if pending["publication_id"] != publication_id:
+            raise Denied("Changed publication create pending")
+        (directory / CREATE_PENDING_FILE).unlink()
+    sync_dir(directory)
 
 
 def _summary(record: dict) -> dict:
@@ -1327,29 +1411,45 @@ class Publication:
         write_json(path, record, exclusive=True)
 
     @classmethod
-    def _remove_line_assertion(cls, store, entry):
-        """Remove only the retired generation's assertion, never a replacement's."""
-        if entry is None:
-            raise Denied("Missing retired publication line witness")
-        if cls._read_line_assertion(store, entry) is _UNSET:
-            return
-        directory, _, _ = _key_index_paths(store)
-        path = directory / BRANCH_LINE_ASSERTIONS_DIR / (entry["publication_id"] + ".json")
-        path.unlink()
-        sync_dir(path.parent)
-
-    @classmethod
-    def _finish_reexposure(cls, store, entry):
+    def _finish_reexposure(cls, store, entry, history_transition=None):
         """Reclaim old receipt evidence only after its replacement index commits."""
-        if entry is None:
+        if entry is None and history_transition is None:
             return
-        cls._remove_line_assertion(store, entry)
+        if entry is not None:
+            publication_id = entry["publication_id"]
+            retired_sha256, kind = entry["sha256"], entry["kind"]
+        else:
+            publication_id = history_transition["publication_id"]
+            retired_sha256, kind = history_transition["retired_sha256"], history_transition["kind"]
+        if history_transition is not None:
+            if (history_transition["publication_id"] != publication_id
+                    or history_transition["retired_sha256"] != retired_sha256
+                    or history_transition["kind"] != kind
+                    or (entry is not None and entry["branch"] != history_transition["branch"])):
+                raise Denied("Invalid publication history transition")
+        try:
+            raw = safe_read(store.root, _receipt_file_name(publication_id, kind), RECORD_BYTES)
+        except FileNotFoundError:
+            raw = None
+        except (Denied, LimitExceeded, OSError) as exc:
+            raise Denied("Unavailable publication receipt") from exc
+        if (history_transition is not None
+                and (raw is None or digest(raw) != history_transition["receipt_sha256"])):
+            raise Denied("Invalid publication history transition")
+        assertion = cls._line_assertion_record(store, publication_id)
+        if assertion is not None and (raw is None or digest(raw) != assertion["receipt_sha256"]):
+            if assertion["receipt_sha256"] != retired_sha256:
+                raise Denied("Publication line assertion disagrees with receipt")
+            directory, _, _ = _key_index_paths(store)
+            path = directory / BRANCH_LINE_ASSERTIONS_DIR / (publication_id + ".json")
+            path.unlink()
+            sync_dir(path.parent)
         directory, _, _ = _key_index_paths(store)
-        path = directory / "retired" / (entry["publication_id"] + ".json")
+        path = directory / "retired" / (publication_id + ".json")
         try:
             path.unlink()
         except FileNotFoundError:
-            return
+            pass
         sync_dir(path.parent)
 
     @classmethod
@@ -1723,8 +1823,60 @@ class Publication:
         sync_dir(path.parent)
 
     @classmethod
-    def _plan_histories(cls, store, entries, *, refresh=False):
-        """Full audit/repair only. Preserve every committed retired summary."""
+    def _prepare_reexposure_transition(cls, store, retired, replacement):
+        """Bind one retired-row replacement to its exact committed archive generation."""
+        directory, _, _ = _key_index_paths(store)
+        histories, _, _ = cls._previous_heads(directory)
+        branch = replacement["branch"]
+        info = histories.get(branch)
+        if info is None:
+            raise Denied("Missing publication branch history for re-exposure")
+        old_stat, old_count, old_digest = _history_stat(info)
+        path = directory / "branches" / _history_file_name(branch)
+        old, partial = cls._read_branch_history(path)
+        if (partial or _index_stat(path) != old_stat or len(old) != old_count
+                or _history_digest(old) != old_digest):
+            raise Denied("Missing or invalid publication branch history")
+        matches = [entry for entry in old
+                   if entry["publication_id"] == replacement["publication_id"]]
+        if (len(matches) != 1 or retired["branch"] != branch
+                or not _history_matches_entry(matches[0], retired)):
+            raise Denied("Missing retired publication branch witness")
+        records = [replacement if entry["publication_id"] == replacement["publication_id"]
+                   else entry for entry in old]
+        records.sort(key=_entry_order)
+        cls._validate_entries(records)
+        if len(records) != old_count:
+            raise Denied("Invalid publication history transition")
+        return {
+            "schema": HISTORY_TRANSITION_SCHEMA,
+            "publication_id": replacement["publication_id"],
+            "kind": replacement["kind"],
+            "receipt_sha256": replacement["sha256"],
+            "retired_sha256": retired["sha256"],
+            "branch": branch,
+            "old_stat": old_stat,
+            "old_count": old_count,
+            "old_digest": old_digest,
+            "new_count": len(records),
+            "new_digest": _history_digest(records),
+        }
+
+    @classmethod
+    def _plan_histories(cls, store, entries, *, refresh=False, history_transition=None):
+        """Full audit/repair; only a checksummed pending transition may replace a generation."""
+        if history_transition is not None:
+            if not isinstance(history_transition, dict):
+                raise Denied("Invalid publication history transition")
+            _validate_history_transition(
+                history_transition, history_transition.get("publication_id"))
+            replacements = [entry for entry in entries
+                            if entry["publication_id"] == history_transition["publication_id"]]
+            if (refresh or len(replacements) != 1
+                    or replacements[0]["kind"] != history_transition["kind"]
+                    or replacements[0]["sha256"] != history_transition["receipt_sha256"]
+                    or replacements[0]["branch"] != history_transition["branch"]):
+                raise Denied("Invalid publication history transition")
         directory, _, _ = _key_index_paths(store)
         branches = directory / "branches"
         histories, _, _ = cls._previous_heads(directory)
@@ -1782,12 +1934,63 @@ class Publication:
             if partial:
                 # Only an exact prefix of the pending receipt beyond the
                 # committed generation can be a torn append.
-                pending = loads_finite(safe_read(directory, "create-pending.json", RECORD_BYTES))
-                if (len(old) != count or len(records) != count + 1 or records[:-1] != old
-                        or records[-1]["publication_id"] != pending
-                        or not canonical(records[-1]).startswith(partial)):
+                pending = _read_create_pending(store)
+                if (pending is None or len(old) != count or len(records) != count + 1
+                        or records[:-1] != old
+                        or records[-1]["publication_id"] != pending["publication_id"]
+                        or not canonical(records[-1]).startswith(partial)
+                        or history_transition is not None):
                     raise Denied("Invalid publication branch history")
-            if count and not refresh:
+            skip_committed_digest = False
+            if history_transition is not None and branch == history_transition["branch"]:
+                if branch not in histories:
+                    raise Denied("Missing or invalid publication branch history")
+                stat_value, committed_count, committed_digest = _history_stat(histories[branch])
+                disk_digest = _history_digest(old)
+                old_generation = (stat_value == history_transition["old_stat"]
+                                  and committed_count == history_transition["old_count"]
+                                  and committed_digest == history_transition["old_digest"])
+                new_generation = (committed_count == history_transition["new_count"]
+                                  and committed_digest == history_transition["new_digest"])
+                if old_generation:
+                    if (len(old) != history_transition["old_count"]
+                            or disk_digest not in (history_transition["old_digest"],
+                                                   history_transition["new_digest"])):
+                        raise Denied("Missing or invalid publication branch history")
+                    if disk_digest == history_transition["old_digest"]:
+                        retired_rows = [entry for entry in old
+                                        if entry["publication_id"] == history_transition["publication_id"]]
+                        if (len(retired_rows) != 1
+                                or retired_rows[0]["sha256"] != history_transition["retired_sha256"]
+                                or retired_rows[0]["branch"] != branch
+                                or retired_rows[0]["kind"] != history_transition["kind"]):
+                            raise Denied("Missing or invalid publication branch history")
+                    retired = cls._retired_entry_on_disk(
+                        store.root.parent.parent, history_transition["publication_id"])
+                    if (retired is not None
+                            and (retired["sha256"] != history_transition["retired_sha256"]
+                                 or retired["branch"] != branch)):
+                        raise Denied("Invalid publication history transition")
+                    skip_committed_digest = (disk_digest == history_transition["new_digest"]
+                                             and disk_digest != history_transition["old_digest"])
+                elif new_generation:
+                    if (len(old) != history_transition["new_count"]
+                            or disk_digest != history_transition["new_digest"]):
+                        raise Denied("Missing or invalid publication branch history")
+                    retired = cls._retired_entry_on_disk(
+                        store.root.parent.parent, history_transition["publication_id"])
+                    if (retired is not None
+                            and (retired["sha256"] != history_transition["retired_sha256"]
+                                 or retired["branch"] != branch)):
+                        raise Denied("Invalid publication history transition")
+                else:
+                    raise Denied("Missing or invalid publication branch history")
+                if (len(records) != history_transition["new_count"]
+                        or _history_digest(records) != history_transition["new_digest"]):
+                    raise Denied("Missing or invalid publication branch history")
+            elif history_transition is not None and records != old:
+                raise Denied("Changed publication branch history")
+            if count and not refresh and not skip_committed_digest:
                 prefix = old if old else records
                 if (len(prefix) < count or _history_digest(prefix[:count]) != histories[branch]["digest"]):
                     raise Denied("Missing or invalid publication branch history")
@@ -1795,9 +1998,10 @@ class Publication:
         return archives
 
     @classmethod
-    def _repair_histories(cls, store, entries, *, refresh=False):
+    def _repair_histories(cls, store, entries, *, refresh=False, history_transition=None):
         histories, heads = {}, {}
-        for branch, archive in cls._plan_histories(store, entries, refresh=refresh).items():
+        for branch, archive in cls._plan_histories(
+                store, entries, refresh=refresh, history_transition=history_transition).items():
             path, rows = archive["path"], archive["records"]
             if archive["changed"]:
                 atomic_write(path, b"".join(map(canonical, rows)))
@@ -1807,7 +2011,7 @@ class Publication:
         return histories, heads
 
     @classmethod
-    def _current_histories(cls, store, entries):
+    def _current_histories(cls, store, entries, *, history_transition=None):
         """Reuse the checked live-to-archive binding only for unchanged files."""
         directory, _, _ = _key_index_paths(store)
         histories, heads, live_digest = cls._previous_heads(directory)
@@ -1818,10 +2022,11 @@ class Publication:
                     return histories, heads
             except FileNotFoundError:
                 pass
-        return cls._repair_histories(store, entries)
+        return cls._repair_histories(store, entries, history_transition=history_transition)
 
     @classmethod
-    def _prepare_key_index(cls, store, record, kind, policy, before_stamp, raw):
+    def _prepare_key_index(cls, store, record, kind, policy, before_stamp, raw,
+                           *, history_transition=None):
         """Compute the prospective index while the caller holds its lock.
 
         Return the prospective index and its checked archive append plan.
@@ -1875,6 +2080,19 @@ class Publication:
         value = {"schema": KEY_INDEX_SCHEMA, "stamp": before_stamp,
                  "entries": entries, "keys": keys,
                  "incomplete": index["incomplete"]}
+        row = None
+        if entry not in index["entries"]:
+            row = _history_record(record, kind, raw)
+            cls._validate_entries([row])
+        retired = (cls._retired_entry_on_disk(store.root.parent.parent, publication_id)
+                   if row is not None else None)
+        if history_transition is not None:
+            _validate_history_transition(history_transition, publication_id)
+            if (history_transition["kind"] != kind
+                    or history_transition["receipt_sha256"] != entry["sha256"]):
+                raise Denied("Invalid publication history transition")
+        elif retired is not None:
+            history_transition = cls._prepare_reexposure_transition(store, retired, row)
         # The stamp is refreshed after a receipt commit; reserve the widest
         # native stamp representation for this pre-commit capacity check.
         # Retirement is reference-based, not occupancy-based: every write
@@ -1886,7 +2104,9 @@ class Publication:
         # missing archive safely rebuilt from live full receipts is written
         # now, before collection can reclaim any of those receipts.
         try:
-            histories, heads = cls._current_histories(store, index["entries"])
+            histories, heads = cls._current_histories(
+                store, index["entries"],
+                history_transition=history_transition if row is None else None)
         except LimitExceeded as exc:
             # Even the old heads exceed capacity. Publish only the current
             # inventory stamp (the new lock inode may have changed it).
@@ -1895,12 +2115,8 @@ class Publication:
             raise Denied("publication heads exceed KEY_INDEX_BYTES capacity") from exc
         if previous is not None:
             cls._retire_vanished_seeks(store, previous, index)
-        row = None
-        if entry not in index["entries"]:
-            row = _history_record(record, kind, raw)
-            cls._validate_entries([row])
-        if row and cls._retired_entry_on_disk(store.root.parent.parent, publication_id):
-            plan = None  # Re-exposure must replace the archived row, not duplicate it.
+        if history_transition is not None or (row is not None and retired is not None):
+            plan = None  # A proved re-exposure replaces one archived row, never appends it.
         else:
             plan = histories, heads, row
         from mizu_development.publication_retention import collect, without_receipts
@@ -1915,20 +2131,28 @@ class Publication:
             if collected is not None:
                 kept, groups = without_receipts(index["entries"], index["keys"], collected)
                 index = {**index, "entries": kept, "keys": groups}
-            cls._write_key_index(store, index, (histories, heads, None))
+            cls._write_key_index(store, index, (histories, heads, None),
+                                 history_transition=history_transition)
             raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity")
-        return value, plan
+        return value, plan, history_transition
 
     @classmethod
-    def _write_key_index(cls, store, value, plan=None, *, refresh=False):
+    def _write_key_index(cls, store, value, plan=None, *, refresh=False,
+                         history_transition=None):
         """Commit archive first, then index, then their joint generation witness."""
         directory, index_path, _ = _key_index_paths(store)
         value["stamp"] = _directory_stamp(store.root)
         if len(canonical(value)) > KEY_INDEX_BYTES:
             raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity")
         mkdir(directory / "branches")
+        if history_transition is None:
+            pending = _read_create_pending(store)
+            if pending is not None:
+                history_transition = pending["history_transition"]
         if plan is None:
-            histories, heads = cls._repair_histories(store, value["entries"], refresh=refresh)
+            histories, heads = cls._repair_histories(
+                store, value["entries"], refresh=refresh,
+                history_transition=history_transition)
         else:
             histories, heads, row = plan
             if row is not None:
@@ -1937,7 +2161,8 @@ class Publication:
                 info = histories.get(branch, {"count": 0, "digest": ""})
                 if branch in heads and _entry_order(row) <= _entry_order(heads[branch]):
                     # An insertion into recorded order is a repair, not an append.
-                    histories, heads = cls._repair_histories(store, value["entries"])
+                    histories, heads = cls._repair_histories(
+                        store, value["entries"], history_transition=history_transition)
                 else:
                     if (not info["count"] and path.exists()
                             or info["count"] and _index_stat(path) != info["stat"]):
@@ -1961,16 +2186,28 @@ class Publication:
         directory, _, lock_path = _key_index_paths(store)
         mkdir(directory)
         with kernel_lock(lock_path):
-            retired = cls._retired_entry_on_disk(
-                store.root.parent.parent, record["publication_id"])
-            raw = safe_read(store.root,
-                            _receipt_file_name(record["publication_id"], kind),
-                            RECORD_BYTES)
-            value, plan = cls._prepare_key_index(
-                store, record, kind, policy, before_stamp, raw)
-            cls._write_key_index(store, value, plan)
-            if retired is not None:
-                cls._finish_reexposure(store, retired)
+            pending = _read_create_pending(store)
+            publication_id = record["publication_id"]
+            if (pending is not None and pending["history_transition"] is not None
+                    and pending["publication_id"] != publication_id):
+                raise Denied("Interrupted publication re-exposure must be replayed")
+            raw = safe_read(store.root, _receipt_file_name(publication_id, kind), RECORD_BYTES)
+            history_transition = None
+            if pending is not None and pending["publication_id"] == publication_id:
+                history_transition = pending["history_transition"]
+                if (history_transition is not None
+                        and (history_transition["kind"] != kind
+                             or history_transition["receipt_sha256"] != digest(raw))):
+                    raise Denied("Invalid publication history transition")
+            value, plan, history_transition = cls._prepare_key_index(
+                store, record, kind, policy, before_stamp, raw,
+                history_transition=history_transition)
+            cls._write_key_index(store, value, plan, history_transition=history_transition)
+            retired = cls._retired_entry_on_disk(store.root.parent.parent, publication_id)
+            if history_transition is not None:
+                cls._finish_reexposure(store, retired, history_transition)
+            if pending is not None and pending["publication_id"] == publication_id:
+                _clear_create_pending(store, publication_id)
 
     @classmethod
     def complete_lines(cls, project_root: Path, repository: Path, *,
@@ -1995,7 +2232,26 @@ class Publication:
         if not apply:
             return cls._complete_lines(root, policy, contains, write=False)
         with kernel_lock(root / "locks" / "publication.lock"):
+            cls._replay_pending_reexposure(root, policy)
             return cls._complete_lines(root, policy, contains, write=True)
+
+    @classmethod
+    def _replay_pending_reexposure(cls, root, policy):
+        """Finish an exact pending receipt before applying retrospective assertions."""
+        store = cls._receipt_store(root)
+        pending = _read_create_pending(store)
+        if pending is None or pending["history_transition"] is None:
+            return
+        transition = pending["history_transition"]
+        publication_id, kind = pending["publication_id"], transition["kind"]
+        receipt_store = cls._receipt_store_for_id(root, publication_id)
+        try:
+            raw = safe_read(receipt_store.root,
+                            _receipt_file_name(publication_id, kind), RECORD_BYTES)
+        except FileNotFoundError:
+            return
+        record = _parse_record(raw, kind, publication_id)
+        cls._update_key_index(store, record, kind, policy, _directory_stamp(store.root))
 
     @classmethod
     def _complete_lines(cls, root, policy, contains, write) -> dict:
@@ -2143,11 +2399,17 @@ class Publication:
         mkdir(directory)
         with kernel_lock(lock_path):
             ci = CiRequests(store.root.parent.parent)
-            pending = directory / "create-pending.json"
+            pending = directory / CREATE_PENDING_FILE
 
             def reexposure_in_progress(publication_id):
-                retired = cls._retired_entry_on_disk(
-                    store.root.parent.parent, publication_id)
+                pending_record = _read_create_pending(store)
+                if (pending_record is not None
+                        and pending_record["publication_id"] == publication_id
+                        and pending_record["history_transition"] is not None):
+                    retired = pending_record["history_transition"]
+                else:
+                    retired = cls._retired_entry_on_disk(
+                        store.root.parent.parent, publication_id)
                 if retired is None:
                     return False
                 pending_store = cls._receipt_store_for_id(
@@ -2170,35 +2432,27 @@ class Publication:
                 if not ci._unlink_unowned_locked(publication_id):
                     # A receipt rename may have landed before a failed sync.
                     sync_dir(store.root)
-                pending.unlink()
-                sync_dir(directory)
+                _clear_create_pending(store, publication_id)
 
             # A re-exposure marker cannot be allowed to reach index planning:
             # pruning could replace the retirement witness needed to interpret
             # its still-present sidecar. Ordinary pending appends are left for
             # the bounded archive repair below.
-            try:
-                pending.lstat()
-            except FileNotFoundError:
-                pass
-            else:
-                publication_id = loads_finite(
-                    safe_read(directory, pending.name, RECORD_BYTES))
-                if reexposure_in_progress(publication_id):
-                    raise Denied("Interrupted publication re-exposure must be replayed")
+            pending_record = _read_create_pending(store)
+            if (pending_record is not None
+                    and reexposure_in_progress(pending_record["publication_id"])):
+                raise Denied("Interrupted publication re-exposure must be replayed")
 
-            value, plan = cls._prepare_key_index(
+            value, plan, history_transition = cls._prepare_key_index(
                 store, record, kind, policy, before_stamp, canonical(record))
             publication_id = record["publication_id"]
             retired = cls._retired_entry_on_disk(store.root.parent.parent, publication_id)
             with kernel_lock(ci.lock):
-                try:
-                    pending.lstat()
-                except FileNotFoundError:
-                    pass
-                else:
-                    recover(loads_finite(safe_read(directory, pending.name, RECORD_BYTES)))
-                write_json(pending, publication_id, exclusive=True)
+                pending_record = _read_create_pending(store)
+                if pending_record is not None:
+                    recover(pending_record["publication_id"])
+                write_json(pending, _create_pending_record(publication_id, history_transition),
+                           exclusive=True)
                 sync_dir(directory.parent)
                 try:
                     ci._establish_empty_locked(publication_id)
@@ -2209,11 +2463,11 @@ class Publication:
                 # Keep the retired witness and line assertion until the new
                 # archive and index generation are committed. A crash before
                 # cleanup leaves them available for an exact receipt replay.
-                cls._write_key_index(store, value, plan)
-                if retired is not None:
-                    cls._finish_reexposure(store, retired)
-                pending.unlink()
-                sync_dir(directory)
+                cls._write_key_index(store, value, plan,
+                                     history_transition=history_transition)
+                if history_transition is not None:
+                    cls._finish_reexposure(store, retired, history_transition)
+                _clear_create_pending(store, publication_id)
 
     @classmethod
     def _receipt_names(cls, project_root) -> list[str]:

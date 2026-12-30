@@ -144,10 +144,12 @@ class ReceiptKeyLookupTests(Fixture):
     def test_interrupted_first_append_has_a_current_inventory_and_pending_proof(self):
         write = Publication._write_key_index
 
-        def interrupt(store, index, changed_branches=None):
+        def interrupt(store, index, changed_branches=None, *, refresh=False,
+                      history_transition=None):
             if index["entries"]:
                 raise OSError("index commit interrupted")
-            write(store, index, changed_branches)
+            write(store, index, changed_branches, refresh=refresh,
+                  history_transition=history_transition)
 
         with patch.object(Publication, "_write_key_index", side_effect=interrupt):
             with self.assertRaisesRegex(OSError, "interrupted"):
@@ -160,7 +162,7 @@ class ReceiptKeyLookupTests(Fixture):
             self.lookup()
         self.record(code_digest=OTHER_DIGEST)
         self.assertFalse(pending.exists())
-        self.assertEqual(self.lookup(), first)
+        self.assertEqual(self.lookup(), first["publication_id"])
 
     def test_sequential_writer_calls_need_no_rebuild(self):
         # Product intent and dispatch files precede the first build; the

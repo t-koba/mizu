@@ -389,7 +389,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(CiRequests(self.root)._seek_read(crashed), ([], False))
 
         pending = self.index_path.parent / "create-pending.json"
-        self.assertEqual(json.loads(pending.read_bytes()), crashed)
+        self.assertEqual(json.loads(pending.read_bytes())["publication_id"], crashed)
         ci = CiRequests(self.root)
         unrelated = ci._seek_path("0" * 64)
         mizu.fs.write_json(unrelated, ci._seek_preflight("0" * 64, []))
@@ -1057,6 +1057,23 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(Publication.read_receipt(self.root, reexposed["publication_id"]),
                          reexposed)
 
+    def test_byte_identical_reexposure_preserves_its_line_assertion(self):
+        first = self.record(1)
+        self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        assertion = (self.index_path.parent / "branch-line-assertions"
+                     / f"{first['publication_id']}.json")
+        original = json.loads(assertion.read_bytes())
+        with patch("mizu_development.publication.now", return_value=first["recorded_at"]):
+            reexposed = self.record(1)
+        self.assertEqual(reexposed, first)
+        self.assertTrue(assertion.exists())
+        self.assertEqual(json.loads(assertion.read_bytes()), original)
+        self.assertIsNone(Publication._retired_entry_on_disk(self.root,
+                                                              first["publication_id"]))
+        self.assertEqual(Publication.read_receipt(self.root, first["publication_id"]), first)
+
     def test_reexposure_keeps_retired_assertion_until_index_retry(self):
         first = self.record(1)
         self.record(2)
@@ -1068,10 +1085,11 @@ class CollectionTests(RetentionFixture):
         self.assertTrue(assertion.exists())
         write_index = Publication._write_key_index
 
-        def interrupt(store, value, plan=None, *, refresh=False):
+        def interrupt(store, value, plan=None, *, refresh=False, history_transition=None):
             if any(entry["publication_id"] == publication_id for entry in value["entries"]):
                 raise OSError("interrupted replacement index")
-            return write_index(store, value, plan, refresh=refresh)
+            return write_index(store, value, plan, refresh=refresh,
+                               history_transition=history_transition)
 
         with patch.object(Publication, "_write_key_index", side_effect=interrupt):
             with self.assertRaisesRegex(OSError, "interrupted replacement index"):
@@ -1086,6 +1104,90 @@ class CollectionTests(RetentionFixture):
         self.record(3)  # resolve the still-durable create-pending proof
         self.assertFalse((self.index_path.parent / "create-pending.json").exists())
 
+    def _interrupt_reexposure_after_archive_replacement(self):
+        first = self.record(1)
+        self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        publication_id = first["publication_id"]
+        archive = (self.index_path.parent / "branches"
+                   / f"{digest(canonical({'branch': BRANCH}))}.jsonl")
+        previous_archive = archive.read_bytes()
+        original_write_json = mizu.fs.write_json
+
+        def interrupt_index(path, value, *args, **kwargs):
+            if Path(path) == self.index_path:
+                raise OSError("interrupted replacement index")
+            return original_write_json(path, value, *args, **kwargs)
+
+        with patch("mizu_development.publication.write_json", side_effect=interrupt_index):
+            with self.assertRaisesRegex(OSError, "interrupted replacement index"):
+                self.record(1)
+        self.assertNotEqual(archive.read_bytes(), previous_archive)
+        self.assertTrue((self.index_path.parent / "create-pending.json").exists())
+        return publication_id, archive
+
+    def test_reexposure_retry_finishes_after_retirement_cleanup(self):
+        first = self.record(1)
+        self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        assertion = (self.index_path.parent / "branch-line-assertions"
+                     / f"{first['publication_id']}.json")
+        retired = self.index_path.parent / "retired" / f"{first['publication_id']}.json"
+        import mizu_development.publication as module
+        clear_pending = module._clear_create_pending
+
+        def interrupt(store, publication_id):
+            if publication_id == first["publication_id"]:
+                raise OSError("interrupted pending cleanup")
+            return clear_pending(store, publication_id)
+
+        with patch("mizu_development.publication._clear_create_pending", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted pending cleanup"):
+                self.record(1)
+        committed = Publication.read_receipt(self.root, first["publication_id"])
+        self.assertFalse(retired.exists())
+        self.assertFalse(assertion.exists())
+        self.assertTrue((self.index_path.parent / "create-pending.json").exists())
+        self.assertEqual(self.record(1), committed)
+        self.assertFalse((self.index_path.parent / "create-pending.json").exists())
+        self.assertIsNone(Publication._retired_entry_on_disk(self.root,
+                                                              first["publication_id"]))
+
+    def test_reexposure_replays_after_archive_replacement_before_index_commit(self):
+        publication_id, _ = self._interrupt_reexposure_after_archive_replacement()
+        replayed = self.record(1)
+        self.assertEqual(replayed["publication_id"], publication_id)
+        self.assertFalse((self.index_path.parent / "create-pending.json").exists())
+        self.assertIsNone(Publication._retired_entry_on_disk(self.root, publication_id))
+        report = Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        self.assertTrue(report["applied"])
+
+    def test_complete_lines_recovers_reexposure_after_archive_replacement(self):
+        publication_id, _ = self._interrupt_reexposure_after_archive_replacement()
+        report = Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        self.assertTrue(report["applied"])
+        self.assertFalse((self.index_path.parent / "create-pending.json").exists())
+        self.assertIsNone(Publication._retired_entry_on_disk(self.root, publication_id))
+        self.assertEqual(self.record(1)["publication_id"], publication_id)
+
+    def test_reexposure_rejects_an_unrelated_archive_change(self):
+        publication_id, archive = self._interrupt_reexposure_after_archive_replacement()
+        rows = [json.loads(line) for line in archive.read_bytes().splitlines()]
+        unrelated = next(row for row in rows if row["publication_id"] != publication_id)
+        unrelated["approval"] = "unrelated-change"
+        archive.write_bytes(b"".join(map(canonical, rows)))
+        with self.assertRaisesRegex(Denied, "Missing or invalid publication branch history"):
+            self.record(1)
+        self.assertTrue((self.index_path.parent / "create-pending.json").exists())
+        self.assertEqual(next(row for row in
+                              (json.loads(line) for line in archive.read_bytes().splitlines())
+                              if row["publication_id"] != publication_id)["approval"],
+                         "unrelated-change")
+
     def test_reexposure_cleanup_failure_keeps_new_history_readable(self):
         first = self.record(1)
         self.record(2)
@@ -1096,7 +1198,7 @@ class CollectionTests(RetentionFixture):
                      / f"{publication_id}.json")
         self.assertTrue(assertion.exists())
 
-        with patch.object(Publication, "_remove_line_assertion",
+        with patch.object(Publication, "_finish_reexposure",
                           side_effect=OSError("interrupted assertion cleanup")):
             with self.assertRaisesRegex(OSError, "interrupted assertion cleanup"):
                 self.record(1)
@@ -1417,10 +1519,11 @@ class FailureTests(RetentionFixture):
             with self.assertRaisesRegex(OSError, "torn append"):
                 self.record(2, branch_parent=first["publication_id"])
         second = json.loads((self.index_path.parent / "create-pending.json").read_bytes())
-        third = self.record(3, branch_parent=second)
+        third = self.record(3, branch_parent=second["publication_id"])
         rows = [json.loads(line) for line in archive.read_bytes().splitlines()]
         self.assertEqual([row["publication_id"] for row in rows],
-                         [first["publication_id"], second, third["publication_id"]])
+                         [first["publication_id"], second["publication_id"],
+                          third["publication_id"]])
         self.assertEqual(self.ids(), {entry["publication_id"] for entry in self.index()["entries"]})
         self.assertFalse((self.index_path.parent / "create-pending.json").exists())
 

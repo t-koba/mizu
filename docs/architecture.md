@@ -1047,8 +1047,11 @@ can establish it from repository ancestry and create an atomic sidecar bound
 to the exact receipt digest. Each receipt has its own create-only assertion,
 so an interrupted multi-branch backfill can be rerun without changing receipt,
 archive or index generations. Re-exposing a retired ID keeps its old assertion
-until the replacement archive and index commit; an interrupted replacement is
-repaired by replaying that receipt. Receipt writes are also create-only and
+until the replacement archive and index commit; if the replacement is byte-
+identical, the assertion remains valid. A checksummed pending proof binds the
+old and intended new archive generations, so replay repairs exactly that
+transition and rejects unrelated changes. `complete-lines --apply` can
+finish the pending replay before backfilling. Receipt writes are also create-only and
 idempotent: an identical request replays the stored receipt unchanged, a
 request that disagrees about the approval, source commit or run reference is
 refused by naming the conflicting publication ID, and nothing is ever

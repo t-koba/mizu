@@ -1446,11 +1446,12 @@ branch summaries keep their place in recorded order, so a live receipt is
 never linked past an archived predecessor. The command refuses when any pair
 is undecided or any receipt is unreadable, so fetch the missing objects and
 rerun. Re-exposure keeps the retired generation's sidecar and retirement
-witness until the replacement branch archive and index commit; only then are
-they removed. If replacement fails after the new receipt is exposed, replay
-that exact receipt before writing another one. Until cleanup, readers ignore
-an old assertion only when the retained retirement witness binds it to those
-exact old receipt bytes. Readers fail closed on a missing, malformed or
+witness until the replacement branch archive and index commit; an assertion
+stays if the replacement receipt is byte-identical. If replacement fails after
+the new receipt is exposed, replay that exact receipt or finish it with
+`complete-lines --apply` before writing another one. Until cleanup, readers
+ignore an old assertion only when the retained retirement witness binds it to
+those exact old receipt bytes. Readers fail closed on a missing, malformed or
 otherwise stale assertion, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
@@ -1555,7 +1556,14 @@ branch-history row's `sha256`. `branch_parent` is null for a line start or the
 exact earlier publication ID. Each file is published atomically, and its
 lifetime follows the durable branch-history row. During receipt re-exposure,
 the old assertion stays bound to its retired receipt until the replacement
-branch history and index commit, then it is removed.
+branch history and index commit; it is then removed unless the replacement is
+byte-identical and still validates it. The checksummed pending record binds the
+exact old and prepared new archive generations; replay accepts only one of
+those generations and the named replacement receipt. An unrelated archive edit
+remains invalid. `complete-lines --apply` finishes an exposed pending
+re-exposure before applying retrospective assertions. While its replacement
+receipt exists, other receipt writes fail closed until exact replay; an
+unexposed reservation can be cleared by the next writer.
 
 Schema 6 is the only supported publication-index and branch-head format.
 Unsupported integer schemas are refused with their found and expected versions;
