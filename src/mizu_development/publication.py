@@ -190,6 +190,7 @@ KEY_INDEX_SCHEMA = 6
 BRANCH_HEADS_FILE = "branch-heads.json"
 BRANCH_LINE_ASSERTIONS_DIR = "branch-line-assertions"
 CREATE_PENDING_FILE = "create-pending.json"
+CREATE_PENDING_PATH = f"evidence/{KEY_INDEX_DIR}/{CREATE_PENDING_FILE}"
 CREATE_PENDING_SCHEMA = 1
 HISTORY_TRANSITION_SCHEMA = 1
 BRANCH_LINE_ASSERTION_SCHEMA = 1
@@ -690,22 +691,25 @@ def _read_create_pending(store):
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise Denied("Unavailable publication create pending") from exc
+        raise Denied(f"Unavailable {CREATE_PENDING_PATH}") from exc
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise Denied("Invalid publication create pending")
+        raise Denied(f"Invalid {CREATE_PENDING_PATH}")
     try:
         value = loads_finite(safe_read(directory, path.name, RECORD_BYTES))
     except (Denied, LimitExceeded, OSError, ValueError, RecursionError) as exc:
-        raise Denied("Invalid publication create pending") from exc
-    if (not isinstance(value, dict)
-            or set(value) != {"schema", "publication_id", "history_transition", "checksum"}
-            or type(value["schema"]) is not int
-            or value["schema"] != CREATE_PENDING_SCHEMA
-            or not isinstance(value["checksum"], str)
-            or value["checksum"] != digest(canonical(
-                {key: part for key, part in value.items() if key != "checksum"}))):
-        raise Denied("Invalid publication create pending")
-    _create_pending_record(value["publication_id"], value["history_transition"])
+        raise Denied(f"Invalid {CREATE_PENDING_PATH}") from exc
+    try:
+        if (not isinstance(value, dict)
+                or set(value) != {"schema", "publication_id", "history_transition", "checksum"}
+                or type(value["schema"]) is not int
+                or value["schema"] != CREATE_PENDING_SCHEMA
+                or not isinstance(value["checksum"], str)
+                or value["checksum"] != digest(canonical(
+                    {key: part for key, part in value.items() if key != "checksum"}))):
+            raise Denied("Invalid publication create pending")
+        _create_pending_record(value["publication_id"], value["history_transition"])
+    except (Denied, LimitExceeded, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise Denied(f"Invalid {CREATE_PENDING_PATH}") from exc
     return value
 
 
@@ -715,7 +719,7 @@ def _clear_create_pending(store, publication_id):
     pending = _read_create_pending(store)
     if pending is not None:
         if pending["publication_id"] != publication_id:
-            raise Denied("Changed publication create pending")
+            raise Denied(f"Changed {CREATE_PENDING_PATH}")
         (directory / CREATE_PENDING_FILE).unlink()
     sync_dir(directory)
 

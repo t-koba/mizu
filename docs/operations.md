@@ -1452,7 +1452,11 @@ the new receipt is exposed, replay that exact receipt or finish it with
 `complete-lines --apply` before writing another one. Until cleanup, readers
 ignore an old assertion only when the retained retirement witness binds it to
 those exact old receipt bytes. Readers fail closed on a missing, malformed or
-otherwise stale assertion, so finish this before installing.
+otherwise stale assertion, so finish this before installing. Before the
+release switch, also verify that
+`evidence/publication-keys/create-pending.json` is absent; recover it with the
+installed release first. See the
+[release preflight](releasing.md#current-formats-and-dependency-changes).
 
 Before upgrading, operations must rewrite unprojected product intents and
 receipts (schema 1) and external receipts (schema 2) offline. Runtime readers

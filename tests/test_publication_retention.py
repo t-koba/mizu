@@ -405,6 +405,27 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(self.ids(), {clean["publication_id"]})
         self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json", unrelated.name})
 
+    def test_invalid_pending_journal_names_file_and_preserves_evidence(self):
+        first = self.record(1)
+        pending = self.index_path.parent / "create-pending.json"
+        current = {"schema": 1, "publication_id": "invalid",
+                   "history_transition": None}
+        malformed = (canonical(first["publication_id"]),
+                     canonical({**current, "checksum": digest(canonical(current))}))
+        evidence = self.root / "evidence"
+
+        def files():
+            return {path.relative_to(evidence): path.read_bytes()
+                    for path in evidence.rglob("*") if path.is_file()}
+
+        for raw in malformed:
+            pending.write_bytes(raw)
+            before = files()
+            with self.assertRaisesRegex(
+                    Denied, r"evidence/publication-keys/create-pending\.json"):
+                self.record(1)
+            self.assertEqual(files(), before)
+
     def test_seek_sync_failure_prevents_receipt_exposure(self):
         real_sync = mizu.fs.sync_dir
 

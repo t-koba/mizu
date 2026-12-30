@@ -3489,7 +3489,12 @@ re-exposure keeps its old line assertion and retirement witness until the
 replacement archive/index commit; replay that receipt before another receipt
 write, or finish it with `complete-lines --apply`. Recovery of an uncommitted
 reservation still requires this preflight because it would invoke the provider.
-A missing or invalid proof fails closed without spending a run.
+A missing or invalid proof fails closed without spending a run. The pending
+journal accepts only this checksummed form; an earlier bare publication ID is
+refused without rewriting evidence, naming
+`evidence/publication-keys/create-pending.json`. Recover the journal with the
+installed release before an upgrade; see the
+[release preflight](releasing.md#current-formats-and-dependency-changes).
 
 Ledger scans exclude the `seek/` directory and refuse obsolete flat files
 `evidence/ci-requests/seek-<publication_id>.json` without converting or

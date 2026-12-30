@@ -133,6 +133,25 @@ tool while the project is stopped, before starting the new runtime. Document the
 exact current form and its refusal boundary in [operations](operations.md); do
 not ship earlier-format readers or converters in Mizu.
 
+The publication pending journal is now the checksummed record at
+`evidence/publication-keys/create-pending.json`. Before switching a project to
+a release with this format, stop its writers and ensure that file is absent.
+If it remains, restart the installed release that wrote it and use that
+release's normal receipt replay/recovery; for an interrupted branch re-exposure,
+run `mizu publication complete-lines PROJECT --repository REPOSITORY --apply`.
+Stop the old release again and verify from the project root that
+`evidence/publication-keys/create-pending.json` is absent. The path is relative
+to the project root; a portable check is:
+
+```sh
+python -c "from pathlib import Path; assert not Path('evidence/publication-keys/create-pending.json').exists()"
+```
+
+Do not delete or rewrite a pending journal by hand. The new runtime accepts
+only the checksummed record and refuses an earlier bare-ID journal with the
+file path in its error. If the installed release cannot recover it, keep the
+old release in place and preserve the evidence for offline repair.
+
 Activation removes the replaced managed release after successful pointer and
 launcher updates. Keep its source bundle and the pre-conversion archives for rollback;
 see [upgrade and rollback](operations.md#バージョン更新とロールバック).
