@@ -54,7 +54,7 @@ def add_commands(sub) -> None:
     complete.add_argument("--repository", required=True,
                           help="Git repository holding the published commits (ancestry is read there)")
     complete.add_argument("--apply", action="store_true",
-                          help="Write the completed receipts and rebuild the key inventory under the publication lock")
+                          help="Write branch-line assertions to the archive without changing receipts")
 
 
 def _acceptance(config, args):
@@ -182,9 +182,10 @@ def _complete_lines(config, project, args):
     start. An order that ancestry proves inverted is reported and stops the
     branch. Existing assertions are never changed; an inconsistent one is
     reported without blocking. Without ``--apply`` nothing is written. With
-    it, undecided pairs refuse the write before anything changes, and the key
-    inventory is rebuilt afterwards. Failure: ``Denied`` for an incomplete
-    inventory, an unreadable receipt or undecided ancestry on apply.
+    it, assertions are stored in the branch archive without rewriting receipt
+    bytes, and the key inventory is rebuilt afterwards. Failure: ``Denied`` for
+    an incomplete inventory, an unreadable receipt or undecided ancestry on
+    apply.
     """
     from .publication import Publication
     return Publication.complete_lines(

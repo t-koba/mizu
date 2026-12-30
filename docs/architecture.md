@@ -1042,10 +1042,13 @@ digest or rewrite provider correlations.
 A line is what a run on a branch covers: readers follow `branch_parent` from the
 head and stop at a line start or at a receipt that asserts nothing, so a
 rewrite never inherits older results and the earlier form is unknown, not
-assumed. The write is create-only and idempotent: an identical request replays the
-stored receipt unchanged, a request that disagrees about the approval,
-source commit or run reference is refused by naming the conflicting
-publication ID, and nothing is ever overwritten.
+assumed. For historical receipts that lack the assertion, `complete-lines`
+can establish it from repository ancestry and write it only to the branch
+archive, whose receipt digest pins the exact unchanged bytes. Receipt
+writes are create-only and idempotent: an identical request replays the stored
+receipt unchanged, a request that disagrees about the approval, source commit
+or run reference is refused by naming the conflicting publication ID, and
+nothing is ever overwritten.
 
 Trust boundary: the receipt is operator-asserted evidence. The product never
 infers a published SHA from a branch head, and a recorded receipt does not by

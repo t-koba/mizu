@@ -978,9 +978,8 @@ class CollectionTests(RetentionFixture):
         self.assertTrue(report["applied"])
         self.assertEqual(report["branches"][0]["receipts"], 2)
         self.assertEqual(report["branches"][0]["line_starts"], 1)
-        self.assertEqual(
-            Publication.read_receipt(self.root, second["publication_id"])["branch_parent"],
-            first["publication_id"])
+        # Backfilling lineage must not alter the receipt pinned by proofs.
+        self.assertEqual(Publication.read_receipt(self.root, second["publication_id"]), second)
         pages, _ = Publication.branch_pages(
             self.root, EvidenceBounds(record_limit=10))
         page = pages[BRANCH]

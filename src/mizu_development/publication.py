@@ -1856,12 +1856,13 @@ class Publication:
         stopped, never turned into a line start. An existing assertion is
         never changed; a non-null parent that is not the recorded predecessor
         is reported as a conflict, which does not block the rest.
-        With ``apply`` the completed receipts and the rebuilt key inventory
-        are written under the publication lock; without it nothing is
-        written. An undecidable pair, an unreadable receipt or an incomplete
-        inventory refuses an apply and is reported instead. Re-running after
-        an interruption is safe: receipts already carrying a field are kept.
-        Failure: ``Denied``.
+        With ``apply`` the branch archive is completed under the publication
+        lock; the original receipt bytes are never rewritten. Archive-only
+        assertions remain bound to each exact receipt witness. Without it
+        nothing is written. An undecidable pair, an unreadable receipt or an
+        incomplete inventory refuses an apply and is reported instead.
+        Existing receipt or archive assertions are never changed. Failure:
+        ``Denied``.
         """
         policy = policy if policy is not None else EvidenceBounds()
         contains = contains or repository_contains(Path(repository))
@@ -1877,9 +1878,9 @@ class Publication:
 
         The durable branch archive supplies the exact recorded order,
         including retired receipt summaries, so a live receipt is never
-        linked past an archived predecessor. Completed live receipts and
-        their archive witnesses are written together under the publication
-        lock; archived-only summaries can complete their lineage field too.
+        linked past an archived predecessor. Retrospective line assertions are
+        stored only in the archive, against the unchanged receipt digest;
+        archived-only summaries can be completed the same way.
         """
         store = cls._receipt_store(root)
         index = cls._build_key_index(store, policy)
@@ -1890,7 +1891,6 @@ class Publication:
             entry["publication_id"]: cls.read_receipt(root, entry["publication_id"])
             for entry in index["entries"]}
         report = {"branches": [], "undecided": [], "conflicts": [], "applied": False}
-        planned_live = []
         archive_updates = {}
         for branch in sorted(archives):
             entries = archives[branch]["records"]
@@ -1902,12 +1902,19 @@ class Publication:
             for entry in entries:
                 publication_id = entry["publication_id"]
                 record = live_records.get(publication_id)
-                if record is None:
+                if record is not None and "branch_parent" in record:
+                    asserted = record["branch_parent"]
+                    if entry.get("branch_parent", _UNSET) != asserted:
+                        report["conflicts"].append(
+                            {"publication_id": publication_id,
+                             "branch_parent": asserted,
+                             "reason": "receipt_archive_assertion_mismatch"})
+                        previous = entry
+                        continue
+                    has_assertion = True
+                else:
                     has_assertion = "branch_parent" in entry
                     asserted = entry.get("branch_parent")
-                else:
-                    has_assertion = "branch_parent" in record
-                    asserted = record.get("branch_parent")
                 if has_assertion:
                     row["asserted"] += 1
                     # A line start is a valid assertion; only a parent that is
@@ -1946,11 +1953,10 @@ class Publication:
                         continue
                     if forward:
                         parent = previous["publication_id"]
-                updated = {**entry, "branch_parent": parent}
-                if record is not None:
-                    planned_live.append((entry, record, parent))
-                    updated["sha256"] = digest(canonical({**record, "branch_parent": parent}))
-                updates[publication_id] = updated
+                # This annotation belongs to the branch archive, not to the
+                # immutable receipt. Its existing sha256 remains the digest
+                # of the exact receipt bytes.
+                updates[publication_id] = {**entry, "branch_parent": parent}
                 row["completed"] += 1
                 if parent is None:
                     row["line_starts"] += 1
@@ -1965,18 +1971,13 @@ class Publication:
             return report
         if report["undecided"]:
             raise Denied("Publication lines cannot be completed: undecided ancestry")
-        for entry, record, parent in planned_live:
-            path = Path(store.root) / _receipt_file_name(entry["publication_id"], entry["kind"])
-            write_json(path, {**record, "branch_parent": parent})
-        if planned_live:
-            sync_dir(store.root)
         directory, _, _ = _key_index_paths(store)
         for branch, entries in archive_updates.items():
             atomic_write(directory / "branches" / _history_file_name(branch),
                          b"".join(canonical(entry) for entry in entries))
         if archive_updates:
             sync_dir(directory / "branches")
-        if planned_live or archive_updates:
+        if archive_updates:
             _, _, lock_path = _key_index_paths(store)
             with kernel_lock(lock_path):
                 index = cls._build_key_index(store, policy)
@@ -2201,10 +2202,19 @@ class Publication:
         record = cls._validated_receipt(
             cls._receipt_store_for_id(project_root, publication_id), publication_id,
             observed={kind: (raw, checksum)})
+        receipt_summary = _summary(record)
+        archive_summary = _history_summary(entry)
+        if "branch_parent" in receipt_summary:
+            if entry.get("branch_parent", _UNSET) != receipt_summary["branch_parent"]:
+                raise Denied("Publication receipt disagrees with archive witness")
+        elif "branch_parent" in archive_summary:
+            # Retrospective lineage is separate evidence in the archive. The
+            # key-index sha256 above still binds this row to exact receipt bytes.
+            receipt_summary["branch_parent"] = archive_summary["branch_parent"]
         if (any(entry[field] != value for field, value in _index_metadata(record).items())
-                or _history_summary(entry) != _summary(record)):
+                or archive_summary != receipt_summary):
             raise Denied("Publication receipt disagrees with archive witness")
-        return _summary(record)
+        return receipt_summary
 
     @classmethod
     def branch_pages(cls, project_root, policy):

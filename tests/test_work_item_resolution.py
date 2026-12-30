@@ -135,6 +135,35 @@ class WaitResolutionTests(Fixture):
             self.reconcile()  # The durable supersession proof remains replayable.
             self.assertEqual(self.store.get(item['id']), opened)
 
+    def test_line_completion_keeps_supersession_proof_receipt_immutable(self):
+        item = self.block(kind='publication_ci')
+        with patch('mizu_development.publication.now',
+                   return_value='2000-01-01T00:00:00+00:00'):
+            self.receipt(self.snapshot('first published tree'))
+        with patch('mizu_development.publication.now',
+                   return_value='2000-01-01T00:00:01+00:00'):
+            second = self.receipt(self.snapshot('newer published tree'))
+        self.reconcile()
+        opened = self.store.get(item['id'])
+        self.assertEqual(opened['status'], 'open')
+        self.assertEqual(opened['wait_resolution']['evidence']['publication_id'],
+                         second['publication_id'])
+        self.assertEqual(opened['wait_resolution']['evidence']['receipt_digest'],
+                         digest(canonical(second)))
+        receipt_path = Publication._receipt_store_for_id(
+            self.project.root, second['publication_id']).path('receipt')
+        receipt_bytes = receipt_path.read_bytes()
+
+        report = Publication.complete_lines(
+            self.project.root, '/nonexistent',
+            contains=lambda older, newer: True, apply=True)
+        self.assertTrue(report['applied'])
+        self.assertEqual(Publication.read_receipt(
+            self.project.root, second['publication_id']), second)
+        self.assertEqual(receipt_path.read_bytes(), receipt_bytes)
+        self.reconcile()
+        self.assertEqual(self.store.get(item['id']), opened)
+
     def test_missing_supersession_receipt_keeps_history_readable_and_movable(self):
         item, _, receipt, opened = self.recorded_publication_supersession('missing-receipt')
         store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])

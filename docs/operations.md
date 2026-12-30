@@ -1437,14 +1437,16 @@ When the reverse containment holds instead, the recorded order contradicts
 ancestry: that branch is reported under `conflicts` and stopped, never
 turned into a line start. Existing assertions are never changed; a non-null
 parent that is not its recorded predecessor is reported under `conflicts`
-and does not block the other receipts. `--apply` writes the completed
-receipts and their archive witnesses, then rebuilds the key inventory under
-the publication lock; it refuses when any pair is undecided or any receipt is
-unreadable, so fetch the missing objects and rerun. Retired branch summaries
-keep their place in the recorded order, so a live receipt is never linked
-past an archived predecessor. The field stays outside the publication
-identity and the key index, so IDs do not change; readers fail closed on an
-uncompleted receipt, so finish this before installing.
+and does not block the other receipts. `--apply` writes retrospective line
+assertions only to the branch archive and rebuilds the key inventory under the
+publication lock; receipt bytes and their pinned proof digests remain
+unchanged. The archive row's receipt digest binds each assertion to the exact
+receipt it describes. The command refuses when any pair is undecided or any
+receipt is unreadable, so fetch the missing objects and rerun. Retired branch
+summaries keep their place in the recorded order, so a live receipt is never
+linked past an archived predecessor. Retrospective assertions do not alter the
+publication identity or receipt bytes; readers fail closed on an uncompleted
+receipt, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
 receipts (schema 1) and external receipts (schema 2) offline. Runtime readers
