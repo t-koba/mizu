@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from unittest.mock import patch
 
 import support  # noqa: F401
-from support import Fixture
+from support import Fixture, seed_queue_messages
 from mizu.errors import Busy, ConfigError, Denied
 from mizu.fs import atomic_write, canonical, read_json
 from mizu.kernel import QueueStore, parse_queues
@@ -1147,10 +1147,8 @@ class QueueTools(QueueToolsFixture):
         fresh_at = "2026-03-05T00:00:00+00:00"
         # More than one scan window plus holes: still bounded per query.
         total = 300
-        appended = []
-        for index in range(total):
-            appended.append(store.append("notes", {"title": f"m{index}"},
-                                         "operator", now=old_at))
+        seed_queue_messages(self.project.root, "notes", 1, total, author="operator",
+                            body=lambda seq: {"title": f"m{seq - 1}"}, at=old_at)
         with patch("mizu.kernel.queues.clock", return_value="2026-01-02T00:00:00Z"):
             ctx.handle("queue_read", {"queue": "notes"})
             self.granted("searcher").handle("queue_read", {"queue": "notes"})

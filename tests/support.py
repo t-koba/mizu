@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mizu.cli import configure
 from mizu.errors import Denied
 from mizu.config import FINISH_OUTCOMES, load
-from mizu.fs import canonical, mkdir
+from mizu.fs import atomic_write, canonical, digest, mkdir
 from mizu.process import run
 from mizu.project import initialize
 from mizu.runtime import Context
@@ -76,6 +76,37 @@ def write_fixture_json(path: Path, value: object) -> None:
     """Write an exclusive JSON fixture without exercising production durability."""
     with path.open("xb") as stream:
         stream.write(canonical(value))
+
+
+def seed_queue_messages(root, queue, first, count, *, author, body, at, refs=()):
+    """Seed a valid current queue range for wide read-boundary tests."""
+    directory = root / "queues" / queue / "messages"
+    mkdir(directory)
+    ids = root / "queues" / "ids"
+    mkdir(ids)
+    operations = root / "queues" / queue / "operations"
+    mkdir(operations)
+    for seq in range(first, first + count):
+        message = {"queue": queue, "seq": seq, "id": f"{seq:032x}", "author": author,
+                   "at": at, "deliver_at": None, "refs": list(refs), "body": body(seq)}
+        (directory / f"{seq:020d}.json").write_bytes(canonical(message))
+        atomic_write(ids / f"{seq:032x}.json",
+                     canonical({"queue": queue, "seq": seq, "operation": seq}))
+        request = {"queue": queue, "id": message["id"], "kind": "append",
+                   "author": author, "body": message["body"], "refs": list(refs),
+                   "deliver_at": None, "replaces": None}
+        operation = {"operation": seq, "kind": "append", "queue": queue, "seq": seq,
+                     "id": message["id"], "author": author, "at": at,
+                     "fingerprint": digest(canonical(request)), "caller": True}
+        atomic_write(operations / f"{seq:020d}.json", canonical(operation))
+    atomic_write(root / "queues" / queue / "head.json",
+                 canonical({"seq": first + count - 1}))
+    atomic_write(root / "queues" / queue / "operation.json",
+                 canonical({"head": first + count - 1, "floor": 0, "at": at}))
+    if refs:
+        entries = [{"id": f"{seq:032x}", "queue": queue, "seq": seq, "author": author}
+                   for seq in range(first, first + count)]
+        atomic_write(root / "queues" / "refs" / refs[0] / "to.json", canonical(entries))
 
 
 def capture_main(main, argv, *, stdin=None):
@@ -169,7 +200,6 @@ def forget_work_view(root: Path) -> None:
 
 def history_fingerprint(project):
     """Include queue metadata and raw envelopes, not just decoded record values."""
-    from mizu.fs import digest
     from mizu_development.work_history import HISTORY_QUEUE
     root = project.root / "queues" / HISTORY_QUEUE
     return {path.relative_to(root): digest(path.read_bytes())

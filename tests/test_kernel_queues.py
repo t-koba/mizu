@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import Fixture
+from support import Fixture, seed_queue_messages
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import atomic_write, canonical, digest, mkdir
@@ -65,50 +65,6 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "development" / "qu
 
 def instant(days):
     return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)).isoformat()
-
-
-def seed_messages(root, queue, first, count, *, author, body, refs=()):
-    """Commit an exact wide range of current messages without per-append locks.
-
-    The boundary tests below need one past PAGE_MAX delivered messages, a full
-    MAX_REFS index and one past MAX_RETENTION_SCAN messages. Writing those same
-    immutable files and derived indexes in bulk keeps the widths intact while
-    avoiding hundreds of individually durable appends. Seeds write only
-    current shapes: id pointers carry their operation pin, reference
-    pointers carry their author, and no extra store state is needed.
-    """
-    directory = root / "queues" / queue / "messages"
-    mkdir(directory)
-    entries = []
-    ids = root / "queues" / "ids"
-    mkdir(ids)
-    operations = root / "queues" / queue / "operations"
-    mkdir(operations)
-    for seq in range(first, first + count):
-        message = {"queue": queue, "seq": seq, "id": f"{seq:032x}", "author": author,
-                   "at": NOW, "deliver_at": None, "refs": list(refs), "body": body(seq)}
-        (directory / f"{seq:020d}.json").write_bytes(canonical(message))
-        # Current id pointer: every live identity carries its operation pin.
-        atomic_write(ids / f"{seq:032x}.json",
-                     canonical({"queue": queue, "seq": seq, "operation": seq}))
-        # Current operation fact for the same append.
-        request = {"queue": queue, "id": message["id"], "kind": "append",
-                   "author": author, "body": message["body"], "refs": list(refs),
-                   "deliver_at": None, "replaces": None}
-        fingerprint = digest(canonical(request))
-        atomic_write(operations / f"{seq:020d}.json",
-                     canonical({"operation": seq, "kind": "append", "queue": queue,
-                                "seq": seq, "id": message["id"], "author": author,
-                                "at": NOW, "fingerprint": fingerprint, "caller": True}))
-        if refs:
-            entries.append({"id": message["id"], "queue": queue, "seq": seq,
-                            "author": author})
-    atomic_write(root / "queues" / queue / "head.json",
-                 canonical({"seq": first + count - 1}))
-    atomic_write(root / "queues" / queue / "operation.json",
-                 canonical({"head": first + count - 1, "floor": 0, "at": NOW}))
-    if refs:
-        atomic_write(root / "queues" / "refs" / refs[0] / "to.json", canonical(entries))
 
 
 def retirement_bucket(root, phase=1):
@@ -1095,8 +1051,8 @@ class QueueStoreTests(unittest.TestCase):
                 self.store.refs(reply["id"], "from", "role:alpha", now=LATER, **options)
 
     def test_pages_are_bounded_and_paged(self):
-        seed_messages(self.root, "notes", 1, PAGE_MAX + 3,
-                      author="host", body=lambda seq: {"n": seq})
+        seed_queue_messages(self.root, "notes", 1, PAGE_MAX + 3,
+                            author="host", body=lambda seq: {"n": seq}, at=NOW)
         first = self.store.read("notes", "role:alpha", limit=PAGE_MAX, now=LATER)
         self.assertEqual((len(first["messages"]), first["next"], first["head"], first["more"]),
                          (PAGE_MAX, PAGE_MAX, PAGE_MAX + 3, True))
@@ -1157,8 +1113,8 @@ class QueueStoreTests(unittest.TestCase):
         # 1), the second crosses it and advances retain.json past it. That is
         # the same boundary coverage as appending every filler separately.
         total = MAX_RETENTION_SCAN + 3
-        seed_messages(root, "events", 2, MAX_RETENTION_SCAN,
-                      author="host", body=lambda seq: {"n": seq})
+        seed_queue_messages(root, "events", 2, MAX_RETENTION_SCAN,
+                            author="host", body=lambda seq: {"n": seq}, at=NOW)
         for number in range(MAX_RETENTION_SCAN + 2, total + 1):
             store.append("events", {"n": number}, "host")
 
@@ -1284,8 +1240,8 @@ class QueueStoreTests(unittest.TestCase):
         target = self.store.append("checks", {}, "host", now=NOW)
         # Seed exactly MAX_REFS referring messages so the index is full at the
         # boundary the next append must refuse; no appended filler is needed.
-        seed_messages(self.root, "checks", 2, MAX_REFS, author="host",
-                      body=lambda seq: {"n": seq - 2}, refs=[target["id"]])
+        seed_queue_messages(self.root, "checks", 2, MAX_REFS, author="host",
+                            body=lambda seq: {"n": seq - 2}, at=NOW, refs=[target["id"]])
         with self.assertRaisesRegex(Denied, "Reference index is full"):
             self.store.append("checks", {"n": MAX_REFS}, "host", refs=[target["id"]], now=NOW)
         intent = self.root / "queues" / "intent.json"
@@ -1299,8 +1255,8 @@ class QueueStoreTests(unittest.TestCase):
 
     def test_blocked_recovery_preserves_the_intent(self):
         target = self.store.append("notes", {}, "role:alpha")
-        seed_messages(self.root, "notes", 2, MAX_REFS, author="role:alpha",
-                      body=lambda seq: {"n": seq - 2}, refs=[target["id"]])
+        seed_queue_messages(self.root, "notes", 2, MAX_REFS, author="role:alpha",
+                            body=lambda seq: {"n": seq - 2}, at=NOW, refs=[target["id"]])
         intent = self.root / "queues" / "intent.json"
         poison = {"queue": "notes", "seq": MAX_REFS + 2, "id": "f" * 32,
                   "author": "role:alpha", "at": "2026-01-01T00:00:00+00:00",
@@ -2187,8 +2143,8 @@ class QueueStoreTests(unittest.TestCase):
         # role:beta has no fact, so retention keeps the prefix live. Seed
         # exactly PAGE_MAX + 1 delivered messages with their facts and skip
         # run; the boundary, not the cost of each append, is what is tested.
-        seed_messages(self.root, "tasks", 1, PAGE_MAX + 1,
-                      author="operator", body=lambda seq: BODY)
+        seed_queue_messages(self.root, "tasks", 1, PAGE_MAX + 1,
+                            author="operator", body=lambda seq: BODY, at=NOW)
         seed_deliveries(self.root, "tasks", "role:alpha", PAGE_MAX + 1)
         future = self.store.append("tasks", BODY, "operator", now=NOW, deliver_at=SOONER)
         self.assertEqual(self.store.next_delivery("tasks", "role:alpha", now=NOW),
