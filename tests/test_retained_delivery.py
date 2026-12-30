@@ -150,9 +150,10 @@ class RetainedDeliveryTests(Fixture):
     def test_long_history_rebinds_old_delivery_when_completing(self):
         old = self.snapshot()
         bound = self.bind(old)
-        fill_history(self.store, bound, 301)
+        # Stop is exclusive; revision 258 keeps the next doing transition valid.
+        fill_history(self.store, bound, 259)
         self.item = self.store.current(self.item["id"])
-        self.assertEqual(self.item["rev"], 300)
+        self.assertEqual(self.item["rev"], 258)
         self.assertEqual(self.item["delivery"]["snapshot_id"], old["id"])
         self.step("doing")
 
