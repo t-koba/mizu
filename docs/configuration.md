@@ -3030,9 +3030,11 @@ recorded run or observed check (`ancestor`, possibly the head, carrying its
 `recorded_at` publish time when the receipt has one). `pending`
 lists those newer publications nearest first as
 `{publication_id, published_sha, snapshot_id}`; two receipts at one SHA count
-twice and are never collapsed. A receipt carries `branch_parent`: the
-earlier publication on the branch it contains, or null when it starts a new
-line after a rewrite. The walk follows only asserted containment, so a run on
+twice and are never collapsed. A branch-line assertion names
+`branch_parent`: the earlier publication on the branch it contains, or null
+when it starts a new line after a rewrite. The assertion is either recorded
+with the receipt or stored in an exact-receipt-bound sidecar. The walk follows
+only asserted containment, so a run on
 an earlier line never covers a rewritten branch and a receipt without the
 assertion is unknown rather than assumed to continue. A current schema-3/4
 receipt without `snapshot_id` remains an exact recorded branch/SHA fact, but
@@ -3065,10 +3067,12 @@ Openings read `branch-heads.json` and the compact summaries in each branch's
 durable history archive, including retired receipts whose full payload has
 been reclaimed. Each yielded summary is checked against live receipt bytes or
 an exact retirement witness; a tested head ends the walk before any older
-summary is read, so cost follows what the answer needs. Exact `branch_parent`
-lineage stays in those summaries after a full receipt is gone. For an archived
-row, only a validated empty seek or its durable retirement witness for the
-exact publication and SHA establishes no CI requests. The internal 100-row
+summary is read, so cost follows what the answer needs. A receipt's native
+`branch_parent` stays in its compact summary after the full receipt is gone;
+a retrospective assertion is checked against the exact receipt digest in
+its history row. For an archived row, only a validated empty seek or its
+durable retirement witness for the exact publication and SHA establishes no
+CI requests. The internal 100-row
 read chunk is not a coverage limit: traversal continues until a tested receipt,
 line boundary or shared evidence bound. Losing both receipt and
 seek is not evidence of retirement. Stale, corrupt or incomplete evidence
@@ -3469,15 +3473,17 @@ under the existing publication, key-index and CI writer locks, so no dispatch
 can commit a marker in between and no read ever certifies or rebuilds a
 proof. Before creation the writer durably records one JSON publication ID in
 `evidence/publication-keys/create-pending.json`. A failed write or the next
-new receipt after interruption checks only that ID. It removes an empty proof
+writer after interruption checks only that ID. It removes an empty proof
 only if neither receipt nor reservation exists, never resets a grown proof,
 and clears the journal after cleanup or receipt commit. Invalid journal data
 or a sync failure stops the write. Later dispatches grow the same
 proof under that lock after preflighting the full batch within `record_limit`
 and 64 KiB; an over-budget batch is refused without partial proof, marker
-loss or adapter spend. Recovery of an uncommitted reservation still requires
-this preflight because it would invoke the provider. A missing or invalid
-proof fails closed without spending a run.
+loss or adapter spend. An interrupted retired-ID re-exposure keeps its old
+line assertion and retirement witness until the replacement archive/index
+commit; replay that receipt before another receipt write. Recovery of an
+uncommitted reservation still requires this preflight because it would invoke
+the provider. A missing or invalid proof fails closed without spending a run.
 
 Ledger scans exclude the `seek/` directory and refuse obsolete flat files
 `evidence/ci-requests/seek-<publication_id>.json` without converting or
@@ -3533,9 +3539,10 @@ CI request or reservation naming the publication, no retained CI acceptance obje
 queue citation, no retained work-item history dependency, no pending work-item
 CI, publication CI or proposal merge wait, no lineage observation bound to the configured
 promotion target, and never the newest receipt of a branch or the incoming
-receipt. Asserted `branch_parent` ancestry is preserved by compact summaries
-in the durable branch history archive, so an unreferenced ancestor's full
-receipt payload can be reclaimed on a long forward branch without raising
+receipt. Native `branch_parent` ancestry is preserved by compact summaries
+in the durable branch history archive, while retrospective assertions remain
+in exact-receipt-bound sidecars. An unreferenced ancestor's full receipt
+payload can therefore be reclaimed on a long forward branch without raising
 `KEY_INDEX_BYTES` or losing lineage. Retirement is driven by references, not by index occupancy. Within
 a current inventory, a write hits a capacity bound when its name scan exceeds `name_processing_limit` or the index
 exceeds the `KEY_INDEX_BYTES` capacity, naming that bound. Reference discovery

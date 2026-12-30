@@ -182,8 +182,9 @@ def _complete_lines(config, project, args):
     start. An order that ancestry proves inverted is reported and stops the
     branch. Existing assertions are never changed; an inconsistent one is
     reported without blocking. Without ``--apply`` nothing is written. With
-    it, assertions are stored in the branch archive without rewriting receipt
-    bytes, and the key inventory is rebuilt afterwards. Failure: ``Denied`` for
+    it, each missing assertion is atomically written to its own exact-receipt-
+    bound sidecar, so interrupted multi-branch runs can be retried without
+    replacing archives or their generation witness. Failure: ``Denied`` for
     an incomplete inventory, an unreadable receipt or undecided ancestry on
     apply.
     """

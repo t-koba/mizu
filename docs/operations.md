@@ -1435,18 +1435,23 @@ PREVIOUS NEXT`; the later publication records the earlier one as
 `branch_parent` when it is contained, and null when it starts a new line.
 When the reverse containment holds instead, the recorded order contradicts
 ancestry: that branch is reported under `conflicts` and stopped, never
-turned into a line start. Existing assertions are never changed; a non-null
-parent that is not its recorded predecessor is reported under `conflicts`
-and does not block the other receipts. `--apply` writes retrospective line
-assertions only to the branch archive and rebuilds the key inventory under the
-publication lock; receipt bytes and their pinned proof digests remain
-unchanged. The archive row's receipt digest binds each assertion to the exact
-receipt it describes. The command refuses when any pair is undecided or any
-receipt is unreadable, so fetch the missing objects and rerun. Retired branch
-summaries keep their place in the recorded order, so a live receipt is never
-linked past an archived predecessor. Retrospective assertions do not alter the
-publication identity or receipt bytes; readers fail closed on an uncompleted
-receipt, so finish this before installing.
+turned into a line start. Assertions for the same receipt bytes are never
+changed; a non-null parent that is not its recorded predecessor is reported under `conflicts`
+and does not block the other receipts. `--apply` creates one atomic,
+create-only line-assertion sidecar per missing receipt, bound to the exact
+receipt-byte digest; it never changes receipts, branch archives or their
+index witness. Each sidecar is independent, so an interruption leaves only
+complete assertions and the command can be rerun to finish the rest. Retired
+branch summaries keep their place in recorded order, so a live receipt is
+never linked past an archived predecessor. The command refuses when any pair
+is undecided or any receipt is unreadable, so fetch the missing objects and
+rerun. Re-exposure keeps the retired generation's sidecar and retirement
+witness until the replacement branch archive and index commit; only then are
+they removed. If replacement fails after the new receipt is exposed, replay
+that exact receipt before writing another one. Until cleanup, readers ignore
+an old assertion only when the retained retirement witness binds it to those
+exact old receipt bytes. Readers fail closed on a missing, malformed or
+otherwise stale assertion, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
 receipts (schema 1) and external receipts (schema 2) offline. Runtime readers
@@ -1533,12 +1538,24 @@ most 32 KiB per line. Every row has exactly the key-index witness fields plus
 `projection_algorithm` and `projection_digest`; `recorded_at` and
 `branch_parent` are the only optional fields. The current receipt rules
 constrain their values (`recorded_at` belongs to external receipts, while
-product receipts have order zero). Starting from the empty string, each
-rolling digest is SHA-256 of the previous lowercase hex digest as ASCII
+product receipts have order zero). A `branch_parent` in a history row comes
+from the receipt as originally recorded; retrospective assertions live in
+separate files and never change this archive. Starting from the empty string,
+each rolling digest is SHA-256 of the previous lowercase hex digest as ASCII
 followed by the next canonical row including its newline. A retired witness
 at `retired/<publication_id>.json` is the exact eight-field key-index entry
 plus `checksum`, SHA-256 of that entry's canonical JSON without `checksum`.
 These witnesses belong to archived publications, not the live index.
+
+A retrospective line assertion is `branch-line-assertions/<publication_id>.json`,
+a create-only schema-1 canonical record with exactly `schema`,
+`publication_id`, `receipt_sha256`, `branch_parent` and `checksum`. The checksum
+is SHA-256 of the canonical first four fields; `receipt_sha256` must equal the
+branch-history row's `sha256`. `branch_parent` is null for a line start or the
+exact earlier publication ID. Each file is published atomically, and its
+lifetime follows the durable branch-history row. During receipt re-exposure,
+the old assertion stays bound to its retired receipt until the replacement
+branch history and index commit, then it is removed.
 
 Schema 6 is the only supported publication-index and branch-head format.
 Unsupported integer schemas are refused with their found and expected versions;

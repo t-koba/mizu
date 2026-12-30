@@ -188,6 +188,8 @@ KEY_INDEX_FILE = "receipt-key-index.json"
 KEY_INDEX_LOCK = "receipt-key-index.lock"
 KEY_INDEX_SCHEMA = 6
 BRANCH_HEADS_FILE = "branch-heads.json"
+BRANCH_LINE_ASSERTIONS_DIR = "branch-line-assertions"
+BRANCH_LINE_ASSERTION_SCHEMA = 1
 _BRANCH_HEAD_FIELDS = {"schema", "stamp", "index_stat", "entries", "histories",
                        "incomplete", "live_digest", "checksum"}
 KEY_INDEX_BYTES = 1 << 20
@@ -209,7 +211,8 @@ def _key_index_paths(store):
     """Return the screened sibling directory holding the writer-owned index."""
     evidence = Path(store.root).parent
     for path in (evidence, evidence / KEY_INDEX_DIR, evidence / KEY_INDEX_DIR / "branches",
-                 evidence / KEY_INDEX_DIR / "retired"):
+                 evidence / KEY_INDEX_DIR / "retired",
+                 evidence / KEY_INDEX_DIR / BRANCH_LINE_ASSERTIONS_DIR):
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -1218,6 +1221,12 @@ class Publication:
             # was retired. Its old empty-CI witness cannot speak for a live
             # receipt generation.
             return None
+        return cls._retired_entry_on_disk(project_root, publication_id)
+
+    @classmethod
+    def _retired_entry_on_disk(cls, project_root, publication_id):
+        """Read a retirement witness even while a replacement receipt is live."""
+        store = cls._receipt_store_for_id(project_root, publication_id)
         directory, _, _ = _key_index_paths(store)
         path = directory / "retired" / (publication_id + ".json")
         try:
@@ -1236,6 +1245,123 @@ class Publication:
         if set(value) != _KEY_ENTRY_FIELDS or value["publication_id"] != publication_id:
             raise Denied("Invalid publication retirement")
         return value
+
+    @classmethod
+    def _line_assertion_record(cls, store, publication_id):
+        """Read and validate one assertion independently of its receipt generation."""
+        directory, _, _ = _key_index_paths(store)
+        name = publication_id + ".json"
+        path = directory / BRANCH_LINE_ASSERTIONS_DIR / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise Denied("Unavailable publication line assertion") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Denied("Invalid publication line assertion")
+        try:
+            raw = safe_read(directory, f"{BRANCH_LINE_ASSERTIONS_DIR}/{name}", RECORD_BYTES)
+            value = loads_finite(raw)
+        except (Denied, LimitExceeded, OSError, ValueError, RecursionError) as exc:
+            raise Denied("Invalid publication line assertion") from exc
+        fields = {"schema", "publication_id", "receipt_sha256", "branch_parent"}
+        if (not isinstance(value, dict) or set(value) != fields | {"checksum"}
+                or type(value["schema"]) is not int
+                or value["schema"] != BRANCH_LINE_ASSERTION_SCHEMA
+                or value["publication_id"] != publication_id
+                or not isinstance(value["receipt_sha256"], str)
+                or not DIGEST.fullmatch(value["receipt_sha256"])
+                or not isinstance(value["checksum"], str)
+                or value["checksum"] != digest(canonical({key: value[key] for key in fields}))
+                or canonical(value) != raw):
+            raise Denied("Invalid publication line assertion")
+        _check_branch_parent(value["branch_parent"])
+        return value
+
+    @classmethod
+    def _read_line_assertion(cls, store, entry):
+        """Read one atomic retrospective assertion bound to exact receipt bytes."""
+        value = cls._line_assertion_record(store, entry["publication_id"])
+        if value is None:
+            return _UNSET
+        if value["receipt_sha256"] == entry["sha256"]:
+            return value["branch_parent"]
+        retired = cls._retired_entry_on_disk(
+            store.root.parent.parent, entry["publication_id"])
+        if retired is not None and retired["sha256"] == value["receipt_sha256"]:
+            return _UNSET
+        try:
+            current_path = store.root / _receipt_file_name(
+                entry["publication_id"], entry["kind"])
+            current = safe_read(store.root, current_path.name, RECORD_BYTES)
+        except FileNotFoundError:
+            current = None
+        except (Denied, LimitExceeded, OSError) as exc:
+            raise Denied("Unavailable publication receipt") from exc
+        if current is not None and digest(current) == value["receipt_sha256"]:
+            return _UNSET
+        raise Denied("Publication line assertion disagrees with receipt")
+
+    @classmethod
+    def _write_line_assertion(cls, store, entry, branch_parent):
+        """Create one assertion, replacing only a witnessed retired generation."""
+        directory, _, _ = _key_index_paths(store)
+        parent = _check_branch_parent(branch_parent)
+        path = directory / BRANCH_LINE_ASSERTIONS_DIR / (entry["publication_id"] + ".json")
+        existing = cls._line_assertion_record(store, entry["publication_id"])
+        if existing is not None:
+            if existing["receipt_sha256"] == entry["sha256"]:
+                if existing["branch_parent"] != parent:
+                    raise Denied("Conflicting publication line assertions")
+                return
+            if cls._read_line_assertion(store, entry) is not _UNSET:
+                raise Denied("Conflicting publication line assertions")
+            path.unlink()
+            sync_dir(path.parent)
+        payload = {"schema": BRANCH_LINE_ASSERTION_SCHEMA,
+                   "publication_id": entry["publication_id"],
+                   "receipt_sha256": entry["sha256"],
+                   "branch_parent": parent}
+        record = {**payload, "checksum": digest(canonical(payload))}
+        write_json(path, record, exclusive=True)
+
+    @classmethod
+    def _remove_line_assertion(cls, store, entry):
+        """Remove only the retired generation's assertion, never a replacement's."""
+        if entry is None:
+            raise Denied("Missing retired publication line witness")
+        if cls._read_line_assertion(store, entry) is _UNSET:
+            return
+        directory, _, _ = _key_index_paths(store)
+        path = directory / BRANCH_LINE_ASSERTIONS_DIR / (entry["publication_id"] + ".json")
+        path.unlink()
+        sync_dir(path.parent)
+
+    @classmethod
+    def _finish_reexposure(cls, store, entry):
+        """Reclaim old receipt evidence only after its replacement index commits."""
+        if entry is None:
+            return
+        cls._remove_line_assertion(store, entry)
+        directory, _, _ = _key_index_paths(store)
+        path = directory / "retired" / (entry["publication_id"] + ".json")
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        sync_dir(path.parent)
+
+    @classmethod
+    def _summary_with_line_assertion(cls, store, entry, summary):
+        """Overlay retrospective lineage while refusing two competing assertions."""
+        assertion = cls._read_line_assertion(store, entry)
+        if "branch_parent" in summary:
+            if assertion is not _UNSET:
+                raise Denied("Conflicting publication line assertions")
+        elif assertion is not _UNSET:
+            summary["branch_parent"] = assertion
+        return summary
 
     @classmethod
     def _check_contained_parent(cls, project_root, branch, branch_parent):
@@ -1773,7 +1899,7 @@ class Publication:
         if entry not in index["entries"]:
             row = _history_record(record, kind, raw)
             cls._validate_entries([row])
-        if row and cls.retired_entry(store.root.parent.parent, publication_id):
+        if row and cls._retired_entry_on_disk(store.root.parent.parent, publication_id):
             plan = None  # Re-exposure must replace the archived row, not duplicate it.
         else:
             plan = histories, heads, row
@@ -1835,12 +1961,16 @@ class Publication:
         directory, _, lock_path = _key_index_paths(store)
         mkdir(directory)
         with kernel_lock(lock_path):
+            retired = cls._retired_entry_on_disk(
+                store.root.parent.parent, record["publication_id"])
             raw = safe_read(store.root,
                             _receipt_file_name(record["publication_id"], kind),
                             RECORD_BYTES)
             value, plan = cls._prepare_key_index(
                 store, record, kind, policy, before_stamp, raw)
             cls._write_key_index(store, value, plan)
+            if retired is not None:
+                cls._finish_reexposure(store, retired)
 
     @classmethod
     def complete_lines(cls, project_root: Path, repository: Path, *,
@@ -1851,17 +1981,12 @@ class Publication:
         Receipts are visited in each branch's recorded order. For every
         adjacent pair, the later publication asserts the earlier one as its
         ``branch_parent`` only when it contains it; otherwise it records a
-        line start (null). When the reverse containment holds instead, the
-        recorded order contradicts ancestry: that branch is reported and
-        stopped, never turned into a line start. An existing assertion is
-        never changed; a non-null parent that is not the recorded predecessor
-        is reported as a conflict, which does not block the rest.
-        With ``apply`` the branch archive is completed under the publication
-        lock; the original receipt bytes are never rewritten. Archive-only
-        assertions remain bound to each exact receipt witness. Without it
-        nothing is written. An undecidable pair, an unreadable receipt or an
-        incomplete inventory refuses an apply and is reported instead.
-        Existing receipt or archive assertions are never changed. Failure:
+        line start (null). When reverse containment holds instead, recorded
+        order is contradictory and the branch stops. Existing assertions are
+        never changed. ``apply`` creates a separate atomic, exact-receipt-bound
+        sidecar for each missing assertion; partial multi-branch runs are safe
+        to retry without changing receipt, archive or index generations.
+        Undecidable ancestry or unreadable evidence refuses apply. Failure:
         ``Denied``.
         """
         policy = policy if policy is not None else EvidenceBounds()
@@ -1874,14 +1999,7 @@ class Publication:
 
     @classmethod
     def _complete_lines(cls, root, policy, contains, write) -> dict:
-        """Report or write line assertions for one locked receipt store.
-
-        The durable branch archive supplies the exact recorded order,
-        including retired receipt summaries, so a live receipt is never
-        linked past an archived predecessor. Retrospective line assertions are
-        stored only in the archive, against the unchanged receipt digest;
-        archived-only summaries can be completed the same way.
-        """
+        """Report or create per-receipt line assertions under publication lock."""
         store = cls._receipt_store(root)
         index = cls._build_key_index(store, policy)
         if index["incomplete"]:
@@ -1891,35 +2009,43 @@ class Publication:
             entry["publication_id"]: cls.read_receipt(root, entry["publication_id"])
             for entry in index["entries"]}
         report = {"branches": [], "undecided": [], "conflicts": [], "applied": False}
-        archive_updates = {}
+        planned = []
         for branch in sorted(archives):
             entries = archives[branch]["records"]
             row = {"branch": branch, "receipts": len(entries), "completed": 0,
                    "asserted": 0, "line_starts": 0}
-            updates = {}
             previous = None
             inverted = False
             for entry in entries:
                 publication_id = entry["publication_id"]
                 record = live_records.get(publication_id)
-                if record is not None and "branch_parent" in record:
-                    asserted = record["branch_parent"]
-                    if entry.get("branch_parent", _UNSET) != asserted:
+                receipt_parent = (record.get("branch_parent", _UNSET)
+                                  if record is not None else _UNSET)
+                archived_parent = entry.get("branch_parent", _UNSET)
+                sidecar_parent = cls._read_line_assertion(store, entry)
+                if (record is not None
+                        and ((receipt_parent is not _UNSET and archived_parent != receipt_parent)
+                             or (receipt_parent is _UNSET
+                                 and archived_parent is not _UNSET))):
+                    report["conflicts"].append(
+                        {"publication_id": publication_id,
+                         "reason": "receipt_archive_assertion_mismatch"})
+                    previous = entry
+                    continue
+                if receipt_parent is not _UNSET or archived_parent is not _UNSET:
+                    asserted = receipt_parent if receipt_parent is not _UNSET else archived_parent
+                    if sidecar_parent is not _UNSET:
                         report["conflicts"].append(
                             {"publication_id": publication_id,
-                             "branch_parent": asserted,
-                             "reason": "receipt_archive_assertion_mismatch"})
+                             "reason": "duplicate_line_assertion"})
                         previous = entry
                         continue
                     has_assertion = True
                 else:
-                    has_assertion = "branch_parent" in entry
-                    asserted = entry.get("branch_parent")
+                    has_assertion = sidecar_parent is not _UNSET
+                    asserted = sidecar_parent
                 if has_assertion:
                     row["asserted"] += 1
-                    # A line start is a valid assertion; only a parent that is
-                    # not the recorded predecessor is inconsistent, and it is
-                    # advisory: the tool never changes it.
                     if (asserted is not None and previous is not None
                             and asserted != previous["publication_id"]):
                         report["conflicts"].append(
@@ -1935,9 +2061,6 @@ class Publication:
                                            entry["published_sha"])
                         if not forward and contains(entry["published_sha"],
                                                     previous["published_sha"]):
-                            # The recorded order contradicts ancestry: the
-                            # listing key is not a publication order here, so
-                            # nothing after it can be asserted safely.
                             report["conflicts"].append(
                                 {"publication_id": publication_id,
                                  "previous": previous["publication_id"],
@@ -1953,10 +2076,7 @@ class Publication:
                         continue
                     if forward:
                         parent = previous["publication_id"]
-                # This annotation belongs to the branch archive, not to the
-                # immutable receipt. Its existing sha256 remains the digest
-                # of the exact receipt bytes.
-                updates[publication_id] = {**entry, "branch_parent": parent}
+                planned.append((entry, parent))
                 row["completed"] += 1
                 if parent is None:
                     row["line_starts"] += 1
@@ -1964,26 +2084,12 @@ class Publication:
             if inverted:
                 row["stopped"] = "recorded_order_inverted"
             report["branches"].append(row)
-            if updates:
-                archive_updates[branch] = [
-                    updates.get(entry["publication_id"], entry) for entry in entries]
         if not write:
             return report
         if report["undecided"]:
             raise Denied("Publication lines cannot be completed: undecided ancestry")
-        directory, _, _ = _key_index_paths(store)
-        for branch, entries in archive_updates.items():
-            atomic_write(directory / "branches" / _history_file_name(branch),
-                         b"".join(canonical(entry) for entry in entries))
-        if archive_updates:
-            sync_dir(directory / "branches")
-        if archive_updates:
-            _, _, lock_path = _key_index_paths(store)
-            with kernel_lock(lock_path):
-                index = cls._build_key_index(store, policy)
-                if index["incomplete"]:
-                    raise Denied("Publication evidence is incomplete")
-                cls._write_key_index(store, index, refresh=True)
+        for entry, parent in planned:
+            cls._write_line_assertion(store, entry, parent)
         report["applied"] = True
         return report
 
@@ -2028,54 +2134,84 @@ class Publication:
     def _write_with_key_index(cls, store, record, kind, policy, before_stamp):
         """Serialize proof creation, receipt exposure and dispatch.
 
-        The key-index lock admits just one pending creation. Resolve it before
-        starting another, even if the interrupted writer used a different ID.
-        The exact ``create-pending.json`` proof covers receipt exposure and
-        the index commit: it is cleared only after the new index is published,
-        while the initial empty index makes a crashed first append recoverable.
+        Resolve a partially exposed retired ID before planning another write.
+        Other pending appends remain available to archive repair until their
+        exact pending history has been checked.
         """
         from mizu_development.ci_requests import CiRequests
         directory, _, lock_path = _key_index_paths(store)
         mkdir(directory)
         with kernel_lock(lock_path):
+            ci = CiRequests(store.root.parent.parent)
+            pending = directory / "create-pending.json"
+
+            def reexposure_in_progress(publication_id):
+                retired = cls._retired_entry_on_disk(
+                    store.root.parent.parent, publication_id)
+                if retired is None:
+                    return False
+                pending_store = cls._receipt_store_for_id(
+                    store.root.parent.parent, publication_id)
+                for pending_kind in ("external", "receipt"):
+                    receipt = pending_store.root / _receipt_file_name(
+                        publication_id, pending_kind)
+                    try:
+                        receipt.lstat()
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        raise Denied("Unavailable publication receipt") from exc
+                    return True
+                return False
+
+            def recover(publication_id):
+                if reexposure_in_progress(publication_id):
+                    raise Denied("Interrupted publication re-exposure must be replayed")
+                if not ci._unlink_unowned_locked(publication_id):
+                    # A receipt rename may have landed before a failed sync.
+                    sync_dir(store.root)
+                pending.unlink()
+                sync_dir(directory)
+
+            # A re-exposure marker cannot be allowed to reach index planning:
+            # pruning could replace the retirement witness needed to interpret
+            # its still-present sidecar. Ordinary pending appends are left for
+            # the bounded archive repair below.
+            try:
+                pending.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                publication_id = loads_finite(
+                    safe_read(directory, pending.name, RECORD_BYTES))
+                if reexposure_in_progress(publication_id):
+                    raise Denied("Interrupted publication re-exposure must be replayed")
+
             value, plan = cls._prepare_key_index(
                 store, record, kind, policy, before_stamp, canonical(record))
-            ci = CiRequests(store.root.parent.parent)
+            publication_id = record["publication_id"]
+            retired = cls._retired_entry_on_disk(store.root.parent.parent, publication_id)
             with kernel_lock(ci.lock):
-                pending = directory / "create-pending.json"
-
-                def recover(publication_id):
-                    if not ci._unlink_unowned_locked(publication_id):
-                        # A receipt rename may have landed before a failed sync.
-                        sync_dir(store.root)
-                    pending.unlink()
-                    sync_dir(directory)
-
                 try:
                     pending.lstat()
                 except FileNotFoundError:
                     pass
                 else:
                     recover(loads_finite(safe_read(directory, pending.name, RECORD_BYTES)))
-
-                publication_id = record["publication_id"]
                 write_json(pending, publication_id, exclusive=True)
                 sync_dir(directory.parent)
                 try:
                     ci._establish_empty_locked(publication_id)
-                    if plan is None:
-                        retired = directory / "retired" / (publication_id + ".json")
-                        retired.unlink()
-                        sync_dir(retired.parent)
                     store._write(kind, record)
                 except Exception:
                     recover(publication_id)
                     raise
-                # Publish the index and append only this new branch history
-                # record while the exact pending proof still exists; only
-                # then clear it. A crash before the clear leaves the proof
-                # for the next writer to resolve.
+                # Keep the retired witness and line assertion until the new
+                # archive and index generation are committed. A crash before
+                # cleanup leaves them available for an exact receipt replay.
                 cls._write_key_index(store, value, plan)
+                if retired is not None:
+                    cls._finish_reexposure(store, retired)
                 pending.unlink()
                 sync_dir(directory)
 
@@ -2179,7 +2315,7 @@ class Publication:
 
     @classmethod
     def _branch_summary(cls, project_root, entry):
-        """Validate one live receipt or its explicit retired-receipt witness."""
+        """Validate one live receipt or retirement witness and its line overlay."""
         store = cls._receipt_store(project_root)
         publication_id, kind = entry["publication_id"], entry["kind"]
         path = store.root / _receipt_file_name(publication_id, kind)
@@ -2189,7 +2325,7 @@ class Publication:
             retired = cls.retired_entry(project_root, publication_id)
             if retired is None or _history_entry(entry) != retired:
                 raise Denied("Missing publication receipt and retirement witness")
-            return _history_summary(entry)
+            return cls._summary_with_line_assertion(store, entry, _history_summary(entry))
         except OSError as exc:
             raise Denied("Unavailable publication receipt") from exc
         try:
@@ -2203,18 +2339,10 @@ class Publication:
             cls._receipt_store_for_id(project_root, publication_id), publication_id,
             observed={kind: (raw, checksum)})
         receipt_summary = _summary(record)
-        archive_summary = _history_summary(entry)
-        if "branch_parent" in receipt_summary:
-            if entry.get("branch_parent", _UNSET) != receipt_summary["branch_parent"]:
-                raise Denied("Publication receipt disagrees with archive witness")
-        elif "branch_parent" in archive_summary:
-            # Retrospective lineage is separate evidence in the archive. The
-            # key-index sha256 above still binds this row to exact receipt bytes.
-            receipt_summary["branch_parent"] = archive_summary["branch_parent"]
         if (any(entry[field] != value for field, value in _index_metadata(record).items())
-                or archive_summary != receipt_summary):
+                or _history_summary(entry) != receipt_summary):
             raise Denied("Publication receipt disagrees with archive witness")
-        return receipt_summary
+        return cls._summary_with_line_assertion(store, entry, receipt_summary)
 
     @classmethod
     def branch_pages(cls, project_root, policy):

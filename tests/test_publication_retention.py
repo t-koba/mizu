@@ -988,6 +988,138 @@ class CollectionTests(RetentionFixture):
         self.assertEqual([row.get("branch_parent") for row in rows],
                          [first["publication_id"], None])
 
+    def test_line_assertion_refuses_a_different_receipt_digest(self):
+        self.record(1)
+        second = self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        assertion = (self.index_path.parent / "branch-line-assertions"
+                     / f"{second['publication_id']}.json")
+        record = json.loads(assertion.read_bytes())
+        record["receipt_sha256"] = "0" * 64
+        payload = {key: value for key, value in record.items() if key != "checksum"}
+        record["checksum"] = digest(canonical(payload))
+        assertion.write_bytes(canonical(record))
+
+        pages, _ = Publication.branch_pages(self.root, EvidenceBounds(record_limit=10))
+        with self.assertRaisesRegex(Denied, "disagrees with receipt"):
+            next(pages[BRANCH])
+
+    def test_partial_line_completion_is_readable_and_retryable_across_branches(self):
+        first = self.record(1, branch="one")
+        self.record(2, branch="two")
+        write_assertion = Publication._write_line_assertion
+        calls = 0
+
+        def interrupt_after_first(store, entry, parent):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("interrupted line completion")
+            return write_assertion(store, entry, parent)
+
+        with patch.object(Publication, "_write_line_assertion",
+                          side_effect=interrupt_after_first):
+            with self.assertRaisesRegex(OSError, "interrupted line completion"):
+                Publication.complete_lines(
+                    self.root, "/nonexistent",
+                    contains=lambda older, newer: True, apply=True)
+
+        pages, _ = Publication.branch_pages(self.root, EvidenceBounds(record_limit=10))
+        heads = {branch: next(page) for branch, page in pages.items()}
+        self.assertIsNone(heads["one"]["branch_parent"])
+        self.assertNotIn("branch_parent", heads["two"])
+
+        # A normal history append remains safe while the independent assertion
+        # files are only partially populated.
+        self.record(3, branch="one", branch_parent=first["publication_id"])
+        report = Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        self.assertTrue(report["applied"])
+        pages, _ = Publication.branch_pages(self.root, EvidenceBounds(record_limit=10))
+        heads = {branch: next(page) for branch, page in pages.items()}
+        self.assertEqual(heads["one"]["branch_parent"], first["publication_id"])
+        self.assertIsNone(heads["two"]["branch_parent"])
+
+    def test_reexposed_receipt_drops_assertion_bound_to_retired_bytes(self):
+        first = self.record(1)
+        self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        assertion = (self.index_path.parent / "branch-line-assertions"
+                     / f"{first['publication_id']}.json")
+        self.assertTrue(assertion.exists())
+        self.assertNotIn(first["publication_id"], self.ids())
+
+        reexposed = self.record(1)
+        self.assertEqual(reexposed["publication_id"], first["publication_id"])
+        self.assertFalse(assertion.exists())
+        self.assertEqual(Publication.read_receipt(self.root, reexposed["publication_id"]),
+                         reexposed)
+
+    def test_reexposure_keeps_retired_assertion_until_index_retry(self):
+        first = self.record(1)
+        self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        publication_id = first["publication_id"]
+        assertion = (self.index_path.parent / "branch-line-assertions"
+                     / f"{publication_id}.json")
+        self.assertTrue(assertion.exists())
+        write_index = Publication._write_key_index
+
+        def interrupt(store, value, plan=None, *, refresh=False):
+            if any(entry["publication_id"] == publication_id for entry in value["entries"]):
+                raise OSError("interrupted replacement index")
+            return write_index(store, value, plan, refresh=refresh)
+
+        with patch.object(Publication, "_write_key_index", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted replacement index"):
+                self.record(1)
+        self.assertTrue(assertion.exists())
+        self.assertIsNotNone(Publication._retired_entry_on_disk(self.root, publication_id))
+
+        replacement = self.record(1)
+        self.assertEqual(Publication.read_receipt(self.root, publication_id), replacement)
+        self.assertFalse(assertion.exists())
+        self.assertIsNone(Publication._retired_entry_on_disk(self.root, publication_id))
+        self.record(3)  # resolve the still-durable create-pending proof
+        self.assertFalse((self.index_path.parent / "create-pending.json").exists())
+
+    def test_reexposure_cleanup_failure_keeps_new_history_readable(self):
+        first = self.record(1)
+        self.record(2)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        publication_id = first["publication_id"]
+        assertion = (self.index_path.parent / "branch-line-assertions"
+                     / f"{publication_id}.json")
+        self.assertTrue(assertion.exists())
+
+        with patch.object(Publication, "_remove_line_assertion",
+                          side_effect=OSError("interrupted assertion cleanup")):
+            with self.assertRaisesRegex(OSError, "interrupted assertion cleanup"):
+                self.record(1)
+        self.assertTrue(assertion.exists())
+        pages, _ = Publication.branch_pages(self.root, EvidenceBounds(record_limit=10))
+        head = next(pages[BRANCH])
+        self.assertEqual(head["publication_id"], publication_id)
+        with self.assertRaisesRegex(Denied, "must be replayed"):
+            self.record(3)
+        Publication.complete_lines(
+            self.root, "/nonexistent", contains=lambda older, newer: True, apply=True)
+        current = Publication.read_receipt(self.root, publication_id)
+        self.assertEqual(current["publication_id"], publication_id)
+        current_sha = digest((self.directory / f"{publication_id}.external.json").read_bytes())
+        self.assertEqual(json.loads(assertion.read_bytes())["receipt_sha256"], current_sha)
+
+        self.record(1)
+        self.assertTrue(assertion.exists())
+        self.assertEqual(json.loads(assertion.read_bytes())["receipt_sha256"], current_sha)
+        self.assertIsNone(Publication._retired_entry_on_disk(self.root, publication_id))
+        self.record(3)  # the completed replay releases the pending writer gate
+        self.assertFalse((self.index_path.parent / "create-pending.json").exists())
+
     def test_corrupt_archive_fails_closed_without_erasing_history(self):
         first = self.record(1)
         second = self.record(2, branch_parent=first["publication_id"])
