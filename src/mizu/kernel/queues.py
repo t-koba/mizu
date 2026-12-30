@@ -66,7 +66,7 @@ from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier, path_present,
                   loads_finite, lock, managed_directory, mkdir, now as clock, rename_exclusive, reuse_owned_locks,
                   safe_read,
-                  safe_read_info, safe_read_stream, sync_dir, unique_object)
+                  safe_read_info, safe_read_stream, shared_lock, sync_dir, unique_object)
 from ..source_refs import parse_source_ref
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
@@ -2000,11 +2000,15 @@ class QueueStore:
         seq = self._stored_head(queue)
         if (path_present(self._body_path(queue, seq + 1))
                 or (not seq and path_present(self.root / self._relative(queue, "operation.json")))):
-            # The writer publishes the body before the head. Only on this
-            # ambiguous path, let it finish before diagnosing a lost head.
+            # Recheck while excluding writers. A read-stable caller may already
+            # hold the shared lock; writers can reuse their outer exclusive lock.
             guard = self.root / "locks/queues.lock"
-            with contextlib.suppress(FileNotFoundError), reuse_owned_locks([guard]), lock(guard, create=False):
-                current = self._stored_head(queue)
+            with contextlib.suppress(FileNotFoundError), reuse_owned_locks([guard]):
+                if can_reuse_lock(guard):
+                    current = self._stored_head(queue)
+                else:
+                    with shared_lock(guard, create=False):
+                        current = self._stored_head(queue)
                 if current > seq:
                     return current
             raise Denied("Queue contains data beyond its published head")
