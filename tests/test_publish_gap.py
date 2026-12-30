@@ -586,7 +586,8 @@ class PublishGapTests(Fixture):
                          [head["publication_id"], third["publication_id"]])
 
     def test_truncated_page_work_follows_the_page_not_the_branch(self):
-        receipts, _ = self._bulk_branch_with_gap(250)
+        # Keep the branch above the 105-record work bound without surplus setup writes.
+        receipts, _ = self._bulk_branch_with_gap(130)
         ancestor, head = receipts[-2], receipts[-1]
         self.dispatch(ancestor)
         validated = []
