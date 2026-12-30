@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
-    from support import ScriptDriver
+    from support import ScriptDriver, fill_history
     from test_ci_waits import CiWaitFixture, SHA
     from test_host_records import DECLARATION as PUBLISHER_DECLARATION
     from mizu_development.work_history import history_id
@@ -130,10 +130,13 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         blocked = self.block("long-current-observation")
         current = self.store.transition(blocked["id"], expected_rev=blocked["rev"], status="doing",
                                         actor="worker", wait=self.wait)
-        for index in range(100):
-            current = self.store.transition(current["id"], expected_rev=current["rev"], status="doing",
-                                            actor="worker", wait=self.wait,
-                                            scope=f"observation-revision-{index}")
+        # Seed ordinary history cheaply; only the current row needs the active wait.
+        history = {**current, "wait": None, "blocked_since": None}
+        fill_history(self.store, history, current["rev"] + 101)
+        current = self.store.get(current["id"])
+        current = self.store.transition(current["id"], expected_rev=current["rev"], status="doing",
+                                        actor="worker", wait=self.wait,
+                                        scope="observation-revision-99")
         calls = []
 
         def append(store, event, observation, **kwargs):
