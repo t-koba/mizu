@@ -700,6 +700,11 @@ class ExternalPublicationTests(Fixture):
         self.assertEqual(self.record(published_sha=OTHER_SHA)["branch_parent"],
                          first["publication_id"])
 
+    def _branch_rows(self):
+        pages, _ = Publication.branch_pages(self.root, EvidenceBounds())
+        page = pages[BRANCH]
+        return [next(page), *next(page)[0]]
+
     def _chain_contains(self, chain):
         def contains(ancestor, descendant):
             return ancestor in chain[descendant]
@@ -726,9 +731,9 @@ class ExternalPublicationTests(Fixture):
         applied = Publication.complete_lines(self.root, "/nonexistent",
                                              contains=contains, apply=True)
         self.assertTrue(applied["applied"])
-        paths = [Publication.read_receipt(self.root, receipt["publication_id"])
-                 for receipt in receipts]
-        self.assertEqual([path.get("branch_parent") for path in paths],
+        rows = {row["publication_id"]: row for row in self._branch_rows()}
+        self.assertEqual([rows[receipt["publication_id"]]["branch_parent"]
+                          for receipt in receipts],
                          [None, receipts[0]["publication_id"],
                           receipts[1]["publication_id"]])
         again = Publication.complete_lines(self.root, "/nonexistent",
@@ -748,8 +753,8 @@ class ExternalPublicationTests(Fixture):
                                             contains=self._chain_contains(chain),
                                             apply=True)
         self.assertEqual(report["branches"][0]["line_starts"], 2)
-        self.assertIsNone(Publication.read_receipt(
-            self.root, receipts[2]["publication_id"])["branch_parent"])
+        rows = {row["publication_id"]: row for row in self._branch_rows()}
+        self.assertIsNone(rows[receipts[2]["publication_id"]]["branch_parent"])
 
     def test_complete_lines_reports_a_conflicting_assertion_without_blocking(self):
         receipts, contains = self._three(
@@ -784,13 +789,11 @@ class ExternalPublicationTests(Fixture):
                                             apply=True)
         self.assertEqual(report["conflicts"], [])
         self.assertTrue(report["applied"])
-        self.assertIsNone(Publication.read_receipt(
-            self.root, second["publication_id"])["branch_parent"])
-        self.assertEqual(Publication.read_receipt(
-            self.root, third["publication_id"])["branch_parent"],
-            second["publication_id"])
-        self.assertIsNone(Publication.read_receipt(
-            self.root, first["publication_id"])["branch_parent"])
+        by_id = {row["publication_id"]: row for row in self._branch_rows()}
+        self.assertIsNone(by_id[first["publication_id"]]["branch_parent"])
+        self.assertIsNone(by_id[second["publication_id"]]["branch_parent"])
+        self.assertEqual(by_id[third["publication_id"]]["branch_parent"],
+                         second["publication_id"])
 
     def test_complete_lines_stops_when_recorded_order_contradicts_ancestry(self):
         chain = {"a" * 40: set(), "b" * 40: {"a" * 40}}
