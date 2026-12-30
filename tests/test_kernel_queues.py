@@ -1095,8 +1095,8 @@ class QueueStoreTests(unittest.TestCase):
                 self.store.refs(reply["id"], "from", "role:alpha", now=LATER, **options)
 
     def test_pages_are_bounded_and_paged(self):
-        for index in range(PAGE_MAX + 3):
-            self.store.append("notes", {"n": index}, "host", now=NOW)
+        seed_messages(self.root, "notes", 1, PAGE_MAX + 3,
+                      author="host", body=lambda seq: {"n": seq})
         first = self.store.read("notes", "role:alpha", limit=PAGE_MAX, now=LATER)
         self.assertEqual((len(first["messages"]), first["next"], first["head"], first["more"]),
                          (PAGE_MAX, PAGE_MAX, PAGE_MAX + 3, True))
