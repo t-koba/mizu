@@ -424,11 +424,13 @@ class CiHeadStateTests(Fixture):
 
     def test_large_history_reports_head_and_marks_unobserved_request_outcome(self):
         older = []
-        for index in range(101):
-            receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
-            self.request(OLDER, receipt)
-            older.append(receipt)
-        head = self.receipt(SHA)
+        # This case tests bounded reads, not per-record durability.
+        with patch("os.fsync", lambda fd: None):
+            for index in range(101):
+                receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
+                self.request(OLDER, receipt)
+                older.append(receipt)
+            head = self.receipt(SHA)
         row = self.facts()[0]
         self.assertEqual(row, driver._row("main", SHA))
         self.assertTrue(row["no_evidence"])
