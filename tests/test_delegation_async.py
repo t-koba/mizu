@@ -45,7 +45,7 @@ class _Driver:
         self.work(context, prompt, profile)
         if context.finished is None:
             seal = {'summary': 'Child sealed'} if context.role.name != 'worker' else {
-                'outcome': 'wait', 'summary': 'Parent sealed', 'state': 'done'}
+                'outcome': 'wait', 'summary': 'Parent sealed', 'state': 'done', 'wait_seconds': 1}
             context.handle('finish', seal)
         return {'requests': context.request_count, 'profile': profile or context.role.profile}
 
@@ -634,7 +634,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
             self.assertNotIn('execution', retry)
             # The parent cannot finish while the failed handback holds the tree.
             with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
-                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'cannot seal', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'cannot seal', 'state': 'x', 'wait_seconds': 1})
 
         with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
             self.run_parent(work)
