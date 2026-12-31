@@ -31,7 +31,7 @@ QUEUES = {
                 "schema": ACK_SCHEMA},
     "thread": {"write": ["host"], "read": [ACTOR, "host"]},
 }
-FINISH = {"outcome": "wait", "summary": "Handled a result", "state": "Next: check new results."}
+FINISH = {"outcome": "wait", "summary": "Handled a result", "state": "Next: check new results.", "wait_seconds": 1}
 
 
 def token(message, role="worker"):
@@ -255,6 +255,8 @@ class MessageAckTests(Fixture):
                 def act(ctx, *_):
                     read = ctx.handle("message_read", {"id": src["id"]})
                     args = dict(FINISH, ack_events=[read["ack_token"]])
+                    if mode in ("blocked", "join"):
+                        args.pop("wait_seconds")
                     if mode == "blocked":
                         args["outcome"] = "blocked"
                     if mode == "join":
