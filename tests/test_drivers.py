@@ -797,7 +797,8 @@ class SyntheticEngineTests(Fixture):
         ctx = self.context('worker')
         ctx.handle('_hello', {})
         ctx.handle('_budget', {'sequence': 1})
-        ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'One observed result',
+        ctx.handle('finish', {'outcome': 'wait', 'wait_seconds': 1,
+                              'next_step': 'Continue the work', 'summary': 'One observed result',
                               'state': 'Next step is explicit.'})
         settings = effective(self.config, ctx.role, profile)
         model = self.config.model(profile)

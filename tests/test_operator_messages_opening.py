@@ -257,7 +257,8 @@ class OperatorMessagesTests(OperatorMessagesFixture):
             profile = ctx.role.profile
             path, _ = session_record(ctx, profile, effective(self.config, ctx.role, profile))
             save_session(path, 'one', {})
-            ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work',
+            ctx.handle('finish', {'outcome': 'wait', 'wait_seconds': 1,
+                                  'next_step': 'Continue the work',
                                   'summary': 'Read the opening', 'state': 'Ready'})
 
         driver = Driver(finish)
@@ -309,7 +310,8 @@ class OperatorMessagesTests(OperatorMessagesFixture):
         role_decision = "Role decision: defer refactoring until the compatibility test exists."
 
         def finish(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "A temporary role decision",
+            ctx.handle("finish", {"outcome": "wait", "wait_seconds": 1,
+                                   "next_step": "Continue the work", "summary": "A temporary role decision",
                                    "state": role_decision})
 
         Engine(self.config, driver=ScriptDriver(finish)).run(self.project, "worker")
