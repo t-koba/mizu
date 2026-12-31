@@ -27,11 +27,10 @@ class PreviousStateLifecycleTests(Fixture):
 
     def run_with_note(self, note, next_step=None):
         def work(ctx, *_):
-            finish = {"outcome": "wait", "summary": "Parser done", "state": note}
+            finish = {"outcome": "wait", "summary": "Parser done", "state": note,
+                      "wait_seconds": 60}
             if next_step is not None:
                 finish["next_step"] = next_step
-            else:
-                finish["wait_seconds"] = 60
             ctx.handle("finish", finish)
 
         capture = Capture(work)

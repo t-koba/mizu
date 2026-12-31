@@ -191,7 +191,7 @@ class EventWakesGateTests(Fixture):
         def finish_wait(ctx, *_):
             ctx.handle("finish", {"outcome": "wait", "summary": "Handled the queue event",
                                   "state": "Now: waiting for another event",
-                                  "ack_events": [], "next_step": "Continue the work"})
+                                  "ack_events": [], "next_step": "Continue the work", "wait_seconds": 1})
         engine = Engine(self.config, driver=ScriptDriver(finish_wait))
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"], "completed")
         ctx = engine.driver.calls[-1][0]

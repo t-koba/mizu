@@ -799,7 +799,8 @@ class PolicyTests(Fixture):
                 # turn's 10 input + 2 output cumulative session counters.
                 reported_usage = dispatch_delta
                 ctx.handle("finish", {"outcome": "wait", "summary": "sealed",
-                                       "state": "done", "next_step": "Continue the work"})
+                                       "state": "done", "next_step": "Continue the work",
+                                       "wait_seconds": 1})
                 finish_called = True
             ctx.handle("_request_done", {"sequence": 1})
             reported = {"durable_result": True, "status": "done",
@@ -992,7 +993,8 @@ class EngineRetryTests(Fixture):
         ctx.handle("_request_done", {"sequence": 1})
         ctx.handle("finish", {"outcome": "wait", "summary": "retry succeeded",
                                "state": "Keep the recorded work.",
-                               "next_step": "Continue from the saved work."})
+                               "next_step": "Continue from the saved work.",
+                               "wait_seconds": 1})
         return {"engine": "pi-durable", "requests": 1, "usage": []}
 
     def test_delta_opening_same_candidate_retry_reuses_real_submission(self):
@@ -1275,7 +1277,7 @@ class AuthPathTests(Fixture):
         context = self.context(spend_from=self.context())
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
-        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work", "wait_seconds": 1})
         reported = {"durable_result": True, "status": "done", "finish_called": True,
                     "requests": 1, "usage": {"input": 1, "output": 1}}
         # Real launcher process and pipe cleanup, synthetic provider result.
@@ -1318,7 +1320,7 @@ class AuthPathTests(Fixture):
         context = self.context()
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
-        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work", "wait_seconds": 1})
         reported = {"durable_result": True, "status": "done", "finish_called": True,
                     "requests": 1, "usage": {"input": 1, "output": 1}}
         fake = types.SimpleNamespace(reason="exited", exit_code=0,
