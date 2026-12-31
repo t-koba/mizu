@@ -453,6 +453,14 @@ def _preview_text(body) -> tuple[str | None, bool]:
         raise Denied("Unserializable operator message body") from exc
 
 
+def latest_replies(project, role_name: str, message_ids) -> dict[str, str | dict | None]:
+    """Latest readable direct reply IDs, without bodies or delivery reads."""
+    rows = project.kernel_queues.latest_referrers(message_ids, principal(role_name))
+    return {target: (row["id"] if isinstance(row, dict) and isinstance(row.get("id"), str)
+                     else None if row is None else {"unavailable": True})
+            for target, row in rows.items()}
+
+
 def operator_messages(project, role_name: str, *, exclude_ids=()) -> list[dict]:
     """Project current operator messages not already stated in pending queues.
 

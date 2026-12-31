@@ -445,31 +445,12 @@ class _ReferencesSource:
         if not isinstance(target, str) or _HEX32.fullmatch(target) is None:
             raise Denied("Reference join target must be a message id")
         try:
-            entries = self.store._refs_to(target)
+            rows = self.store._reference_rows(target, self.actor)
         except Denied:
             raise
         except Exception as exc:
             raise Denied("Corrupt reference index") from exc
-        rows = []
-        seen_ids: dict[str, tuple[str, int]] = {}
-        seen_slots: dict[tuple[str, int], str] = {}
-        for entry in entries:
-            queue = entry["queue"]
-            declaration = self.store._decl(queue)
-            if not allows(declaration.read, self.actor):
-                continue
-            message_id, seq, author = entry["id"], entry["seq"], entry["author"]
-            slot = (queue, seq)
-            if message_id in seen_ids or slot in seen_slots:
-                if seen_ids.get(message_id) == slot and seen_slots.get(slot) == message_id:
-                    raise Denied("Duplicate reference pointer")
-                raise Denied("Conflicting reference pointer")
-            seen_ids[message_id], seen_slots[slot] = slot, message_id
-            row = {"to_id": target, "from_id": message_id, "from_queue": queue,
-                   "from_seq": seq, "author": author}
-            if engine.lookup_predicate_matches(predicate, row):
-                rows.append(row)
-        return iter(rows)
+        return iter(row for row in rows if engine.lookup_predicate_matches(predicate, row))
 
 
 def _explicit_delivery_principals(predicate: tuple | None) -> frozenset[str] | None:

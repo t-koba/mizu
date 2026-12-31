@@ -274,6 +274,13 @@ def opening_rows():
     return OPENING_ROWS
 
 
+def message_origin_facts(context, origins):
+    """Development-owned work-item facts for message opening annotations."""
+    from .work_review import message_origin_facts as project
+
+    return project(context, origins)
+
+
 def opening_facts(context, *, requester=False):
     """Deployment opening capture for host prompt projection."""
     from .ci_opening import opening

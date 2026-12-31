@@ -122,6 +122,83 @@ def known(work, item_id):
             view = _rebuild(work, work.change_head())
         return item_id in view["items"] or item_id in view["replayed"]
 
+def origin_facts(work, origins, *, role_name=None):
+    """Exact-origin work summary over the current view and counted terminal index.
+
+    Returns one ``{total, latest}`` row per requested origin. Open, doing and
+    blocked items use the same role visibility as open-work pages; terminal
+    items follow the closed-page read grant. The latest item follows
+    closed-page ordering: newest ``updated_at``, then ascending ID. Active
+    items are inspected once; terminal matches use existing counted origin
+    ranges (one candidate per status).
+    A damaged terminal index falls back to the same validating replay as a
+    closed page. No prompt body, reason or work history is exposed here.
+    """
+    if isinstance(origins, (str, bytes)) or not isinstance(origins, (list, tuple, set, frozenset)):
+        raise Denied("work-item origins must be a finite sequence")
+    wanted = set(origins)
+    for origin in wanted:
+        creation.validate_origin(origin)
+        if origin is None:
+            raise Denied("work-item origin lookup needs exact text")
+    if not wanted:
+        return {}
+    view = _current(work)
+
+    def build(active, terminal_index=None, terminal_entries=None):
+        facts = {origin: {"total": 0, "latest": None} for origin in wanted}
+
+        def consider(origin, item):
+            if item.get("status") in lifecycle.TERMINALS:
+                work_rows.closed_row(item)
+            current = facts[origin]["latest"]
+            key = (work_rows.timestamp_order(item["updated_at"]),
+                   -int(item["id"][3:], 16))
+            if current is None or key > (
+                    work_rows.timestamp_order(current["updated_at"]),
+                    -int(current["id"][3:], 16)):
+                facts[origin]["latest"] = item
+
+        for entry in active.values():
+            item = json.loads(entry[_RECORD])
+            origin = item.get("origin")
+            if (origin in facts and waits.visible_to_role(item, role_name)):
+                facts[origin]["total"] += 1
+                consider(origin, item)
+
+        if terminal_entries is not None:
+            for entry in terminal_entries.values():
+                item = json.loads(entry[_RECORD])
+                origin = item.get("origin")
+                if origin in facts:
+                    facts[origin]["total"] += 1
+                    consider(origin, item)
+        else:
+            for origin in wanted:
+                for status in sorted(lifecycle.TERMINALS):
+                    prefix = [2, origin, status]
+                    total, keys = terminal_index.page(prefix, prefix + [float("inf")], 1)
+                    facts[origin]["total"] += total
+                    if keys:
+                        consider(origin, terminal_index.record(keys[0]))
+        return {origin: {
+            "total": row["total"],
+            "latest": (None if row["latest"] is None else {
+                "id": row["latest"]["id"], "status": row["latest"]["status"]}),
+        } for origin, row in facts.items()}
+
+    if "replayed" in view:
+        return build(view["items"], terminal_entries=view["replayed"])
+    try:
+        with closed_index.archive(work.root / TERMINAL, view["terminal_digest"]) as index:
+            return build(view["items"], terminal_index=index)
+    except Unfoldable:
+        rebuilt = _rebuild(work, work.change_head())
+        if "replayed" not in rebuilt:
+            raise Denied("Work origin index is unavailable") from None
+        return build(rebuilt["items"], terminal_entries=rebuilt["replayed"])
+
+
 def current_details(work, item_id):
     """Return one current item and its hold ages from the exact derived view."""
     if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:

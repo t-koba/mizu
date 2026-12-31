@@ -62,7 +62,8 @@ def _changes(value, page, old, bodies, view, details):
             # A fitted full body already supplied every byte of its preview.
             # Queue, author, sequence and ID bind the immutable message.
             seen = ('body_preview' in item and key in bodies and
-                    bodies[key] == digest(canonical([author, item.get('seq')])))
+                    bodies[key] == digest(canonical([author, item.get('seq'),
+                                                     item.get('handling')])))
             if seen or page[key] == old.get(key):
                 repeated += len(_encoded(item))
             else:
@@ -117,7 +118,8 @@ def project(context, driver, directory, decoded, prompt, *, pinned, row_views):
                     for row in (message, *message.get('refers', [])):
                         if 'body' in row:
                             key = row['queue'] + '/' + row['id']
-                            page[key] = digest(canonical([row['author'], row['seq']]))
+                            page[key] = digest(canonical([row['author'], row['seq'],
+                                                          row.get('handling')]))
         shown, repeated = ((value, 0) if delivery else
                            _changes(value, page, old, prior.get('queues', {}),
                                     row_views.get(name), details.get(name, {})))

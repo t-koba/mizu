@@ -26,6 +26,8 @@ from mizu.runtime import Engine
 from mizu_development.creation import make_seed
 from mizu_development import closed_pages
 
+NO_HANDLING = {"latest_reply": None, "work_item": None, "work_items": 0}
+
 QUEUES = {
     "notes": {
         "write": ["role:*", "operator", "host"],
@@ -443,7 +445,8 @@ class QueueFactsTests(QueueFixture):
         references = [ref for message in notes for ref in message.get("refers", [])]
         self.assertEqual(len(references), 2)
         self.assertTrue(all(ref == {"id": target["id"],
-                                   "body_omitted": "previously_delivered"}
+                                   "body_omitted": "previously_delivered",
+                                   "handling": NO_HANDLING}
                             for ref in references))
         self.assertTrue(all(message["refs"] == [target["id"]] for message in notes))
         self.assertTrue(store.delivered("answers", target["seq"], "role:worker"))
@@ -471,7 +474,8 @@ class QueueFactsTests(QueueFixture):
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         note = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"][0]
         self.assertEqual(note["body"], {"title": "reply"})
-        self.assertEqual(note["refers"], [{"id": target["id"], "body_omitted": "budget"}])
+        self.assertEqual(note["refers"], [{"id": target["id"], "body_omitted": "budget",
+                                           "handling": NO_HANDLING}])
         # The pending message itself is handed over and credited; the omitted
         # context keeps its exact id and is not credited until it is read.
         self.assertTrue(store.delivered("notes", reply["seq"], "role:worker"))
@@ -500,7 +504,8 @@ class QueueFactsTests(QueueFixture):
         notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
         self.assertEqual([message["body"]["title"] for message in notes], ["original", "reply"])
         self.assertEqual(notes[1]["refers"],
-                         [{"id": original["id"], "body_omitted": "already_in_opening"}])
+                         [{"id": original["id"], "body_omitted": "already_in_opening",
+                           "handling": NO_HANDLING}])
         self.assertEqual(notes[0]["body"]["title"], "original")
         self.assertTrue(store.delivered("notes", original["seq"], "role:worker"))
         self.assertTrue(store.delivered("notes", reply["seq"], "role:worker"))
@@ -561,7 +566,8 @@ class QueueFactsTests(QueueFixture):
         # The selected row is already serialized, so its exact id keeps the
         # stub; the unexamined sibling only remains named in refs.
         self.assertEqual(notes[1]["refers"],
-                         [{"id": original["id"], "body_omitted": "already_in_opening"}])
+                         [{"id": original["id"], "body_omitted": "already_in_opening",
+                           "handling": NO_HANDLING}])
         self.assertFalse(store.delivered("answers", unseen["seq"], "role:worker"))
         self.assertTrue(store.delivered("notes", original["seq"], "role:worker"))
         self.assertTrue(store.delivered("notes", reply["seq"], "role:worker"))
@@ -613,7 +619,8 @@ class QueueFactsTests(QueueFixture):
         # The later parent's stub is truthful: the body it names is in this
         # same opening, so it is neither truncated nor repeated.
         self.assertEqual(notes[1]["refers"],
-                         [{"id": first["id"], "body_omitted": "already_in_opening"}])
+                         [{"id": first["id"], "body_omitted": "already_in_opening",
+                           "handling": NO_HANDLING}])
         self.assertNotIn("refers_truncated", notes[1])
         embedded = [ref for message in notes for ref in message.get("refers", []) if "body" in ref]
         self.assertEqual(len(embedded), 1)

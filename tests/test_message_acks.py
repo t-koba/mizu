@@ -164,7 +164,9 @@ class MessageAckTests(Fixture):
             rows = {row["queue"]: row["messages"] for row in prompt["queues"]}
             self.assertNotIn("source", rows)
             nested = rows["thread"][0]["refers"][0]
-            self.assertEqual(nested, {"id": src["id"], "body_omitted": "previously_delivered"})
+            self.assertEqual(nested, {"id": src["id"], "body_omitted": "previously_delivered",
+                                      "handling": {"latest_reply": None, "work_item": None,
+                                                   "work_items": 0}})
             unselected = self.seed("Not handled")
             self.assertEqual(ctx.handle("message_read", {"id": unselected["id"]})["ack_token"], token(unselected))
             read = ctx.handle("message_read", {"id": src["id"]})

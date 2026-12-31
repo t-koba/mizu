@@ -48,6 +48,107 @@ class OperatorMessagesTests(OperatorMessagesFixture):
                 return [m["id"] for m in row["messages"]]
         return []
 
+    def test_opening_reports_latest_reply_and_exact_origin_work(self):
+        queues = {
+            **QUEUES,
+            "responses": {"write": ["role:*"], "read": ["role:*"]},
+        }
+        queues["notes"] = {**QUEUES["notes"], "read": ["role:*", "operator"]}
+        from mizu_development.work_history import _HISTORY_DECL
+        declared = dict(parse_queues(queues))
+        declared["work_history"] = _HISTORY_DECL
+        self.config = dataclasses.replace(self.config, queues=declared)
+        self.project = Project(self.config, self.project.name)
+
+        source = self.write("notes", "operator statement")
+        first_reply = self.write("notes", "first response", actor="role:worker",
+                                 refs=[source["id"]])
+        latest_reply = self.write("responses", "follow-up", actor="role:worker",
+                                  refs=[source["id"]])
+        # A later reply by another role does not replace this role's latest.
+        other_reply = self.write("responses", "other role", actor="role:searcher",
+                                 refs=[source["id"]])
+        store = self.project.kernel_queues
+        delivered_before = store.delivered("responses", latest_reply["seq"], "role:worker")
+        self.assertEqual(store.latest_referrers([source["id"]], "role:worker")[source["id"]],
+                         {"id": latest_reply["id"], "queue": "responses",
+                          "seq": latest_reply["seq"]})
+        self.assertEqual(store.delivered("responses", latest_reply["seq"], "role:worker"),
+                         delivered_before)
+
+        open_item = self.project.work_items.create(
+            idempotency_key="message-open", title="Handle operator statement",
+            origin=source["id"], actor="worker")["record"]["work_item"]
+        closed_source = self.write("notes", "completed statement")
+        empty_source = self.write("notes", "nothing done yet")
+        closed_item = self.project.work_items.create(
+            idempotency_key="message-closed", title="Completed response",
+            origin=closed_source["id"], actor="worker")["record"]["work_item"]
+        self.project.work_items.transition(
+            closed_item["id"], expected_rev=1, status="dropped", reason="Already handled",
+            actor="worker")
+        self.project.work_items.create(
+            idempotency_key="message-near-match", title="Unrelated origin",
+            origin=closed_source["id"] + "x", actor="worker")
+
+        context = self.context("worker")
+        context.queues = queue_facts.opening(self.project, "worker")
+        prompt = json.loads(unit_prompts.prompt_for(context))
+        queued_source = next(
+            message for row in prompt["queues"] for message in row.get("messages", [])
+            if message["id"] == source["id"])
+        self.assertEqual(queued_source["handling"], {
+            "latest_reply": latest_reply["id"],
+            "work_item": {"id": open_item["id"], "status": "open"},
+            "work_items": 1,
+        })
+        embedded_source = next(
+            reference for row in prompt["queues"] for message in row.get("messages", [])
+            if message["id"] == other_reply["id"] for reference in message.get("refers", [])
+            if reference["id"] == source["id"])
+        self.assertEqual(embedded_source["handling"], queued_source["handling"])
+        queued_closed = next(
+            message for row in prompt["queues"] for message in row.get("messages", [])
+            if message["id"] == closed_source["id"])
+        self.assertEqual(queued_closed["handling"], {
+            "latest_reply": None,
+            "work_item": {"id": closed_item["id"], "status": "dropped"},
+            "work_items": 1,
+        })
+        queued_empty = next(
+            message for row in prompt["queues"] for message in row.get("messages", [])
+            if message["id"] == empty_source["id"])
+        self.assertEqual(queued_empty["handling"], {
+            "latest_reply": None, "work_item": None, "work_items": 0,
+        })
+
+        # Once the source body is delivered, its supplemental operator preview
+        # carries the same handling facts without consuming another delivery.
+        store.record_delivery("notes", source["seq"], "role:worker", "prior", handed=True)
+        preview_context = self.context("worker")
+        preview_context.queues = queue_facts.opening(self.project, "worker")
+        preview = json.loads(unit_prompts.prompt_for(preview_context))
+        operator_source = next(
+            message for row in preview["operator_messages"] for message in row["messages"]
+            if message["id"] == source["id"])
+        self.assertEqual(operator_source["handling"]["latest_reply"], latest_reply["id"])
+        self.assertEqual(operator_source["handling"]["work_item"]["id"], open_item["id"])
+        self.assertEqual(store.delivered("responses", latest_reply["seq"], "role:worker"),
+                         delivered_before)
+        self.assertNotEqual(first_reply["id"], latest_reply["id"])
+
+        restricted = self.context("worker")
+        restricted.role = dataclasses.replace(
+            restricted.role,
+            capabilities=tuple(cap for cap in restricted.role.capabilities
+                               if cap != "work_items_read"))
+        restricted.queues = queue_facts.opening(self.project, "worker")
+        restricted_prompt = json.loads(unit_prompts.prompt_for(restricted))
+        hidden = next(message for row in restricted_prompt["operator_messages"]
+                      for message in row["messages"] if message["id"] == source["id"])
+        self.assertEqual(hidden["handling"]["work_item"], {"unavailable": True})
+        self.assertIsNone(hidden["handling"]["work_items"])
+
     def test_delivered_operator_message_remains_visible(self):
         first = self.write("notes", "hello")
         worker = "role:worker"
@@ -192,8 +293,14 @@ class OperatorMessagesTests(OperatorMessagesFixture):
         driver.identity = None  # compaction or interrupted submission
         self.assertEqual(self.ids(opening()['operator_messages'], 'notes'), [keep])
         pending = self.write('notes', 'pending')
-        self.assertIn(pending['id'], self.ids(opening()['queues'], 'notes'))
-        self.assertNotIn('pending', json.dumps(opening().get('operator_messages', [])))
+        first_view = opening()
+        self.assertIn(pending['id'], self.ids(first_view['queues'], 'notes'))
+        self.assertNotIn('pending', json.dumps(first_view.get('operator_messages', [])))
+        reply = self.write('notes', 'answered', actor='role:worker', refs=[pending['id']])
+        changed_handling = opening()
+        preview = next(message for row in changed_handling['operator_messages']
+                       for message in row['messages'] if message['id'] == pending['id'])
+        self.assertEqual(preview['handling']['latest_reply'], reply['id'])
 
     def test_operator_provenance_survives_repeated_reopen_and_rotation(self):
         message = self.write("notes", "Operator statement: preserve the public API.")

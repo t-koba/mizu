@@ -2356,6 +2356,23 @@ class QueueStore:
             raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
         self._grant(source["queue"], actor, write=False)
 
+    def _reference_rows(self, ref_id: str, actor: str) -> list[dict]:
+        """Authorized, bounded incoming reference metadata in append order."""
+        ids, slots, rows = {}, {}, []
+        for entry in self._refs_to(ref_id):
+            name, seq, referrer = entry["queue"], entry["seq"], entry["id"]
+            if not allows(self._decl(name).read, actor):
+                continue
+            slot = (name, seq)
+            if referrer in ids or slot in slots:
+                if ids.get(referrer) == slot and slots.get(slot) == referrer:
+                    raise Denied("Duplicate reference pointer")
+                raise Denied("Conflicting reference pointer")
+            ids[referrer], slots[slot] = slot, referrer
+            rows.append({"to_id": ref_id, "from_id": referrer, "from_queue": name,
+                         "from_seq": seq, "author": entry["author"]})
+        return rows
+
     def _referrer_entries(self, ref_id: str) -> list[tuple[str, str, int, str]]:
         """Validate the bounded index against its live message bodies."""
         ids, slots, entries = set(), set(), []
@@ -2406,6 +2423,8 @@ class QueueStore:
             return None
         if len(entries) >= MAX_REFS:
             raise Denied("Reference index is full")
+        # The queue lock serializes appends; array order is this target's
+        # retained append order, which a pointer removal preserves.
         entries.append(pointer)
         return entries
 
@@ -3647,6 +3666,37 @@ class QueueStore:
                         "size_refused": False, "due": None}
             return {"record": view,
                     "record_bytes": len(raw), "size_refused": False, "due": due}
+
+    def latest_referrers(self, ids, actor: str) -> dict[str, dict | None]:
+        """Return the latest readable direct referrer authored by ``actor`` per target.
+
+        ``ids`` is a finite sequence of exact message IDs. Incoming pointers
+        are capped at ``MAX_REFS`` per target and retain serialized append
+        order; removing a pointer preserves the order of the rest. A result
+        contains only ``id``, ``queue`` and ``seq`` and reads no reply body or
+        delivery state. The target and every returned candidate use ordinary
+        read grants. Unreadable or inconsistent individual targets return an
+        unavailable marker; a lock or batch failure refuses the call.
+        """
+        actor = self._actor(actor)
+        if not isinstance(ids, (list, tuple)) or any(
+                not isinstance(item, str) or not _ID.fullmatch(item) for item in ids):
+            raise Denied("reference targets must be a sequence of message IDs")
+        stamp = _instant(clock(), "now")
+        result = {}
+        with self._locked():
+            for target in dict.fromkeys(ids):
+                try:
+                    target_id, _, _ = self._readable_pointer(target, actor, stamp)
+                    latest = None
+                    for row in self._reference_rows(target_id, actor):
+                        if row["author"] == actor:
+                            latest = {"id": row["from_id"], "queue": row["from_queue"],
+                                      "seq": row["from_seq"]}
+                    result[target_id] = latest
+                except (Denied, OSError, ValueError, TypeError, KeyError, RecursionError):
+                    result[target] = {"unavailable": True}
+        return result
 
     def refs(self, id: str, direction: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
              unit=None, now=None, new_deliveries=None, before_delivery=None) -> dict:

@@ -720,16 +720,29 @@ pending `queues` rows with current operator-authored messages not already shown
 there. This avoids duplicating a pending message while keeping delivered
 operator messages reachable. Preview text is original queue data: the author
 label and projection grant no tool capability or policy authority. Each queue
-row identifies the `operator` author;
-each entry carries a stable `id`/`seq` and a `body_preview` of at most 2048 UTF-8
-bytes or an exact-ID omission reason. A zero opening count leaves rows out but
-still carries an exact query when matching rows exist. Metadata-only query pages
-select current rows; due
-bodies are fetched through the existing authorized, non-consuming `peek_ref`
-path. Record bytes read and preview UTF-8 bytes each follow
-`queue_opening_ref_bytes` in separate aggregates. Over-budget and malformed
-bodies stay as exact-ID `budget` or `unreadable` stubs; delayed bodies remain
-withheld. Removed, pruned and replaced rows do not appear.
+row identifies the `operator` author; each entry carries a stable `id`/`seq`
+and a `body_preview` of at most 2048 UTF-8 bytes or an exact-ID omission reason.
+A zero opening count leaves rows out but still carries an exact query when
+matching rows exist. Metadata-only query pages select current rows; due bodies
+are fetched through the existing authorized, non-consuming `peek_ref` path.
+Record bytes read and preview UTF-8 bytes each follow `queue_opening_ref_bytes`
+in separate aggregates. Over-budget and malformed bodies stay as exact-ID
+`budget` or `unreadable` stubs; delayed bodies remain withheld. Removed,
+pruned and replaced rows do not appear.
+
+Every message row shown in pending `queues`, embedded `refers`, or
+`operator_messages` carries a `handling` projection. `latest_reply` is the ID
+of the latest readable message by the current role that directly references
+that message, or `null`; it follows the serialized order of the bounded
+incoming-reference index and includes no reply body or delivery credit.
+`work_item` is the latest visible work item whose origin exactly equals the
+message ID, with its ID and status; `work_items` is the exact visible match
+count. A `{"unavailable": true}` value means the relevant read or evidence
+could not be established, while `null`/zero means no matching retained or
+visible fact. These are recorded relationships, not semantic verdicts: the
+role still decides whether another reply is warranted. The projection is part
+of each row's delta fingerprint, so changed handling is sent even when an
+unchanged preview body was previously seen.
 
 Incomplete pages carry their exact `query` and opaque `next` continuation for
 `queue_query`, with `pending`/`more`/`count`; complete pages need only the stable

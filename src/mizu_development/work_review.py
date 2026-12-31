@@ -2,12 +2,29 @@
 from __future__ import annotations
 
 from mizu import prompt_sections
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
-from . import open_pages, waits, work_rows
+from . import closed_index, open_pages, waits, work_current_view, work_rows
 from .driver_config import WORK_CAPABILITIES
 from .work_queue_store import QueueWorkStore
+
+
+def message_origin_facts(context, origins):
+    """Read exact-origin summaries only under the role's work-item read grant.
+
+    The result exposes the newest visible matching item and exact visible
+    count. Unavailable access or evidence returns ``None`` rather than a false
+    empty result; callers keep that distinction in the opening.
+    """
+    if "work_items_read" not in getattr(context.role, "capabilities", ()):
+        return None
+    store = QueueWorkStore(context.project)
+    try:
+        return work_current_view.origin_facts(store, origins, role_name=context.role.name)
+    except (Busy, Denied, LimitExceeded, closed_index.Unfoldable, OSError, ValueError,
+            TypeError, KeyError, RecursionError):
+        return None
 
 
 def plan_eligible(store, role, item_id, snapshot) -> bool:
