@@ -340,7 +340,7 @@ class QueueFactsTests(QueueFixture):
         self.project = Project(config, self.project.name)
         self.write("unseen")
         driver = ScriptDriver(lambda ctx, prompt, profile=None: ctx.handle(
-            "finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next."}))
+            "finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next.", "wait_seconds": 1}))
 
         def fail_setup(*args, **kwargs):
             raise OSError("synthetic pre-handoff setup failure")
@@ -469,7 +469,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 1})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         note = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"][0]
@@ -605,7 +605,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 1})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
