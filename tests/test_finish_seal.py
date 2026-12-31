@@ -214,7 +214,7 @@ class FinishSealTests(Fixture):
                         context.handle("read", {"path": "app.py"})
                     with self_case.assertRaises(Denied):
                         context.handle("_engine_tool", {"name": "native", "invocation_id": "sdk-native"})
-                    with self_case.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse"):
+                    with self_case.assertRaisesRegex(Denied, "bare_wait=refuse"):
                         context.handle("finish", {k: v for k, v in FINISH.items() if k != "wait_seconds"})
                     context.handle("finish", FINISH)
                 context.handle("_request_done", {"sequence": 1})

@@ -658,10 +658,11 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "verify", "fetch"
 # Cross-run fetch/probe replay (default "own"): "any" replays exact receipts
 # retained by other runs of this project, addressed by full run and receipt_id.
 # fetch_receipt_sources = "own"
-# Bare-wait policy for known actionable work (default "refuse"); "allow"
-# permits parking only with a complete inventory and an independent wake owner.
-# Unknown inventory and pending publication/CI evidence still refuse.
-# ready_work_bare_wait = "refuse"
+# Bare-wait policy for writers with work-item transition authority (default
+# "refuse"): "allow" permits a check-free, untimed wait regardless of the
+# complete inventory contents. Unknown inventory and pending publication/CI
+# evidence still refuse. Configure only when independent wakes suffice.
+# bare_wait = "refuse"
 # Allowed work-item wait kinds for work_items_transition (optional subset of
 # code_change, snapshot_identity, object_resolved, ci, publication_ci,
 # proposal_merged, queue_reply; unset allows every supported kind). Unknown

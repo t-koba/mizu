@@ -104,7 +104,7 @@ class ReadyWorkTests(Fixture):
 
     def test_successful_wait_does_not_re_admit_held_work(self):
         role = self.config.roles["worker"]
-        self.config.roles["worker"] = dataclasses.replace(role, ready_work_bare_wait="allow")
+        self.config.roles["worker"] = dataclasses.replace(role, bare_wait="allow")
         self.item("wait-doing", "doing")
 
         def park(ctx, prompt, profile=None):

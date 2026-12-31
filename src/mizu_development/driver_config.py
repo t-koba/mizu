@@ -29,8 +29,8 @@ def validate_capabilities(name, workspace, capabilities):
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class RoleSettings:
-    #: Policy for a bare wait with known role-actionable work.
-    ready_work_bare_wait: str = "refuse"
+    #: Policy for waits without an explicit check or deadline.
+    bare_wait: str = "refuse"
     #: Allowed work-item wait kinds this role may register on
     #: ``work_items_transition`` (subset of the supported wait kinds).
     #: None (absent) allows every supported kind; an explicit list narrows
@@ -44,10 +44,10 @@ ROLE_KEYS = frozenset(field.name for field in dataclasses.fields(RoleSettings))
 
 def role_settings(name, role):
     from mizu.config import string, strings
-    bare = string(role.get("ready_work_bare_wait", RoleSettings.ready_work_bare_wait),
-                  f"roles.{name}.ready_work_bare_wait")
+    bare = string(role.get("bare_wait", RoleSettings.bare_wait),
+                  f"roles.{name}.bare_wait")
     if bare not in ("refuse", "allow"):
-        raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
+        raise ConfigError(f"roles.{name}.bare_wait must be refuse or allow")
     kinds = None
     if "allowed_wait_kinds" in role:
         from .waits import KINDS
@@ -55,7 +55,7 @@ def role_settings(name, role):
         kinds = strings(role["allowed_wait_kinds"], path)
         if not kinds or len(set(kinds)) != len(kinds) or any(kind not in KINDS for kind in kinds):
             raise ConfigError(f"{path} must contain one or more unique supported wait kinds")
-    return RoleSettings(ready_work_bare_wait=bare, allowed_wait_kinds=kinds)
+    return RoleSettings(bare_wait=bare, allowed_wait_kinds=kinds)
 
 
 @dataclasses.dataclass(frozen=True)

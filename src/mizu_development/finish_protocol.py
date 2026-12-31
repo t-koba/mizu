@@ -98,10 +98,15 @@ def _parking_contract(config, role, can_wait) -> str:
     policy = bare_wait_policy(parking_role(config, role)) if can_wait else None
     if policy is None:
         return receipts
-    requirement = "complete" if policy == "allow" else "complete and empty (including unheld items)"
-    return (f"Bare wait requires a {requirement} ready inventory, no approved publication "
-            "awaiting harvest and complete terminal evidence for dispatched CI on this code. "
-            "A bare wait specifies neither a deadline nor a check.\n\n" + receipts)
+    policy_fact = (
+        "permits a wait with no explicit check or deadline whether the complete ready inventory "
+        "is empty or contains items" if policy == "allow" else
+        "refuses a wait with no explicit check or deadline, even with an empty ready inventory")
+    return (f"Bare writer wait policy: bare_wait={policy} {policy_fact}. A complete ready "
+            "inventory is still required; unknown or incomplete inventory, an approved "
+            "publication awaiting harvest, or incomplete terminal evidence for dispatched CI "
+            "also refuses bare waiting regardless of policy. These safeguards do not themselves "
+            "authorize waiting.\n\n" + receipts)
 
 
 def contract(config, role, can_wait):

@@ -77,7 +77,7 @@ def manages_work(role) -> bool:
 def bare_wait_policy(role) -> str | None:
     """Only publishers managing work must justify indefinite parking."""
     if manages_work(role) and role.workspace == "write":
-        return "allow" if role.ready_work_bare_wait == "allow" else "refuse"
+        return "allow" if role.bare_wait == "allow" else "refuse"
     return None
 
 

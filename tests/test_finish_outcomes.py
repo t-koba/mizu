@@ -57,17 +57,17 @@ class FinishOutcomeTests(Fixture):
                        "For a writable role, outcome=done requires successful verification."):
             self.assertNotIn(advice, finish["description"])
 
-    def test_ready_work_bare_wait_policy_parses_and_fails_closed(self):
+    def test_bare_wait_policy_parses_and_fails_closed(self):
         original = self.file.read_text()
         header = "[roles.worker]\n"
         for policy in ("refuse", "allow"):
             with self.subTest(policy=policy):
                 self.file.write_text(original.replace(
-                    header, header + f'ready_work_bare_wait = "{policy}"\n', 1))
-                self.assertEqual(load(self.file).roles["worker"].ready_work_bare_wait, policy)
+                    header, header + f'bare_wait = "{policy}"\n', 1))
+                self.assertEqual(load(self.file).roles["worker"].bare_wait, policy)
         self.file.write_text(original.replace(
-            header, header + 'ready_work_bare_wait = "unknown"\n', 1))
-        with self.assertRaisesRegex(ConfigError, "must be refuse or allow"):
+            header, header + 'bare_wait = "unknown"\n', 1))
+        with self.assertRaisesRegex(ConfigError, r"roles\.worker\.bare_wait must be refuse or allow"):
             load(self.file)
 
     def test_check_wait_fact_and_schema_follow_the_capability(self):
@@ -279,6 +279,9 @@ class BareWaitHandoffTests(Fixture):
 
     def test_bare_wait_parks_for_a_wake_without_a_deadline(self):
         from mizu.runtime import should_run
+        from dataclasses import replace
+        self.config.roles["worker"] = replace(self.config.roles["worker"], bare_wait="allow")
+        self.project.config = self.config
         ctx = self.context("worker")
         result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
                                        "state": "Now: observed."})
@@ -340,7 +343,7 @@ class BareWaitFixture(Fixture):
             caps = (role.capabilities if grant else
                     tuple(c for c in role.capabilities if c != "work_items_transition"))
             roles[name] = dataclasses.replace(
-                role, ready_work_bare_wait=policy, capabilities=caps)
+                role, bare_wait=policy, capabilities=caps)
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
 
@@ -350,7 +353,7 @@ class BareWaitFixture(Fixture):
 
 
 class BareWaitHeldItemsTests(BareWaitFixture):
-    """The default bare-wait policy refuses known ready work and unknown inventories."""
+    """Bare-wait policy applies even to empty inventories; unknown facts fail closed."""
 
     def _doing(self, key="held"):
         item = self.project.work_items.create(
@@ -413,11 +416,12 @@ class BareWaitHeldItemsTests(BareWaitFixture):
             ("refuse", True, "unheld", (0, 1)),
             ("refuse", True, "held_unheld", (1, 1)),
             ("refuse", True, "pending_unheld", (0, 1)),
-            ("refuse", True, "pending", None),
+            ("refuse", True, "pending", (0, 0)),
             ("refuse", True, "blocked", (1, 0)),
-            ("refuse", True, "blocked_shared", None),
-            ("refuse", True, "blocked_ci", None),
-            ("refuse", True, "none", None),
+            ("refuse", True, "blocked_shared", (0, 0)),
+            ("refuse", True, "blocked_ci", (0, 0)),
+            ("refuse", True, "none", (0, 0)),
+            ("allow", True, "none", None),
             ("allow", True, "held_unheld", None),
             ("refuse", False, "held_unheld", None),
         ]
@@ -428,30 +432,34 @@ class BareWaitHeldItemsTests(BareWaitFixture):
                 role = self.config.roles["worker"]
                 manual, _ = finish_definition(role.finish_outcomes, config=self.config, role=role)
                 self.assertNotIn("no finish is refused", manual)
-                self.assertEqual("Bare wait requires" in manual, grant)
-                self.assertEqual("including unheld items" in manual, grant and policy == "refuse")
+                self.assertEqual("Bare writer wait policy:" in manual, grant)
+                self.assertEqual("even with an empty ready inventory" in manual,
+                                 grant and policy == "refuse")
                 self._seed(seed)
                 ctx = self.context("worker")
+                if expected is None:
+                    self.assertEqual(self._bare(ctx), {"sealed": True})
+                    continue
+                refusal = ("bare_wait=refuse with no ready work" if expected == (0, 0) else
+                           f"bare_wait=refuse with {expected[0]} held and {expected[1]} unheld")
                 if seed == "blocked_shared":
                     writers = frozenset({"worker", "other-writer"})
                     with patch("mizu_development.work_queue_store.wait_writer_roles",
                                return_value=writers):
-                        if expected is None:
-                            self.assertEqual(self._bare(ctx), {"sealed": True})
-                        else:
-                            held, unheld = expected
-                            with self.assertRaisesRegex(
-                                    Denied,
-                                    f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
-                                self._bare(ctx)
-                elif expected is None:
-                    self.assertEqual(self._bare(ctx), {"sealed": True})
+                        with self.assertRaisesRegex(Denied, refusal):
+                            self._bare(ctx)
                 else:
-                    held, unheld = expected
-                    with self.assertRaisesRegex(
-                            Denied,
-                            f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
+                    with self.assertRaisesRegex(Denied, refusal):
                         self._bare(ctx)
+
+    def test_ready_work_refusal_names_an_admissible_alternative(self):
+        self._doing("held")
+        with self.assertRaisesRegex(Denied, "bare_wait=refuse") as raised:
+            self._bare(self.context("worker"))
+        message = str(raised.exception)
+        self.assertIn("continue working", message)
+        self.assertIn("wait_seconds", message)
+        self.assertNotIn("block/defer", message)
 
     def test_non_bare_parks_with_ready_held(self):
         import dataclasses
@@ -496,6 +504,11 @@ class BareWaitExternalInflightTests(BareWaitFixture):
     """Bare waits need a wake route or retained terminal evidence for published CI."""
 
     author_roles = ("worker",)
+
+    def setUp(self):
+        super().setUp()
+        # Isolate publication and CI safeguards from the separate bare-wait policy.
+        self._configure("allow", True)
 
     def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None, branch="published"):
         from mizu.distribution import public_source_identity
@@ -615,15 +628,10 @@ class BareWaitExternalInflightTests(BareWaitFixture):
     def test_approved_queued_matrix(self):
         from unittest.mock import patch
         from mizu_development import reviews
-        cases = [
-            # A future notice does not establish current publication.
-            ("refuse", None), ("refuse", "publication_ci"),
-            ("allow", None), ("allow", "publication_ci"),
-        ]
-        for policy, held in cases:
-            with self.subTest(policy=policy, held=held):
+        cases = [None, "publication_ci"]
+        for held in cases:
+            with self.subTest(held=held):
                 self.setUp()
-                self._configure(policy, True)
                 self.enable_ci_polling(ci_branch="published")
                 ctx = self.context("worker")
                 if held == "publication_ci":
@@ -637,7 +645,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
     def test_approved_queued_timed_and_reader_park(self):
         from unittest.mock import patch
         from mizu_development import reviews
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         with patch.object(reviews, "_review_state",
                           return_value={"cause": "approved_queued"}):
@@ -649,19 +656,17 @@ class BareWaitExternalInflightTests(BareWaitFixture):
 
     def test_published_ci_request_matrix(self):
         cases = [
-            # (policy, held_kind, request_state, expect_denied)
-            ("refuse", None, "unresolved", True),
-            ("refuse", None, "run_bound", True),
-            ("refuse", None, "not_dispatched", False),
-            ("refuse", "ci", "unresolved", True),
-            ("refuse", "ci", "run_bound", True),
-            ("refuse", "ci_other", "unresolved", True),
-            ("allow", None, "unresolved", True),
+            # (held_kind, request_state, expect_denied); allow isolates CI safeguards.
+            (None, "unresolved", True),
+            (None, "run_bound", True),
+            (None, "not_dispatched", False),
+            ("ci", "unresolved", True),
+            ("ci", "run_bound", True),
+            ("ci_other", "unresolved", True),
         ]
-        for policy, held, request_state, denied in cases:
-            with self.subTest(policy=policy, held=held, request_state=request_state):
+        for held, request_state, denied in cases:
+            with self.subTest(held=held, request_state=request_state):
                 self.setUp()
-                self._configure(policy, True)
                 self.enable_ci_polling(ci_branch="published")
                 receipt = self._publish()
                 covered = None
@@ -694,7 +699,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
                     self.assertEqual(self._bare(ctx), {"sealed": True})
 
     def test_newer_publication_cannot_hide_an_unsettled_request(self):
-        self._configure()
         self.enable_ci_polling(ci_branch="published")
         from mizu_development.publication import Publication
         self._publish()
@@ -708,7 +712,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
         from mizu_development import author_notices
         from mizu_development.ci_requests import CiRequests
 
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         snapshots = self.project.snapshots
         snapshot = snapshots.create(
@@ -747,7 +750,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
         from mizu_development.ci_requests import CiRequests, member_id, request_id
         from support import ci_binding
 
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
@@ -787,7 +789,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_uncovered_batch_parks_only_after_all_exact_runs_finish(self):
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
@@ -802,7 +803,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
     def test_reused_run_identity_cannot_prove_a_published_request_batch(self):
         from mizu_development.ci_requests import CiRequests
 
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         self._dispatch_batch_with_runs(
@@ -817,7 +817,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
     def test_terminal_batch_uses_complete_poll_summary_after_waiter_closure(self):
         from mizu_development import ci_waits
 
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         receipt = self._publish()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
@@ -859,7 +858,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
         from unittest.mock import patch
         from mizu_development.ci_requests import CiRequests
         # No request dispatched: proven absence parks.
-        self._configure("refuse", True)
         self.enable_ci_polling(ci_branch="published")
         self._publish()
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
@@ -869,7 +867,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
                 ("unreadable", {"side_effect": OSError("CI request index unreadable")})):
             with self.subTest(request_state=label):
                 self.setUp()
-                self._configure("refuse", True)
                 self.enable_ci_polling(ci_branch="published")
                 receipt = self._publish()
                 self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
@@ -880,7 +877,6 @@ class BareWaitExternalInflightTests(BareWaitFixture):
     def test_unreadable_receipt_cannot_prove_zero_dispatches(self):
         from unittest.mock import patch
         from mizu_development.publication import Publication
-        self._configure()
         self.enable_ci_polling(ci_branch="published")
         self._publish()
         with patch.object(Publication, "read_receipt", side_effect=OSError("unreadable")):

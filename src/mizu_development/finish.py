@@ -299,17 +299,18 @@ def _bare_wait_work_denial(context, policy):
     if any(not isinstance(item.get("id"), str)
            or item.get("holder") not in (None, context.role.name) for item in items):
         return "Bare writer wait refused because role-ready work inventory is malformed"
-    if not total or policy == "allow":
+    if policy == "allow":
         return None
+    alternative = "continue working or specify wait_seconds (or wait_for_check if available)"
+    if not total:
+        return f"Bare writer wait refused by bare_wait=refuse with no ready work; {alternative}"
     role_name = context.role.name
     held = sum(item.get("holder") == role_name for item in items)
     unheld = total - held
     first = ", ".join(item["id"] for item in items[:3])
     suffix = f" (+{total - 3} more)" if total > 3 else ""
-    return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {held} held "
-            f"and {unheld} unheld ready "
-            f"item(s) [{first}{suffix}]: finish with continue, or first block/defer each "
-            "ready item (held: move to blocked with a concrete wait, or to done/dropped)")
+    return (f"Bare writer wait refused by bare_wait=refuse with {held} held "
+            f"and {unheld} unheld ready item(s) [{first}{suffix}]; {alternative}")
 
 
 def _record_parking_facts(context, finished):
