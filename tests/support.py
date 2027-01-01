@@ -90,15 +90,15 @@ def seed_queue_messages(root, queue, first, count, *, author, body, at, refs=())
         message = {"queue": queue, "seq": seq, "id": f"{seq:032x}", "author": author,
                    "at": at, "deliver_at": None, "refs": list(refs), "body": body(seq)}
         (directory / f"{seq:020d}.json").write_bytes(canonical(message))
-        atomic_write(ids / f"{seq:032x}.json",
-                     canonical({"queue": queue, "seq": seq, "operation": seq}))
+        write_fixture_json(ids / f"{seq:032x}.json",
+                           {"queue": queue, "seq": seq, "operation": seq})
         request = {"queue": queue, "id": message["id"], "kind": "append",
                    "author": author, "body": message["body"], "refs": list(refs),
                    "deliver_at": None, "replaces": None}
         operation = {"operation": seq, "kind": "append", "queue": queue, "seq": seq,
                      "id": message["id"], "author": author, "at": at,
                      "fingerprint": digest(canonical(request)), "caller": True}
-        atomic_write(operations / f"{seq:020d}.json", canonical(operation))
+        write_fixture_json(operations / f"{seq:020d}.json", operation)
     atomic_write(root / "queues" / queue / "head.json",
                  canonical({"seq": first + count - 1}))
     atomic_write(root / "queues" / queue / "operation.json",
