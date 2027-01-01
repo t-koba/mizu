@@ -8,6 +8,7 @@ from mizu.fs import canonical, digest
 from mizu_development import object_waits
 from mizu_development import wait_resolutions as resolutions
 from mizu_development.waits import liveness
+from mizu_development.work_bounds import MAX_PAGE_ROWS
 
 
 class ObjectWaitTests(Fixture):
@@ -105,19 +106,20 @@ class ObjectWaitTests(Fixture):
         resolutions.validate_resolution(self.store, waiter, opened)
         self.assertEqual(opened['wait_resolution']['evidence']['state'], 'dropped')
 
+        history_end = MAX_PAGE_ROWS + 2
         long_item = self.create('long-drop')
         waiter = self.block(self.create('long-drop-wait'), self.subject(long_item))
         long_item = self.store.transition(long_item['id'], expected_rev=1, actor='worker', status='doing')
-        for rev in range(3, 301):
+        for rev in range(3, history_end + 1):
             long_item = {**long_item, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Refine scope',
                          'transition': {'from': 'doing', 'to': 'doing'}}
             self.store._append_history(long_item['id'], rev, long_item)
-        dropped = self.store.transition(long_item['id'], expected_rev=300, actor='worker',
+        dropped = self.store.transition(long_item['id'], expected_rev=history_end, actor='worker',
                                         status='dropped', reason='No longer needed')
-        self.assertEqual((dropped['rev'], dropped['status']), (301, 'dropped'))
+        self.assertEqual((dropped['rev'], dropped['status']), (history_end + 1, 'dropped'))
         self.reconcile()
         opened = self.store.get(waiter['id'])
-        self.assertEqual(opened['wait_resolution']['evidence']['rev'], 301)
+        self.assertEqual(opened['wait_resolution']['evidence']['rev'], history_end + 1)
         resolutions.validate_resolution(self.store, waiter, opened)
 
     def test_held_doing_wait_blocks_cycle_until_cleared(self):

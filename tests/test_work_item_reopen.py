@@ -2,6 +2,7 @@
 import dataclasses
 
 from mizu_development import closed_pages, lifecycle, open_pages
+from mizu_development.work_bounds import MAX_PAGE_ROWS
 from support import TOOL_DEFINITIONS, HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
 from support import Fixture, corrupt_history_record, fill_history, forget_ledger
 from support import history_message_path, history_record
@@ -178,9 +179,10 @@ class CompletionReopenTests(Fixture):
     def test_long_history_can_reopen_and_close_again(self):
         snapshot = self.snapshot('Reopen after a long history')
         seed = self.seed()
+        history_end = MAX_PAGE_ROWS + 2
         template = self.change(self.change(seed, 'doing'), 'doing', snapshot_id=snapshot['id'])
-        fill_history(self.project.work_items, template, 301)
-        before_claim = history_record(self.project, seed['id'], 300)
+        fill_history(self.project.work_items, template, history_end + 1)
+        before_claim = history_record(self.project, seed['id'], history_end)
         claimed = self.change(before_claim, 'doing')
         done = self.change(claimed, 'done', snapshot_id=snapshot['id'])
         opened = self.reopen(done)
@@ -188,7 +190,8 @@ class CompletionReopenTests(Fixture):
         rebound = self.change(reclaimed, 'doing', snapshot_id=snapshot['id'])
         closed = self.change(rebound, 'done', snapshot_id=snapshot['id'])
 
-        self.assertEqual((done['rev'], opened['rev'], closed['rev']), (302, 303, 306))
+        self.assertEqual((done['rev'], opened['rev'], closed['rev']),
+                         (history_end + 2, history_end + 3, history_end + 6))
         self.assertEqual(self.store.current(seed['id']), closed)
         self.assertTrue(self.store.audit()['consistent'])
 
