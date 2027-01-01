@@ -74,9 +74,12 @@ known run, missing, corrupt or oversized history still refuses spend. The
 original markers and outcomes remain unchanged; a later-arriving run is always
 attributed to its original request ID and attempt. A retry result carries
 `retry_after_unresolved`, naming each new request and the exact unresolved
-predecessor IDs; this audit context does not rewrite ledger outcomes. There is
-no automatic retry. To renew an existing covered work-item wait, its holder
-reopens it with a reason, moves it to `doing`, and submits its current revision
+predecessor IDs. The set is captured under the same ledger lock as admission
+and retained in the reservation and dispatch marker, so later reconciliation,
+clock skew or recovery cannot change it; this audit context does not rewrite
+ledger outcomes. There is no automatic retry. To renew an existing covered
+work-item wait, its holder reopens it with a reason, moves it to `doing`, and
+submits its current revision
 in `covered` for the new attempt. That wait binds to the new request ID; prior
 request evidence remains unchanged. Under the ledger lock Mizu checks for
 existing markers and same-attempt overlaps using only the bounded publication

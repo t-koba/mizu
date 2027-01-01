@@ -37,12 +37,14 @@ from mizu_development.ci_dispatch import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST
 MAX_COVERED_ITEMS = 16
 MAX_COVERED_BYTES = 2048
 PIN_BYTES = 4096
-#: Leave 6 KiB for non-coverage fields in markers and outcomes.
-RECORD_BYTES = 8192 + PIN_BYTES
+#: Seek proof format bound, independent of the configured entry limit.
+SEEK_BYTES = 65536
+#: A retry marker keeps its compact predecessor set and receipt-bound coverage.
+RECORD_BYTES = SEEK_BYTES
 # A normalized conclusion and digest binding it to the immutable outcome.
 SEALED_BYTES = RECORD_BYTES + 128
-#: 64 KiB covers the 12 KiB envelope with sixfold JSON escaping for diagnostics.
-CI_DIAGNOSTIC_RECORD_BYTES = 65536
+#: Allow the bounded diagnostic tail (up to sixfold JSON escaping) beside a marker.
+CI_DIAGNOSTIC_RECORD_BYTES = RECORD_BYTES * 2
 #: The diagnostic tail plus its fixed external-untrusted label.
 MAX_CI_DIAGNOSTIC_BYTES = ADAPTER_DIAGNOSTIC_BYTES_MAX + 128
 ATTEMPT_FILE = re.compile(r"([0-9a-f]{64})\.(?:dispatch|request)\.json\Z")
@@ -56,8 +58,6 @@ _MATCHING_KEY = object()
 SEEK_DIR = "seek"
 SEEK_VERSION = 2
 RETIRE_VERSION = 1
-#: Seek proof format bound, independent of the configured entry limit.
-SEEK_BYTES = 65536
 #: Pending retirements live *inside* seek/, never at the ledger root: strict
 #: row scans admit only attempt markers beside the
 #: single seek directory, while no seek reader enumerates the directory.
@@ -74,8 +74,8 @@ MAX_EXACT_REQUEST_IDS = 8
 #: and activity are ready, is the point of no return immediately before the
 #: adapter; complete markers without it are reconciled, never redispatched.
 RESERVE_VERSION = 1
-#: Up to eight 12 KiB markers plus the journal envelope.
-RESERVE_BYTES = 131072
+#: Eight bounded markers plus the complete pre-dispatch reservation envelope.
+RESERVE_BYTES = (MAX_CI_WORKFLOWS + 1) * RECORD_BYTES
 RESERVE_SUFFIX = ".reserve.json"
 
 
@@ -168,15 +168,15 @@ class CiRequests:
     def outcome(self, identity: str) -> dict | None:
         return self.attempt_records(identity)[1]
 
-    def prior_spend_possible(self, publication_id: str, sha: str,
-                             workflow: str, attempt: int, *, rows=None,
-                             allow_unresolved: bool = False) -> bool:
-        """Whether earlier history is incomplete, risky, or has a known run."""
+    def _retry_predecessors(self, publication_id: str, sha: str, workflow: str,
+                            attempt: int, *, rows=None,
+                            allow_unresolved: bool = False) -> list | None:
+        """Return the exact unresolved predecessor set, or None if retry is unsafe."""
         if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
             raise Denied("Invalid CI request attempt")
         if type(allow_unresolved) is not bool:
             raise Denied("Invalid unresolved CI retry policy")
-        seen = set()
+        seen, unresolved = set(), []
         try:
             if rows is None:
                 rows = self.indexed_dispatches(publication_id)
@@ -187,28 +187,40 @@ class CiRequests:
                 outcome = self.outcome(identity)
                 if outcome is None:
                     if not allow_unresolved:
-                        return True
+                        return None
+                    unresolved.append([identity, row["attempt"]])
                 elif outcome.get("outcome") != "not_dispatched":
-                    # A run remains spend-capable even if a later attempt was
-                    # admitted while this exact predecessor was unresolved.
-                    return True
+                    return None
                 seen.add(row["attempt"])
         except (Denied, LimitExceeded, OSError, ValueError, TypeError):
-            return True
-        return len(seen) != attempt - 1
+            return None
+        if len(seen) != attempt - 1:
+            return None
+        return sorted(unresolved, key=lambda row: (row[1], row[0]))
+
+    def prior_spend_possible(self, publication_id: str, sha: str,
+                             workflow: str, attempt: int, *, rows=None,
+                             allow_unresolved: bool = False) -> bool:
+        """Whether earlier history is incomplete, risky, or has a known run."""
+        return self._retry_predecessors(
+            publication_id, sha, workflow, attempt, rows=rows,
+            allow_unresolved=allow_unresolved) is None
 
     def require_prior_attempts_for_retry(self, publication_id: str, sha: str,
                                          workflow: str, attempt: int, *, rows=None,
-                                         allow_unresolved: bool = False) -> None:
+                                         allow_unresolved: bool = False) -> list:
         if attempt == 1:
             raise Denied("Invalid CI request attempt")
-        if self.prior_spend_possible(publication_id, sha, workflow, attempt, rows=rows,
-                                     allow_unresolved=allow_unresolved):
+        prior = self._retry_predecessors(
+            publication_id, sha, workflow, attempt, rows=rows,
+            allow_unresolved=allow_unresolved)
+        if prior is None:
             if allow_unresolved:
                 raise Denied(f"CI workflow {workflow!r} requires complete prior-attempt history "
                              "with no known run")
             raise Denied(f"CI workflow {workflow!r} requires its preceding attempt's "
                          "durable no-dispatch outcome")
+        return prior
 
     def record_outcome(self, identity: str, record: dict) -> None:
         """Retain a final typed provider answer for a marked attempt."""
@@ -458,9 +470,10 @@ class CiRequests:
         sync_dir(self._reserve_path(publication_id).parent)
 
     @staticmethod
-    def _markers_match_ignoring_time(left: dict, right: dict) -> bool:
-        return ({k: v for k, v in left.items() if k != "dispatched_at"}
-                == {k: v for k, v in right.items() if k != "dispatched_at"})
+    def _markers_match_template(stored: dict, template: dict) -> bool:
+        return ({k: v for k, v in stored.items()
+                 if k not in {"dispatched_at", "retry_after_unresolved"}}
+                == {k: v for k, v in template.items() if k != "dispatched_at"})
 
     def recover_uncommitted(self, batch: str, template: list[dict],
                             before_commit=None) -> list[dict]:
@@ -492,7 +505,7 @@ class CiRequests:
             for marker in template:
                 identity = marker["request_id"]
                 expected = by_id.get(identity)
-                if expected is None or not self._markers_match_ignoring_time(expected, marker):
+                if expected is None or not self._markers_match_template(expected, marker):
                     raise Denied("Replay recorded CI workflow attempts separately from other workflows")
             missing = set()
             for marker in stored:
@@ -508,7 +521,7 @@ class CiRequests:
             rows = self.indexed_dispatches(publication, by_id)
             # The durable reservation records an already-authorized retry;
             # recovery completes that intent rather than re-deciding its policy.
-            proof = self._batch_proof(publication, rows, stored, check_retry=False)
+            proof, _ = self._batch_proof(publication, rows, stored, check_retry=False)
             write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
             write_json(self._seek_path(publication), proof)
             for marker in stored:
@@ -520,16 +533,18 @@ class CiRequests:
             self._reserve_commit_locked(publication, batch)
             return list(stored)
 
-    def mark_workflows(self, markers: list[dict], before_commit=None) -> None:
+    def mark_workflows(self, markers: list[dict], before_commit=None) -> list[dict]:
         """Reserve every workflow before invoking the adapter.
 
         One complete per-publication intent blocks overlapping batches while
-        per-workflow markers and the bounded seek index are written. An error
-        or process crash leaves the intent for exact replay to complete. The
-        caller records activity before the intent is removed; that durable
-        removal is the point of no return immediately before provider call.
+        per-workflow markers and the bounded seek index are written. Retry risk
+        is captured from the same locked ledger state as admission. An error
+        or process crash leaves that complete intent for exact replay; removing
+        it is the point of no return immediately before provider call.
         """
         batch, (publication, sha, attempt) = self._validate_batch(markers)
+        if any("retry_after_unresolved" in marker for marker in markers):
+            raise Denied("Invalid CI dispatch marker")
         with lock(self.lock):
             self._reject_retired_publication(publication)
             if self.pending_batch(publication) is not None:
@@ -540,21 +555,37 @@ class CiRequests:
                        for kind in ("dispatch", "request")):
                     raise Denied("A CI workflow attempt is already recorded; replay it separately")
             rows = self.indexed_dispatches(publication)
-            proof = self._batch_proof(publication, rows, markers)
+            proof, retry_risk = self._batch_proof(publication, rows, markers)
+            reserved = self._with_retry_risk(markers, retry_risk)
+            if self._validate_batch(reserved)[0] != batch:
+                raise Denied("Invalid CI dispatch marker")
             intent = {"version": RESERVE_VERSION, "batch": batch,
                       "publication_id": publication, "sha": sha, "attempt": attempt,
-                      "markers": list(markers)}
+                      "markers": reserved}
             if len(canonical(intent)) > RESERVE_BYTES:
                 raise LimitExceeded("CI reservation journal exceeds its byte limit")
             write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
             write_json(self._reserve_path(publication), intent, exclusive=True)
             write_json(self._seek_path(publication), proof)
-            for marker in markers:
+            for marker in reserved:
                 identity = marker["request_id"]
                 write_json(self._path(identity, "dispatch"), marker, exclusive=True)
             if before_commit is not None:
-                before_commit(list(markers))
+                before_commit(list(reserved))
             self._reserve_commit_locked(publication, batch)
+            return list(reserved)
+
+    @staticmethod
+    def _with_retry_risk(markers: list[dict], retry_risk: dict) -> list[dict]:
+        """Bind each retry marker to the set established by locked admission."""
+        reserved = []
+        for marker in markers:
+            if marker["attempt"] == 1:
+                reserved.append(marker)
+                continue
+            workflow, = marker["workflows"]
+            reserved.append({**marker, "retry_after_unresolved": retry_risk[workflow]})
+        return reserved
 
     def _write(self, identity: str, kind: str, record: dict, *, before=None) -> None:
         maximum = (CI_DIAGNOSTIC_RECORD_BYTES
@@ -788,7 +819,7 @@ class CiRequests:
         return rows
 
     def _batch_proof(self, publication_id, rows, markers, *, check_retry=True):
-        """Preflight one complete proof before reservation or recovery writes."""
+        """Return the proof and any retry-risk set from one locked history pass."""
         # Fresh reservations recheck the tool preflight under lock. A validated
         # journal already proves that its retry passed that policy decision.
         # Only the journal's own prefix can already be indexed.
@@ -799,9 +830,10 @@ class CiRequests:
             if (identity not in own and row["sha"] == sha and row["attempt"] >= attempt
                     and row["workflows"][0] in names):
                 raise Denied("An overlapping CI workflow attempt may already have spent a run")
+        retry_risk = {}
         if check_retry and attempt > 1:
             for name in names:
-                self.require_prior_attempts_for_retry(
+                retry_risk[name] = self.require_prior_attempts_for_retry(
                     publication_id, sha, name, attempt, rows=rows,
                     allow_unresolved=self.allow_unresolved_retry)
         entries = {key: row["date"] for key, row in rows.items()}
@@ -810,7 +842,7 @@ class CiRequests:
             date = _unresolved_summary(marker, identity)["date"]  # validated batch
             if entries.setdefault(identity, date) != date:
                 raise Denied("Conflicting CI request seek entry")
-        return self._seek_preflight(publication_id, list(entries.items()))
+        return self._seek_preflight(publication_id, list(entries.items())), retry_risk
 
     def _seek_preflight(self, publication_id: str, entries: list) -> dict:
         prospective = sorted(entries, key=lambda pair: (pair[1], pair[0]))
@@ -1321,11 +1353,11 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     """Bind the final outcome to an already validated singleton marker."""
     if (not isinstance(record, dict) or record.get("covered") != marker["covered"]
             or any((key in record) != (key in marker) or record.get(key) != marker.get(key)
-                   for key in _CORRELATION)):
+                   for key in _CORRELATION | {"retry_after_unresolved"})):
         return None
     common = {"request_id", "publication_id", "sha", "workflows", "requested_at"}
     not_dispatched = record.get("outcome") == "not_dispatched"
-    fields = common | {"attempt", "covered", "runs"} | _CORRELATION
+    fields = common | {"attempt", "covered", "runs"} | _CORRELATION | {"retry_after_unresolved"}
     if "terminal" in record:
         fields.add("terminal")
         terminal = record["terminal"]
@@ -1395,13 +1427,28 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at",
               "attempt", "covered"}
     if (not isinstance(record, dict) or not fields <= set(record)
-            or set(record) - (fields | _CORRELATION)):
+            or set(record) - (fields | _CORRELATION | {"retry_after_unresolved"})):
         return None
     if record["request_id"] != identity:
         return None
     attempt = record["attempt"]
     if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
         return None
+    if "retry_after_unresolved" in record:
+        prior = record["retry_after_unresolved"]
+        if attempt == 1 or not isinstance(prior, list):
+            return None
+        prior_ids, ordering = set(), []
+        for entry in prior:
+            if (not isinstance(entry, list) or len(entry) != 2
+                    or not isinstance(entry[0], str) or not _HEX64.fullmatch(entry[0])
+                    or type(entry[1]) is not int or not 1 <= entry[1] < attempt
+                    or entry[0] in prior_ids):
+                return None
+            prior_ids.add(entry[0])
+            ordering.append((entry[1], entry[0]))
+        if ordering != sorted(ordering):
+            return None
     dispatched = record["dispatched_at"]
     if not isinstance(dispatched, str) or len(dispatched) > 64:
         return None

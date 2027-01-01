@@ -101,8 +101,9 @@ TOOLS = {
                     "only after typed not_dispatched proof unless vcs.ci_retry_unresolved is true, "
                     "which permits an explicit attempt after unresolved history at duplicate-run risk. "
                     "Known runs, missing or invalid history still block; late runs remain with their "
-                    "original attempt. The result names unresolved predecessors in retry_after_unresolved. "
-                    "Nothing retries automatically. "
+                    "original attempt. Exact unresolved predecessor IDs are recorded under the reservation "
+                    "lock and returned in retry_after_unresolved; later reconciliation or wall-clock changes "
+                    "cannot alter that audit fact. Nothing retries automatically. "
                     "Missing, malformed, timed-out or uncertain results stay unresolved. "
                     "The adapter echoes request ID and attempt for reconciliation.",
                obj({"publication_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},

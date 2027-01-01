@@ -2915,7 +2915,7 @@ rejects configuration rather than silently disabling the selected wake set.
 | `poll_fetch_timeout_seconds` | `30` | Daemon upstream-fetch adapter cap in seconds (1–300); each tick uses `min(timeout_seconds, this)` |
 | `poll_status_timeout_seconds` | `15` | Daemon per-status-call cap in seconds (1–300); the host wait driver timeout must not exceed it |
 | `ci_rewake_seconds` | `1800` | Unchanged-red re-wake interval in seconds (60–86,400); an unchanged red still re-wakes eventually so it can never park a writer forever |
-| `ci_retry_unresolved` | `false` | Strict boolean: permit an explicitly numbered attempt after earlier exact attempts remain unresolved, accepting duplicate-run risk. A known run, missing history or invalid evidence still refuses; earlier outcomes are never rewritten and late runs stay attributed to their original attempt. No automatic retry |
+| `ci_retry_unresolved` | `false` | Strict boolean: permit an explicitly numbered attempt after earlier exact attempts remain unresolved, accepting duplicate-run risk. A known run, missing history or invalid evidence still refuses; earlier outcomes are never rewritten and late runs stay attributed to their original attempt. The exact unresolved predecessor IDs are captured at locked reservation and cannot be changed by later reconciliation or clock skew. No automatic retry |
 
 Adapter contract: stdin is one JSON object `{"op": ...}` bounded by
 `max_bytes`, including the terminating newline. As for materialization and
@@ -4037,8 +4037,11 @@ rewrites `unknown` as `not_dispatched`. When a retry follows unresolved
 history, the result's `retry_after_unresolved` field (also retained in request
 invocation evidence) names the new attempt and its exact unresolved
 predecessor IDs. Each entry carries the new member request ID, workflow and
-attempt plus the exact prior request IDs and attempt numbers. This is audit
-context, not a rewritten outcome. This policy does not retry automatically. It gates fresh reservations; an
+attempt plus the exact prior request IDs and attempt numbers. The predecessor
+set is recorded while the reservation lock still protects the admission
+snapshot, so later reconciliation, clock skew and reservation recovery cannot
+rewrite it. This is audit context, not a rewritten outcome. This policy does
+not retry automatically. It gates fresh reservations; an
 exact durable pre-call reservation is already admitted and recovery completes
 that intent without re-evaluating the setting. This includes **all** recorded
 actions at each earlier number, even if a workflow appeared alone and in a

@@ -507,6 +507,13 @@ class CiRequestTests(PublicationFixture):
         old_singleton = {**marker, "provider_publication_id": original,
                          "provider_request_id": request_id(original, SHA, ["ci"])}
         self.assertIsNone(_unresolved_summary(old_singleton, identity))
+        retry_id = request_id(pub, SHA, ["ci"], 2)
+        retry_marker = {**marker, "request_id": retry_id, "attempt": 2,
+                        "retry_after_unresolved": [["f" * 64, 1]]}
+        self.assertIsNotNone(_unresolved_summary(retry_marker, retry_id))
+        self.assertIsNone(_unresolved_summary(
+            {**retry_marker, "retry_after_unresolved": [["f" * 64, 1], ["e" * 64, 1]]},
+            retry_id))
         marker_path = store._path(identity, "dispatch")
         marker_path.write_text(json.dumps(old_singleton), encoding="utf-8")
         with patch("mizu.kernel.invoke") as invoke:
@@ -872,9 +879,12 @@ class CiRequestTests(PublicationFixture):
         retry_context = self.context({"outcome": "unknown"}, ci_retry_unresolved=True)
         second = self.request(retry_context, attempt=2)
         second_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 2)
+        self.assertEqual(store.dispatched(second_id)["retry_after_unresolved"], [[first_id, 1]])
         third_context = self.context(runs(run_id="retry-run"), ci_retry_unresolved=True)
         third = self.request(third_context, attempt=3)
         third_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 3)
+        self.assertEqual(store.dispatched(third_id)["retry_after_unresolved"],
+                         [[first_id, 1], [second_id, 2]])
 
         self.assertEqual(second["outcomes"][0]["outcome"], "unknown")
         self.assertEqual(second["retry_after_unresolved"], [{
@@ -900,6 +910,8 @@ class CiRequestTests(PublicationFixture):
                                                 ci_retry_unresolved=True), attempt=2)
         self.assertTrue(first_late["replayed"])
         self.assertTrue(second_late["replayed"])
+        self.assertEqual(second_late["retry_after_unresolved"][0]["prior_attempts"], [
+            {"request_id": first_id, "attempt": 1}])
         self.assertEqual(store.outcome(first_id)["runs"][0]["run_id"], "late-first-run")
         self.assertEqual(store.outcome(second_id)["runs"][0]["run_id"], "late-second-run")
         self.assertEqual(store.outcome(third_id)["runs"][0]["run_id"], "retry-run")
@@ -911,6 +923,24 @@ class CiRequestTests(PublicationFixture):
                 self.request(self.context({}, ci_retry_unresolved=True), attempt=4)
             invoke.assert_not_called()
 
+    def test_retry_risk_retains_each_unresolved_member_at_a_prior_attempt(self):
+        store, first_id, _ = self.pending_marker()
+        publication = self.receipt["publication_id"]
+        batch = request_id(publication, SHA, ["ci", "lint"])
+        grouped_id = member_id(request_id(publication, SHA, ["ci"]), batch)
+        grouped = {**ci_binding(grouped_id, publication), "sha": SHA, "workflows": ["ci"],
+                   "attempt": 1, "covered": [], "dispatched_at": "2026-10-20T00:00:00+00:00",
+                   "batch_id": batch, "batch_workflows": ["ci", "lint"]}
+        store.mark_dispatch(grouped_id, grouped)
+        retried = self.request(self.context({"outcome": "unknown"}, ci_retry_unresolved=True),
+                               attempt=2)
+        second_id = request_id(publication, SHA, ["ci"], 2)
+        expected = [{"request_id": identity, "attempt": 1}
+                    for identity in sorted((first_id, grouped_id))]
+        self.assertEqual(store.dispatched(second_id)["retry_after_unresolved"],
+                         [[row["request_id"], 1] for row in expected])
+        self.assertEqual(retried["retry_after_unresolved"][0]["prior_attempts"], expected)
+
     def test_pending_retry_recovery_preserves_its_original_policy_decision(self):
         store, first_id, first_marker = self.pending_marker()
         initial = self.context(runs(run_id="retry-run"), ci_retry_unresolved=True)
@@ -919,22 +949,76 @@ class CiRequestTests(PublicationFixture):
                 self.request(initial, attempt=2)
         second_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 2)
         self.assertEqual(store.pending_batch(self.receipt["publication_id"]), second_id)
+        reserved_retry = store._reserve_read(self.receipt["publication_id"])[0]["markers"][0]
+        self.assertEqual(reserved_retry["retry_after_unresolved"], [[first_id, 1]])
 
-        # The earlier run arrives after the retry intent was durably admitted.
+        # The earlier run arrives after the retry intent despite its skewed timestamp.
         first_outcome = {key: value for key, value in first_marker.items()
                          if key != "dispatched_at"}
-        first_outcome.update(requested_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+        first_outcome.update(requested_at="2000-01-01T00:00:00+00:00",
                              runs=runs(run_id="late-first-run")["runs"])
+        self.assertLess(dt.datetime.fromisoformat(first_outcome["requested_at"]),
+                        dt.datetime.fromisoformat(reserved_retry["dispatched_at"]))
         store.record_outcome(first_id, first_outcome)
         recovered = self.request(self.context(runs(run_id="recovered-retry"),
                                               ci_retry_unresolved=False), attempt=2)
 
         self.assertEqual(recovered["outcomes"][0]["outcome"], "run")
+        self.assertEqual(store.dispatched(second_id)["retry_after_unresolved"], [[first_id, 1]])
         self.assertEqual(recovered["retry_after_unresolved"][0]["prior_attempts"], [
             {"request_id": first_id, "attempt": 1}])
         self.assertEqual(store.outcome(first_id)["runs"][0]["run_id"], "late-first-run")
         self.assertEqual(store.outcome(second_id)["runs"][0]["run_id"], "recovered-retry")
         self.assertIsNone(store.pending_batch(self.receipt["publication_id"]))
+
+    def test_retry_risk_is_fixed_before_concurrent_reconciliation(self):
+        store, first_id, first_marker = self.pending_marker()
+        first_outcome = {key: value for key, value in first_marker.items()
+                         if key != "dispatched_at"}
+        first_outcome.update(requested_at="2000-01-01T00:00:00+00:00",
+                             runs=runs(run_id="late-first-run")["runs"])
+        original_risk = CiRequests._with_retry_risk
+        original_record = CiRequests.record_outcome
+        writer_started, writer_done = threading.Event(), threading.Event()
+        threads, failures = [], []
+
+        def record_outcome(ledger, identity, record):
+            writer_started.set()
+            try:
+                return original_record(ledger, identity, record)
+            finally:
+                writer_done.set()
+
+        def write_prior():
+            try:
+                store.record_outcome(first_id, first_outcome)
+            except BaseException as exc:
+                failures.append(exc)
+
+        def reserve_then_race(ledger, markers, retry_risk):
+            reserved = original_risk(markers, retry_risk)
+            thread = threading.Thread(target=write_prior, daemon=True)
+            threads.append(thread)
+            thread.start()
+            if not writer_started.wait(2):
+                raise AssertionError("reconciliation did not enter the ledger")
+            if writer_done.is_set():
+                raise AssertionError("reconciliation crossed the reservation lock")
+            return reserved
+
+        with patch.object(CiRequests, "record_outcome", record_outcome), \
+                patch.object(CiRequests, "_with_retry_risk", reserve_then_race):
+            retried = self.request(self.context({"outcome": "unknown"},
+                                                ci_retry_unresolved=True), attempt=2)
+        threads[0].join(5)
+        self.assertFalse(threads[0].is_alive())
+        self.assertTrue(writer_done.is_set())
+        self.assertEqual(failures, [])
+        second_id = request_id(self.receipt["publication_id"], SHA, ["ci"], 2)
+        self.assertEqual(store.dispatched(second_id)["retry_after_unresolved"], [[first_id, 1]])
+        self.assertEqual(retried["retry_after_unresolved"][0]["prior_attempts"], [
+            {"request_id": first_id, "attempt": 1}])
+        self.assertEqual(store.outcome(first_id)["runs"][0]["run_id"], "late-first-run")
 
     def test_exact_batches_use_the_bounded_proof_not_the_display_count(self):
         for attempt in range(1, 10):
@@ -1024,7 +1108,6 @@ class CiRequestTests(PublicationFixture):
         store.record_outcome(identity, record)
         stored = store.outcome(identity)
         self.assertEqual(stored["diagnostic"], diagnostic)
-        self.assertGreater(store._path(identity, "request").stat().st_size, RECORD_BYTES)
         self.assertLessEqual(store._path(identity, "request").stat().st_size,
                              CI_DIAGNOSTIC_RECORD_BYTES)
 
