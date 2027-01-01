@@ -38,12 +38,12 @@ def deadline_fact(config, role, *, field: bool) -> str:
     default = _wait_seconds_limit(config, "default_wait_seconds")
     maximum = _wait_seconds_limit(config, "maximum_wait_seconds")
     prefix = "Sets" if field else "wait_seconds sets"
-    text = f"{prefix} an explicit wake deadline up to {maximum} seconds. "
+    text = f"{prefix} a wake deadline up to {maximum} seconds. "
     if role is None or "check_job" in role.capabilities:
         text += f"A check wait defaults to {default} seconds. "
     if role is None or manages_work(parking_role(config, role)):
-        text += f"Finish-only waits without acknowledgements or checks are capped at {default} seconds. "
-    return text + "Bare waits park for a wake, never on a default delay."
+        text += f"A finish-only wait without acknowledgements or a check is capped at {default} seconds. "
+    return text + "A bare wait parks for a wake and never parks on a default delay."
 
 
 def effect_contract(outcomes: tuple[str, ...], config: Config | None = None,
@@ -70,7 +70,7 @@ def effect_contract(outcomes: tuple[str, ...], config: Config | None = None,
         if writer:
             parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
-        parts.append("Waiting outcomes park for messages, check results, deadlines or operator wake.")
+        parts.append("Waiting outcomes park for messages, check results, a deadline, or an operator wake.")
         parts.append(deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):
             parts.append("wait_for_check selects your check subscription, including one from an earlier unit.")
@@ -82,14 +82,14 @@ def effect_contract(outcomes: tuple[str, ...], config: Config | None = None,
         parts.append("Immediate writer handoff requires a configured continuation "
                      "outcome and structurally valid next_step; progress signals and "
                      "repeating the same step do not gate it. Automatic self-continuations "
-                     "follow the declared daemon-spacing bound.")
+                     "are paced by the declared daemon-spacing bound.")
     return " ".join(parts)[:MAX_FINISH_EFFECT_CONTRACT_CHARS]
 
 
 FINISH_WAIT_TEXT = (
-    "On success, CI/proposal waits record receipts only for selected tokens; bounds/check waits suppress them. "
-    "Acknowledgements check frozen record digests—not later item changes—and never transition items. "
-    "New deliveries recheck blocked revision, holder, publication evidence or exact merge. "
+    "CI/proposal waits: success records receipts only for selected tokens; bounds and check waits suppress "
+    "receipts. Acknowledgement checks frozen record digests, not later item changes, and never transitions "
+    "items. New deliveries recheck blocked revision, holder and publication evidence or exact merge. "
     "Validated CI snapshot_relation is exact or strict_descendant (names observed_snapshot).\n\n")
 
 

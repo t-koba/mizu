@@ -173,9 +173,8 @@ TOOLS = _encode({
                               "Use work-item-only {kind:proposal_merged, publication_id, proposal_id} with VCS polling. "
                               "It pins repo/ref/SHA; a complete host-recorded observation matching the "
                               "publication head wakes only for an exact merge in a complete enumeration.\n\n"
-                              "Blocked only: {kind:queue_reply, queue, message_id, responder}. Another reader/writer "
-                              "(operator, host or role:name) must answer a live due message on a role:* "
-                              "readable queue. Requires holder queues capability, prompt and wake; only the "
+                              "Blocked only: {kind:queue_reply, queue, message_id, responder}. Name a live due message on a role:* readable "
+                              "queue and another reader/writer (operator, host or role:name) as responder. Requires holder queues capability, prompt and wake; only the "
                               "named responder's live due direct reply counts. Queue wakes do not consume "
                               "messages or change status. Reopen with reason if the target is gone."
                               + BATCH_TEXT + TRANSITION_REOPEN_TEXT,
