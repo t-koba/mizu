@@ -102,7 +102,7 @@ class SessionDeltaTests(Fixture):
                                           "next_step": step, 'state': state})
                 # Use a distinct preceding declaration so each case models a new handoff.
                 def clear(ctx, *_):
-                    ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Start slice',
+                    ctx.handle('finish', {'outcome': 'wait', 'wait_seconds': 60, 'next_step': 'Continue the work', 'summary': 'Start slice',
                                           'state': 'Now: starting.\nNext: Implement the parser.'})
                 Engine(self.config, driver=ScriptDriver(clear)).run(self.project, 'worker')
                 first = Engine(self.config, driver=ScriptDriver(work)).run(self.project, 'worker')
