@@ -693,11 +693,11 @@ safety validation; this local policy does not govern CI producers. No-cache
 scopes retain their existing form. Experiments, including cache-backed custom
 scratch, never mint configured verification acceptance.
 
-Development and CI can use `python scripts/check.py --fail-fast` to report a
-Python contract failure immediately instead of spending minutes running the
-rest of a failing suite. The option is off by default, preserves sanitized
-failure evidence, and never makes a failed or partial run reusable as a passing
-gate. With no failure, the entire suite still runs.
+Developers can opt into `python scripts/check.py --fail-fast` for early local
+feedback. CI leaves it off for the core and durable full-suite gates so an
+ordinary failure does not hide independent later failures on the same revision.
+The Python child remains bounded; a timeout can truncate collection and is still
+a failure, never a passing or reusable gate result.
 
 
 When a unit finishes while waiting for a check, already-read terminal results

@@ -2682,6 +2682,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
         core = workflow.split('  core:\n', 1)[1].split('  platform-compatibility:\n', 1)[0]
         self.assertIn('os: [ubuntu-24.04]', core)
+        self.assertNotIn('--fail-fast', core)
         # Exact OS/version/shard coverage lives in test_check_sharding.
         compatibility = workflow.split('  platform-compatibility:\n', 1)[1].split(
             '  durable-contract:\n', 1)[0]
@@ -2703,6 +2704,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertIn("format('--test-shard {0}', matrix.shard)", compatibility)
         self.assertIn('--allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests', workflow)
         durable = workflow.split('  durable-contract:\n', 1)[1].split('  delegation-recovery-smoke:', 1)[0]
+        self.assertNotIn('--fail-fast', durable)
         self.assertIn('- name: Core installer and CLI lifecycle\n', durable)
         self.assertNotIn("matrix.python == '3.13'", durable.split('- name: Core installer and CLI lifecycle', 1)[1].split('- name: Upload per-test timings', 1)[0])
         installer = durable.split('- name: Core installer and CLI lifecycle', 1)[1].split('- name:', 1)[0]

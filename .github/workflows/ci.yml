@@ -76,7 +76,8 @@ jobs:
         # SDK, namespace, durable, and reasoning-replay gates are waived here;
         # the authoritative network-enabled job below provisions both adapters.
         # Every cell publishes sanitized per-test timing evidence.
-        run: python scripts/check.py ${{ matrix.shard && format('--test-shard {0} ', matrix.shard) || '' }}${{ matrix.os == 'windows-latest' && matrix.shard && '--test-shard-count 6 ' || '' }}--report private-validation/offline.json --test-timings private-validation/test-timings.json --allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests --fail-fast
+        # Keep fail-fast opt-in to local checks; bounded CI runs should expose independent failures on the same revision.
+        run: python scripts/check.py ${{ matrix.shard && format('--test-shard {0} ', matrix.shard) || '' }}${{ matrix.os == 'windows-latest' && matrix.shard && '--test-shard-count 6 ' || '' }}--report private-validation/offline.json --test-timings private-validation/test-timings.json --allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests
       - name: Upload per-test timings
         # Evidence only: the versioned summary and hash-bound detail pages
         # hold sanitized test IDs plus durations/completion and minimal
@@ -186,7 +187,7 @@ jobs:
         # The authoritative job publishes the same bounded summary/detail evidence
         # as the matrix cells, so its suite cost is measured where the
         # promotion gate is decided.
-        run: python scripts/check.py --report private-validation/durable.json --test-timings private-validation/test-timings.json --fail-fast
+        run: python scripts/check.py --report private-validation/durable.json --test-timings private-validation/test-timings.json
       - name: Core installer and CLI lifecycle
         # The installer runs no source suite: it stages the tree and verifies
         # installation-owned state. The offline suite above stays a separate step.
