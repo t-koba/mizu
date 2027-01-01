@@ -32,7 +32,7 @@ QUEUES = {
     "handled": {"write": ["host"], "read": ["host"]},
 }
 
-FINISH = {"outcome": "wait", "summary": "Read the queues", "state": "Next."}
+FINISH = {"outcome": "wait", "wait_seconds": 60, "summary": "Read the queues", "state": "Next."}
 
 
 def token(message, role="worker"):
