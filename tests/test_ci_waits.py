@@ -18,7 +18,7 @@ from mizu_development import author_notices
 from mizu_development import ci_requests, ci_waits, work_wait_results
 from mizu_development.driver_config import EvidenceBounds
 from mizu.kernel import Driver
-from mizu.errors import Denied
+from mizu.errors import Busy, Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
 from mizu.project import Project
@@ -242,6 +242,46 @@ class CiWaitTests(CiWaitFixture):
         with patch("mizu_development.work_wait_results.shared_events", return_value=[{"id": "due"}]) as probe:
             self.assertIn("wait", _role_event_kinds_due(self.project, "reviewer"))
             probe.assert_called_once()
+
+    def test_poll_advances_after_direct_wait_evidence_error(self):
+        self.config = dataclasses.replace(
+            self.config, limits=dataclasses.replace(self.config.limits, wait_events_limit=1))
+        self.reopen(state=True)
+        items = [self.block("first"), self.block("second")]
+        failed_id, healthy_id = sorted(item["id"] for item in items)
+        result, _ = self.poll()
+        self.assertEqual(result["observed"], 2)
+
+        evidence = ci_waits._evidence
+        failures_left = 2
+
+        def read_evidence(store, item, *, sync=False, receipt_keys=None):
+            nonlocal failures_left
+            if item["id"] == failed_id and failures_left:
+                failures_left -= 1
+                raise Busy("injected transient wait evidence failure")
+            return evidence(store, item, sync=sync, receipt_keys=receipt_keys)
+
+        def pending_items():
+            return self.project.kernel_queues.pending(
+                work_wait_results.QUEUE, "role:worker")["messages"]
+
+        state = {}
+        with (patch("mizu_development.vcs_poll.poll_upstream", return_value=None),
+              patch("mizu_development.vcs_poll.poll_ci", return_value=None),
+              patch("mizu_development.vcs_poll.ci_waits.poll", return_value=None),
+              patch("mizu_development.vcs_poll.poll_proposals", return_value=None),
+              patch.object(ci_waits, "_evidence", side_effect=read_evidence)):
+            for tick in range(6):
+                poll_project_vcs(self.config, self.project, state,
+                                 now=2000 + tick * 15, interval=15)
+                if tick == 1:
+                    self.assertEqual([row["body"]["work_item"] for row in pending_items()],
+                                     [healthy_id])
+
+        self.assertEqual(sorted(row["body"]["work_item"] for row in pending_items()),
+                         sorted((failed_id, healthy_id)))
+        self.assertEqual(failures_left, 0)
 
     def test_wait_arriving_between_probes_is_seen_on_next_evaluation(self):
         self.block()

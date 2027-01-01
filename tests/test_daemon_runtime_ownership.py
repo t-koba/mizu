@@ -99,24 +99,22 @@ class DaemonRuntimeOwnershipTests(Fixture):
                                             now=1015.0, interval=15.0)
         self.assertEqual(mirror.call_count, 2)
 
-    def test_wait_result_append_failure_remains_retryable(self):
+    def test_wait_result_page_read_failure_remains_retryable(self):
         state = {}
-        def fail(project, *, cursor, limit, on_error):
-            on_error()
-            return {"rows": [], "ready": True, "done": False, "next_cursor": cursor}
+        pages = [{"rows": [], "ready": True, "done": False, "next_cursor": "cursor-1"},
+                 OSError("injected page read failure"),
+                 {"rows": [], "ready": True, "done": True, "next_cursor": None}]
         with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
               patch.object(vcs_poll, "poll_upstream", return_value=None),
               patch.object(vcs_poll, "poll_ci", return_value=None),
               patch.object(vcs_poll.ci_waits, "poll", return_value=None),
               patch.object(vcs_poll, "poll_proposals", return_value=None),
-              patch.object(vcs_poll.work_wait_results, "mirror_page",
-                           side_effect=[fail, {"rows": [], "ready": True, "done": True,
-                                              "next_cursor": None}]) as mirror):
-            vcs_poll.poll_project_vcs(self.config, self.project, state,
-                                            now=1000.0, interval=15.0)
-            vcs_poll.poll_project_vcs(self.config, self.project, state,
-                                            now=1015.0, interval=15.0)
-        self.assertEqual(mirror.call_count, 2)
+              patch.object(vcs_poll.work_wait_results, "mirror_page", side_effect=pages) as mirror):
+            for tick in range(3):
+                vcs_poll.poll_project_vcs(self.config, self.project, state,
+                                          now=1000.0 + tick * 15, interval=15.0)
+        self.assertEqual([call.kwargs["cursor"] for call in mirror.call_args_list],
+                         [None, "cursor-1", "cursor-1"])
         self.assertFalse(state["wait_result_retry"])
 
     def test_wait_result_scan_resumes_bounded_pages(self):
