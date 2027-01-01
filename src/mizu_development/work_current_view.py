@@ -458,9 +458,11 @@ def _entries(work, rows, blocked_waiters):
 
 def _write(work, view):
     payload = {key: view[key] for key in _KEYS}
-    payload["digest"] = digest(canonical(payload))
-    if len(canonical(payload)) > MAX_BYTES:
+    encoded = canonical(payload)
+    # The stored checksum is one 64-hex member plus its comma and JSON syntax.
+    if len(encoded) + len(b',"digest":"') + 64 + 1 > MAX_BYTES:
         return
+    payload["digest"] = digest(encoded)
     try:
         write_json(work.root / NAME, payload)
     except OSError:

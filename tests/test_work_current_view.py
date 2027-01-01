@@ -289,6 +289,20 @@ class WorkCurrentViewTests(Fixture):
         self.assertEqual([name for name, _ in writes], [work_current_view.NAME])
         self.assertLess(writes[0][1], 4096)
 
+    def test_view_write_respects_the_exact_final_json_byte_limit(self):
+        view = work_current_view._empty_view()
+        payload = {key: view[key] for key in work_current_view._KEYS}
+        expected = {**payload, "digest": digest(canonical(payload))}
+        size = len(canonical(expected))
+        with patch.object(work_current_view, "MAX_BYTES", size), \
+                patch.object(work_current_view, "write_json") as write:
+            work_current_view._write(self.work(), view)
+            write.assert_called_once_with(self.work().root / work_current_view.NAME, expected)
+        with patch.object(work_current_view, "MAX_BYTES", size - 1), \
+                patch.object(work_current_view, "write_json") as write:
+            work_current_view._write(self.work(), view)
+            write.assert_not_called()
+
     def test_active_changes_past_the_fence_do_not_touch_the_archive(self):
         alpha, _, _ = self.populate()
         _, fence = work_current_view.positions(self.work())
