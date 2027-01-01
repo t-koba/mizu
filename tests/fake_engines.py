@@ -40,6 +40,7 @@ def finish(bridge, *, resumed=False):
             state += '\nNext: Resume the synthetic task'
         forward(bridge, 'finish', {'outcome': scenario.removeprefix('recover-'),
                                  'summary': 'Recovered existing workspace', 'state': state,
+                                 **({'wait_seconds': 60} if scenario == 'recover-wait' else {}),
                                  **({'next_step': 'Resume the synthetic task'} if scenario == 'recover-continue' else {})})
         return
     if scenario.startswith('seal-'):
@@ -92,7 +93,8 @@ def finish(bridge, *, resumed=False):
         return
     if scenario == 'finish-on-resume' and not resumed:
         return
-    forward(bridge, 'finish', {'outcome': 'wait', 'summary': 'Synthetic result', 'state': 'Review evidence'})
+    forward(bridge, 'finish', {'outcome': 'wait', 'wait_seconds': 60,
+                             'summary': 'Synthetic result', 'state': 'Review evidence'})
     if scenario == 'post-finish':
         try:
             forward(bridge, 'read', {'path': 'app.py'})

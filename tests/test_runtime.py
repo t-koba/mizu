@@ -386,7 +386,7 @@ class ContextTests(Fixture):
 
     def test_finish_seals_tools_and_model_admission(self):
         ctx = self.context()
-        ctx.handle("finish", {"outcome": "wait", "summary": "Observed", "state": "Waiting",
+        ctx.handle("finish", {"outcome": "wait", "wait_seconds": 60, "summary": "Observed", "state": "Waiting",
                               "next_step": "Continue the remaining work"})
         with self.assertRaises(Denied):
             ctx.handle("read", {"path": "app.py"})
