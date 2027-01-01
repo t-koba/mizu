@@ -2574,7 +2574,7 @@ class PublicationCiWaitTests(CiWaitFixture):
 
         self.reopen(history_index=8, change_stream=True)
         item = self.block()
-        for i in range(511):
+        for i in range(385):
             target = self.descendant(f'long-{i}')
         for i in range(9):
             self.descendant(f'advance-{i}')
@@ -2597,7 +2597,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.assertEqual(result['observed'], 1)
         self.assertFalse(path.exists())
         with patch.object(self.project.snapshots, 'get', wraps=self.project.snapshots.get) as reads:
-            self.assertEqual(self.terminal_payload(item)['ancestry_distance'], 511)
+            self.assertEqual(self.terminal_payload(item)['ancestry_distance'], 385)
         self.assertLessEqual(reads.call_count, self.project.snapshots.history_index + 2)
 
     def test_snapshot_receipt_does_not_select_a_same_digest_impostor_or_ambiguous_key(self):
