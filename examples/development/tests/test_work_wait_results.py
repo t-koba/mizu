@@ -311,17 +311,34 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_retired_results_do_not_consume_the_current_wait_page_bound(self):
         event = self.event
-        for index in range(257):
-            retired = self.store.append(QUEUE, actor="host",
-                                       **build(event=event, detail={"retired": index}))
-            self.store.remove(retired["id"], "host")
         current = self.store.append(QUEUE, actor="host",
                                     **build("ci", event, {"current": True}))
-        read, _ = self.delivery_reader()
-        results = read_current_results(self.query, read, event, holder=WORKER)
+        row = {"seq": current["seq"], "queue": QUEUE, "id": current["id"],
+               "author": "host", "removed": False,
+               "message": {"body": current["body"], "refs": current["refs"]}}
+        # The integration test above covers real tombstones; empty continuations
+        # model the long filtered history without hundreds of durable writes.
+        page_count = 16
+        pages = [{"view_at": current["at"], "next": f"page-{index + 1}",
+                  "pending": True, "more": None, "count": None,
+                  "rows": [row] if index == 0 else []}
+                 for index in range(page_count - 1)]
+        pages.append({"view_at": current["at"], "next": None, "pending": False,
+                      "more": False, "count": 1, "rows": []})
+        query = Mock(side_effect=pages)
+        reader, _ = self.delivery_reader()
+
+        def read_after_exhaustion(identifier):
+            self.assertEqual(query.call_count, page_count)
+            return reader(identifier)
+
+        read = Mock(side_effect=read_after_exhaustion)
+        results = read_current_results(query, read, event, holder=WORKER)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0][0]["id"], current["id"])
         self.assertEqual(results[0][1], {"current": True})
+        self.assertEqual([entry.args[0].get("cursor") for entry in query.call_args_list],
+                         [None, *(f"page-{index}" for index in range(1, page_count))])
         self.assertEqual(read.call_args_list, [call(current["id"])])
 
     @patch("mizu_development.work_wait_results._PAGE_SIZE", 1)
