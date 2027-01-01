@@ -1760,7 +1760,10 @@ class BoundedQueueWindows(QueueToolsFixture):
 
     def test_lower_and_upper_bounds_limit_unscoped_reads(self):
         ctx = self.granted()
-        self._append_notes(100)
+        seed_queue_messages(self.project.root, "notes", 1, 100,
+                            author="role:worker",
+                            body=lambda seq: {"title": f"t{seq - 1}"},
+                            at="2026-01-01T00:00:00+00:00")
         where = {"op": "and", "args": [
             {"op": "gt", "field": "seq", "value": 90},
             {"op": "le", "field": "seq", "value": 95},
