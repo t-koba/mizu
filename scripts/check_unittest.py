@@ -10,7 +10,8 @@ Only the exact missing-wrapper-trace test may also supply its validated, closed
 fixture diagnostic schema. Other notes, exception values, chains, source lines
 and locals are never formatted.
 The timing sidecar (optional second argv) holds a start line with the stable
-test ID and monotonic offset, then a compact stop line with offset only.
+test ID and monotonic offset, then a compact stop line with the offset and
+outcome only.
 Unittest runs one test at a time, so the parent pairs these records in order
 and derives duration; a killed child leaves its last start unfinished.
 The optional third argv supplies the parent monotonic origin (the clock is
@@ -58,8 +59,8 @@ EXAMPLE_TEST_PACKAGE = 'examples.development.tests'
 EXAMPLE_TEST_PATTERN = 'test*.py'
 # Kept in sync with the parent parser by a contract test. Stop admitting tests
 # before these limits, preserving a parseable prefix even as the suite grows.
-TIMING_SIDECAR_MAX_BYTES = 1_000_000
-TIMING_SIDECAR_MAX_LINES = 20000
+TIMING_SIDECAR_MAX_BYTES = 12_000_000
+TIMING_SIDECAR_MAX_LINES = 40000
 TIMING_SIDECAR_MAX_TESTS = 20000
 TIMING_MAX_SECONDS = 100000.0
 
@@ -326,6 +327,7 @@ class SafeTextTestResult(unittest.TextTestResult):
         super().__init__(*args, **kwargs)
         self.sidecar = sidecar
         self.timing = timing
+        self._timing_status = 'passed'
         self._timing_base = (timing_origin if timing_origin is not None else
                              time.monotonic() if timing is not None else 0.0)
         self._timing_bytes = self._timing_lines = self._timing_tests = 0
@@ -362,6 +364,7 @@ class SafeTextTestResult(unittest.TextTestResult):
 
     def startTest(self, test):
         super().startTest(test)
+        self._timing_status = 'passed'
         if self.timing is not None:
             try:
                 now = time.monotonic()
@@ -371,7 +374,7 @@ class SafeTextTestResult(unittest.TextTestResult):
                 # record with its widest valid offset before admitting a start.
                 # The largest three-decimal offset below the bound is one
                 # JSON byte longer than the bound itself (99999.999 vs 100000.0).
-                stop = {'t': TIMING_MAX_SECONDS - 0.001}
+                stop = {'t': TIMING_MAX_SECONDS - 0.001, 'status': 'expected_failure'}
                 pair_bytes = sum(len((json.dumps(r, separators=(',', ':'),
                                                  allow_nan=False) + '\n').encode('utf-8'))
                                  for r in (record, stop))
@@ -391,30 +394,39 @@ class SafeTextTestResult(unittest.TextTestResult):
             if self.timing is not None:
                 moment = round(time.monotonic() - self._timing_base, 3)
                 if 0.0 <= moment <= TIMING_MAX_SECONDS:
-                    self._timing_write({'t': moment})
+                    self._timing_write({'t': moment, 'status': self._timing_status})
         except (OSError, ValueError):
             self.timing = None
         super().stopTest(test)
 
     def addError(self, test, err):
+        self._timing_status = 'failed'
         self._record('ERROR', test, err)
         super().addError(test, err)
 
     def addFailure(self, test, err):
+        self._timing_status = 'failed'
         self._record('FAIL', test, err)
         super().addFailure(test, err)
 
     def addSubTest(self, test, subtest, err):
         if err is not None:
+            self._timing_status = 'failed'
             kind = 'FAIL' if issubclass(err[0], test.failureException) else 'ERROR'
             self._record(kind, subtest, err)
         super().addSubTest(test, subtest, err)
 
+    def addExpectedFailure(self, test, err):
+        self._timing_status = 'expected_failure'
+        super().addExpectedFailure(test, err)
+
     def addUnexpectedSuccess(self, test):
+        self._timing_status = 'failed'
         self._record('UNEXPECTED SUCCESS', test)
         super().addUnexpectedSuccess(test)
 
     def addSkip(self, test, reason):
+        self._timing_status = 'skipped'
         # Skip reasons can also be derived from exception values/host paths.
         super().addSkip(test, 'reason omitted')
 

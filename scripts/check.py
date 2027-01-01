@@ -685,10 +685,42 @@ def unittest_failure_summary(sidecar: Path) -> str:
         return unavailable
 
 
-TIMING_SIDECAR_MAX_BYTES = 1_000_000
-TIMING_SIDECAR_MAX_LINES = 20000
+def next_unittest_failure(sidecar: Path, offset: int) -> tuple[int, tuple[str, str] | None]:
+    """Read one flushed, value-free failure identity from the private sidecar."""
+    try:
+        with sidecar.open('rb') as stream:
+            stream.seek(offset)
+            line = stream.readline(1_000_001)
+            next_offset = stream.tell()
+    except (OSError, ValueError, TypeError):
+        return offset, None
+    if not line or not line.endswith(b'\n') or len(line) > 1_000_000:
+        return offset, None
+    try:
+        record = json.loads(line.decode('utf-8'))
+        if (not isinstance(record, dict)
+                or set(record) - {'wrapper_trace_diagnostic'}
+                != {'kind', 'test', 'type', 'path', 'line'}):
+            return next_offset, None
+        kind, test = record['kind'], record['test']
+        if kind not in ('FAIL', 'ERROR', 'UNEXPECTED SUCCESS') or not _valid_timing_test(test):
+            return next_offset, None
+        return next_offset, (kind, test)
+    except (UnicodeDecodeError, ValueError, TypeError, KeyError, RuntimeError):
+        return next_offset, None
+
+
+TIMING_SIDECAR_MAX_BYTES = 12_000_000
+TIMING_SIDECAR_MAX_LINES = 40000
 TIMING_SIDECAR_MAX_TESTS = 20000
 TIMING_MAX_SECONDS = 100000.0
+TIMING_COMPLETED_STATUSES = ('passed', 'failed', 'skipped', 'expected_failure')
+TIMING_STATUSES = TIMING_COMPLETED_STATUSES + ('unfinished',)
+
+
+def _valid_timing_status(completed, status) -> bool:
+    return (type(completed) is bool and status in TIMING_STATUSES
+            and completed == (status != 'unfinished'))
 
 
 def _valid_timing_test(value) -> bool:
@@ -720,8 +752,9 @@ def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
     """Read the bounded child JSONL into sanitized per-test timing evidence.
 
     A start row carries one stable ID and monotonic offset; its following stop
-    row carries only the monotonic offset. Unittest executes tests serially, so
-    rows pair in order and the parent derives durations without repeated IDs.
+    row carries the monotonic offset and value-free outcome. Unittest executes
+    tests serially, so rows pair in order and the parent derives durations
+    without repeated IDs.
     A final unmatched start yields
     an unfinished entry at child exit/timeout. No test output, arguments, or
     exception values are recorded. Malformed lines are skipped, missing,
@@ -758,11 +791,14 @@ def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
                     continue
                 index_by_test[test] = len(ordered)
                 start_times[test] = float(moment)
-                ordered.append({'test': test, 'duration_seconds': None, 'completed': False})
+                ordered.append({'test': test, 'duration_seconds': None, 'completed': False,
+                                'status': 'unfinished'})
                 active_test = test
-            elif set(record) == {'t'}:
-                moment = record['t']
+            elif set(record) == {'t', 'status'}:
+                moment, status = record['t'], record['status']
                 if active_test is None or not _valid_timing_seconds(moment):
+                    continue
+                if status not in TIMING_COMPLETED_STATUSES:
                     continue
                 duration = float(moment) - start_times[active_test]
                 if not _valid_timing_seconds(duration):
@@ -770,6 +806,7 @@ def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
                 entry = ordered[index_by_test[active_test]]
                 entry['duration_seconds'] = round(duration, 3)
                 entry['completed'] = True
+                entry['status'] = status
                 start_times.pop(active_test, None)
                 active_test = None
         for entry in ordered:
@@ -783,16 +820,16 @@ def parse_unittest_timings(sidecar: Path, *, elapsed_seconds: float) -> list:
 
 
 TIMING_SUMMARY_MAX_UNFINISHED = 20
+TIMING_SUMMARY_MAX_FAILED = 20
 
 
 def _timing_artifact_summary(tests: list) -> dict:
-    """Return a bounded, sanitized view that keeps hotspots readable in CI.
+    """Return bounded counts and IDs; detail pages retain every test outcome.
 
-    Existing fields and ordering are preserved. The added
-    ``unfinished_tests`` names the interrupted tests (``completed`` False)
-    as sanitized IDs only, slowest first then by ID, capped at
-    ``TIMING_SUMMARY_MAX_UNFINISHED``, so a killed-child report identifies
-    the cut-off test without scanning the full per-test array.
+    The summary gives up to ``TIMING_SUMMARY_MAX_FAILED`` failed IDs and
+    ``TIMING_SUMMARY_MAX_UNFINISHED`` interrupted IDs, all sanitized. The
+    bounded slowest-test view keeps durations useful without placing failure
+    diagnostics or output in the artifact.
     """
     valid = []
     for entry in tests:
@@ -801,10 +838,11 @@ def _timing_artifact_summary(tests: list) -> dict:
         test = entry.get('test')
         duration = entry.get('duration_seconds')
         completed = entry.get('completed')
+        status = entry.get('status')
         if (_valid_timing_test(test) and _valid_timing_seconds(duration)
-                and isinstance(completed, bool)):
+                and _valid_timing_status(completed, status)):
             valid.append({'test': test, 'duration_seconds': round(duration, 3),
-                          'completed': completed})
+                          'completed': completed, 'status': status})
     completed_durations = sorted(item['duration_seconds'] for item in valid
                                  if item['completed'])
 
@@ -816,8 +854,12 @@ def _timing_artifact_summary(tests: list) -> dict:
 
     unfinished = sorted((item for item in valid if not item['completed']),
                       key=lambda item: (-item['duration_seconds'], item['test']))
+    failed = sorted(item['test'] for item in valid if item['status'] == 'failed')
     return {'tests_recorded': len(valid),
             'tests_completed': len(completed_durations),
+            'tests_failed': len(failed),
+            'failed_tests': failed[:TIMING_SUMMARY_MAX_FAILED],
+            'failed_tests_omitted': max(0, len(failed) - TIMING_SUMMARY_MAX_FAILED),
             'completed_duration_seconds': round(sum(completed_durations), 3),
             'completed_duration_percentiles_seconds': {
                 'p50': percentile(50, 100), 'p90': percentile(90, 100),
@@ -984,7 +1026,7 @@ def sanitize_timing_phases(checks) -> list:
 # reader's JSON string escaping/envelope below its unchanged 512 KiB cap.
 TIMING_ARTIFACT_MAX_BYTES = 192 * 1024
 TIMING_ARTIFACT_MAX_PAGES = 128
-TIMING_TEST_FIELDS = ('test', 'duration_seconds', 'completed')
+TIMING_TEST_FIELDS = ('test', 'duration_seconds', 'completed', 'status')
 
 
 def _timing_json(value) -> bytes:
@@ -1023,7 +1065,7 @@ def write_timings_artifact(path: Path, *, tests: list, status: str, exit_code: i
         valid = [entry for entry in tests if isinstance(entry, dict)
                  and _valid_timing_test(entry.get('test'))
                  and _valid_timing_seconds(entry.get('duration_seconds'))
-                 and type(entry.get('completed')) is bool]
+                 and _valid_timing_status(entry.get('completed'), entry.get('status'))]
         sanitized_phases, phases_expected = _sanitize_timing_phases(phases)
         expected_tests = _unittest_timing_expected_count(sanitized_phases)
         # Observed rows never establish the expected suite size: without a
@@ -1034,7 +1076,7 @@ def write_timings_artifact(path: Path, *, tests: list, status: str, exit_code: i
         if (collection_state == 'complete'
                 and (expected_tests is None or len(valid) != expected_tests)):
             collection_state = 'partial'
-        payload = {'suite': 'test-timings', 'schema_version': 2,
+        payload = {'suite': 'test-timings', 'schema_version': 3,
                    'source_sha256': source_sha,
                    'mizu_version': __version__,
                    'python': sys.version.split()[0], 'os': sys.platform,
@@ -1052,7 +1094,7 @@ def write_timings_artifact(path: Path, *, tests: list, status: str, exit_code: i
         payload['phases_expected'] = phases_expected
         _log_timing_summary(payload, stopped_early=stopped_early)
         directory = path.with_name(path.name + '.d')
-        page = {'suite': 'test-timing-details', 'schema_version': 1,
+        page = {'suite': 'test-timing-details', 'schema_version': 2,
                 'source_sha256': source_sha, 'tests': []}
         # Account in serialized UTF-8 bytes, including the page wrapper and
         # separators. No character-count estimates or oversized singleton rows.
@@ -1462,7 +1504,7 @@ def main():
     # is recorded as a structured failure with the partial output counted
     # instead of crashing the gate before the receipt is written.
     check_timeout = args.check_timeout
-    def execute(name, command, *, count=None, failure_summary=None,
+    def execute(name, command, *, count=None, failure_summary=None, failure_sidecar=None,
                 timeout=None, later_phase=False):
         timeout = check_timeout if timeout is None else timeout
         if later_phase:
@@ -1482,6 +1524,8 @@ def main():
         suppressed_bytes = 0
         capped = False
         def pump(stream):
+            failure_offset = 0
+            failure_seen = False
             # Relay each line immediately with its arrival time: the
             # parent flushes per line (never only at EOF) and every line
             # carries monotonic elapsed, so a killed step's log shows
@@ -1498,7 +1542,8 @@ def main():
             with stream:
                 for line in stream:
                     elapsed = time.monotonic() - started
-                    if relay.live(f'[+{elapsed:8.1f}s] {line}'):
+                    live = relay.live(f'[+{elapsed:8.1f}s] {line}')
+                    if live:
                         sys.stdout.flush()
                     else:
                         if not capped:
@@ -1511,6 +1556,21 @@ def main():
                         while suppressed_bytes > RELAY_TAIL_BYTES and len(suppressed) > 1:
                             dropped = suppressed.pop(0)
                             suppressed_bytes -= len(dropped.encode('utf-8', 'replace'))
+                    # If the child result line is beyond the relay cap, its
+                    # flushed private sidecar supplies one safe identity outside
+                    # that relay, without forwarding exception diagnostics.
+                    failure_line = line.rstrip().endswith((
+                        ' ... FAIL', ' ... ERROR', ' ... UNEXPECTED SUCCESS',
+                        ' ... unexpected success'))
+                    if failure_sidecar is not None and not failure_seen and not live and failure_line:
+                        failure_offset, failure = next_unittest_failure(failure_sidecar,
+                                                                         failure_offset)
+                        if failure is not None:
+                            failure_seen = True
+                            kind, test = failure
+                            sys.stdout.write(f'[+{elapsed:8.1f}s] '
+                                             f'(first unittest failure: {kind} {test})\n')
+                            sys.stdout.flush()
                     chunks.append(line)
                 sys.stdout.flush()
         status, exit_code, details = 'pass', 0, ''
@@ -1648,8 +1708,8 @@ def main():
     # so a killed child still leaves a partial unfinished entry. Timings are
     # evidence only: parsing is bounded/validated and never governs the gate.
     # The dedicated test-timings artifact (sanitized per-test IDs,
-    # durations/completion, a bounded hotspot summary, and bounded sanitized
-    # per-check/phase entries) is opt-in via --test-timings. Per-test timings
+    # durations/completion/outcome, a bounded hotspot summary, and bounded
+    # sanitized per-check/phase entries) is opt-in via --test-timings. Per-test timings
     # are parsed immediately so they survive an ordinary child timeout; the
     # artifact is written immediately with partial phases so a later hang/job
     # timeout still leaves per-test evidence, then rewritten after all checks
@@ -1677,6 +1737,7 @@ def main():
         with project_import_diagnostic(env, Path(temporary), source_sha):
             ended_at = execute('python-unit-and-contract-tests', command,
                     count=unittest_counts, failure_summary=lambda: unittest_failure_summary(sidecar),
+                    failure_sidecar=sidecar,
                     timeout=_unittest_timeout_seconds(args.suite_child_timeout))
         if args.test_timings and timing_sidecar is not None and timing_origin is not None:
             try:

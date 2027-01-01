@@ -80,9 +80,9 @@ jobs:
         run: python scripts/check.py ${{ matrix.shard && format('--test-shard {0} ', matrix.shard) || '' }}${{ matrix.os == 'windows-latest' && matrix.shard && '--test-shard-count 6 ' || '' }}--report private-validation/offline.json --test-timings private-validation/test-timings.json --allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests
       - name: Upload per-test timings
         # Evidence only: the versioned summary and hash-bound detail pages
-        # hold sanitized test IDs plus durations/completion and minimal
+        # hold sanitized test IDs plus durations/completion/outcome and minimal
         # runtime metadata; each JSON file is byte-bounded for VCS reads.
-        # It never includes failure details or output tails;
+        # It contains no failure diagnostics or output tails;
         # do not upload offline.json, which can contain diagnostics. Always
         # runs (even on timeout) with missing-file tolerance so a killed
         # child still reports its partial entry.
@@ -203,9 +203,9 @@ jobs:
       - name: Source distribution build
         run: python scripts/package.py --output dist
       - name: Upload per-test timings
-        # Evidence only for the bound review: sanitized test IDs, durations
-        # and minimal runtime metadata, never failure details or output
-        # tails. Always runs (even on timeout) with missing-file tolerance.
+        # Evidence only for the bound review: sanitized test IDs, durations,
+        # outcomes and minimal runtime metadata, never failure diagnostics
+        # or output tails. Always runs (even on timeout) with missing-file tolerance.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

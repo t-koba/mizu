@@ -70,8 +70,11 @@ The gate's complete stdout is bounded by bytes, not by the number of checks.
 Progress output (step headings, relay text, tail output and notices) shares a
 96 KiB budget. The printed receipt uses at most 16 KiB, and the tail-visible
 failure summary (including its heading, names, exit codes, details and omission
-notice) uses at most 8 KiB. These budgets plus fixed notices stay below the
-harness's default `limits.output_bytes` cap of 262 144 bytes.
+notice) uses at most 8 KiB. Once the verbose unittest relay is capped, the first
+validated failure identity is still emitted as a bounded progress notice; the
+full per-test outcomes are retained in the sanitized timing artifact. These
+budgets plus fixed notices stay below the harness's default
+`limits.output_bytes` cap of 262 144 bytes.
 
 A receipt that fits is printed in full. When it does not, stdout uses a compact
 JSON view that prioritizes failures and explicitly counts total and omitted
@@ -79,9 +82,11 @@ rows and failure rows. The compact view can omit auxiliary metadata and all
 free-form details; `details_omitted` names that loss. The tail-visible summary
 retains snippets for the latest failures first, trims names/details by UTF-8
 byte size, and states how many earlier failures did not fit. Use `--report` to
-retain the complete receipt, including all checks, metadata and unabridged
-details; that file is written before stdout is bounded. Without `--report`,
-the note identifies that option as the route to a full receipt.
+retain the complete check receipt and all recorded check details; it does not
+contain raw output or the private failure sidecar, and the unittest detail
+string remains bounded. The report is written before stdout is bounded.
+Without `--report`, the note identifies that option as the route to a full
+check receipt.
 
 Staging does not run or consume a source suite. `scripts/install.py` stages
 exactly the tree it is given and checks only what installation produces: the
@@ -208,30 +213,27 @@ python scripts/check.py --test-timings private-validation/test-timings.json
 Ordinary local `python3 scripts/check.py` creates no timing artifact. The child
 (`scripts/check_unittest.py`) flushes a value-free temporary JSONL sidecar per
 event: a start row with stable ID and monotonic offset, then a stop row with
-offset only. The serial runner lets the parent pair rows and derive duration
-without repeating each ID. Parent and child share a system-wide monotonic clock
-origin (Python 3.11+ on supported platforms); absolute clock values are never
-exported. An unmatched start records elapsed duration at child exit or timeout,
-before process cleanup, with `completed: false`; completed entries use the
-matching start-to-stop duration. Malformed/unmatched stops and invalid durations
-are ignored.
+offset and one value-free outcome (`passed`, `failed`, `skipped`, or
+`expected_failure`). The serial runner lets the parent pair rows and derive
+duration without repeating each ID. Parent and child share a system-wide
+monotonic clock origin (Python 3.11+ on supported platforms); absolute clock
+values are never exported. An unmatched start records elapsed duration at child
+exit or timeout before process cleanup, with `completed: false`; completed rows
+use the matching start-to-stop duration. Malformed or unmatched stops and
+invalid durations are ignored.
 
-Writer and parser share bounds of 1,000,000 bytes, 20,000 lines/tests and
-100,000 seconds per offset/duration. The writer reserves both rows, including
-the worst-case stop offset, before admitting a start, and stops collecting at
-the bound rather than growing past the parser's cap. Malformed lines are
-skipped; missing, empty or oversized
-sidecars yield no timing entries. When the reported unittest run count is
-unknown or differs from recorded timing rows, the final summary is marked
-partial and never treats recorded rows as the expected suite size. When the
-count is known, the diagnostic line names the recorded/expected counts; when
-it is unknown, the line names only the recorded rows and says the run count is
-unavailable. Collection, parsing and artifact writing are best-effort
-diagnostics only, never a test pass/failure signal. There is no retry protocol;
-temporary sidecars are removed after use.
+Writer and parser share bounds of 12,000,000 bytes, 40,000 lines, 20,000 tests,
+and 100,000 seconds per offset/duration. The writer reserves both rows,
+including the longest outcome and stop offset, before admitting a start, and
+stops at the bound. Malformed lines are skipped; missing, empty or oversized
+sidecars yield no timing entries. A missing or mismatched reported test count
+marks the final collection partial; observed rows alone never establish the
+expected suite size. Timing outcomes are evidence only and never determine the
+gate result, which comes from the unittest child and its exit status. Temporary
+sidecars are removed after use.
 
-`--test-timings <path>` writes a **schema 2 summary** at that path and
-**schema 1 detail pages** in the sibling `<path>.d/` directory (for example,
+`--test-timings <path>` writes a **schema 3 summary** at that path and
+**schema 2 detail pages** in the sibling `<path>.d/` directory (for example,
 `test-timings.json.d/`). The summary retains suite/runtime versions, platform,
 the `source_sha256` calculated by the gate's source-manifest implementation,
 child timeout, elapsed time, status, and nullable exit code. A killed child has
@@ -244,13 +246,17 @@ whose reported count matches its retained rows); this is not a claim that
 the suite passed or that every test finished. Recorded rows alone never
 establish the expected suite size.
 
-The summary contains recorded/completed counts, completed-duration totals and
-percentiles, up to 20 slowest test records and 20 unfinished IDs, and sanitized
-phase results (name, status, duration, safe test counts, and the known reasons `timeout` or
+The summary contains recorded/completed/failed counts, up to 20 failed IDs,
+completed-duration totals and percentiles, up to 20 slowest test records and
+20 unfinished IDs, and sanitized phase results (name, status, duration, safe
+test counts, and the known reasons `timeout` or
 `later-phase-budget-exhausted` where present), capped at 200 valid phase records.
 `phases_expected` counts all valid phase records, including those beyond the cap;
-more than 200 sets `artifact_status: "overflow"`, never complete evidence. There are no failure details, output
-tails or diagnostics. Do not substitute the general `offline.json` receipt.
+more than 200 sets `artifact_status: "overflow"`, never complete evidence.
+Detail rows carry one of `passed`, `failed`, `skipped`, `expected_failure`,
+or `unfinished`; they provide the complete recorded set of failed test IDs
+without exception messages, tracebacks, output tails or diagnostics. Do not
+substitute the general `offline.json` receipt.
 
 Whenever the timing payload is built, the gate also writes one bounded diagnostic line
 to stderr, for example `test timings (partial): 3746/6596 tests completed; 3746/6596
@@ -267,10 +273,11 @@ because job logs are the channel that survives when artifact retrieval is unavai
 it is diagnostic only and never changes the gate outcome.
 
 
-Detail pages contain `suite: "test-timing-details"`, `schema_version: 1`, the
+Detail pages contain `suite: "test-timing-details"`, `schema_version: 2`, the
 same `source_sha256`, and `tests` as positional rows in the summary's
-`test_fields` order: `[test, duration_seconds, completed]`. Every valid parsed
-test row is retained in order, including unfinished rows with `completed: false`.
+`test_fields` order: `[test, duration_seconds, completed, status]`. Every valid
+parsed test row is retained in order, including unfinished rows with
+`completed: false` and `status: "unfinished"`.
 The summary's ordered `pages` manifest names each relative content-addressed
 file and its SHA-256, serialized byte length, recorded count and completed count.
 Reassembly requires **every** listed page, matching bytes/hash/schema/source and
@@ -352,8 +359,9 @@ Every core cell uploads its bounded timing summary and detail pages (per shard
 on sharded Ubuntu 3.14 and Windows cells, whose `matrix.os` plus shard suffix
 keeps every artifact name unique) and, on Windows, the managed-import
 diagnostic (likewise suffixed per shard). Compatibility
-cells upload only their bounded per-test timing sidecar; artifacts are
-diagnostic, never pass/failure inputs. The suite child is bounded at 1,800
+cells upload only their bounded per-test timing sidecar; per-test outcomes
+are informational, while the gate still uses the suite result. The suite child
+is bounded at 1,800
 seconds, the later phase at 1,200 seconds (each check 600 seconds, each pinned
 adapter install 300 seconds); with 60 seconds of setup and 120 seconds of
 receipt reserve the modelled path is 3,246 seconds, inside the 60-minute

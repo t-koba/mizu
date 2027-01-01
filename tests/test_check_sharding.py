@@ -223,7 +223,7 @@ class TestIdShardTests(unittest.TestCase):
         expected = expected_ids(ids, shard, count)
         self.assertTrue(expected)
         self.assertEqual([set(row) for row in records],
-                         [{'test', 't'}, {'t'}] * len(expected))
+                         [{'test', 't'}, {'t', 'status'}] * len(expected))
         self.assertEqual([row['test'] for row in records if 'test' in row], expected)
         parsed = CHECK.parse_unittest_timings(timing, elapsed_seconds=100.0)
         self.assertEqual([record['test'] for record in parsed], expected)
@@ -301,7 +301,8 @@ class TestIdShardTests(unittest.TestCase):
                         json.loads((root / page['file']).read_text())['tests']]
                 self.assertEqual([row[0] for row in rows], expected_ids(ids, shard, count))
                 self.assertTrue(all(done and 0 <= seconds <= CHILD.TIMING_MAX_SECONDS
-                                    for _, seconds, done in rows))
+                                    and outcome in CHECK.TIMING_COMPLETED_STATUSES
+                                    for _, seconds, done, outcome in rows))
 
 
 class WindowsShardWorkflowTests(unittest.TestCase):

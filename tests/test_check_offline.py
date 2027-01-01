@@ -1340,19 +1340,38 @@ class UnittestFailureSummaryTests(unittest.TestCase):
 class GateRelayBudgetTests(unittest.TestCase):
     """The gate's own stdout stays inside the harness's command cap."""
 
-    def run_gate(self, raw: str):
+    def run_gate(self, raw: str, *, failure_after_line=None):
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / 'report.json'
+            failure = json.dumps({
+                'kind': 'FAIL', 'test': 'tests.RealTests.test_real',
+                'type': 'RuntimeError', 'path': 'tests/test_check_offline.py', 'line': 42,
+            }) + '\n'
+
+            class FakeStream:
+                def __init__(self, path):
+                    self.path = path
+                    self.lines = raw.splitlines(keepends=True)
+
+                def __iter__(self):
+                    for index, line in enumerate(self.lines):
+                        if failure_after_line == index:
+                            self.path.write_text(failure, encoding='utf-8')
+                        yield line
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
 
             class FakeProcess:
                 def __init__(self, command, **kwargs):
-                    self.stdout = io.StringIO(raw)
                     self.command = command
                     self.path = Path(command[3])
-                    self.path.write_text(json.dumps({
-                        'kind': 'FAIL', 'test': 'tests.RealTests.test_real',
-                        'type': 'RuntimeError', 'path': 'tests/test_check_offline.py', 'line': 42,
-                    }) + '\n', encoding='utf-8')
+                    if failure_after_line is None:
+                        self.path.write_text(failure, encoding='utf-8')
+                    self.stdout = FakeStream(self.path)
 
                 def wait(self, timeout):
                     return 1
@@ -1394,6 +1413,26 @@ class GateRelayBudgetTests(unittest.TestCase):
         self.assertIn('relay budget spent', stdout)
         self.assertIn('Ran 8000 tests', stdout,
                       'the child summary stays visible in the step tail')
+
+    def test_first_failure_after_relay_cap_is_reported_while_suite_continues(self):
+        failure_index = 7000
+        lines = []
+        for index in range(8000):
+            test = ('tests.RealTests.test_real' if index == failure_index
+                    else f'test_suite.test_case_{index:05d}')
+            result = 'FAIL' if index == failure_index else 'ok'
+            lines.append(f'{test} ... {result}\n')
+        raw = ''.join(lines)
+        raw += 'Ran 8000 tests in 1.0s\nFAILED (failures=1)\n'
+        status, stdout, receipt = self.run_gate(raw, failure_after_line=failure_index)
+        self.assertEqual(status, 1)
+        self.assertIn('first unittest failure: FAIL tests.RealTests.test_real', stdout)
+        self.assertNotIn('tests.RealTests.test_real ... FAIL', stdout,
+                         'the suppressed failure line is represented by its safe identity')
+        self.assertLess(stdout.index('first unittest failure'), stdout.index('Ran 8000 tests'),
+                        'failure identity is emitted before the suite summary')
+        entry = next(c for c in receipt['checks'] if c['name'] == 'python-unit-and-contract-tests')
+        self.assertEqual(entry['tests'], {'run': 8000, 'failed': 1, 'skipped': 0})
 
     def test_the_relay_budget_is_shared_and_the_tail_is_bounded(self):
         output = io.StringIO()
@@ -1630,9 +1669,9 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
     def test_log_summary_is_bounded_and_names_the_slowest_tests(self):
         tests = [{'test': f'sample.Suite.test_{index:04}', 'duration_seconds': index / 10,
-                  'completed': True} for index in range(40)]
+                  'completed': True, 'status': 'passed'} for index in range(40)]
         tests.append({'test': 'sample.Suite.test_unfinished', 'duration_seconds': 2.5,
-                      'completed': False})
+                      'completed': False, 'status': 'unfinished'})
         phases = [{'name': 'python-unit-and-contract-tests', 'status': 'pass',
                    'tests': {'run': 41}}]
         with tempfile.TemporaryDirectory() as temporary:
@@ -1661,7 +1700,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                 CHECK.write_timings_artifact(
                     artifact,
                     tests=[{'test': 'sample.Suite.test_one',
-                            'duration_seconds': 0.5, 'completed': True}],
+                            'duration_seconds': 0.5, 'completed': True, 'status': 'passed'}],
                     status='pass', exit_code=0, elapsed_seconds=1.0,
                     phases=[{'name': 'python-unit-and-contract-tests',
                              'status': 'pass',
@@ -1679,7 +1718,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             sidecar = Path(temporary) / 'timings.jsonl'
             sidecar.write_text(
                 json.dumps({'test': 'sample.Suite.test_done', 't': 0.0}) + '\n'
-                + json.dumps({'t': 0.5}) + '\n'
+                + json.dumps({'t': 0.5, 'status': 'passed'}) + '\n'
                 + json.dumps({'test': 'sample.Suite.test_hung', 't': 0.6}) + '\n',
                 encoding='utf-8')
             parsed = CHECK.parse_unittest_timings(sidecar, elapsed_seconds=8.0)
@@ -1712,7 +1751,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
     def test_log_summary_marks_a_fail_fast_stop(self):
         tests = [{'test': 'sample.Suite.test_fail', 'duration_seconds': 1.5,
-                  'completed': True}]
+                  'completed': True, 'status': 'passed'}]
 
         phases = [{'name': 'python-unit-and-contract-tests', 'status': 'fail',
                    'tests': {'run': 1, 'failed': 1}}]
@@ -1736,7 +1775,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
     def test_log_summary_truncates_at_the_character_bound(self):
         tests = [{'test': 'sample.Suite.test_slow_' + 'x' * 470 + str(index),
-                  'duration_seconds': 10.0 - index, 'completed': True} for index in range(6)]
+                  'duration_seconds': 10.0 - index, 'completed': True, 'status': 'passed'} for index in range(6)]
         with tempfile.TemporaryDirectory() as temporary:
             artifact = Path(temporary) / 'test-timings.json'
             stderr = io.StringIO()
@@ -1757,7 +1796,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), '')
 
     def detail_tests(self, artifact, payload):
-        self.assertEqual(payload['schema_version'], 2)
+        self.assertEqual(payload['schema_version'], 3)
         self.assertEqual(payload['artifact_status'], 'complete')
         self.assertEqual(payload['test_fields'], list(CHECK.TIMING_TEST_FIELDS))
         tests = []
@@ -1768,7 +1807,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             self.assertLessEqual(len(data), CHECK.TIMING_ARTIFACT_MAX_BYTES)
             self.assertEqual(hashlib.sha256(data).hexdigest(), manifest['sha256'])
             page = json.loads(data)
-            self.assertEqual(page['schema_version'], 1)
+            self.assertEqual(page['schema_version'], 2)
             self.assertEqual(page['source_sha256'], payload['source_sha256'])
             self.assertEqual(len(page['tests']), manifest['tests_recorded'])
             self.assertEqual(sum(row[2] for row in page['tests']), manifest['tests_completed'])
@@ -1780,7 +1819,8 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
     def test_versioned_pages_round_trip_and_detect_missing_or_changed_pages(self):
         tests = [{'test': f'sample.Suite.test_{index:04}_' + 'x' * 150,
-                  'duration_seconds': index / 1000, 'completed': index % 7 != 0}
+                  'duration_seconds': index / 1000, 'completed': index % 7 != 0,
+                  'status': 'passed' if index % 7 != 0 else 'unfinished'}
                  for index in range(3620)]
         phases = [{'name': 'python-tests', 'status': 'fail', 'reason': 'timeout',
                    'seconds': 12.345, 'tests': {'run': 3000, 'failed': 2, 'skipped': 1}}]
@@ -1823,7 +1863,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
     def test_interrupted_summary_rewrite_preserves_early_manifest(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.json'
-            tests = [{'test': 'sample.Suite.test_one', 'duration_seconds': 1.0, 'completed': True}]
+            tests = [{'test': 'sample.Suite.test_one', 'duration_seconds': 1.0, 'completed': True, 'status': 'passed'}]
             CHECK.write_timings_artifact(path, tests=tests, status='pass', exit_code=0,
                                         elapsed_seconds=1, collection_state='partial')
             early = path.read_bytes()
@@ -1836,7 +1876,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
             with mock.patch.object(CHECK, '_write_bounded_timing_json', side_effect=interrupt_summary):
                 CHECK.write_timings_artifact(path, tests=tests + [
-                    {'test': 'sample.Suite.test_two', 'duration_seconds': 2.0, 'completed': False}],
+                    {'test': 'sample.Suite.test_two', 'duration_seconds': 2.0, 'completed': False, 'status': 'unfinished'}],
                     status='fail', exit_code=None, reason='timeout', elapsed_seconds=3)
             self.assertEqual(path.read_bytes(), early)
             self.assertEqual(json.loads(early)['collection_state'], 'partial')
@@ -1866,7 +1906,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
     def test_overflow_and_io_failure_are_explicit_not_completion(self):
         tests = [{'test': f'sample.Suite.test_{index:04}_' + 'x' * 450,
-                  'duration_seconds': 1.25, 'completed': False} for index in range(1000)]
+                  'duration_seconds': 1.25, 'completed': False, 'status': 'unfinished'} for index in range(1000)]
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.json'
             write = CHECK._write_bounded_timing_json
@@ -1953,10 +1993,86 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         # Value-free: one stable ID per pair and monotonic start/stop offsets.
         records = [json.loads(line) for line in raw.splitlines()]
         self.assertEqual([set(record) for record in records],
-                         [{'test', 't'}, {'t'}, {'test', 't'}, {'t'}])
+                         [{'test', 't'}, {'t', 'status'},
+                          {'test', 't'}, {'t', 'status'}])
         for method in ('test_fast', 'test_slow'):
             self.assertEqual(raw.count(TimingTest(method).id()), 1)
         self.assertNotIn(str(ROOT), raw)
+
+    def test_timing_outcomes_cover_pass_failure_skip_and_expected_failure(self):
+        class OutcomeTest(unittest.TestCase):
+            def test_pass(self):
+                pass
+
+            def test_failure(self):
+                self.fail('synthetic failure')
+
+            def test_error(self):
+                raise RuntimeError('synthetic error')
+
+            @unittest.skip('not part of this run')
+            def test_skip(self):
+                pass
+
+            @unittest.expectedFailure
+            def test_expected_failure(self):
+                self.fail('expected')
+
+            @unittest.expectedFailure
+            def test_unexpected_success(self):
+                pass
+
+        result, _, _, parsed = self.run_timing_case(OutcomeTest)
+        self.assertFalse(result.wasSuccessful())
+        statuses = {entry['test'].rsplit('.', 1)[-1]: entry['status'] for entry in parsed}
+        self.assertEqual(statuses, {
+            'test_error': 'failed',
+            'test_expected_failure': 'expected_failure',
+            'test_failure': 'failed',
+            'test_pass': 'passed',
+            'test_skip': 'skipped',
+            'test_unexpected_success': 'failed',
+        })
+
+    def test_all_failure_identities_survive_a_saturated_full_suite(self):
+        # This bounded 5,550-test reproduction exceeds the live relay and the
+        # 1,500-character receipt summary. The uploaded detail pages still
+        # retain every sanitized ID and per-test failure outcome.
+        count = 5550
+        expected = [f'tests.BroadRegression.test_{index:05d}' for index in range(count)]
+        with tempfile.TemporaryDirectory() as temporary:
+            failures = Path(temporary) / 'failures.jsonl'
+            timings = Path(temporary) / 'timings.jsonl'
+            artifact = Path(temporary) / 'test-timings.json'
+            with failures.open('w', encoding='utf-8', newline='\n') as failure_stream, \
+                    timings.open('w', encoding='utf-8', newline='\n') as timing_stream:
+                for index, test in enumerate(expected):
+                    failure_stream.write(json.dumps({
+                        'kind': 'FAIL', 'test': test, 'type': 'AssertionError',
+                        'path': 'tests/test_check_offline.py', 'line': 42,
+                    }) + '\n')
+                    start = index / 1000
+                    timing_stream.write(json.dumps({'test': test, 't': start}) + '\n')
+                    timing_stream.write(json.dumps({'t': start + 0.001, 'status': 'failed'}) + '\n')
+            receipt_summary = CHECK.unittest_failure_summary(failures)
+            self.assertEqual(len(receipt_summary), 1500)
+            self.assertNotIn(expected[-1], receipt_summary)
+            parsed = CHECK.parse_unittest_timings(timings, elapsed_seconds=10.0)
+            self.assertEqual(len(parsed), count)
+            self.assertTrue(all(entry['status'] == 'failed' for entry in parsed))
+            with redirect_stderr(io.StringIO()):
+                CHECK.write_timings_artifact(
+                    artifact, tests=parsed, status='fail', exit_code=1,
+                    elapsed_seconds=10.0,
+                    phases=[{'name': 'python-unit-and-contract-tests', 'status': 'fail',
+                             'tests': {'run': count, 'failed': count, 'skipped': 0}}])
+            payload = json.loads(artifact.read_text(encoding='utf-8'))
+            details = self.detail_tests(artifact, payload)
+        self.assertEqual(payload['collection_state'], 'complete')
+        self.assertEqual(payload['summary']['tests_failed'], count)
+        self.assertEqual(payload['summary']['failed_tests_omitted'], count - 20)
+        self.assertEqual({entry['test'] for entry in details if entry['status'] == 'failed'},
+                         set(expected))
 
     def test_pair_reservation_rejects_start_if_worst_valid_stop_would_not_fit(self):
         class TimingTest(unittest.TestCase):
@@ -1966,15 +2082,15 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         test = TimingTest()
         test_id = CHILD.stable_test_id(test)
         start = {'test': test_id, 't': 10000.001}
-        old_stop_bound = {'t': CHILD.TIMING_MAX_SECONDS}
-        largest_stop = {'t': 99999.999}
+        reserved_stop_bound = {'t': CHILD.TIMING_MAX_SECONDS, 'status': 'expected_failure'}
+        largest_stop = {'t': 99999.999, 'status': 'expected_failure'}
 
         def encoded_size(record):
             line = json.dumps(record, separators=(',', ':'), allow_nan=False) + '\n'
             return len(line.encode('utf-8'))
 
-        old_byte_limit = encoded_size(start) + encoded_size(old_stop_bound)
-        self.assertEqual(encoded_size(largest_stop), encoded_size(old_stop_bound) + 1)
+        reserved_byte_limit = encoded_size(start) + encoded_size(reserved_stop_bound)
+        self.assertEqual(encoded_size(largest_stop), encoded_size(reserved_stop_bound) + 1)
 
         def write_pair(byte_limit, path):
             ticks = iter((10000.001, 99999.999))
@@ -1990,25 +2106,26 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.jsonl'
-            # The exact old budget cannot fit the entire pair. Refuse the
-            # start instead of emitting a row that later looks unfinished.
-            write_pair(old_byte_limit, path)
+            # One byte below the worst-case pair budget must refuse the start
+            # instead of emitting a row that later looks unfinished.
+            write_pair(reserved_byte_limit, path)
             self.assertEqual(path.read_bytes(), b'')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=100000.0), [])
 
-            # One extra byte covers the actual maximum-width stop offset.
-            write_pair(old_byte_limit + 1, path)
-            self.assertEqual(path.stat().st_size, old_byte_limit + 1)
+            # One extra byte covers the reserved longest status and maximum
+            # offset; the actual passed row is smaller than that reservation.
+            write_pair(reserved_byte_limit + 1, path)
+            self.assertLess(path.stat().st_size, reserved_byte_limit + 1)
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=100000.0),
                              [{'test': test_id, 'duration_seconds': 89999.998,
-                               'completed': True}])
+                               'completed': True, 'status': 'passed'}])
 
     def test_partial_unfinished_entry_survives_kill(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'timings.jsonl'
             path.write_text(
                 json.dumps({'test': 'tests.TimingTests.test_done', 't': 0.0}) + '\n'
-                + json.dumps({'t': 0.02}) + '\n'
+                + json.dumps({'t': 0.02, 'status': 'passed'}) + '\n'
                 + json.dumps({'test': 'tests.TimingTests.test_killed', 't': 0.03}) + '\n',
                 encoding='utf-8')
             parsed = CHECK.parse_unittest_timings(path, elapsed_seconds=10.0)
@@ -2025,24 +2142,24 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             self.assertEqual(CHECK.parse_unittest_timings(Path(temporary) / 'missing.jsonl', elapsed_seconds=10.0), [])
             path.write_bytes(b'')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=10.0), [])
-            path.write_bytes(b'x' * 1_000_001)
+            path.write_bytes(b'x' * (CHECK.TIMING_SIDECAR_MAX_BYTES + 1))
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=10.0), [])
-            path.write_text('\n' * 20001, encoding='utf-8')
+            path.write_text('\n' * (CHECK.TIMING_SIDECAR_MAX_LINES + 1), encoding='utf-8')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=10.0), [])
             # Malformed and unsafe lines are skipped; valid ones survive sanitized.
             good_start = json.dumps({'test': 'tests.RealTests.test_ok', 't': 1.0})
-            good_stop = json.dumps({'t': 1.5})
+            good_stop = json.dumps({'t': 1.5, 'status': 'passed'})
             bad_lines = [
                 '{malformed',
                 json.dumps({'test': '/synthetic-private-host/test', 't': 0.0}),
                 json.dumps({'test': 'tests.RealTests.test_ok (fixture_value)', 't': 0.0}),
                 json.dumps({'test': 'tests.RealTests.test_ok', 't': 'raw_fixture_value'}),
-                json.dumps({'t': 'fixture_value'}),
-                json.dumps({'t': True}),
-                json.dumps({'t': float('inf')}),
+                json.dumps({'t': 'fixture_value', 'status': 'passed'}),
+                json.dumps({'t': True, 'status': 'passed'}),
+                json.dumps({'t': float('inf'), 'status': 'passed'}),
                 json.dumps({'test': 'tests.RealTests.test_ok', 't': -1.0,
                             'extra': 'fixture_value'}),
-                json.dumps({'t': 200000.0, 'extra': 'fixture_value'}),
+                json.dumps({'t': 200000.0, 'extra': 'fixture_value', 'status': 'passed'}),
                 json.dumps({'test': '../tests/test_check_offline.py', 't': 0.0}),
                 '[]',
             ]
@@ -2050,7 +2167,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             parsed = CHECK.parse_unittest_timings(path, elapsed_seconds=10.0)
             self.assertEqual(len(parsed), 1)
             self.assertEqual(parsed[0], {'test': 'tests.RealTests.test_ok',
-                                         'duration_seconds': 0.5, 'completed': True})
+                                         'duration_seconds': 0.5, 'completed': True, 'status': 'passed'})
             text = json.dumps(parsed)
             for value in ('fixture_value', 'synthetic-private-host', 'raw_fixture_value', str(ROOT)):
                 self.assertNotIn(value, text)
@@ -2060,7 +2177,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                 encoding='utf-8')
             parsed = CHECK.parse_unittest_timings(path, elapsed_seconds=10.0)
             self.assertEqual(parsed, [{'test': 'tests.RealTests.test_ok',
-                                       'duration_seconds': 0.5, 'completed': True}])
+                                       'duration_seconds': 0.5, 'completed': True, 'status': 'passed'}])
             # A stop without a matching start is malformed.
             path.write_text(good_stop + '\n', encoding='utf-8')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=10.0), [])
@@ -2072,17 +2189,17 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             start = {'test': test_id, 't': 1.0}
             for moment in (-0.5, 100001.0, float('nan')):
                 with self.subTest(moment=moment):
-                    stop = {'t': moment}
+                    stop = {'t': moment, 'status': 'passed'}
                     path.write_text(json.dumps(start) + '\n' + json.dumps(stop) + '\n',
                                     encoding='utf-8')
                     self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=3.0),
-                                     [{'test': test_id, 'completed': False,
+                                     [{'test': test_id, 'completed': False, 'status': 'unfinished',
                                        'duration_seconds': 2.0}])
-            valid_stop = {'t': 2.0}
+            valid_stop = {'t': 2.0, 'status': 'passed'}
             path.write_text(json.dumps(start) + '\n' + json.dumps(valid_stop) + '\n',
                             encoding='utf-8')
             self.assertEqual(CHECK.parse_unittest_timings(path, elapsed_seconds=3.0),
-                             [{'test': test_id, 'completed': True,
+                             [{'test': test_id, 'completed': True, 'status': 'passed',
                                'duration_seconds': 1.0}])
             # An impossible child-exit/start delta is omitted, not exported.
             path.write_text(json.dumps(start) + '\n', encoding='utf-8')
@@ -2105,8 +2222,10 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             def runTest(self):
                 pass
 
-        # Hit the real byte bound, then independently exercise line/test caps.
-        for limits in ({}, {'TIMING_SIDECAR_MAX_LINES': 5},
+        # Exercise the byte bound at a compact test-only limit, then the
+        # independent line/test caps without growing a large fixture.
+        for limits in ({'TIMING_SIDECAR_MAX_BYTES': 1_000_000},
+                       {'TIMING_SIDECAR_MAX_LINES': 5},
                        {'TIMING_SIDECAR_MAX_TESTS': 2}):
             with self.subTest(limits=limits), tempfile.TemporaryDirectory() as temporary:
                 path = Path(temporary) / 'timings.jsonl'
@@ -2128,7 +2247,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                 self.assertLess(len(parsed), 2000)
                 self.assertEqual(len(lines), 2 * len(parsed))
                 self.assertTrue(all(entry['completed'] for entry in parsed))
-                if limits:
+                if limits.get('TIMING_SIDECAR_MAX_LINES') == 5 or limits.get('TIMING_SIDECAR_MAX_TESTS') == 2:
                     self.assertEqual(len(parsed), 2)
 
     def test_timing_io_failures_do_not_change_test_outcome(self):
@@ -2203,7 +2322,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                 child.wait(timeout=10)
             parsed = CHECK.parse_unittest_timings(timings, elapsed_seconds=ended_at - origin)
             self.assertEqual(parsed, [{'test': 'test_hung.HungTest.test_hung',
-                                      'completed': False,
+                                      'completed': False, 'status': 'unfinished',
                                       'duration_seconds': round(ended_at - origin - start, 3)}])
             self.assertGreaterEqual(parsed[0]['duration_seconds'], 0.04)
             self.assertLess(parsed[0]['duration_seconds'], ended_at - origin - 9.0)
@@ -2236,10 +2355,10 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             artifact = Path(temporary) / 'test-timings.json'
             tests = [
-                {'test': 'sample.Suite.test_fast', 'duration_seconds': 1.0, 'completed': True},
-                {'test': 'sample.Suite.test_medium', 'duration_seconds': 2.0, 'completed': True},
-                {'test': 'sample.Suite.test_slow', 'duration_seconds': 4.0, 'completed': True},
-                {'test': 'sample.Suite.test_unfinished', 'duration_seconds': 9.5, 'completed': False},
+                {'test': 'sample.Suite.test_fast', 'duration_seconds': 1.0, 'completed': True, 'status': 'passed'},
+                {'test': 'sample.Suite.test_medium', 'duration_seconds': 2.0, 'completed': True, 'status': 'passed'},
+                {'test': 'sample.Suite.test_slow', 'duration_seconds': 4.0, 'completed': True, 'status': 'passed'},
+                {'test': 'sample.Suite.test_unfinished', 'duration_seconds': 9.5, 'completed': False, 'status': 'unfinished'},
             ]
             CHECK.write_timings_artifact(artifact, tests=tests, status='fail', exit_code=1,
                                           elapsed_seconds=10.0)
@@ -2259,7 +2378,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             many_artifact = Path(temporary) / 'many-timings.json'
             many_tests = [
                 {'test': f'sample.Suite.test_{index:02}',
-                 'duration_seconds': float(index), 'completed': True}
+                 'duration_seconds': float(index), 'completed': True, 'status': 'passed'}
                 for index in range(25)
             ]
             CHECK.write_timings_artifact(many_artifact, tests=many_tests, status='pass',
@@ -2273,34 +2392,36 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         # The summary must name the test a kill cut off, so a timeout
         # review reads the summary instead of scanning the per-test array.
         summary = CHECK._timing_artifact_summary([
-            {'test': 'sample.Suite.test_fast', 'duration_seconds': 1.0, 'completed': True},
-            {'test': 'sample.Suite.test_hung', 'duration_seconds': 9.5, 'completed': False},
-            {'test': 'sample.Suite.test_slow', 'duration_seconds': 4.0, 'completed': True},
+            {'test': 'sample.Suite.test_fast', 'duration_seconds': 1.0, 'completed': True, 'status': 'passed'},
+            {'test': 'sample.Suite.test_hung', 'duration_seconds': 9.5, 'completed': False, 'status': 'unfinished'},
+            {'test': 'sample.Suite.test_slow', 'duration_seconds': 4.0, 'completed': True, 'status': 'passed'},
         ])
         self.assertEqual(summary['unfinished_tests'], ['sample.Suite.test_hung'])
-        # Existing fields, ordering and values are unchanged.
         self.assertEqual(summary['tests_recorded'], 3)
         self.assertEqual(summary['tests_completed'], 2)
+        self.assertEqual(summary['tests_failed'], 0)
+        self.assertEqual(summary['failed_tests'], [])
         self.assertEqual(list(summary), ['tests_recorded', 'tests_completed',
+                                         'tests_failed', 'failed_tests', 'failed_tests_omitted',
                                          'completed_duration_seconds',
                                          'completed_duration_percentiles_seconds',
                                          'slowest_tests', 'unfinished_tests'])
         # No unfinished tests: empty, never missing.
         clean = CHECK._timing_artifact_summary([
-            {'test': 'sample.Suite.test_ok', 'duration_seconds': 0.5, 'completed': True},
+            {'test': 'sample.Suite.test_ok', 'duration_seconds': 0.5, 'completed': True, 'status': 'passed'},
         ])
         self.assertEqual(clean['unfinished_tests'], [])
         # Unsafe IDs never reach the summary; only sanitized IDs are named.
         dirty = CHECK._timing_artifact_summary([
-            {'test': '/private-host/evil', 'duration_seconds': 9.0, 'completed': False},
-            {'test': 'sample.Suite.test_hung', 'duration_seconds': 8.0, 'completed': False},
+            {'test': '/private-host/evil', 'duration_seconds': 9.0, 'completed': False, 'status': 'unfinished'},
+            {'test': 'sample.Suite.test_hung', 'duration_seconds': 8.0, 'completed': False, 'status': 'unfinished'},
         ])
         self.assertEqual(dirty['unfinished_tests'], ['sample.Suite.test_hung'])
         self.assertNotIn('/private-host/evil', json.dumps(dirty))
         # Bounded: slowest unfinished first, capped like the hotspot list.
         many = CHECK._timing_artifact_summary([
             {'test': f'sample.Suite.test_{index:02}',
-             'duration_seconds': float(index), 'completed': False}
+             'duration_seconds': float(index), 'completed': False, 'status': 'unfinished'}
             for index in range(25)
         ])
         self.assertEqual(len(many['unfinished_tests']), 20)
@@ -2319,7 +2440,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             sidecar.write_text(
                 json.dumps({'test': 'tests.RealTests.test_done', 't': 0.0})
                 + '\n'
-                + json.dumps({'t': 0.5}) + '\n'
+                + json.dumps({'t': 0.5, 'status': 'passed'}) + '\n'
                 + json.dumps({'test': 'tests.RealTests.test_hung', 't': 0.6}) + '\n',
                 encoding='utf-8')
             parsed = CHECK.parse_unittest_timings(sidecar, elapsed_seconds=8.0)
@@ -2435,7 +2556,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                     self.timing_path.write_text(
                         json.dumps({'test': 'tests.RealTests.test_done', 't': 0.0})
                         + '\n'
-                        + json.dumps({'t': 0.5}) + '\n'
+                        + json.dumps({'t': 0.5, 'status': 'passed'}) + '\n'
                         + json.dumps({'test': 'tests.RealTests.test_hung', 't': 0.6}) + '\n',
                         encoding='utf-8')
 
@@ -2475,10 +2596,10 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             by_test = {entry['test']: entry for entry in self.detail_tests(artifact, payload)}
             self.assertEqual(by_test['tests.RealTests.test_done'],
                              {'test': 'tests.RealTests.test_done',
-                              'duration_seconds': 0.5, 'completed': True})
+                              'duration_seconds': 0.5, 'completed': True, 'status': 'passed'})
             self.assertEqual(by_test['tests.RealTests.test_hung'],
                              {'test': 'tests.RealTests.test_hung',
-                              'duration_seconds': 7.4, 'completed': False})
+                              'duration_seconds': 7.4, 'completed': False, 'status': 'unfinished'})
             # Only sanitized IDs, durations, completion, a bounded summary,
             # bounded phases, and minimal metadata; artifact is written after
             # all checks so phases are complete despite the unittest timeout.
@@ -2490,7 +2611,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                                             'collection_state', 'test_fields', 'artifact_status',
                                             'pages', 'phases_expected'})
             for entry in self.detail_tests(artifact, payload):
-                self.assertEqual(set(entry), {'test', 'duration_seconds', 'completed'})
+                self.assertEqual(set(entry), {'test', 'duration_seconds', 'completed', 'status'})
             by_phase = {phase['name']: phase for phase in payload['phases']}
             # The timed-out unittest phase is present with fail status; later
             # phases (syntax, manifest) are also recorded because the write
@@ -2526,7 +2647,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                     if len(command) > 4:
                         Path(command[4]).write_text(
                             json.dumps({'test': 'tests.RealTests.test_done', 't': 0.0}) + '\n'
-                            + json.dumps({'t': 0.5}) + '\n',
+                            + json.dumps({'t': 0.5, 'status': 'passed'}) + '\n',
                             encoding='utf-8')
 
                 def wait(self, timeout=None):
@@ -2556,7 +2677,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
             by_test = {entry['test']: entry for entry in self.detail_tests(artifact, payload)}
             self.assertEqual(by_test['tests.RealTests.test_done'],
                              {'test': 'tests.RealTests.test_done',
-                              'duration_seconds': 0.5, 'completed': True})
+                              'duration_seconds': 0.5, 'completed': True, 'status': 'passed'})
             # Only sanitized IDs, durations, completion, a bounded summary,
             # partial phases, and minimal metadata; the final rewrite with
             # complete phases never ran because the later check was
@@ -2569,7 +2690,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                                             'collection_state', 'test_fields', 'artifact_status',
                                             'pages', 'phases_expected'})
             for entry in self.detail_tests(artifact, payload):
-                self.assertEqual(set(entry), {'test', 'duration_seconds', 'completed'})
+                self.assertEqual(set(entry), {'test', 'duration_seconds', 'completed', 'status'})
             by_phase = {phase['name']: phase for phase in payload['phases']}
             self.assertIn('python-syntax', by_phase)
             self.assertIn('python-unit-and-contract-tests', by_phase)
@@ -2657,7 +2778,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             artifact = Path(temporary) / 'test-timings.json'
             tests = [{'test': 'sample.Suite.test_ok', 'duration_seconds': 0.5,
-                      'completed': True}]
+                      'completed': True, 'status': 'passed'}]
             phases = [{'name': 'python-syntax', 'status': 'pass'},
                       {'name': 'python-unit-and-contract-tests', 'status': 'pass',
                        'seconds': 3.0, 'tests': {'run': 1, 'failed': 0, 'skipped': 0},
