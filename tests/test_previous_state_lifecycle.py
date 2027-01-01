@@ -173,7 +173,7 @@ class PreviousStateLifecycleTests(Fixture):
             self.assertNotIn("next_step", decoded["previous_state"])
             self.assertNotIn(note, decoded["unit"])
             seen.append(decoded["unit_tool_surface"]["tools"])
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Ignored the note", "state": "Unchanged"})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Ignored the note", "state": "Unchanged", "wait_seconds": 60})
 
         result = Engine(self.config, driver=ScriptDriver(resumed)).run(self.project, "worker")
         self.assertEqual(result["finish"]["summary"], "Ignored the note")
