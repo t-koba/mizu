@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from mizu_development import lifecycle, open_pages, work_review
+from mizu_development import lifecycle, open_pages, work_bounds, work_review
 from support import (Fixture, ScriptDriver, bind_delivery, corrupt_history_record, forget_ledger,
                      history_message, history_message_path, history_record, with_vcs_wait_driver)
 from mizu import queue_facts
@@ -1271,8 +1271,9 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(blocked['id']), blocked)
 
     def test_long_held_open_item_can_be_dropped_by_its_holder(self):
+        history_revisions = work_bounds.MAX_PAGE_ROWS + 1
         item = self.block()
-        for rev in range(item['rev'] + 1, 301):
+        for rev in range(item['rev'] + 1, history_revisions + 1):
             item = {**item, 'rev': rev, 'scope': f'Scope {rev}', 'reason': 'Revise scope',
                     'transition': {'from': 'blocked', 'to': 'blocked'}}
             self.store._append_history(item['id'], rev, item)
@@ -1280,14 +1281,15 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
-        self.assertEqual((opened['rev'], opened['status'], opened['holder']), (301, 'open', 'worker'))
+        self.assertEqual((opened['rev'], opened['status'], opened['holder']),
+                         (history_revisions + 1, 'open', 'worker'))
         self.reconcile()
         with self.assertRaises(Denied):
-            self.store.transition(item['id'], expected_rev=301, status='dropped',
+            self.store.transition(item['id'], expected_rev=history_revisions + 1, status='dropped',
                                   actor='reviewer', reason='Cannot take')
-        dropped = self.store.transition(item['id'], expected_rev=301, status='dropped',
+        dropped = self.store.transition(item['id'], expected_rev=history_revisions + 1, status='dropped',
                                         actor='worker', reason='No longer needed')
-        self.assertEqual((dropped['rev'], dropped['status']), (302, 'dropped'))
+        self.assertEqual((dropped['rev'], dropped['status']), (history_revisions + 2, 'dropped'))
 
     def test_resolution_growth_is_exact_and_snapshot_is_a_storage_root(self):
         from mizu.storage import audit
