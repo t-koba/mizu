@@ -9,8 +9,8 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import (ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger,
-                     forget_work_view, with_vcs_wait_driver)
+from support import (ci_binding, fill_history, Fixture, ScriptDriver, without_blocked_age,
+                     forget_ledger, forget_work_view, with_vcs_wait_driver)
 from mizu import acceptance, delivery_settlement
 from mizu_development import vcs
 from mizu_development import wait_delivery
@@ -1023,10 +1023,10 @@ class CiWaitTests(CiWaitFixture):
                                  title="Long receipt waiter")["record"]["work_item"]
         current = self.store.transition(seed["id"], expected_rev=seed["rev"], status="doing",
                                         actor="worker", wait=self.wait)
-        for index in range(100):
-            current = self.store.transition(seed["id"], expected_rev=current["rev"], status="doing",
-                                            actor="worker", wait=self.wait,
-                                            scope=f"receipt-revision-{index}")
+        history_template = {**current, "wait": None}
+        fill_history(self.store, history_template, current["rev"] + 100)
+        current = self.store.transition(seed["id"], expected_rev=current["rev"] + 99,
+                                        status="doing", actor="worker", wait=self.wait)
         selected = None
         for _ in range(4):
             selected = self.store.receipt_wait_items(wait_kinds=ci_waits.KINDS, holder="worker")
