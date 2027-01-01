@@ -6,7 +6,7 @@ from unittest.mock import patch
 import support  # noqa: F401
 from support import Fixture, ScriptDriver
 from mizu import queue_facts, unit_prompts
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
@@ -47,6 +47,16 @@ class OperatorMessagesTests(OperatorMessagesFixture):
             if row.get("queue") == queue and "error" not in row:
                 return [m["id"] for m in row["messages"]]
         return []
+
+    def test_busy_reply_lookup_is_reported_as_unavailable(self):
+        source = self.write("notes", "operator statement")
+        context = self.context("worker")
+        context.queues = queue_facts.opening(self.project, "worker")
+        with patch.object(queue_facts, "latest_replies", side_effect=Busy("queue is busy")):
+            prompt = json.loads(unit_prompts.prompt_for(context))
+        shown = next(message for row in prompt["queues"] for message in row.get("messages", [])
+                     if message["id"] == source["id"])
+        self.assertEqual(shown["handling"]["latest_reply"], {"unavailable": True})
 
     def test_opening_reports_latest_reply_and_exact_origin_work(self):
         queues = {

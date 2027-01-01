@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, reaction_rules
-from .errors import ConfigError, Denied, LimitExceeded
+from .errors import Busy, ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import FINISH_PROSE_LIMITS, operation_names, tool_definitions
 from .report import previous as _previous_report
