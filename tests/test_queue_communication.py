@@ -318,7 +318,7 @@ class QueueFactsTests(QueueFixture):
             shown = json.loads(prompt).get("queues", [])
             if shown:
                 seen.append(shown[0]["messages"][0]["body"]["title"])
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next.", "wait_seconds": 60})
 
         for _ in range(3):
             Engine(config, driver=ScriptDriver(observer)).run(self.project, "worker")
@@ -380,7 +380,7 @@ class QueueFactsTests(QueueFixture):
                 for message in row.get("messages", []):
                     for ref in message.get("refers", []):
                         handed.append(ref["body"]["title"])
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         # The target was beyond the one-message opening limit of its own queue,
@@ -408,7 +408,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         rows = prompts[0]["queues"]
@@ -438,7 +438,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
@@ -498,7 +498,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
@@ -526,7 +526,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         note = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"][0]
@@ -556,7 +556,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         notes = next(row for row in prompts[0]["queues"] if row["queue"] == "notes")["messages"]
@@ -870,7 +870,7 @@ class QueueFactsTests(QueueFixture):
             handed.append([m["body"]["title"] for row in rows for m in row["messages"]]
                           + [r["body"]["title"] for row in rows for m in row["messages"]
                              for r in m.get("refers", [])])
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         # The reply is handed over, but its future-dated reference is withheld:
@@ -910,7 +910,7 @@ class QueueFactsTests(QueueFixture):
             for row in json.loads(prompt).get("queues", []):
                 for message in row.get("messages", []):
                     handed.extend(message.get("refers", []))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read", "state": "Next.", "wait_seconds": 60})
 
         with patch.object(store, "record_delivery", wraps=store.record_delivery) as recorded:
             Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
@@ -928,7 +928,7 @@ class QueueFactsTests(QueueFixture):
 
         def driver(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read the queue", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read the queue", "state": "Next.", "wait_seconds": 60})
 
         roles = dict(self.config.roles)
         roles["worker"] = dataclasses.replace(roles["worker"],
@@ -968,7 +968,7 @@ class QueueFactsTests(QueueFixture):
             # so the unit ends without a completed result.
             with patch("mizu.unit_finish.write_json", side_effect=interrupt_at_finish):
                 ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Interrupted",
-                                      "state": "Next."})
+                                      "state": "Next.", "wait_seconds": 60})
 
         with self.assertRaisesRegex(ProtocolError, "synthetic interruption"):
             Engine(config, driver=ScriptDriver(interrupted)).run(self.project, "worker")
@@ -990,7 +990,7 @@ class QueueFactsTests(QueueFixture):
 
         def observer(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read queue", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read queue", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(observer)).run(self.project, "worker")
         self.assertEqual(prompts[0]["queues"][0]["messages"][0]["body"]["title"],
@@ -1035,7 +1035,7 @@ class QueueFactsTests(QueueFixture):
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
             ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read, not acknowledged",
-                                  "state": "Next."})
+                                  "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         self.assertEqual(prompts[0]["queues"][0]["count"], 1)
@@ -1059,7 +1059,7 @@ class QueueFactsTests(QueueFixture):
         def reader(ctx, prompt, profile=None):
             prompts.append(json.loads(prompt))
             ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Read without the section",
-                                  "state": "Next."})
+                                  "state": "Next.", "wait_seconds": 60})
 
         # Omitting the section also removes queue wake eligibility: an unshown
         # message must not wake every unit without ever being drained.
@@ -1085,7 +1085,7 @@ class QueueFactsTests(QueueFixture):
 
         def reader(ctx, prompt, profile=None):
             seen.append(json.loads(prompt).get("queues", []))
-            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next.", "wait_seconds": 60})
 
         Engine(config, driver=ScriptDriver(reader)).run(self.project, "worker")
         self.assertEqual(seen[0][0]["messages"][0]["seq"], message["seq"])
