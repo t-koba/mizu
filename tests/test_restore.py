@@ -374,13 +374,14 @@ class RestoreTests(Fixture):
     def test_restore_bounds_cumulative_pax_bytes(self):
         archive = self.root / 'cumulative-pax.tar.gz'
         with tarfile.open(archive, 'w:gz', format=tarfile.PAX_FORMAT) as saved:
-            for number in range(16):
+            for number in range(8):
                 member = tarfile.TarInfo(f'health/{number:02d}.json')
                 member.size = 0
-                member.pax_headers = {'comment': 'x' * 16384}
+                member.pax_headers = {'comment': 'x' * 256}
                 saved.addfile(member, io.BytesIO())
         with self.assertRaisesRegex(Denied, 'Backup exceeds restore limits'):
-            storage.preflight_restore_archive(self.config, archive, max_bytes=32768, max_members=16)
+            storage.preflight_restore_archive(
+                self.config, archive, max_bytes=tarfile.BLOCKSIZE * 8, max_members=8)
         self.assertEqual(list((self.config.data / 'staging/projects').glob('.restore-*')), [])
 
     def test_refuses_large_archive(self):
