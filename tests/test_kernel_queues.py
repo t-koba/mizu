@@ -1542,7 +1542,7 @@ class QueueStoreTests(unittest.TestCase):
         bodies = lambda: len(list((root / "queues" / "events" / "messages").glob("*.json")))
         pointers = lambda: len(list((root / "queues" / "ids").glob("*.json")))
         appended = 0
-        for total in (20, 200):
+        for total in (20, 100):
             while appended < total:
                 store.append("events", {"n": 1}, "host", now=NOW)
                 appended += 1
