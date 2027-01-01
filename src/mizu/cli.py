@@ -166,7 +166,8 @@ def _storage_commands(sub) -> None:
     p = sub.add_parser("restore", help="Restore a private checkpoint into a new, unarmed project")
     p.add_argument("project", help="New project name")
     p.add_argument("--archive", type=Path, required=True, help="Backup archive")
-    p.add_argument("--max-bytes", type=int, default=1073741824, help="Restore byte limit")
+    p.add_argument("--max-bytes", type=int, default=1073741824,
+                   help="Total decoded tar bytes, including headers and member data")
     from .storage import DEFAULT_RESTORE_MEMBER_COUNT
     p.add_argument("--max-members", type=int, default=DEFAULT_RESTORE_MEMBER_COUNT,
                    help=f"Restore archive-member limit (default: {DEFAULT_RESTORE_MEMBER_COUNT})")

@@ -13,6 +13,23 @@ from mizu.web import Web
 
 
 class RestoreTests(Fixture):
+    def test_backup_size_includes_end_markers_before_record_padding(self):
+        for offset in (tarfile.RECORDSIZE - tarfile.BLOCKSIZE, tarfile.RECORDSIZE):
+            with self.subTest(offset=offset):
+                raw = io.BytesIO()
+                with tarfile.open(fileobj=raw, mode='w:gz', format=tarfile.PAX_FORMAT) as saved:
+                    member = tarfile.TarInfo('health/payload')
+                    member.size = offset - tarfile.BLOCKSIZE
+                    saved.addfile(member, io.BytesIO(b'x' * member.size))
+                    self.assertEqual(saved.offset, offset)
+                    max_bytes = storage._backup_archive_size(saved)
+                self.assertEqual(max_bytes, len(gzip.decompress(raw.getvalue())))
+                self.assertEqual(storage._read_backup(io.BytesIO(raw.getvalue()), {}, None,
+                                                      max_bytes, 1), 1)
+                with self.assertRaisesRegex(Denied, 'Backup exceeds restore limits'):
+                    storage._read_backup(io.BytesIO(raw.getvalue()), {}, None,
+                                         max_bytes - 1, 1)
+
     def test_roundtrip_preserves_uncommitted_code_and_remains_unarmed(self):
         self.project.set_control(paused=True)
         (self.project.workspace / 'app.py').write_text('VALUE = 7\n')
@@ -354,6 +371,18 @@ class RestoreTests(Fixture):
         with self.assertRaisesRegex(Denied, 'framing'):
             storage.preflight_restore_archive(self.config, archive)
 
+    def test_restore_bounds_cumulative_pax_bytes(self):
+        archive = self.root / 'cumulative-pax.tar.gz'
+        with tarfile.open(archive, 'w:gz', format=tarfile.PAX_FORMAT) as saved:
+            for number in range(16):
+                member = tarfile.TarInfo(f'health/{number:02d}.json')
+                member.size = 0
+                member.pax_headers = {'comment': 'x' * 16384}
+                saved.addfile(member, io.BytesIO())
+        with self.assertRaisesRegex(Denied, 'Backup exceeds restore limits'):
+            storage.preflight_restore_archive(self.config, archive, max_bytes=32768, max_members=16)
+        self.assertEqual(list((self.config.data / 'staging/projects').glob('.restore-*')), [])
+
     def test_refuses_large_archive(self):
         with self.assertRaises(Denied):
             restore(self.config, 'restored', self.malicious('backup.json'), max_bytes=2)
@@ -371,7 +400,7 @@ class RestoreTests(Fixture):
                 info.size = 0
                 saved.addfile(info, io.BytesIO())
         with self.assertRaises(Denied):
-            restore(self.config, 'restored', archive, max_bytes=1024, max_members=1)
+            restore(self.config, 'restored', archive, max_bytes=tarfile.RECORDSIZE, max_members=1)
         self.assertFalse((self.config.data / 'projects/restored').exists())
 
     def test_refuses_unexpected_top_level(self):

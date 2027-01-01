@@ -34,7 +34,8 @@ from . import acceptance, lock_diagnostics
 from .project import Project, _project_stage, check_project_settings, read_goal, settings_bytes
 from .snapshot import open_store
 
-#: Fixed archive-member read chunk; restore(max_bytes, max_members) separately bound totals/work.
+#: Fixed member read chunk; max_bytes caps the total decoded tar stream.
+#: max_members independently bounds the amount of archive work.
 RESTORE_CHUNK_BYTES = 1048576
 #: Default per-restore archive-work budget; --max-members explicitly overrides it.
 DEFAULT_RESTORE_MEMBER_COUNT = 100000
@@ -132,6 +133,12 @@ def _add_record(archive, name, contents):
     info = tarfile.TarInfo(name)
     info.size, info.mode = len(contents), 0o600
     archive.addfile(info, io.BytesIO(contents))
+
+
+def _backup_archive_size(archive):
+    """Return the decoded size from a writer's pre-close offset, including end markers."""
+    end = archive.offset + 2 * tarfile.BLOCKSIZE
+    return ((end + tarfile.RECORDSIZE - 1) // tarfile.RECORDSIZE) * tarfile.RECORDSIZE
 
 
 def backup(project: Project, destination: Path, *, verify: bool = False) -> dict:
@@ -242,14 +249,16 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                     metadata = json.dumps({"checkpoint": checkpoint["id"],
                                            "project": project.name, "credentials_included": False}).encode()
                     _add_record(archive, "backup.json", metadata)
+                    if verify:
+                        member_count = len(archive.members)
+                        archive_bytes = _backup_archive_size(archive)
                 raw.flush()
                 os.fsync(raw.fileno())
                 if verify:
-                    member_count = len(archive.members)
-                    size = sum(member.size for member in archive.members)
                     del archive  # release the writer's member list before re-reading
                     raw.seek(0)
-                    if _read_backup(raw, files, project.config.deployment, size, member_count) != member_count:
+                    if _read_backup(raw, files, project.config.deployment,
+                                    archive_bytes, member_count) != member_count:
                         raise Denied("Backup member count changed during verification")
             try:
                 rename_exclusive(temporary, destination)
@@ -1601,9 +1610,12 @@ class _BackupStream:
 
 
 def _read_backup(raw, files, deployment, max_bytes, max_members, *, stage=None):
-    """Verify once, optionally extracting each accepted member to a private stage."""
+    """Verify once, optionally extracting members to a private stage.
+
+    ``max_bytes`` bounds the full decoded tar stream, including framing,
+    member data and terminal padding; ``max_members`` separately bounds entries.
+    """
     seen = set()
-    total = 0
     try:
         with gzip.GzipFile(fileobj=raw, mode="rb") as decoded:
             stream = _BackupStream(decoded, stage)
@@ -1611,8 +1623,7 @@ def _read_backup(raw, files, deployment, max_bytes, max_members, *, stage=None):
                 while (member := archive.next()) is not None:
                     archive.members.clear()  # no name lookups or links; do not cache PAX metadata
                     relative, parts = _validated_backup_member(member, seen, files, deployment)
-                    total += member.size
-                    if len(seen) > max_members or member.size < 0 or total > max_bytes:
+                    if len(seen) > max_members or member.size < 0 or archive.offset > max_bytes:
                         raise Denied("Backup exceeds restore limits")
                     end = member.offset_data + member.size
                     if (member.issparse() or (member.isdir() and member.size)
@@ -1629,6 +1640,8 @@ def _read_backup(raw, files, deployment, max_bytes, max_members, *, stage=None):
             if (not stream.end_marker or not tarfile.BLOCKSIZE <= len(tail) < bound
                     or len(tail) % tarfile.BLOCKSIZE or any(tail)):
                 raise Denied("Invalid backup end marker or padding")
+            if decoded.tell() > max_bytes:
+                raise Denied("Backup exceeds restore limits")
     except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, RecursionError) as exc:
         raise Denied("Backup verification failed") from exc
     return len(seen)
