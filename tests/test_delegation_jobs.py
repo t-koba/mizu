@@ -28,13 +28,17 @@ class DelegationJobTests(unittest.TestCase):
         self.path = self.root / 'delegation-jobs' / 'state.json'
         self.request = {'role': 'helper', 'task': 'Implement the focused slice',
                         'profile': 'fixture', 'source_snapshot': 'a' * 64, 'authority_digest': 'b' * 64}
+        # Store binding tests use a stable fixture scope, independent of host uid.
+        self.user_cgroup_patch = patch.object(
+            jobs, 'user_cgroup',
+            side_effect=lambda unit: f'/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}')
+        self.user_cgroup_patch.start()
+        self.addCleanup(self.user_cgroup_patch.stop)
 
     def start(self, key='first', owner='worker'):
         return self.store.start(owner, key, self.request)['id']
 
     def scope(self):
-        if not hasattr(os, 'getuid'):
-            self.skipTest('User-manager binding fixture requires a POSIX uid')
         unit = 'mizu-delegation-' + self.store.reservation()['run_id'] + '.service'
         return {'unit': unit, 'cgroup': jobs.user_cgroup(unit)}
 
