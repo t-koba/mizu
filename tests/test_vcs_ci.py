@@ -938,6 +938,34 @@ class CiRewakeTests(Fixture):
                  if key != "ci_rewake_seconds"})
         self.assertEqual(_ci_rewake_seconds(missing), 1800)
 
+class CiRetryPolicyTests(Fixture):
+    """Unresolved CI retries are an explicit, strictly typed deployment policy."""
+
+    def test_unresolved_retry_is_opt_in_and_strict(self):
+        from mizu.config import load
+        from mizu.errors import ConfigError
+
+        self.assertFalse(self.config.vcs["ci_retry_unresolved"])
+        original = self.file.read_text()
+        base = [line for line in original.splitlines(keepends=True)
+                if "ci_retry_unresolved" not in line]
+        if "[vcs]\n" not in base:
+            base.extend(("[vcs]\n",))
+        index = base.index("[vcs]\n") + 1
+        for value in ("true", "false"):
+            candidate = list(base)
+            candidate.insert(index, f"ci_retry_unresolved = {value}\n")
+            self.file.write_text("".join(candidate))
+            self.assertIs(load(self.file).vcs["ci_retry_unresolved"], value == "true")
+        for value in ('"true"', "1", "0", "null"):
+            candidate = list(base)
+            candidate.insert(index, f"ci_retry_unresolved = {value}\n")
+            self.file.write_text("".join(candidate))
+            with self.assertRaises(ConfigError, msg=value):
+                load(self.file)
+        self.file.write_text(original)
+
+
 class CiCheckTimeTests(Fixture):
     """A provider's check times make the job time of a run derivable."""
 

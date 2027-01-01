@@ -98,7 +98,11 @@ TOOLS = {
                     "registration requires a blocked ci transition grant, even on replay. "
                     "Retry the same request and attempt (default 1): resolved requests replay; "
                     "unresolved requests query reconcile_runs without dispatching. Increment attempt "
-                    "only after a typed not_dispatched result confirms no run could have been created. "
+                    "only after typed not_dispatched proof unless vcs.ci_retry_unresolved is true, "
+                    "which permits an explicit attempt after unresolved history at duplicate-run risk. "
+                    "Known runs, missing or invalid history still block; late runs remain with their "
+                    "original attempt. The result names unresolved predecessors in retry_after_unresolved. "
+                    "Nothing retries automatically. "
                     "Missing, malformed, timed-out or uncertain results stay unresolved. "
                     "The adapter echoes request ID and attempt for reconciliation.",
                obj({"publication_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},

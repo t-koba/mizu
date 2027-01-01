@@ -103,11 +103,15 @@ def member_id(singleton: str, batch: str) -> str:
 class CiRequests:
     """The project's durable CI request records."""
 
-    def __init__(self, root: Path, policy: EvidenceBounds | None = None):
+    def __init__(self, root: Path, policy: EvidenceBounds | None = None, *,
+                 allow_unresolved_retry: bool = False):
+        if type(allow_unresolved_retry) is not bool:
+            raise Denied("Invalid unresolved CI retry policy")
         self.project_root = Path(root)
         self.root = self.project_root / "evidence" / "ci-requests"
         self.lock = self.project_root / "locks" / "ci-requests.lock"
         self.policy = policy if policy is not None else EvidenceBounds()
+        self.allow_unresolved_retry = allow_unresolved_retry
 
     def _path(self, identity: str, kind: str) -> Path:
         return self.root / f"{identity}.{kind}.json"
@@ -165,10 +169,13 @@ class CiRequests:
         return self.attempt_records(identity)[1]
 
     def prior_spend_possible(self, publication_id: str, sha: str,
-                             workflow: str, attempt: int, *, rows=None) -> bool:
-        """Every earlier number must exist and every action must prove no spend."""
+                             workflow: str, attempt: int, *, rows=None,
+                             allow_unresolved: bool = False) -> bool:
+        """Whether earlier history is incomplete, risky, or has a known run."""
         if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
             raise Denied("Invalid CI request attempt")
+        if type(allow_unresolved) is not bool:
+            raise Denied("Invalid unresolved CI retry policy")
         seen = set()
         try:
             if rows is None:
@@ -178,18 +185,28 @@ class CiRequests:
                         or row["attempt"] >= attempt):
                     continue
                 outcome = self.outcome(identity)
-                if not outcome or outcome.get("outcome") != "not_dispatched":
+                if outcome is None:
+                    if not allow_unresolved:
+                        return True
+                elif outcome.get("outcome") != "not_dispatched":
+                    # A run remains spend-capable even if a later attempt was
+                    # admitted while this exact predecessor was unresolved.
                     return True
                 seen.add(row["attempt"])
         except (Denied, LimitExceeded, OSError, ValueError, TypeError):
             return True
         return len(seen) != attempt - 1
 
-    def require_all_prior_not_dispatched(self, publication_id: str, sha: str,
-                                         workflow: str, attempt: int, *, rows=None) -> None:
+    def require_prior_attempts_for_retry(self, publication_id: str, sha: str,
+                                         workflow: str, attempt: int, *, rows=None,
+                                         allow_unresolved: bool = False) -> None:
         if attempt == 1:
             raise Denied("Invalid CI request attempt")
-        if self.prior_spend_possible(publication_id, sha, workflow, attempt, rows=rows):
+        if self.prior_spend_possible(publication_id, sha, workflow, attempt, rows=rows,
+                                     allow_unresolved=allow_unresolved):
+            if allow_unresolved:
+                raise Denied(f"CI workflow {workflow!r} requires complete prior-attempt history "
+                             "with no known run")
             raise Denied(f"CI workflow {workflow!r} requires its preceding attempt's "
                          "durable no-dispatch outcome")
 
@@ -489,7 +506,9 @@ class CiRequests:
                     raise Denied("Replay recorded CI workflow attempts separately from other workflows")
             # Only this journal can supply a missing marker for a proof entry.
             rows = self.indexed_dispatches(publication, by_id)
-            proof = self._batch_proof(publication, rows, stored)
+            # The durable reservation records an already-authorized retry;
+            # recovery completes that intent rather than re-deciding its policy.
+            proof = self._batch_proof(publication, rows, stored, check_retry=False)
             write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
             write_json(self._seek_path(publication), proof)
             for marker in stored:
@@ -768,10 +787,11 @@ class CiRequests:
             rows[identity] = row
         return rows
 
-    def _batch_proof(self, publication_id, rows, markers):
+    def _batch_proof(self, publication_id, rows, markers, *, check_retry=True):
         """Preflight one complete proof before reservation or recovery writes."""
-        # Both fresh spend and journal recovery pass this gate under lock.
-        # Only the validated journal's own prefix can already be indexed.
+        # Fresh reservations recheck the tool preflight under lock. A validated
+        # journal already proves that its retry passed that policy decision.
+        # Only the journal's own prefix can already be indexed.
         own = {marker["request_id"] for marker in markers}
         sha, attempt = markers[0]["sha"], markers[0]["attempt"]
         names = {marker["workflows"][0] for marker in markers}
@@ -779,9 +799,11 @@ class CiRequests:
             if (identity not in own and row["sha"] == sha and row["attempt"] >= attempt
                     and row["workflows"][0] in names):
                 raise Denied("An overlapping CI workflow attempt may already have spent a run")
-        if attempt > 1:
+        if check_retry and attempt > 1:
             for name in names:
-                self.require_all_prior_not_dispatched(publication_id, sha, name, attempt, rows=rows)
+                self.require_prior_attempts_for_retry(
+                    publication_id, sha, name, attempt, rows=rows,
+                    allow_unresolved=self.allow_unresolved_retry)
         entries = {key: row["date"] for key, row in rows.items()}
         for marker in markers:
             identity = marker["request_id"]
@@ -1093,7 +1115,7 @@ class CiRequests:
         scans outside the receipt-owned seek proof.
         """
         rows, uncertain = self.exact_rows(publication_id, sha)
-        if uncertain or len(rows) > MAX_EXACT_REQUEST_IDS:
+        if uncertain:
             return None
         grouped = {}
         for row in rows:

@@ -66,12 +66,23 @@ driver without wiring or cut-over. The lookup is read-only: no `daily()` scan,
 adapter call, dispatch, lock, index creation/retirement, or remote inference.
 Neither status absence, a green status nor elapsed time proves no-spend.
 
-An explicit attempt N+1 requires every earlier exact attempt's durable
-`not_dispatched` result for that workflow. Any run, unknown, missing, corrupt
-or oversized history refuses spend. Under the ledger lock Mizu checks for
+An explicit attempt N+1 normally requires every earlier exact attempt's
+durable `not_dispatched` result for that workflow. With the deployment
+setting `vcs.ci_retry_unresolved = true`, Mizu may start a new explicit attempt
+while earlier attempts are still unresolved, accepting duplicate-run risk. A
+known run, missing, corrupt or oversized history still refuses spend. The
+original markers and outcomes remain unchanged; a later-arriving run is always
+attributed to its original request ID and attempt. A retry result carries
+`retry_after_unresolved`, naming each new request and the exact unresolved
+predecessor IDs; this audit context does not rewrite ledger outcomes. There is
+no automatic retry. To renew an existing covered work-item wait, its holder
+reopens it with a reason, moves it to `doing`, and submits its current revision
+in `covered` for the new attempt. That wait binds to the new request ID; prior
+request evidence remains unchanged. Under the ledger lock Mizu checks for
 existing markers and same-attempt overlaps using only the bounded publication
 proof. A missing or invalid proof blocks dispatch and reconciliation without
-a shared scan. Each reservation first writes one complete per-publication journal
+a shared scan.
+Each reservation first writes one complete per-publication journal
 (`seek/<publication>.reserve.json`) naming the exact batch and all workflows.
 While it exists, another batch for that publication cannot reserve an
 overlapping or unrelated workflow set. The full proof, per-workflow markers and
@@ -91,9 +102,12 @@ workflow was never requested. Invalid evidence cannot authorize retry.
 Exact reads use the receipt proof, not a ledger scan; prepare
 [CI evidence offline](operations.md#ci-evidence-before-installation).
 
-Only validated `not_dispatched` outcomes for every earlier exact numbered
-attempt permit a retry. Missing, unreadable, invalid or incomplete history
-blocks it. Current records carry no duplicate-spend compatibility flag; older
+By default, only validated `not_dispatched` outcomes for every earlier exact
+numbered attempt permit a retry. The `vcs.ci_retry_unresolved` deployment
+setting can permit a new attempt while predecessors are unresolved, but never
+rewrites an earlier `unknown` as `not_dispatched` and never permits a retry
+after a known run. Missing, unreadable, invalid or incomplete history blocks
+spend. Current records carry no duplicate-spend compatibility flag; older
 record forms must be rewritten externally before installation.
 Daily and per-run activity records expose workflow attempts as `unresolved`,
 `not_dispatched` or `resolved`, dated by the original UTC dispatch day. A replay

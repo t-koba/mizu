@@ -2915,6 +2915,7 @@ rejects configuration rather than silently disabling the selected wake set.
 | `poll_fetch_timeout_seconds` | `30` | Daemon upstream-fetch adapter cap in seconds (1–300); each tick uses `min(timeout_seconds, this)` |
 | `poll_status_timeout_seconds` | `15` | Daemon per-status-call cap in seconds (1–300); the host wait driver timeout must not exceed it |
 | `ci_rewake_seconds` | `1800` | Unchanged-red re-wake interval in seconds (60–86,400); an unchanged red still re-wakes eventually so it can never park a writer forever |
+| `ci_retry_unresolved` | `false` | Strict boolean: permit an explicitly numbered attempt after earlier exact attempts remain unresolved, accepting duplicate-run risk. A known run, missing history or invalid evidence still refuses; earlier outcomes are never rewritten and late runs stay attributed to their original attempt. No automatic retry |
 
 Adapter contract: stdin is one JSON object `{"op": ...}` bounded by
 `max_bytes`, including the terminating newline. As for materialization and
@@ -4025,16 +4026,29 @@ The last two variants may include an informational `diagnostic` string, bounded 
 duplicate or malformed rows invalidate the response. A well-formed short reply
 preserves validated outcomes and reports omitted workflows as `unknown`. Missing,
 failed, oversized or timed-out calls leave markers unresolved. Adapter bounds
-and cancellation still apply. A call with any requested workflow lacking every
-earlier exact attempt's durable `not_dispatched` proof cannot start a new
-numbered attempt. This includes **all** recorded actions at each earlier
-number, even if a workflow appeared alone and in a batch at that number.
-Replay prefers the exact set; a subset must identify one covering action
-unambiguously. Request just the eligible subset; other workflows are not
-resent. Replay after commit never sends a dispatch and does not combine recorded and new
-workflows. A complete per-publication reservation stays present while markers,
-index entries and run activity are written; another batch is refused until the
-exact intent is recovered or committed. A crash or write failure before commit
+and cancellation still apply. By default, a call with any requested workflow
+lacking every earlier exact attempt's durable `not_dispatched` proof cannot
+start a new numbered attempt. When `vcs.ci_retry_unresolved = true`, an
+explicit new attempt may follow earlier unresolved exact attempts, accepting
+the risk that a delayed provider run will duplicate it. Known runs, missing
+history and invalid evidence still block. Earlier markers and any later run
+remain keyed to their original request ID, workflow and attempt; Mizu never
+rewrites `unknown` as `not_dispatched`. When a retry follows unresolved
+history, the result's `retry_after_unresolved` field (also retained in request
+invocation evidence) names the new attempt and its exact unresolved
+predecessor IDs. Each entry carries the new member request ID, workflow and
+attempt plus the exact prior request IDs and attempt numbers. This is audit
+context, not a rewritten outcome. This policy does not retry automatically. It gates fresh reservations; an
+exact durable pre-call reservation is already admitted and recovery completes
+that intent without re-evaluating the setting. This includes **all** recorded
+actions at each earlier number, even if a workflow appeared alone and in a
+batch at that number. Replay prefers the exact
+set; a subset must identify one covering action unambiguously. Request just the
+eligible subset; other workflows are not resent. Replay after commit never
+sends a dispatch and does not combine recorded and new workflows. A complete
+per-publication reservation stays present while markers, index entries and run
+activity are written; another batch is refused until the exact intent is
+recovered or committed. A crash or write failure before commit
 leaves that intent for exact replay to complete. Removing it after all evidence
 is ready is the durable point of no return immediately before the provider call;
 complete markers without an intent therefore replay by reconciliation only.
@@ -4060,8 +4074,10 @@ Reconciliation queries the publication and ledger request ID named by the
 record. Tool results and ledger references use current durable IDs.
 
 The current records do not accept the retired `possibly_duplicate_spend` field.
-A retry is admitted only when every earlier numbered attempt has a validated
-`not_dispatched` outcome; missing, unreadable or invalid history blocks it.
+The default retry policy requires every earlier numbered attempt to have a
+validated `not_dispatched` outcome; `vcs.ci_retry_unresolved` can explicitly
+permit an unresolved predecessor, but never changes its record or permits a
+retry after a known run. Missing, unreadable or invalid history blocks it.
 The pre-call journal is `seek/<publication_id>.reserve.json`.
 An unresolved attempt has no terminal record. `<request_id>.request.json`
 repeats the marker fields with `requested_at` instead of `dispatched_at`

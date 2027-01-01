@@ -1,6 +1,7 @@
 """Exact-publication CI requests and their covered work-item waits."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from functools import partial
 
 from mizu_development import ci_dispatch as _ci
@@ -9,13 +10,18 @@ from mizu_development.ci_conclusions import consume_for_roles, register_pending
 from mizu_development.ci_requests import (CiRequests, coverage_decisions, member_id,
                                           request_id as ci_request_id)
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical, digest, now, write_json
+from mizu.fs import canonical, digest, write_json
 from mizu_development import lifecycle
 from mizu_development.publication import Publication
 
 
 # Detail window in the run record; the durable dispatch ledger is independent.
 RUN_REQUEST_DETAILS = 16
+
+
+def now():
+    """CI request timestamps retain sub-second order for retry audit."""
+    return datetime.now(timezone.utc).isoformat()
 
 
 class RunActivity:
@@ -128,6 +134,45 @@ def request(context, args: dict) -> dict:
     return _request_publication(context, publication_id, args)
 
 
+def _retry_after_unresolved(requests, publication_id, sha, markers):
+    """Describe earlier attempts that were unresolved when these were marked."""
+    if not markers:
+        return []
+    try:
+        rows = requests.indexed_dispatches(publication_id)
+        result = []
+        for marker in markers.values():
+            workflow, attempt = marker["workflows"][0], marker["attempt"]
+            if attempt == 1:
+                continue
+            started = datetime.fromisoformat(marker["dispatched_at"])
+            if started.tzinfo is None:
+                return []
+            prior = []
+            for identity, row in rows.items():
+                if (row["sha"] != sha or workflow not in row["workflows"]
+                        or row["attempt"] >= attempt):
+                    continue
+                outcome = requests.outcome(identity)
+                if outcome is None:
+                    unresolved_at_mark = True
+                else:
+                    recorded = datetime.fromisoformat(outcome["requested_at"])
+                    unresolved_at_mark = recorded.tzinfo is not None and recorded >= started
+                if unresolved_at_mark:
+                    prior.append({"request_id": identity, "attempt": row["attempt"]})
+            if prior:
+                result.append({"request_id": marker["request_id"], "workflow": workflow,
+                               "attempt": attempt,
+                               "prior_attempts": sorted(prior, key=lambda row: (row["attempt"],
+                                                                                 row["request_id"]))})
+        return result
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, OverflowError):
+        # The ledger remains authoritative; omit only this descriptive result
+        # rather than failing a request after its provider outcome is recorded.
+        return []
+
+
 def _request_publication(context, publication_id: str, args: dict) -> dict:
     from .ci_waits import bind_coverage
 
@@ -139,7 +184,8 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
     workflows = sorted(args["workflows"])
     attempt = args.get("attempt", 1)
     batch = ci_request_id(publication, sha, workflows, attempt)
-    requests = CiRequests(context.project.root, context.config.ci_requests)
+    requests = CiRequests(context.project.root, context.config.ci_requests,
+                          allow_unresolved_retry=context.config.vcs.get("ci_retry_unresolved", False))
     target = {"kind": "ci", "publication_id": publication, "branch": receipt["branch"], "sha": sha}
     covered = [{**target, "id": row["id"], "rev": row["rev"], "checks": sorted(row["checks"])}
                for row in args.get("covered", [])]
@@ -184,13 +230,18 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
             raise Denied("CI request seek proof omits a recorded workflow")
 
     def _build_template():
+        # Preserve sub-second ordering so retry audit can distinguish a late
+        # predecessor outcome from one that was already settled.
         dispatched_at = now()
         template: dict = {}
         for call in calls:
             workflow, identity = call["workflow"], call["request_id"]
+            # Give an early refusal before driver invocation; the ledger repeats
+            # this exact policy check while holding its reservation lock.
             if attempt > 1 and pending_batch is None:
-                requests.require_all_prior_not_dispatched(
-                    publication, sha, workflow, attempt, rows=rows)
+                requests.require_prior_attempts_for_retry(
+                    publication, sha, workflow, attempt, rows=rows,
+                    allow_unresolved=requests.allow_unresolved_retry)
             marker = {"request_id": identity, "publication_id": publication, "sha": sha,
                       "workflows": [workflow], "dispatched_at": dispatched_at, "attempt": attempt,
                       "covered": covered}
@@ -232,7 +283,8 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
             continue  # The marker durably represents the unresolved attempt.
         marker = markers[identity]
         record = {key: value for key, value in marker.items() if key != "dispatched_at"}
-        record.update(requested_at=now(), runs=[row["run"]] if "run" in row else [])
+        record.update(requested_at=now(),
+                        runs=[row["run"]] if "run" in row else [])
         if row["outcome"] == "not_dispatched":
             record.update({key: row[key] for key in ("outcome", "reason_code", "diagnostic")
                            if key in row})
@@ -274,6 +326,9 @@ def _request_publication(context, publication_id: str, args: dict) -> dict:
               "runs": runs, "covered": coverage_decisions(source["covered"])}
     if times:
         result["requested_at"] = max(times)
+    retry_history = _retry_after_unresolved(requests, publication, sha, markers)
+    if retry_history:
+        result["retry_after_unresolved"] = retry_history
     if all(row["outcome"] == "not_dispatched" for row in outcomes):
         result["outcome"] = "not_dispatched"
         if len(outcomes) == 1:

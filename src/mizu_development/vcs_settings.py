@@ -83,6 +83,7 @@ def parse(raw_vcs: dict, queues: dict, roles: dict, drivers: dict) -> dict:
         "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,
         "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
         "ci_branch": "", "default_branch": "", "ci_wake_extra_branches": [], "ci_rewake_seconds": 1800,
+        "ci_retry_unresolved": False,
         "poll_enabled": False, "poll_proposals_enabled": False, "wait_driver": "",
         "observation_queue": "", "ci_wake_queue": "", "approval_queue": "",
         "change_stream_enabled": False, "ci_wait_descendants": True,
