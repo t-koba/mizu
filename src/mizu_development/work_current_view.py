@@ -128,9 +128,9 @@ def origin_facts(work, origins, *, role_name=None):
     Returns one ``{total, latest}`` row per requested origin. Open, doing and
     blocked items use the same role visibility as open-work pages; terminal
     items follow the closed-page read grant. The latest item follows
-    closed-page ordering: newest ``updated_at``, then ascending ID. Active
-    items are inspected once; terminal matches use existing counted origin
-    ranges (one candidate per status).
+    closed-page ordering: newest ``updated_at``, then ascending ID. Requested
+    active records are selected during view validation; terminal matches use
+    existing counted origin ranges (one candidate per status).
     A damaged terminal index falls back to the same validating replay as a
     closed page. No prompt body, reason or work history is exposed here.
     """
@@ -143,9 +143,9 @@ def origin_facts(work, origins, *, role_name=None):
             raise Denied("work-item origin lookup needs exact text")
     if not wanted:
         return {}
-    view = _current(work)
+    view = _current(work, origins=wanted)
 
-    def build(active, terminal_index=None, terminal_entries=None):
+    def build(active_origins, terminal_index=None, terminal_entries=None):
         facts = {origin: {"total": 0, "latest": None} for origin in wanted}
 
         def consider(origin, item):
@@ -159,12 +159,12 @@ def origin_facts(work, origins, *, role_name=None):
                     -int(current["id"][3:], 16)):
                 facts[origin]["latest"] = item
 
-        for entry in active.values():
-            item = json.loads(entry[_RECORD])
-            origin = item.get("origin")
-            if (origin in facts and waits.visible_to_role(item, role_name)):
-                facts[origin]["total"] += 1
-                consider(origin, item)
+        for origin, entries in active_origins.items():
+            for entry in entries.values():
+                item = json.loads(entry[_RECORD])
+                if waits.visible_to_role(item, role_name):
+                    facts[origin]["total"] += 1
+                    consider(origin, item)
 
         if terminal_entries is not None:
             for entry in terminal_entries.values():
@@ -188,15 +188,15 @@ def origin_facts(work, origins, *, role_name=None):
         } for origin, row in facts.items()}
 
     if "replayed" in view:
-        return build(view["items"], terminal_entries=view["replayed"])
+        return build(view["_origin_items"], terminal_entries=view["replayed"])
     try:
         with closed_index.archive(work.root / TERMINAL, view["terminal_digest"]) as index:
-            return build(view["items"], terminal_index=index)
+            return build(view["_origin_items"], terminal_index=index)
     except Unfoldable:
-        rebuilt = _rebuild(work, work.change_head())
+        rebuilt = _rebuild(work, work.change_head(), origins=wanted)
         if "replayed" not in rebuilt:
             raise Denied("Work origin index is unavailable") from None
-        return build(rebuilt["items"], terminal_entries=rebuilt["replayed"])
+        return build(rebuilt["_origin_items"], terminal_entries=rebuilt["replayed"])
 
 
 def current_details(work, item_id):
@@ -329,14 +329,17 @@ def _empty_view():
             "retirements": {}}
 
 
-def _current(work):
+def _current(work, *, origins=None):
     """The view made exact at the history head, or rebuilt from the replay."""
     position = work.change_head()
     # change_head checked for a retained or pending undeclared source. A
     # deployment without that source neither consumes nor builds its caches.
     if HISTORY_QUEUE not in work.queues:
-        return _empty_view()
-    view = _load(work)
+        view = _empty_view()
+        if origins is not None:
+            view["_origin_items"] = {origin: {} for origin in origins}
+        return view
+    view = _load(work, origins=origins)
     if view is not None and view["position"] <= position:
         stored = view["position"]
         if stored < position:
@@ -349,12 +352,12 @@ def _current(work):
                     _write(work, view)
         if view is not None:
             return view
-    return _rebuild(work, position)
+    return _rebuild(work, position, origins=origins)
 
 
-def _load(work):
+def _load(work, *, origins=None):
     try:
-        view = _checked(read_json(work.root / NAME, None, max_bytes=MAX_BYTES))
+        view = _checked(read_json(work.root / NAME, None, max_bytes=MAX_BYTES), origins=origins)
         return view if _bound(work, view) else None
     except (KeyError, TypeError, ValueError, RecursionError, LimitExceeded):
         return None
@@ -371,7 +374,7 @@ def _bound(work, view):
     return head is not None and head.get("id") == view["head_id"]
 
 
-def _checked(raw):
+def _checked(raw, *, origins=None):
     if not isinstance(raw, dict) or set(raw) != set(_KEYS) | {"digest"}:
         raise ValueError("not a work view")
     if raw["schema"] != SCHEMA or type(raw["position"]) is not int or raw["position"] < 0:
@@ -386,8 +389,12 @@ def _checked(raw):
     items = raw["items"]
     if not isinstance(items, dict):
         raise ValueError("work view items")
+    origin_items = ({origin: {} for origin in origins} if origins is not None else None)
     for item_id, entry in items.items():
-        _checked_entry(item_id, entry)
+        record = _checked_entry(item_id, entry)
+        origin = record.get("origin")
+        if origin_items is not None and isinstance(origin, str) and origin in origin_items:
+            origin_items[origin][item_id] = entry
     retirements = raw["retirements"]
     if not isinstance(retirements, dict):
         raise ValueError("work retirement view")
@@ -399,6 +406,9 @@ def _checked(raw):
             raise ValueError("work retirement view")
     if raw["digest"] != digest(canonical({key: raw[key] for key in _KEYS})):
         raise ValueError("work view checksum")
+    if origin_items is not None:
+        raw = dict(raw)
+        raw["_origin_items"] = origin_items
     return raw
 
 
@@ -418,6 +428,7 @@ def _checked_entry(item_id, entry):
             or record.get("status") == "open" and entry[_BLOCKED_REV] is not None
             or record.get("status") == "blocked" and entry[_BLOCKED_REV] != entry[_REV]):
         raise ValueError("work view blocked-waiter projection")
+    return record
 
 
 def _head_id(work, position):
@@ -456,7 +467,7 @@ def _write(work, view):
         pass  # Derived state: a failed view write never fails the read.
 
 
-def _rebuild(work, position):
+def _rebuild(work, position, *, origins=None):
     """The validating replay, stored only when its exact position is known."""
     superseded_waits = []
     blocked_waiters = {}
@@ -466,15 +477,22 @@ def _rebuild(work, position):
                 blocked_waiters=blocked_waiters)}
     entries = _entries(work, rows, blocked_waiters)
     view = _empty_view()
+    origin_items = {origin: {} for origin in origins} if origins is not None else None
     for item in superseded_waits:
         if _retirement_pending(work, item):
             view["retirements"].setdefault(item["id"], []).append(item["rev"])
     closed = {}
     for item_id, entry in entries.items():
-        if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
+        item = json.loads(entry[_RECORD])
+        if item["status"] in lifecycle.OPEN_STATUS_ORDER:
             view["items"][item_id] = entry
+            origin = item.get("origin")
+            if origin_items is not None and isinstance(origin, str) and origin in origin_items:
+                origin_items[origin][item_id] = entry
         else:
             closed[item_id] = entry
+    if origin_items is not None:
+        view["_origin_items"] = origin_items
     view["replayed"] = closed
     # A replay may have observed a later head. Only publish when it stayed
     # fixed, and always return the fence actually represented by these rows.
@@ -530,10 +548,20 @@ def _advance(work, view):
 
 
 def _place(view, state, item_id, entry):
-    if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
+    item = json.loads(entry[_RECORD])
+    origin_items = view.get("_origin_items")
+    previous = view["items"].get(item_id)
+    if origin_items is not None and previous is not None:
+        old_origin = json.loads(previous[_RECORD]).get("origin")
+        if isinstance(old_origin, str) and old_origin in origin_items:
+            origin_items[old_origin].pop(item_id, None)
+    if item["status"] in lifecycle.OPEN_STATUS_ORDER:
         if item_id in state:
             state[item_id] = None
         view["items"][item_id] = entry
+        origin = item.get("origin")
+        if origin_items is not None and isinstance(origin, str) and origin in origin_items:
+            origin_items[origin][item_id] = entry
     else:
         view["items"].pop(item_id, None)
         state[item_id] = entry

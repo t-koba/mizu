@@ -132,6 +132,20 @@ class OperatorMessagesTests(OperatorMessagesFixture):
             "latest_reply": None, "work_item": None, "work_items": 0,
         })
 
+        # A later active transition updates the query-specific view while it
+        # catches up, preserving exact counts and latest-item ordering.
+        second_item = self.project.work_items.create(
+            idempotency_key="message-second-open", title="Also handle operator statement",
+            origin=source["id"], actor="worker")["record"]["work_item"]
+        updated_item = self.project.work_items.transition(
+            open_item["id"], expected_rev=1, status="doing", actor="worker")
+        latest_item = max((second_item, updated_item),
+                          key=lambda item: (item["updated_at"], -int(item["id"][3:], 16)))
+        from mizu_development import work_current_view
+        self.assertEqual(work_current_view.origin_facts(
+            self.project.work_items, [source["id"]], role_name="worker")[source["id"]],
+            {"total": 2, "latest": {"id": latest_item["id"], "status": latest_item["status"]}})
+
         # Once the source body is delivered, its supplemental operator preview
         # carries the same handling facts without consuming another delivery.
         store.record_delivery("notes", source["seq"], "role:worker", "prior", handed=True)
@@ -142,7 +156,9 @@ class OperatorMessagesTests(OperatorMessagesFixture):
             message for row in preview["operator_messages"] for message in row["messages"]
             if message["id"] == source["id"])
         self.assertEqual(operator_source["handling"]["latest_reply"], latest_reply["id"])
-        self.assertEqual(operator_source["handling"]["work_item"]["id"], open_item["id"])
+        self.assertEqual(operator_source["handling"]["work_item"],
+                         {"id": latest_item["id"], "status": latest_item["status"]})
+        self.assertEqual(operator_source["handling"]["work_items"], 2)
         self.assertEqual(store.delivered("responses", latest_reply["seq"], "role:worker"),
                          delivered_before)
         self.assertNotEqual(first_reply["id"], latest_reply["id"])
