@@ -444,10 +444,12 @@ class CiHeadStateTests(Fixture):
     def test_long_history_before_the_head_window_still_reports_the_head_request(self):
         self.base_time = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
         older = []
-        for index in range(101):
-            receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
-            self.request(OLDER, receipt, dispatched_at="2026-09-02T00:00:00+00:00")
-            older.append(receipt)
+        # This case tests bounded reads, not per-record durability.
+        with patch("os.fsync", lambda fd: None):
+            for index in range(101):
+                receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
+                self.request(OLDER, receipt, dispatched_at="2026-09-02T00:00:00+00:00")
+                older.append(receipt)
         self.base_time = dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc)
         head = self.receipt(SHA)
         identity = self.request(SHA, head, dispatched_at="2026-10-02T00:00:00+00:00")
