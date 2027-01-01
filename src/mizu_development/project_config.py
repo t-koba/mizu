@@ -281,6 +281,13 @@ def message_origin_facts(context, origins):
     return project(context, origins)
 
 
+def message_opening_projection(context, queues, operator_messages):
+    """Development-owned annotations for bounded queue-message prompt rows."""
+    from .message_prompt import project
+
+    return project(context, queues, operator_messages)
+
+
 def opening_facts(context, *, requester=False):
     """Deployment opening capture for host prompt projection."""
     from .ci_opening import opening

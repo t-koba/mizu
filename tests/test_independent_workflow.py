@@ -103,6 +103,9 @@ class HostBoundaryTest(unittest.TestCase):
         config = load(default_config_tree() / "config.toml")
         roles = {f"role:{role}" for role in config.roles}
         queues = set(config.queues)
+        prompt_source = (ROOT / "src/mizu/unit_prompts.py").read_text(encoding="utf-8")
+        for development_fact in ("work_item", "wi_", "message_origin_facts"):
+            self.assertNotIn(development_fact, prompt_source)
         for path in (ROOT / "src/mizu").rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):

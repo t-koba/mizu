@@ -31,7 +31,10 @@ projection all live in `src/mizu_development`; `src/mizu`
 keeps generic mechanism (queues, locks, snapshots, shared records, acceptance
 receipts) and configuration parsing. A
 Markdown policy explains which work to choose; it cannot grant capabilities or
-change limits.
+change limits. For queue openings, the host passes bounded message rows to the
+optional deployment `message_opening_projection` hook; the development deployment
+adds reply and exact-origin work facts there, while deployments without the hook
+receive unmodified queue rows.
 
 The trusted computing base consists of the host OS kernel, the operator account,
 Python, the Mizu release, Node/Pi/CLIs and their installed dependencies, the
@@ -62,7 +65,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `engine_run.py` | Whole-run `Engine` orchestration: maintenance and probe service, slot admission, prompt projection, the sealed model turn and durable result/health records, mixed back into `Engine`; runtime re-exports its helpers | Which role runs, request priority, or configured limit values |
 | `mizu_development/work_rows.py` | Open and closed fields, ordering keys, hold age, bounded projections and previews shared with prompts and terminal notices | Storage reads or notice routing |
 | `mizu_development/open_pages.py` | The bounded open-page scan and cursor, ready and blocked selections, ready display and ages shared by opening, work-order review and tool reads; `work_bounds` owns the shared page limits | Recording delivery or choosing work |
-| `unit_prompts.py` | Full unit prompt, resumed-session delta, and bounded display projections for decisions, research, CI, and the writer work order | Session selection/rotation/recovery, admission, scheduling, or lifecycle policy |
+| `unit_prompts.py` | Host unit-prompt envelope, resumed-session delta and bounded host-owned display projections; passes queue rows to an optional deployment message projection | Session selection/rotation/recovery, admission, scheduling, or lifecycle policy |
 | `workspace_reads.py` | Role-scoped workspace file listing, paged reads, and snapshot diff projections, including the configured virtual namespace | Role grants, workspace write policy, or publication semantics |
 | `evidence_records.py` | Exact role-bound retained-evidence reads and durable per-invocation/mutation evidence records | Adapter retries, reconciliation, or evidence truth |
 | `run_health.py` | Role-health failure/streak bookkeeping and capture-cause persistence; runtime re-exports its helpers | Terminal outcome classification, recovery/rotation, or successful-run lifecycle decisions |

@@ -1,6 +1,7 @@
 """Unit prompt projections live in mizu.unit_prompts; runtime re-exports them."""
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from mizu_development import open_pages
@@ -34,6 +35,26 @@ class UnitPromptSeamTests(Fixture):
         for name in STAYS_IN_RUNTIME:
             self.assertTrue(hasattr(runtime, name), name)
             self.assertNotEqual(getattr(runtime, name).__module__, "mizu.unit_prompts", name)
+
+    def test_optional_deployment_message_projection(self):
+        import mizu.unit_prompts as unit_prompts
+        queues = [{"queue": "notes"}]
+        operator_messages = [{"queue": "operator"}]
+        context = SimpleNamespace(config=SimpleNamespace(deployment=object()))
+        unchanged = unit_prompts._project_message_opening(context, queues, operator_messages)
+        self.assertIs(unchanged[0], queues)
+        self.assertIs(unchanged[1], operator_messages)
+
+        calls = []
+
+        def project(current, queue_rows, operator_rows):
+            calls.append((current, queue_rows, operator_rows))
+            return queue_rows + [{"queue": "projected"}], operator_rows
+
+        context.config.deployment = SimpleNamespace(message_opening_projection=project)
+        projected = unit_prompts._project_message_opening(context, queues, operator_messages)
+        self.assertEqual(projected, (queues + [{"queue": "projected"}], operator_messages))
+        self.assertEqual(calls, [(context, queues, operator_messages)])
 
     def test_both_import_paths_build_the_same_full_and_delta(self):
         import mizu.runtime as runtime
