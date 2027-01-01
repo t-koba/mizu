@@ -1084,8 +1084,9 @@ class QueueTools(QueueToolsFixture):
         fresh_at = "2026-03-05T00:00:00+00:00"
         scan_budget = 96
         with patch("mizu.kernel.queues.clock", return_value=old_at):
+            # Keep a small tail beyond one scan window to exercise a later bounded pass.
             messages = [store.append("notes", {"title": f"old{i}"}, "operator", now=old_at)
-                        for i in range(128)]
+                        for i in range(scan_budget + 8)]
         with store._locked():
             for message in messages:
                 for reader in ("role:worker", "role:searcher"):

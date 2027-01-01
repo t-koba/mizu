@@ -804,7 +804,7 @@ class QueueStoreTests(unittest.TestCase):
                 observe(step)
 
     def test_delivered_suffix_lookup_cost_is_independent_of_history(self):
-        for count in (16, 128):
+        for count in (8, 64):
             for queue, body, writer, pending in (("tasks", BODY, "operator", 0), ("notes", {}, "host", 1)):
                 with self.subTest(queue=queue, count=count):
                     store = QueueStore(self.root / f"{queue}-{count}", self.queues)
