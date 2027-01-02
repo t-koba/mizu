@@ -253,7 +253,7 @@ Wait grammar, registration, validation and readiness (transferred):
   not retried. Observers keep the opening ready-set signature, while a
   complete empty writer page resets it. The policy validates the handoff parent between
   the author queue and inventory reads. The host computes generic progress signals;
-  the codec validates stored records (schemas 1–9). `Project.status()` uses
+  the codec validates writer and observer records (schemas 8 and 12). `Project.status()` uses
   the policy’s snapshot-only idle diagnostic.
 
 The deployment can subscribe holders independently without removing their
@@ -389,7 +389,7 @@ and as historical manifests; see [operations](operations.md) for the procedures.
 replayed current rows at one exact `work_history` position, serves them only
 while the queue head equals that position, advances by folding the messages
 appended since, and otherwise defers to the validating replay. The derived
-`work-view.json` cache (schema 7) advances closed membership only from a
+`work-view.json` cache (schema 10) advances closed membership only from a
 verified prior set plus committed transitions. An incompatible cache or
 membership mismatch requires replay, not conversion.
 There is no native work import or runtime dual-write. The `work_history`
