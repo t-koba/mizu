@@ -20,7 +20,7 @@ from typing import Any, BinaryIO, Iterator
 
 from . import platform as _platform
 from . import lock_diagnostics
-from .errors import Busy, Denied, LimitExceeded
+from .errors import Busy, Denied, LimitExceeded, PublicationUncertain
 
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -219,6 +219,16 @@ def _verify_immutable(path: Path, data: bytes) -> None:
     raise Denied(f"Immutable object conflict: {path.name}")
 
 
+def _sync_atomic_write_directory(path: Path) -> None:
+    try:
+        sync_dir(path)
+    except OSError as exc:
+        raise PublicationUncertain(
+            "File is visible, but directory durability could not be confirmed; "
+            "inspect before retrying"
+        ) from exc
+
+
 def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
                  mode: int = 0o600, durable: bool = True,
                  sync_directory: bool = True) -> None:
@@ -243,13 +253,15 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
     sync_directory=False keeps the staged data durable but leaves the
     directory entry unsynced: a caller publishing many entries in one
     directory syncs it once afterwards, before anything refers to them.
+    A failed directory sync after visibility raises PublicationUncertain,
+    an OSError subtype; inspect the destination before retrying.
     """
     mkdir(path.parent)
     if exclusive and path_present(path):
         _verify_immutable(path, data)
         # A concurrent creator may not have synced its rename yet.
         if durable and sync_directory:
-            sync_dir(path.parent)
+            _sync_atomic_write_directory(path.parent)
         return
     fd, temporary = tempfile.mkstemp(prefix=ATOMIC_WRITE_TEMP_PREFIX, dir=path.parent)
     try:
@@ -270,7 +282,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         else:
             os.replace(temporary, path)
         if durable and sync_directory:
-            sync_dir(path.parent)
+            _sync_atomic_write_directory(path.parent)
     finally:
         with contextlib.suppress(FileNotFoundError, OSError):
             os.unlink(temporary)

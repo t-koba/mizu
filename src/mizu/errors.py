@@ -17,8 +17,8 @@ class Denied(MizuError):
     code = 77
 
 
-class PublicationUncertain(MizuError):
-    """An atomic promotion completed, but directory durability is unknown."""
+class PublicationUncertain(MizuError, OSError):
+    """A Mizu and filesystem error for a visible, not durably confirmed destination."""
 
 
 class MissingPublicationReceipt(Denied):

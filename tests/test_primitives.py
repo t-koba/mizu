@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 from support import Fixture, ROOT, host_child_cost
 from mizu.budget import Budget
 from mizu.config import load
-from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MizuError, PublicationUncertain
 from mizu.fs import (_open_read, _rename_exclusive_posix, _replace_windows, atomic_write,
                      canonical, lock, read_json, relative_parts, safe_read, safe_write,
                      write_json)
@@ -274,6 +274,19 @@ class FileTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"one")
         self.assertFalse(list(path.parent.glob(".new-*")))
 
+    def test_atomic_replace_reports_uncertain_after_directory_sync_failure(self):
+        path = self.root / "a/b.txt"
+        atomic_write(path, b"old")
+        with patch("mizu.fs.sync_dir", side_effect=OSError("not durable")) as sync:
+            with self.assertRaises(PublicationUncertain) as raised:
+                atomic_write(path, b"new")
+        self.assertIsInstance(raised.exception, OSError)
+        self.assertIsInstance(raised.exception, MizuError)
+        self.assertIsInstance(raised.exception.__cause__, OSError)
+        sync.assert_called_once_with(path.parent)
+        self.assertEqual(path.read_bytes(), b"new")
+        self.assertFalse(list(path.parent.glob(".new-*")))
+
     def test_windows_replace_failure_preserves_destination_and_cleans_temporary(self):
         path = self.root / "state.json"
         atomic_write(path, b"old")
@@ -418,7 +431,8 @@ class FileTests(unittest.TestCase):
             for data in (b"other", b"fir"):
                 with self.assertRaisesRegex(Denied, "Immutable object conflict"):
                     atomic_write(path, data, exclusive=True)
-            with patch("mizu.fs.sync_dir", side_effect=OSError("not durable")), self.assertRaises(OSError):
+            with patch("mizu.fs.sync_dir", side_effect=OSError("not durable")), \
+                    self.assertRaises(PublicationUncertain):
                 atomic_write(path, b"first", exclusive=True)
         self.assertEqual(safe_read(self.root, "record", 5), b"first")
 
