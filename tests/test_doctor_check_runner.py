@@ -135,7 +135,7 @@ class CheckRunnerDoctorTests(unittest.TestCase):
         unit = self.units / "mizu-large.service"
         prefix = "[Service]\nExecStart=" + shlex.quote(executable.as_posix()) + "\n#"
         maximum = len(prefix.encode()) + 64
-        unit.write_text(prefix + "x" * 65, encoding="utf-8")
+        unit.write_bytes((prefix + "x" * 65).encode("utf-8"))
         self.assertEqual(unit.stat().st_size, maximum + 1)
         with self.assertRaisesRegex(ConfigError, "services.max_definition_bytes"):
             doctor.service_units(self.units, system="linux", max_definition_bytes=maximum)
