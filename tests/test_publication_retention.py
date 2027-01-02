@@ -1779,7 +1779,7 @@ class SequentialTests(RetentionFixture):
         # Three full index generations cover those boundaries; the former
         # 2000-record loop repeated the same state and cost minutes in CI.
         # The bound is a per-scan budget, never a lifetime rule.
-        bound = 64
+        bound = 16
         self.policy = EvidenceBounds(record_limit=bound)
         snapshot = self.project.snapshots.get()
         first = None
