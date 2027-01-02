@@ -127,19 +127,18 @@ class CheckRunnerDoctorTests(unittest.TestCase):
         row = doctor.check_runner_row(config, self.units, project="demo", system="linux")
         self.assertEqual(row["status"], "pass")
 
-    def test_service_units_refuse_valid_definition_over_mizu_limit(self):
+    def test_service_units_refuse_valid_definition_over_configured_limit(self):
         import shlex
-        from mizu.services import MAX_SERVICE_DEFINITION_BYTES
 
         executable = self.units / "runner"
         executable.write_bytes(b"")
         unit = self.units / "mizu-large.service"
-        unit.write_text(
-            "[Service]\nExecStart=" + shlex.quote(executable.as_posix())
-            + "\n#" + "x" * MAX_SERVICE_DEFINITION_BYTES + "\n",
-            encoding="utf-8")
-        with self.assertRaisesRegex(ConfigError, "1 MiB per-file limit"):
-            doctor.service_units(self.units, system="linux")
+        prefix = "[Service]\nExecStart=" + shlex.quote(executable.as_posix()) + "\n#"
+        maximum = len(prefix.encode()) + 64
+        unit.write_text(prefix + "x" * 65, encoding="utf-8")
+        self.assertEqual(unit.stat().st_size, maximum + 1)
+        with self.assertRaisesRegex(ConfigError, "services.max_definition_bytes"):
+            doctor.service_units(self.units, system="linux", max_definition_bytes=maximum)
 
     def test_manual_platforms_are_not_run_without_touching_units(self):
         config = make_config(self.root, grants={"worker"})

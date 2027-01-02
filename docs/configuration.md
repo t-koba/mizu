@@ -1437,11 +1437,12 @@ loops, explicit `mizu run`, saved continuations and delegated or consulted
 children do not pass through this gate; a run that starts for such a reason
 still delivers the pending inputs it would deliver today.
 
-The optional `[services]` table controls systemd deployment and validation
-policy only. Mizu caps each generated or inspected service definition at 1 MiB;
-this is Mizu's own resource and file-format limit, not an operating-system
-maximum. Installation refuses oversized generated or existing definitions, and
-doctor fails closed on oversized installed definitions.
+The optional `[services]` table controls the service-definition byte bound
+and systemd deployment/validation policy. `max_definition_bytes` (default
+1 MiB; range 1–64 MiB) bounds each generated or inspected definition across
+all platforms. `mizu service install` refuses generated output or existing
+files above the configured limit; `mizu doctor` fails closed on oversized
+installed definitions.
 
 `systemd_restart_delay_seconds` (default 15) sets `RestartSec` for
 daemon units; `systemd_stop_timeout_seconds` (default 45) sets `TimeoutStopSec`

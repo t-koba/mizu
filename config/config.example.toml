@@ -463,12 +463,14 @@ mode = "rootless"                 # rootless on every OS, or single on Linux hos
 # search_max_matches = 50
 # search_match_chars = 1000
 
-# Systemd-only deployment and validation policy; positive integer seconds.
+# Service-definition byte policy (all platforms) and systemd deployment settings.
+# max_definition_bytes defaults to 1 MiB; range 1-67108864 per definition.
 # Restart/stop defaults preserve existing generated units; regenerate and
 # reinstall units after changing them. The verification timeout bounds the
 # optional systemd-analyze verify command during install. Other platforms
-# ignore this section.
+# ignore the systemd-only settings below.
 # [services]
+# max_definition_bytes = 1048576 # 1-67108864; per generated or inspected file
 # systemd_restart_delay_seconds = 15
 # systemd_stop_timeout_seconds = 45
 # systemd_verify_timeout_seconds = 60 # maximum 2147483 (subprocess wait representation)

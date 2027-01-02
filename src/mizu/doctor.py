@@ -342,7 +342,8 @@ def check(config: Config, *, sandbox: bool = False,
     checked("timezone", lambda: {"timezone": str(resolve_timezone(config.timezone))})
     checked("free disk reserve", lambda: free_disk(config))
     checked("budget file", lambda: budget_file(config))
-    checked("service units", lambda: service_units())
+    checked("service units", lambda: service_units(
+        max_definition_bytes=config.services.max_definition_bytes))
     checks.append(check_runner_row(config, project=project))
     engines = {config.engine(p) for p in config.profiles}
     if "pi" in engines or "pi-durable" in engines:
@@ -616,8 +617,9 @@ def check_runner_row(config: Config, directory: Path | None = None, *,
     return {"name": "check-job runner", "status": "pass", "details": details}
 
 
-def service_units(directory: Path | None = None, *, system: str | None = None) -> dict:
-    """Installed mizu-* service definitions whose executable is missing.
+def service_units(directory: Path | None = None, *, system: str | None = None,
+                  max_definition_bytes: int) -> dict:
+    """Check installed mizu-* service definitions under a caller's byte limit.
 
     One check for every platform: systemd units on Linux, launchd plists on
     macOS, Task Scheduler XML on Windows. Each format is parsed with the
@@ -627,16 +629,19 @@ def service_units(directory: Path | None = None, *, system: str | None = None) -
     name = system or _platform.SYSTEM
     directory = directory or _platform.service_dir(name)
     if name == "macos":
-        return _check_units(directory, "mizu-*.plist", name, "Plists", _launchd_executable)
+        return _check_units(directory, "mizu-*.plist", name, "Plists",
+                            _launchd_executable, max_definition_bytes)
     if name == "windows":
-        return _check_units(directory, "mizu-*.xml", name, "Tasks", _task_executable)
+        return _check_units(directory, "mizu-*.xml", name, "Tasks",
+                            _task_executable, max_definition_bytes)
     if name != "linux":
         raise ConfigError(f"Unsupported service platform: {name}")
-    return _check_units(directory, ("mizu-*.service", "mizu-*.timer", "mizu-*.path"), name, "Units", _systemd_executable)
+    return _check_units(directory, ("mizu-*.service", "mizu-*.timer", "mizu-*.path"),
+                        name, "Units", _systemd_executable, max_definition_bytes)
 
 
 def _check_units(directory: Path, patterns, system: str, noun: str,
-                 extract) -> dict:
+                 extract, max_definition_bytes: int) -> dict:
     """Shared unit loop: list, extract executable per unit, fail loudly.
 
     Schema/bounds: `mizu-*` glob(s). Trust: local unit files.
@@ -653,11 +658,13 @@ def _check_units(directory: Path, patterns, system: str, noun: str,
     broken = []
     for unit in units:
         try:
-            argv = extract(directory / unit)
+            argv = extract(directory / unit, max_definition_bytes)
             if not argv or not Path(argv[0] if isinstance(argv, list) else argv).exists():
                 broken.append(unit)
         except LimitExceeded as exc:
-            raise ConfigError(f"{noun} exceed Mizu's 1 MiB per-file limit: {unit}") from exc
+            raise ConfigError(
+                f"{noun} exceed services.max_definition_bytes "
+                f"({max_definition_bytes} bytes): {unit}") from exc
         except (OSError, ValueError, StopIteration):
             broken.append(unit)
         except Exception:
@@ -667,8 +674,8 @@ def _check_units(directory: Path, patterns, system: str, noun: str,
     return {"system": system, "units": units}
 
 
-def _systemd_executable(path: Path):
-    text = read_service_definition(path).decode("utf-8").splitlines()
+def _systemd_executable(path: Path, max_definition_bytes: int):
+    text = read_service_definition(path, max_definition_bytes).decode("utf-8").splitlines()
     if path.name.endswith((".timer", ".path")):
         target = next(l for l in text if l.startswith("Unit=")).partition("=")[2]
         return [str(path.parent / target)] if (path.parent / target).exists() else []
@@ -676,13 +683,13 @@ def _systemd_executable(path: Path):
     return shlex.split(line.partition("=")[2])
 
 
-def _launchd_executable(path: Path):
+def _launchd_executable(path: Path, max_definition_bytes: int):
     import plistlib
-    return plistlib.loads(read_service_definition(path)).get("ProgramArguments", [])
+    return plistlib.loads(read_service_definition(path, max_definition_bytes)).get("ProgramArguments", [])
 
 
-def _task_executable(path: Path):
+def _task_executable(path: Path, max_definition_bytes: int):
     import xml.etree.ElementTree as ET
-    command = ET.fromstring(read_service_definition(path)).findtext(
+    command = ET.fromstring(read_service_definition(path, max_definition_bytes)).findtext(
         ".//{http://schemas.microsoft.com/windows/2004/02/mit/task}Command")
     return [command] if command else []

@@ -461,7 +461,10 @@ class OperationsTests(Fixture):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             unit = "mizu-sample-worker.service"
-            maximum = services.MAX_SERVICE_DEFINITION_BYTES
+            self.config = dataclasses.replace(
+                self.config,
+                services=dataclasses.replace(self.config.services, max_definition_bytes=32))
+            maximum = self.config.services.max_definition_bytes
             oversized = "x" * (maximum + 1)
             with (
                 patch.object(services, "render", return_value={unit: oversized}),

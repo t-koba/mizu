@@ -42,6 +42,10 @@ DELEGATE_GRANTS = ASYNC_GRANTS | CONSULT_GRANTS | {
 ENGINES = ("pi", "pi-durable", "codex", "claude")
 #: Binary MiB unit for configured limits converted to byte counts.
 MEBIBYTE_BYTES = 1024 * 1024
+#: Default service-definition size policy.
+DEFAULT_SERVICE_DEFINITION_BYTES = MEBIBYTE_BYTES
+#: Maximum configurable service-definition size.
+MAX_SERVICE_DEFINITION_BYTES = 64 * MEBIBYTE_BYTES
 #: Default web-response cache TTL; explicit ``[web].cache_seconds`` wins.
 DEFAULT_WEB_CACHE_SECONDS = 1800
 #: Recovery-probe identity hashing uses this maximum executable size by default.
@@ -729,6 +733,8 @@ class Doctor:
 
 @dataclasses.dataclass(frozen=True)
 class ServiceSettings:
+    #: Maximum service-definition bytes per file on every platform.
+    max_definition_bytes: int = DEFAULT_SERVICE_DEFINITION_BYTES
     #: Systemd deployment and validation policy; defaults preserve current behavior.
     systemd_restart_delay_seconds: int = 15
     systemd_stop_timeout_seconds: int = 45
@@ -1203,7 +1209,9 @@ def service_settings(raw: dict) -> ServiceSettings:
             (MAX_CHECK_RECOVERY_INTERVAL_SECONDS
              if field.name == "check_recovery_interval_seconds" else
              MAX_SYSTEMD_VERIFY_TIMEOUT_SECONDS
-             if field.name == "systemd_verify_timeout_seconds" else TOML_INTEGER_MAX))
+             if field.name == "systemd_verify_timeout_seconds" else
+             MAX_SERVICE_DEFINITION_BYTES
+             if field.name == "max_definition_bytes" else TOML_INTEGER_MAX))
         for field in fields
     })
 

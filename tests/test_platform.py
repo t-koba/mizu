@@ -687,7 +687,9 @@ class ServiceRendererTests(unittest.TestCase):
             result = install(self.config, self.project, ROOT / "bin/mizu", directory, system=system)
             self.assertEqual(result["system"], system)
             self.assertTrue(any(u.endswith(suffix) for u in result["written"]))
-            checked = service_units(directory, system=system)
+            checked = service_units(
+                directory, system=system,
+                max_definition_bytes=self.config.services.max_definition_bytes)
             self.assertEqual(sorted(checked["units"]), sorted(result["written"]))
             if system == "macos":
                 plistlib.loads((directory / result["written"][0]).read_bytes())

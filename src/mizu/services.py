@@ -46,7 +46,6 @@ from xml.sax.saxutils import escape as _escape
 from . import platform as _platform, process
 from .config import (
     Config,
-    MEBIBYTE_BYTES,
     role_event_poll_seconds,
 )
 from .errors import Denied, LimitExceeded
@@ -54,16 +53,13 @@ from .fs import (atomic_write, digest, identifier, lock, mkdir, read_json, safe_
                  sync_dir, write_json)
 from .project import Project
 
-#: Mizu's per-file service-definition limit, not a platform-manager limit.
-MAX_SERVICE_DEFINITION_BYTES = MEBIBYTE_BYTES
-
 #: Definition file extensions each platform owns.
 SERVICE_EXTENSIONS = {"linux": (".service", ".timer", ".path"), "macos": (".plist",), "windows": (".xml",)}
 
 
-def read_service_definition(path: Path) -> bytes:
-    """Read one definition under Mizu's size and no-follow safety contract."""
-    return safe_read(path.parent, path.name, MAX_SERVICE_DEFINITION_BYTES)
+def read_service_definition(path: Path, maximum: int) -> bytes:
+    """Read one definition under the caller's byte bound and no-follow checks."""
+    return safe_read(path.parent, path.name, maximum)
 
 #: Fixed systemd timer alignment settings; schedule cadence remains policy.
 ACCURACY_SEC = "10s"
@@ -545,9 +541,11 @@ def install(config: Config, project: Project, executable: Path, destination: Pat
     owner_name = ".mizu-" + digest(project.name.encode())[:24]
     owner = directory / (owner_name + ".json")
     pending_path = directory / (owner_name + ".pending.json")
+    maximum = config.services.max_definition_bytes
     encoded_units = {unit: content.encode() for unit, content in units.items()}
-    if any(len(data) > MAX_SERVICE_DEFINITION_BYTES for data in encoded_units.values()):
-        raise LimitExceeded("Generated service definition exceeds Mizu's 1 MiB per-file limit")
+    if any(len(data) > maximum for data in encoded_units.values()):
+        raise LimitExceeded(
+            f"Generated service definition exceeds services.max_definition_bytes ({maximum} bytes)")
     expected_files = {unit: digest(data) for unit, data in encoded_units.items()}
     verification = "not_run: native validator unavailable"
     with lock(directory / ".mizu-services.lock"):
@@ -584,7 +582,7 @@ def install(config: Config, project: Project, executable: Path, destination: Pat
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise Denied("Owned service definition changed; review before replacing: " + unit)
             if path.exists():
-                current = digest(read_service_definition(path))
+                current = digest(read_service_definition(path, maximum))
                 if current != sha and current != pending_files.get(unit):
                     raise Denied("Owned service definition changed; review before replacing: " + unit)
         for unit in units:
@@ -593,7 +591,7 @@ def install(config: Config, project: Project, executable: Path, destination: Pat
                 raise Denied("Refusing to overwrite an unowned definition: " + unit)
             if path.exists() and unit not in owned and (
                 not path.is_file() or not pending_active
-                or digest(read_service_definition(path)) != pending_files.get(unit)
+                or digest(read_service_definition(path, maximum)) != pending_files.get(unit)
             ):
                 raise Denied("Refusing to overwrite an unowned definition: " + unit)
         with tempfile.TemporaryDirectory(prefix=".mizu-services-", dir=directory) as tmp:
