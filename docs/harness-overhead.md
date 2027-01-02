@@ -2,7 +2,7 @@
 
 This is a read-only baseline of the static bytes a role unit can carry before
 any task or conversation content. It was measured at commit
-`11687589` with the development fixture from `tests/support.py`: one `worker`,
+`0f66c615` with the development fixture from `tests/support.py`: one `worker`,
 `reviewer`, `reporter` or `consult` context, the full `unit_prompts.prompt_for`
 payload, and the canonical JSON of each declared tool definition. Bytes are
 UTF-8 bytes; no tokenizer was run. The measurement changes no prompt, tool,
@@ -12,17 +12,17 @@ policy, runtime or cutover state.
 
 | Role | Unit prompt | Top-level keys | Declared tools | Tool schema |
 | --- | ---: | ---: | ---: | ---: |
-| worker | 2,372 bytes | 32 | 25 | 27,705 bytes |
-| reviewer | 2,028 bytes | 32 | 16 | 15,883 bytes |
-| reporter | 2,031 bytes | 32 | 16 | 15,048 bytes |
-| consult | 1,822 bytes | 30 | 7 | 7,819 bytes |
+| worker | 2,343 bytes | 32 | 24 | 26,691 bytes |
+| reviewer | 2,008 bytes | 31 | 16 | 15,292 bytes |
+| reporter | 2,011 bytes | 31 | 16 | 14,831 bytes |
+| consult | 1,802 bytes | 29 | 7 | 7,588 bytes |
 
-The worker prompt's largest fields are `unit_tool_surface` (476 bytes),
+The worker prompt's largest fields are `unit_tool_surface` (448 bytes),
 `published_snapshot` (286), `recent_snapshots` (214), `work_order` (133),
 `ready_work` (127) and `open_work_items` (92). The largest worker tool
-definitions are `work_items_transition` (5,653 bytes), `finish` (4,129),
-`queue_query` (1,914), `work_items_create` (1,799) and `queue_write` (1,447).
-Across all roles the project declares 46 tool definitions totaling 46,028
+definitions are `work_items_transition` (5,799 bytes), `finish` (3,856),
+`queue_query` (1,914), `queue_write` (1,447) and `work_items_create` (1,356).
+Across all roles the project declares 46 tool definitions totaling 46,032
 schema bytes; a role receives only the subset its opening grants.
 
 The fixture has no recorded provider token spend, so this report does not
@@ -34,9 +34,9 @@ when a provider returns it.
 The paper's measured cost drivers are prefix size, tool definitions that are
 never called, subagent fan-out, output caps and compaction. This baseline
 answers only the static-prefix and tool-definition-size part. The worker's
-tool schema is about 11.7 times its unit-prompt bytes, and the reviewer's is
-about 7.8 times; tool definitions are therefore the larger static component
-for every measured role. The worker declares 25 tools and the consult role 7.
+tool schema is about 11.4 times its unit-prompt bytes, and the reviewer's is
+about 7.6 times; tool definitions are therefore the larger static component
+for every measured role. The worker declares 24 tools and the consult role 7.
 No call-frequency sample is available here, so this report cannot label any
 definition unused, and it makes no claim about success or provider cost.
 
