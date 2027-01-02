@@ -3,8 +3,9 @@ import dataclasses
 import re
 
 from support import Fixture
-from mizu.config import (DOCTOR_TIMEOUT_MAX_SECONDS, MAX_CHECK_RECOVERY_INTERVAL_SECONDS,
-                         MAX_DISPATCH_EVIDENCE_BYTES, MAX_DISPATCH_EVIDENCE_COUNT,
+from mizu.config import (DEFAULT_SERVICE_DEFINITION_BYTES, DOCTOR_TIMEOUT_MAX_SECONDS,
+                         MAX_CHECK_RECOVERY_INTERVAL_SECONDS, MAX_DISPATCH_EVIDENCE_BYTES,
+                         MAX_DISPATCH_EVIDENCE_COUNT, MAX_SERVICE_DEFINITION_BYTES,
                          MAX_SYSTEMD_VERIFY_TIMEOUT_SECONDS, MAX_USAGE_POLICY_COUNT,
                          MAX_USAGE_RUNS_SCANNED, MIN_CHECK_RECOVERY_INTERVAL_SECONDS,
                          MIN_DISPATCH_EVIDENCE_BYTES, TOML_INTEGER_MAX,
@@ -47,9 +48,11 @@ _POLICIES = (
       "files": (1, MAX_USAGE_POLICY_COUNT),
       "scan_seconds": (1, TOML_INTEGER_MAX)}),
     ("services", ServiceSettings,
-     {"systemd_restart_delay_seconds": 15, "systemd_stop_timeout_seconds": 45,
+     {"max_definition_bytes": DEFAULT_SERVICE_DEFINITION_BYTES,
+      "systemd_restart_delay_seconds": 15, "systemd_stop_timeout_seconds": 45,
       "systemd_verify_timeout_seconds": 60, "check_recovery_interval_seconds": 30},
-     {"systemd_restart_delay_seconds": (1, TOML_INTEGER_MAX),
+     {"max_definition_bytes": (1, MAX_SERVICE_DEFINITION_BYTES),
+      "systemd_restart_delay_seconds": (1, TOML_INTEGER_MAX),
       "systemd_stop_timeout_seconds": (1, TOML_INTEGER_MAX),
       "systemd_verify_timeout_seconds": (1, MAX_SYSTEMD_VERIFY_TIMEOUT_SECONDS),
       "check_recovery_interval_seconds": (MIN_CHECK_RECOVERY_INTERVAL_SECONDS,
