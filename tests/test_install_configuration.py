@@ -131,21 +131,22 @@ read = ["operator"]
             self.assert_config_unavailable(self.file)
 
     def test_config_read_denial_after_stat_is_private_and_refuses_promotion(self):
-        original_read = Path.read_bytes
+        original_open = Path.open
 
-        def denied_config_read(path):
+        def denied_config_open(path, *args, **kwargs):
             if path == self.file:
                 raise PermissionError(13, "Permission denied", str(path))
-            return original_read(path)
+            return original_open(path, *args, **kwargs)
 
         self.file.chmod(0)
         self.addCleanup(self.file.chmod, 0o600)
         self.assertEqual(INSTALLER._configuration_state(self.file), "file")
         try:
-            self.file.read_bytes()
+            with self.file.open("rb"):
+                pass
         except PermissionError:
             read_denial = nullcontext()
         else:
-            read_denial = patch.object(Path, "read_bytes", new=denied_config_read)
+            read_denial = patch.object(Path, "open", new=denied_config_open)
         with read_denial:
             self.assert_config_unavailable(self.file)
