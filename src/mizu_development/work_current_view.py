@@ -24,9 +24,11 @@ and the full replay remains the audit that proves it.
 Beside it, ``work-receipt-waits.sqlite3`` is a separate fail-closed derived index
 of current active receipt waits (``ci``, ``publication_ci`` and
 ``proposal_merged``), built sequentially from ``work_history`` in bounded
-atomic catch-up transactions. Its keyset pages are pinned to an exact
-``(head_seq, head_id)``; pruning, gaps, malformed source or index state and
-head mismatch refuse reads instead of rebuilding or serving partial rows.
+atomic catch-up transactions. Default keyset pages are pinned to an exact
+``(head_seq, head_id)``. The receipt-result mirror may carry its item-key
+position across a newer retained head; its poller schedules a fresh pass after
+input changes. Pruning, gaps and malformed source or index state refuse reads
+instead of rebuilding or serving partial rows.
 """
 
 from __future__ import annotations
@@ -735,7 +737,7 @@ def _receipt_history_head(work, store, *, validate):
 
 
 @contextmanager
-def _receipt_index(work, limit, *, page=False, pinned=None):
+def _receipt_index(work, limit, *, page=False):
     """Fold one batch and serve under the same stable queue head and transaction."""
     if type(limit) is not int or not 1 <= limit <= MAX_CATCH_UP:
         raise Denied(f"Work receipt-wait catch-up limit must be an integer in [1, {MAX_CATCH_UP}]")
@@ -744,8 +746,6 @@ def _receipt_index(work, limit, *, page=False, pinned=None):
     with lock(work.root / "locks" / RECEIPT_WAIT_LOCK), _queue_read_stable(work.root):
         store = QueueStore(work.root, work.queues)
         head, head_id = _receipt_history_head(work, store, validate=page)
-        if pinned and pinned[:2] != (head, head_id):
-            raise Denied("Work receipt-wait cursor head mismatch; reopen without a cursor")
         try:
             new = not path.exists() or not path.stat().st_size
             with closing(sqlite3.connect(path, timeout=0)) as db, db:
@@ -814,22 +814,35 @@ def _receipt_cursor_token(head_seq, head_id, after_item):
 
 
 def receipt_wait_page(work, *, cursor=None, limit=25, advance_limit=CATCH_UP_LIMIT,
-                       include_records=False) -> dict:
-    """Page current active receipt waits from the exact pinned history head.
+                       include_records=False, allow_head_advance=False) -> dict:
+    """Page current active receipt waits by item key.
 
-    The page is keyset ordered by item ID and bound to ``(head_seq, head_id)``
-    in its cursor. It returns no candidates until the index has reached that
-    exact pinned head; a cursor from an older or different head fails closed
-    and the caller reopens without a cursor. Malformed source or index state,
-    pruning, gaps and head mismatches fail closed. ``include_records`` returns
-    each exact validated current record within the same byte-bounded page.
+    The default cursor is bound to one exact ``(head_seq, head_id)`` and a
+    changed head fails closed. An internal mirror may opt into carrying the
+    item-key position across a newer head, after the pinned event is verified
+    still retained; it must finish the scan and schedule a fresh first-page
+    pass when its input generation changed. Malformed source or index state,
+    pruning and gaps fail closed. ``include_records`` returns each exact
+    validated current record within the same byte-bounded page.
     """
     work_bounds.validate_page_limit(limit)
     if type(include_records) is not bool:
         raise Denied("Invalid work receipt-wait record selection")
+    if type(allow_head_advance) is not bool:
+        raise Denied("Invalid work receipt-wait cursor policy")
     pinned = _receipt_cursor(cursor)
-    with _receipt_index(work, advance_limit, page=True, pinned=pinned) as (db, store, index, head_id):
+    with _receipt_index(work, advance_limit, page=True) as (db, store, index, head_id):
         head = index["head_seq"]
+        if pinned is not None:
+            pinned_seq, pinned_head_id, _ = pinned
+            if pinned_seq > head:
+                raise Denied("Work receipt-wait cursor head mismatch; reopen without a cursor")
+            pinned_row = store._retained_row(HISTORY_QUEUE, pinned_seq)
+            if not isinstance(pinned_row, dict) or pinned_row.get("id") != pinned_head_id:
+                raise Denied("Work receipt-wait cursor head mismatch; reopen without a cursor")
+            _history_event(work, store, pinned_row)
+            if not allow_head_advance and pinned[:2] != (head, head_id):
+                raise Denied("Work receipt-wait cursor head mismatch; reopen without a cursor")
         if not index["caught_up"]:
             resume = cursor if pinned is not None else _receipt_cursor_token(head, head_id, "")
             return {"items": [], "cursor": cursor, "next_cursor": resume,

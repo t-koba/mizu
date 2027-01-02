@@ -78,8 +78,8 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                                        interval=interval)
             if proposals is not None:
                 events.append(proposals)
-            # A per-wait failure does not block the rest of a readable page or
-            # later pages. Remember it and retry from page one after this scan;
+            # A per-wait failure does not block later readable pages. Preserve
+            # cursor progress across generation changes, then revisit page one;
             # a page read failure keeps its cursor for an immediate retry.
             generation = work_wait_results.input_generation(project)
             mirror_failures = 0
@@ -102,16 +102,26 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                 state["wait_result_scan_generation"] = None
                 state["wait_result_scan_cursor"] = None
                 state["wait_result_scan_failed"] = False
+                state["wait_result_scan_dirty"] = False
                 state["wait_result_retry"] = bool(
                     mirror_failures or len(mirrored) >= config.limits.wait_events_limit)
             else:
                 scan_generation = state.get("wait_result_scan_generation")
-                active_scan = scan_generation == generation
+                active_scan = isinstance(scan_generation, str)
                 retry = state.get("wait_result_retry") is True
-                needs_scan = retry or generation != state.get("wait_result_generation")
+                needs_scan = (retry or active_scan
+                              or generation != state.get("wait_result_generation"))
                 if needs_scan:
-                    cursor = state.get("wait_result_scan_cursor") if active_scan else None
-                    scan_failed = active_scan and state.get("wait_result_scan_failed") is True
+                    if active_scan:
+                        cursor = state.get("wait_result_scan_cursor")
+                        scan_failed = state.get("wait_result_scan_failed") is True
+                        scan_dirty = (state.get("wait_result_scan_dirty") is True
+                                      or scan_generation != generation)
+                    else:
+                        scan_generation = generation
+                        cursor = None
+                        scan_failed = False
+                        scan_dirty = False
                     page = None
                     try:
                         page = work_wait_results.mirror_page(
@@ -122,36 +132,41 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                         note_mirror_failure()
                         mirrored = []
                     if page is None:
-                        # The page itself could not be read, so no cursor or
-                        # scan progress is trustworthy. Retry this exact page.
-                        state["wait_result_scan_generation"] = generation
+                        # Keep the exact failed page, including the scan's
+                        # original generation and whether a fresh pass is due.
+                        state["wait_result_scan_generation"] = scan_generation
                         state["wait_result_scan_cursor"] = cursor
                         state["wait_result_scan_failed"] = scan_failed
+                        state["wait_result_scan_dirty"] = scan_dirty
                         state["wait_result_retry"] = True
                     else:
                         scan_failed = scan_failed or mirror_failures > 0
                         if not page["ready"]:
-                            state["wait_result_scan_generation"] = generation
+                            state["wait_result_scan_generation"] = scan_generation
                             state["wait_result_scan_cursor"] = page["next_cursor"]
                             state["wait_result_scan_failed"] = scan_failed
+                            state["wait_result_scan_dirty"] = scan_dirty
                             state["wait_result_retry"] = True
-                        elif page["done"] and scan_failed:
-                            # Revisit failed waits only after all readable pages
-                            # had a chance to produce their independent results.
+                        elif page["done"] and (scan_failed or scan_dirty):
+                            # Finish this bounded keyset walk, then restart from
+                            # page one so changed or newly earlier waits are seen.
                             state["wait_result_scan_generation"] = None
                             state["wait_result_scan_cursor"] = None
                             state["wait_result_scan_failed"] = False
+                            state["wait_result_scan_dirty"] = False
                             state["wait_result_retry"] = True
                         elif page["done"]:
                             state["wait_result_generation"] = generation
                             state["wait_result_scan_generation"] = None
                             state["wait_result_scan_cursor"] = None
                             state["wait_result_scan_failed"] = False
+                            state["wait_result_scan_dirty"] = False
                             state["wait_result_retry"] = False
                         else:
-                            state["wait_result_scan_generation"] = generation
+                            state["wait_result_scan_generation"] = scan_generation
                             state["wait_result_scan_cursor"] = page["next_cursor"]
                             state["wait_result_scan_failed"] = scan_failed
+                            state["wait_result_scan_dirty"] = scan_dirty
                             state["wait_result_retry"] = True
                     if mirror_failures or mirrored:
                         events.append({"event": "wait_result_mirror", "ok": mirror_failures == 0,
@@ -164,7 +179,7 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                     "last_fetch", "last_proposal_poll", "proposal_cursor",
                     "wait_result_generation", "wait_result_scan_generation",
                     "wait_result_scan_cursor", "wait_result_scan_failed",
-                    "last_ci_wait_poll", "ci_wait_cursor",
+                    "wait_result_scan_dirty", "last_ci_wait_poll", "ci_wait_cursor",
                     "ci_changes_cursor", "ci_changes_pending", "ci_changes_epoch",
                     "ci_wait_invalidation")}
                 cache.update(

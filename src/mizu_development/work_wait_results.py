@@ -937,9 +937,9 @@ def mirror_page(project, *, cursor=None, limit: int = 10,
     """Produce from one bounded current-wait page and return its resume point.
 
     A full result batch keeps this page's cursor so existing deterministic
-    results can be skipped on retry before later candidates advance. Index
-    pages are bound to one exact work-history head; a changed input generation
-    must reopen at the first page.
+    results can be skipped on retry before later candidates advance. The mirror
+    carries its item-key cursor across newer work-history heads; the poller
+    schedules a fresh first-page scan after any input-generation change.
     """
     from . import work_current_view
 
@@ -947,7 +947,8 @@ def mirror_page(project, *, cursor=None, limit: int = 10,
     if role is None:
         return {"rows": [], "next_cursor": None, "ready": True, "done": True}
     page = work_current_view.receipt_wait_page(
-        project.work_items, cursor=cursor, limit=limit, include_records=True)
+        project.work_items, cursor=cursor, limit=limit, include_records=True,
+        allow_head_advance=True)
     if not page["ready"]:
         return {"rows": [], "next_cursor": page["next_cursor"], "ready": False, "done": False}
     items = []

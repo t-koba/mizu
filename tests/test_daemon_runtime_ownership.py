@@ -141,6 +141,43 @@ class DaemonRuntimeOwnershipTests(Fixture):
         self.assertEqual([call.kwargs["cursor"] for call in mirror.call_args_list], [None, "cursor-1"])
         self.assertFalse(resumed["wait_result_retry"])
 
+    def test_wait_result_scan_preserves_progress_across_generation_changes(self):
+        state = {}
+        pages = [{"rows": [], "ready": True, "done": False, "next_cursor": "cursor-1"},
+                 {"rows": [], "ready": True, "done": False, "next_cursor": "cursor-2"},
+                 {"rows": [{"item": "later"}], "ready": True, "done": True,
+                  "next_cursor": None},
+                 {"rows": [{"item": "revisit"}], "ready": True, "done": True,
+                  "next_cursor": None}]
+        generations = ["a" * 64, "b" * 64, "c" * 64, "c" * 64]
+        with (patch.object(vcs_poll, "lock", return_value=nullcontext()),
+              patch.object(vcs_poll, "poll_upstream", return_value=None),
+              patch.object(vcs_poll, "poll_ci", return_value=None),
+              patch.object(vcs_poll.ci_waits, "poll", return_value=None),
+              patch.object(vcs_poll, "poll_proposals", return_value=None),
+              patch.object(vcs_poll.work_wait_results, "input_generation",
+                           side_effect=generations),
+              patch.object(vcs_poll.work_wait_results, "mirror_page", side_effect=pages) as mirror):
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
+                                      now=1000.0, interval=15.0)
+            vcs_poll.poll_project_vcs(self.config, self.project, state,
+                                      now=1015.0, interval=15.0)
+            persisted = json.loads((self.project.root / "vcs-poll.json").read_text())
+            resumed = {}
+            vcs_poll.refresh_poll_state(resumed, persisted, refresh_ci=False)
+            self.assertEqual(resumed["wait_result_scan_cursor"], "cursor-2")
+            self.assertTrue(resumed["wait_result_scan_dirty"])
+            events = [vcs_poll.poll_project_vcs(
+                self.config, self.project, resumed, now=1030.0 + tick * 15, interval=15.0)
+                for tick in range(2)]
+        self.assertEqual([call.kwargs["cursor"] for call in mirror.call_args_list],
+                         [None, "cursor-1", "cursor-2", None])
+        self.assertEqual(events[0], [{"event": "wait_result_mirror", "ok": True,
+                                      "mirrored": 1, "failed": 0}])
+        self.assertEqual(events[1], [{"event": "wait_result_mirror", "ok": True,
+                                      "mirrored": 1, "failed": 0}])
+        self.assertFalse(resumed["wait_result_retry"])
+
     def test_poll_reports_wait_result_mirror_failures(self):
         def fail_mirror(project, *, cursor, limit, on_error):
             on_error()

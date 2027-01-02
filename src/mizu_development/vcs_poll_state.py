@@ -82,6 +82,14 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
             if type(shared["wait_result_scan_failed"]) is bool else True)
     else:
         state.setdefault("wait_result_scan_failed", False)
+    if "wait_result_scan_dirty" in shared:
+        state["wait_result_scan_dirty"] = (
+            shared["wait_result_scan_dirty"]
+            if type(shared["wait_result_scan_dirty"]) is bool else True)
+    else:
+        state["wait_result_scan_dirty"] = (
+            state.get("wait_result_scan_dirty") is True
+            or state.get("wait_result_scan_generation") is not None)
     if isinstance(shared.get("proposal_refs"), dict):
         state["proposal_refs"] = shared["proposal_refs"]
     if isinstance(shared.get("proposal_complete_messages"), dict):

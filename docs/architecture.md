@@ -531,10 +531,12 @@ Each page seeks by item primary key, revalidates returned rows against their
 source events and checks for superseding revisions. Direct and queued delivery
 filter by that validated holder before replaying full item histories. The stored
 holder, not the role’s current grants, determines whose waits are selected.
-Discovery is pinned to
-`(head_seq, head_id)` and returns no candidates until it reaches that exact
-head; during bounded catch-up the pollers use the authoritative current-item
-view instead. Pruning, gaps, head mismatch or malformed source or index state
+Ordinary discovery pages bind to
+`(head_seq, head_id)` and return no candidates until they reach that exact
+head; during bounded catch-up the CI and proposal pollers use the authoritative
+current-item view instead. The result mirror can carry its item-key cursor
+across a newer retained head, then starts a fresh first-page pass after its
+input generation changes. Pruning, gaps or malformed source or index state
 fail closed. Producers, result queues, readers, delivery, acknowledgement,
 retention and wait semantics remain unchanged.
 

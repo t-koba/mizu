@@ -11,7 +11,7 @@ from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
 from mizu_development.publication import Publication
-from mizu_development import ci_waits
+from mizu_development import ci_waits, work_wait_results
 from mizu_development.vcs_proposal_poll import poll_proposals
 from mizu_development.work_current_view import (RECEIPT_WAIT_NAME,
                                                  advance_receipt_waits,
@@ -212,6 +212,21 @@ class ReceiptWaitIndexTests(Fixture):
         with self.assertRaisesRegex(Denied, "head mismatch"):
             receipt_wait_page(self.store, cursor=cursor, limit=1)
 
+    def test_receipt_mirror_resumes_across_unrelated_history(self):
+        items = [self.seed(key)["id"] for key in ("one", "two")]
+        for item_id in items:
+            self.store.transition(item_id, expected_rev=1, status="blocked",
+                                  actor="worker", wait=self.ci)
+        first = work_wait_results.mirror_page(self.project, limit=1)
+        self.assertTrue(first["ready"])
+        cursor = first["next_cursor"]
+        self.assertIsNotNone(cursor)
+        self.seed("unrelated")
+        resumed = work_wait_results.mirror_page(self.project, cursor=cursor, limit=1)
+        self.assertTrue(resumed["ready"])
+        self.assertTrue(resumed["done"])
+        self.assertIsNone(resumed["next_cursor"])
+        self.assertEqual(resumed["rows"], [])
 
     def test_append_during_catch_up_invalidates_the_pinned_resume_cursor(self):
         for key in ("one", "two", "three"):
