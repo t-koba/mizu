@@ -35,6 +35,15 @@ def source_manifest(root=ROOT):
     return distribution_manifest(root)
 
 
+def _lock_digest(root: Path, relative: str, unsafe_message: str) -> str:
+    """Hash a dependency lock only through the stable public-source reader."""
+    try:
+        data, _info = read_source_file(root, relative)
+    except (OSError, ValueError) as exc:
+        raise Denied(unsafe_message) from exc
+    return digest(data)
+
+
 class StagingInterrupted(BaseException):
     """Raised by a staging signal handler after it removes its temp directory."""
 
@@ -143,10 +152,12 @@ def verify_release(release: Path, *, expected_manifest=None):
     if actual_manifest != manifest:
         raise Denied("Release source files do not match its installation manifest")
     if receipt.get("pi_lock_sha256"):
-        if digest((release / "adapters/pi/package-lock.json").read_bytes()) != receipt["pi_lock_sha256"]:
+        if _lock_digest(release, "adapters/pi/package-lock.json",
+                        "Installed Pi dependency lock is unsafe") != receipt["pi_lock_sha256"]:
             raise Denied("Installed Pi dependency lock changed after validation")
     if receipt.get("pi_durable_lock_sha256"):
-        if digest((release / "adapters/pi-durable/package-lock.json").read_bytes()) != receipt["pi_durable_lock_sha256"]:
+        if _lock_digest(release, "adapters/pi-durable/package-lock.json",
+                        "Installed pi-durable dependency lock is unsafe") != receipt["pi_durable_lock_sha256"]:
             raise Denied("Installed pi-durable dependency lock changed after validation")
     return manifest
 
@@ -388,9 +399,11 @@ def stage(args):
                             result = subprocess.check_output([node, pi, "--version"], text=True, timeout=30).strip()
                         command([node, str(adapter / "launcher.mjs"), "--check-contract"], cwd=adapter)
                         if adapter_name == "pi":
-                            pi_lock = digest((adapter / "package-lock.json").read_bytes())
+                            pi_lock = _lock_digest(adapter, "package-lock.json",
+                                                   "Staged Pi dependency lock is unsafe")
                         else:
-                            pi_durable_lock = digest((adapter / "package-lock.json").read_bytes())
+                            pi_durable_lock = _lock_digest(adapter, "package-lock.json",
+                                                           "Staged pi-durable dependency lock is unsafe")
                 write_json(temporary / "source-manifest.json", manifest)
                 write_json(temporary / "installation.json", {"version": __version__, "source_sha256": sha,
                             "installed_at": now(), "mode": "core-only" if args.core_only else "pi",

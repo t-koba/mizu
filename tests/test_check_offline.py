@@ -3275,6 +3275,31 @@ class InstallerStagingTests(unittest.TestCase):
             with self.assertRaisesRegex(INSTALLER.Denied, "source files do not match"):
                 INSTALLER.verify_release(release)
 
+    def test_verify_release_rechecks_lock_safely_after_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = self._valid_staged_release(root)
+            lock = release / "adapters/pi/package-lock.json"
+            lock.parent.mkdir(parents=True)
+            lock_bytes = b'{"name":"pi"}\n'
+            lock.write_bytes(lock_bytes)
+            manifest = INSTALLER.source_manifest(release)
+            INSTALLER.write_json(release / "source-manifest.json", manifest)
+            INSTALLER.write_json(release / "installation.json",
+                                 {"source_sha256": INSTALLER.digest(INSTALLER.canonical(manifest)),
+                                  "pi_lock_sha256": INSTALLER.digest(lock_bytes), "mode": "pi"})
+            external = root / "replacement-lock.json"
+            external.write_bytes(lock_bytes)
+
+            def replace_after_inventory(_release):
+                lock.unlink()
+                os.link(external, lock)
+                return manifest
+
+            with mock.patch.object(INSTALLER, "source_manifest", side_effect=replace_after_inventory):
+                with self.assertRaisesRegex(INSTALLER.Denied, "Installed Pi dependency lock is unsafe"):
+                    INSTALLER.verify_release(release)
+
     @unittest.skipUnless(os.name == "posix", "requires POSIX symlink support")
     def test_verify_release_accepts_symlinked_prefix_ancestor(self):
         # mode-agnostic replacement for a deleted test_install_ci.py guard:
