@@ -491,6 +491,23 @@ class CompletedRunRetentionTests(Fixture):
         prune(self.project, apply=True)
         self.assertEqual(runs.quarantines(self.project), [])
 
+    def test_interrupted_staging_manifest_write_recovers_only_atomic_temps(self):
+        base = self.project.root / "maintenance" / "run-quarantine"
+        stage = base / ("staging-" + uuid.uuid4().hex)
+        (stage / "runs").mkdir(parents=True)
+        temporary = stage / (runs.ATOMIC_WRITE_TEMP_PREFIX + "interrupted")
+        temporary.write_bytes(b"partial manifest")
+        self.assertFalse(prune(self.project)["run_retention"]["complete"])
+        prune(self.project, apply=True)
+        self.assertFalse(stage.exists())
+
+        unexpected = base / ("staging-" + uuid.uuid4().hex)
+        (unexpected / "runs").mkdir(parents=True)
+        (unexpected / "operator-data").write_bytes(b"preserve")
+        with self.assertRaisesRegex(Denied, "Missing run quarantine manifest"):
+            prune(self.project, apply=True)
+        self.assertTrue((unexpected / "operator-data").is_file())
+
     def test_corrupt_active_reference_and_symlink_reference_directory_refuse(self):
         self.run_record()
         # An unreadable active run pointer hides a live run from retention.

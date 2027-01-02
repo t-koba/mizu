@@ -20,7 +20,8 @@ from pathlib import Path
 from .config import MAX_STORAGE_RUN_ENTRIES
 from .run_records import RUN_ID, RUN_RECORDS, run_id as _run, stamp as _stamp, valid_envelopes
 from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, loads_finite, read_json, safe_read, sync_dir, write_json
+from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, canonical, digest,
+                 loads_finite, read_json, safe_read, sync_dir, write_json)
 
 MAX_ENTRIES = MAX_STORAGE_RUN_ENTRIES
 MAX_BYTES = 64 * 1024 * 1024
@@ -924,9 +925,14 @@ def quarantines(project):
             elif path.name.startswith("staging-") and completion and completion.get("intent"):
                 manifest = completion["intent"]
             elif path.name.startswith("staging-"):
+                # The manifest is written before any run moves; a crash here leaves an empty stage.
                 children = scan.children(path)
-                if any(p.name != "runs" for p in children) or scan.children(path / "runs"):
+                if (any(p.name != "runs" and not p.name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
+                        for p in children) or scan.children(path / "runs")):
                     raise Denied("Missing run quarantine manifest")
+                for temporary in children:
+                    if temporary.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+                        scan.raw(temporary, limit=RECORD_BYTES)
                 result.append((path, []))
                 continue
             else:
@@ -963,6 +969,16 @@ def recover_staging(project, leftovers):
     for path, runs in leftovers:
         if not path.name.startswith("staging-"):
             continue
+        if not runs and not (path / "manifest.json").exists():
+            scan = Scan(project.root)
+            children = scan.children(path)
+            if (any(p.name != "runs" and not p.name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
+                    for p in children) or scan.children(path / "runs")):
+                raise Denied("Missing run quarantine manifest")
+            for temporary in children:
+                if temporary.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
+                    scan.raw(temporary, limit=RECORD_BYTES)
+                    temporary.unlink()
         for run in runs:
             source = path / "runs" / run
             target = project.root / "runs" / run
