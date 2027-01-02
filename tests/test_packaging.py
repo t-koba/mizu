@@ -1,6 +1,7 @@
 """Strict release lock validation; no npm execution or network."""
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +113,19 @@ class PackageLockTests(unittest.TestCase):
         self.paths['pi'].write_text('{', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'unreadable'):
             PACKAGE.validate_locks(self.paths, REQUIRED)
+
+    def test_hardlinked_lock_refuses(self):
+        self.valid()
+        with tempfile.TemporaryDirectory() as external:
+            private = Path(external) / 'private-lock.json'
+            private.write_bytes(self.paths['pi'].read_bytes())
+            self.paths['pi'].unlink()
+            try:
+                os.link(private, self.paths['pi'])
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f'hardlinks unavailable: {exc}')
+            with self.assertRaisesRegex(ValueError, 'unreadable'):
+                PACKAGE.validate_locks(self.paths, REQUIRED)
 
 
 if __name__ == '__main__':

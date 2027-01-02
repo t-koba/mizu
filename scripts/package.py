@@ -40,14 +40,21 @@ REQUIRED = {'pi': ('@earendil-works/pi-coding-agent', '@earendil-works/pi-ai'),
                            '@earendil-works/pi-coding-agent', '@earendil-works/pi-durable')}
 
 
-def validate_locks(locks=LOCKS, required=REQUIRED):
-    """Validate reviewed adapter locks and return each adapter's Pi version."""
+def validate_locks(locks=LOCKS, required=REQUIRED, source_bytes=None):
+    """Validate reviewed adapter locks from safe reads or captured source bytes."""
     pinned = {}
     for adapter, lock in locks.items():
-        if not lock.exists():
+        if source_bytes is None and not lock.exists():
+            raise ValueError(f'Strict release requires reviewed adapters/{adapter}/package-lock.json; run scripts/lock-pi.sh first')
+        relative = lock.relative_to(ROOT).as_posix() if source_bytes is not None else None
+        if source_bytes is not None and relative not in source_bytes:
             raise ValueError(f'Strict release requires reviewed adapters/{adapter}/package-lock.json; run scripts/lock-pi.sh first')
         try:
-            content = json.loads(lock.read_text(encoding="utf-8"))
+            if source_bytes is None:
+                data, _info = read_source_file(lock.parent, Path(lock.name))
+            else:
+                data = source_bytes[relative]
+            content = json.loads(data.decode("utf-8"))
         except (OSError, ValueError) as exc:
             raise ValueError(f'Dependency lock adapters/{adapter}/package-lock.json is unreadable') from exc
         version = content.get('lockfileVersion') if isinstance(content, dict) else None
@@ -83,20 +90,24 @@ def main():
     output = args.output.resolve()
     if output == ROOT or output in ROOT.parents:
         parser.error('Output must not be the source root or its ancestor')
-    if args.release:
-        try:
-            validate_locks()
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
     epoch = int(os.environ.get('SOURCE_DATE_EPOCH', '0'))
     if epoch < 0:
         parser.error('SOURCE_DATE_EPOCH cannot be negative')
-    present = {adapter: lock for adapter, lock in LOCKS.items() if lock.exists()}
-    both_present = len(present) == len(LOCKS)
     files = list(source_files(output))
+    source_bytes = {name: data for name, data, _mode in files}
+    if args.release:
+        try:
+            validate_locks(source_bytes=source_bytes)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    lock_names = {adapter: lock.relative_to(ROOT).as_posix()
+                  for adapter, lock in sorted(LOCKS.items())}
+    lock_data = {adapter: source_bytes[name] for adapter, name in lock_names.items()
+                 if name in source_bytes}
+    both_present = len(lock_data) == len(LOCKS)
     metadata = {'name': 'mizu', 'version': __version__, 'kind': 'locked-source' if both_present else 'source-unlocked',
                 'node_minimum': NODE_MINIMUM, 'dependency_lock_present': both_present,
-                'dependency_locks': {adapter: sha(lock.read_bytes()) for adapter, lock in sorted(present.items())},
+                'dependency_locks': {adapter: sha(data) for adapter, data in sorted(lock_data.items())},
                 'integration_acceptance': 'See docs/VALIDATION.md; no live acceptance implied by packaging'}
     files.append(('DISTRIBUTION.json', (json.dumps(metadata, indent=2) + '\n').encode(), 0o644))
     files.sort(key=lambda x: x[0])
