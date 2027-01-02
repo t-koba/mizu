@@ -18,7 +18,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from mizu import NODE_MINIMUM, __version__
-from mizu.distribution import source_files as inventory
+from mizu.distribution import read_source_file, source_files as inventory
 
 
 def sha(data: bytes) -> str:
@@ -29,7 +29,8 @@ def source_files(output: Path):
     for relative, path in inventory(ROOT):
         if output in path.parents:
             continue
-        yield relative.as_posix(), path.read_bytes(), 0o755 if path.stat().st_mode & 0o111 else 0o644
+        data, info = read_source_file(ROOT, relative)
+        yield relative.as_posix(), data, 0o755 if info.st_mode & 0o111 else 0o644
 
 
 LOCKS = {'pi': ROOT / 'adapters/pi/package-lock.json',

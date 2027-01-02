@@ -1,8 +1,10 @@
 """Shared public source inventory for packaging and candidate installation."""
 import os
+import stat
 from pathlib import Path
 
-from .fs import PRIVATE_EVIDENCE_TREES
+from .errors import Denied, LimitExceeded
+from .fs import PRIVATE_EVIDENCE_TREES, relative_parts, safe_read_info
 
 DIRECTORIES = frozenset({'src', 'adapters', 'bin', 'docs', 'examples', 'scripts', 'tests', 'policies', 'config', 'containers', '.github'})
 METADATA = frozenset({'README.md', 'Makefile', 'SECURITY.md', '.editorconfig', 'LICENSE', 'CHANGELOG.md', 'AGENTS.md', 'pyproject.toml', '.gitignore', 'DISTRIBUTION.json', 'MANIFEST.sha256'})
@@ -24,11 +26,32 @@ def is_private_name(name: str) -> bool:
 OFFLINE_REPORT_VERSION = 1
 
 
+def read_source_file(root: Path, relative: Path | str) -> tuple[bytes, os.stat_result]:
+    """Read one source file from a stable, regular, non-hardlinked path."""
+    name = relative.as_posix() if isinstance(relative, Path) else relative
+    parts = relative_parts(name)
+    path = root.joinpath(*parts)
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"Refusing unstable source file: {name}") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError(f"Refusing non-regular or hardlinked source: {name}")
+    try:
+        return safe_read_info(root, name, info.st_size)
+    except (Denied, LimitExceeded, OSError, ValueError) as exc:
+        raise ValueError(f"Refusing unstable source file: {name}") from exc
+
+
 def source_manifest(root: Path):
     """Shared distribution source manifest: contents plus executable bits."""
     from mizu.fs import digest
-    return {relative.as_posix(): {"sha256": digest(path.read_bytes()), "executable": bool(path.stat().st_mode & 0o111)}
-            for relative, path in source_files(root)}
+    manifest = {}
+    for relative, _path in source_files(root):
+        data, info = read_source_file(root, relative)
+        manifest[relative.as_posix()] = {
+            "sha256": digest(data), "executable": bool(info.st_mode & 0o111)}
+    return manifest
 
 
 def source_manifest_sha(root: Path) -> str:
@@ -43,9 +66,15 @@ def source_files(root: Path):
         if path.name in EXCLUDED or is_private_name(path.name) or path.suffix in ('.pyc', '.pyo'):
             return
         relative = path.relative_to(root)
-        if path.is_symlink():
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(info.st_mode):
             raise ValueError('Refusing source symlink: ' + str(relative))
-        if path.is_file():
+        if stat.S_ISREG(info.st_mode):
+            if info.st_nlink != 1:
+                raise ValueError('Refusing source hardlink: ' + str(relative))
             files.append((relative, path))
     for name in sorted(METADATA):
         add(root / name)

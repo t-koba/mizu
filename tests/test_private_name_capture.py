@@ -1,11 +1,12 @@
 """Snapshot capture excludes product-private file and directory basenames."""
+import os
 import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture
-from mizu.distribution import PRIVATE, is_private_name, source_files
+from mizu.distribution import PRIVATE, is_private_name, read_source_file, source_files
 from mizu.fs import canonical, digest
 from mizu.snapshot import Snapshots
 
@@ -95,6 +96,37 @@ class PrivateNameCaptureTests(Fixture):
         self.assertNotIn("src/config.local.toml/payload.py", packaged)
         self.assertIn("src/module.py", packaged)
         self.assertIn("src/module.py", captured["files"])
+
+    def test_public_inventory_refuses_external_hardlinks(self):
+        workspace = Path(self.root / "hardlink-workspace")
+        source = workspace / "src"
+        source.mkdir(parents=True)
+        private = Path(self.root / "synthetic-private-payload")
+        private.write_text("synthetic private payload\n")
+        try:
+            os.link(private, source / "module.py")
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"hardlinks unavailable: {exc}")
+        with self.assertRaisesRegex(ValueError, "source hardlink"):
+            list(source_files(workspace))
+
+    def test_safe_source_read_rechecks_hardlinks_after_inventory(self):
+        workspace = Path(self.root / "hardlink-workspace")
+        source = workspace / "src"
+        source.mkdir(parents=True)
+        path = source / "module.py"
+        path.write_text("public source\n")
+        entries = list(source_files(workspace))
+        self.assertEqual([relative.as_posix() for relative, _ in entries], ["src/module.py"])
+        private = Path(self.root / "synthetic-private-payload")
+        private.write_text("synthetic private payload\n")
+        path.unlink()
+        try:
+            os.link(private, path)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"hardlinks unavailable: {exc}")
+        with self.assertRaisesRegex(ValueError, "hardlinked source"):
+            read_source_file(workspace, entries[0][0])
 
 
 if __name__ == "__main__":

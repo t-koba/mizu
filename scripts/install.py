@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mizu import NODE_MINIMUM, __version__
 from mizu import platform as _platform
 from mizu.cli import configure
-from mizu.distribution import source_files as inventory
+from mizu.distribution import read_source_file, source_files as inventory
 from mizu.distribution import source_manifest as distribution_manifest
 from mizu.config import load
 from mizu.errors import Busy, Denied, MizuError
@@ -361,10 +361,12 @@ def stage(args):
         temporary = Path(tempfile.mkdtemp(prefix=".stage-", dir=release.parent))
         try:
             with stage_ownership(temporary), stage_signal_cleanup(temporary):
-                for relative, source in source_files():
+                for relative, _source in source_files():
                     target = temporary / relative
                     mkdir(target.parent)
-                    shutil.copy2(source, target)
+                    data, info = read_source_file(ROOT, relative)
+                    target.write_bytes(data)
+                    target.chmod(stat.S_IMODE(info.st_mode))
                 staged_manifest = source_manifest(temporary)
                 if staged_manifest != manifest:
                     raise Denied("Source changed while staging; retry from a stable candidate copy")
