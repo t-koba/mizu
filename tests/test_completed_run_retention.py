@@ -508,6 +508,34 @@ class CompletedRunRetentionTests(Fixture):
             prune(self.project, apply=True)
         self.assertTrue((unexpected / "operator-data").is_file())
 
+    def test_large_run_quarantine_intents_and_completion_records_are_replayed(self):
+        base = self.project.root / "maintenance" / "run-quarantine"
+        intent = {"version": 1, "runs": [f"{index:032x}" for index in range(40_000)],
+                  "days": 31, "scanned_at": CLOCK - 1, "plan_sha256": "a" * 64}
+        first = base / ("retired-" + uuid.uuid4().hex)
+        (first / "runs").mkdir(parents=True)
+        write_json(first / "manifest.json", intent)
+        completion_only = base / ("retired-" + uuid.uuid4().hex)
+        (completion_only / "runs").mkdir(parents=True)
+        completion_record = base.parent / (completion_only.name + ".json")
+        write_json(completion_record, {"completed_at": CLOCK, "intent": intent})
+        self.assertGreater((first / "manifest.json").stat().st_size, runs.RECORD_BYTES)
+        self.assertGreater(completion_record.stat().st_size, runs.RECORD_BYTES)
+
+        applied = prune(self.project, apply=True)
+        self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
+        self.assertEqual(runs.quarantines(self.project), [])
+        self.assertFalse(first.exists())
+        self.assertFalse(completion_only.exists())
+
+        (self.project.root / "runs").mkdir(exist_ok=True)
+        staging = base / ("staging-" + uuid.uuid4().hex)
+        (staging / "runs").mkdir(parents=True)
+        write_json(staging / "manifest.json", intent)
+        with self.assertRaisesRegex(Denied, "Missing run during quarantine recovery"):
+            prune(self.project, apply=True)
+        self.assertTrue((staging / "manifest.json").is_file())
+
     def test_corrupt_active_reference_and_symlink_reference_directory_refuse(self):
         self.run_record()
         # An unreadable active run pointer hides a live run from retention.

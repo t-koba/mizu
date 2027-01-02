@@ -91,12 +91,12 @@ class Scan:
             raise Denied("Malformed run-reference record")
         return value
 
-    def optional(self, path, *, aggregate=True):
+    def optional(self, path, *, aggregate=True, limit=RECORD_BYTES):
         try:
             path.lstat()
         except FileNotFoundError:
             return None
-        return self.record(path, aggregate=aggregate)
+        return self.record(path, limit=limit, aggregate=aggregate)
 
     def preflight(self, directory, depth=0, *, file_limit=RECORD_BYTES):
         """lstat every member before ledger reads or recursive retirement.
@@ -917,9 +917,9 @@ def quarantines(project):
         # including empty staging and partially removed committed components.
         scan.preflight(path, file_limit=None)
         manifest_path = path / "manifest.json"
-        manifest = scan.optional(manifest_path)
+        manifest = scan.optional(manifest_path, limit=MAX_BYTES)
         if manifest is None:
-            completion = scan.optional(directory.parent / (path.name + ".json"))
+            completion = scan.optional(directory.parent / (path.name + ".json"), limit=MAX_BYTES)
             if path.name.startswith("retired-") and completion:
                 manifest = completion.get("intent")
             elif path.name.startswith("staging-") and completion and completion.get("intent"):
@@ -932,7 +932,7 @@ def quarantines(project):
                     raise Denied("Missing run quarantine manifest")
                 for temporary in children:
                     if temporary.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
-                        scan.raw(temporary, limit=RECORD_BYTES)
+                        scan.raw(temporary, limit=MAX_BYTES)
                 result.append((path, []))
                 continue
             else:
@@ -977,7 +977,7 @@ def recover_staging(project, leftovers):
                 raise Denied("Missing run quarantine manifest")
             for temporary in children:
                 if temporary.name.startswith(ATOMIC_WRITE_TEMP_PREFIX):
-                    scan.raw(temporary, limit=RECORD_BYTES)
+                    scan.raw(temporary, limit=MAX_BYTES)
                     temporary.unlink()
         for run in runs:
             source = path / "runs" / run
@@ -994,7 +994,8 @@ def recover_staging(project, leftovers):
                 sync_dir(path / "runs")
         if (path / "manifest.json").exists():
             write_json(path.parent.parent / (path.name + ".json"),
-                       {"restored_at": time.time(), "intent": Scan(project.root).record(path / "manifest.json")})
+                       {"restored_at": time.time(),
+                        "intent": Scan(project.root).record(path / "manifest.json", limit=MAX_BYTES)})
         # Leave even empty staging/intent in place until the new reference
         # scan succeeds. An incomplete scan must not delete anything.
 
@@ -1029,7 +1030,7 @@ def _complete_retired(root, base, path):
     if payload.exists():
         shutil.rmtree(payload)  # never suppress a partial failure
     # Keep an independent permanent completion record before removing intent.
-    manifest = Scan(root).optional(path / "manifest.json")
+    manifest = Scan(root).optional(path / "manifest.json", limit=MAX_BYTES)
     if manifest is not None:
         write_json(base.parent / (path.name + ".json"),
                    {"completed_at": time.time(), "intent": manifest})
