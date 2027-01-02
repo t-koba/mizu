@@ -532,7 +532,10 @@ def install(config: Config, project: Project, executable: Path, destination: Pat
     units = render(config, project, executable, system=name)
     if not units:
         raise Denied("No role has daemon/interval/calendar/event subscription/unscheduled on_change; nothing to install")
-    owner = directory / (".mizu-" + digest(project.name.encode())[:24] + ".json")
+    owner_name = ".mizu-" + digest(project.name.encode())[:24]
+    owner = directory / (owner_name + ".json")
+    pending_path = directory / (owner_name + ".pending.json")
+    expected_files = {unit: digest(content.encode()) for unit, content in units.items()}
     verification = "not_run: native validator unavailable"
     with lock(directory / ".mizu-services.lock"):
         previous = read_json(owner, {})
@@ -541,15 +544,44 @@ def install(config: Config, project: Project, executable: Path, destination: Pat
         owned = previous.get("files", {})
         if not isinstance(owned, dict) or any(Path(unit).name != unit or "\\" in unit or unit in (".", "..") for unit in owned):
             raise Denied("Invalid service ownership inventory")
+        pending_active = pending_path.exists() or pending_path.is_symlink()
+        if pending_path.is_symlink() or (pending_active and not pending_path.is_file()):
+            raise Denied("Invalid pending service installation")
+        pending_files = {}
+        if pending_active:
+            pending = read_json(pending_path, None)
+            if (
+                type(pending) is not dict
+                or set(pending) != {"schema", "project", "system", "previous_files", "files"}
+                or type(pending.get("schema")) is not int
+                or pending["schema"] != 1
+                or pending.get("project") != project.name
+                or pending.get("system") != name
+                or owned not in (pending.get("previous_files"), expected_files)
+                or pending.get("files") != expected_files
+            ):
+                raise Denied("Interrupted service install must be retried with the same definitions")
+            pending_files = pending["files"]
+        # Only this durable pre-write record authorizes recovery of a definition
+        # that was not in the previous ownership inventory.
         for unit, sha in owned.items():
             if Path(unit).name != unit or Path(unit).suffix not in SERVICE_EXTENSIONS[name]:
                 raise Denied("Invalid owned service path")
             path = directory / unit
-            if path.is_symlink() or (path.exists() and digest(path.read_bytes()) != sha):
+            if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise Denied("Owned service definition changed; review before replacing: " + unit)
+            if path.exists():
+                current = digest(path.read_bytes())
+                if current != sha and current != pending_files.get(unit):
+                    raise Denied("Owned service definition changed; review before replacing: " + unit)
         for unit in units:
             path = directory / unit
-            if (path.exists() or path.is_symlink()) and unit not in owned:
+            if path.is_symlink():
+                raise Denied("Refusing to overwrite an unowned definition: " + unit)
+            if path.exists() and unit not in owned and (
+                not path.is_file() or not pending_active
+                or digest(path.read_bytes()) != pending_files.get(unit)
+            ):
                 raise Denied("Refusing to overwrite an unowned definition: " + unit)
         with tempfile.TemporaryDirectory(prefix=".mizu-services-", dir=directory) as tmp:
             stage = Path(tmp)
@@ -575,13 +607,19 @@ def install(config: Config, project: Project, executable: Path, destination: Pat
                 for content in units.values():
                     plistlib.loads(content.encode()) if name == "macos" else ET.fromstring(content)
                 verification = "syntax-pass; native registration not_run"
+            if not pending_active:
+                write_json(pending_path, {
+                    "schema": 1, "project": project.name, "system": name,
+                    "previous_files": owned, "files": expected_files,
+                })
             for unit, content in units.items():
                 atomic_write(directory / unit, content.encode())
             for stale in owned.keys() - units.keys():
                 (directory / stale).unlink(missing_ok=True)
             write_json(owner, {"project": project.name, "system": name,
-                               "files": {u: digest(c.encode()) for u, c in units.items()},
+                               "files": expected_files,
                                "timezone": config.timezone if name == "linux" or (name == "windows" and config.timezone == "UTC") else "OS local"})
+            pending_path.unlink(missing_ok=True)
             sync_dir(directory)
     if name == "linux":
         triggered = ({unit[:-len(".timer")] for unit in units if unit.endswith(".timer")} |

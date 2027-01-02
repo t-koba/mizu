@@ -469,6 +469,107 @@ class OperationsTests(Fixture):
                 self.assertIn(result["verification"], ("pass", "not_run: native validator unavailable",
                                                        "syntax-pass; native registration not_run"))
 
+    def test_service_install_retry_after_partial_write(self):
+        import tempfile
+        import unittest.mock
+        from pathlib import Path
+        from mizu import services
+        from mizu.errors import Denied
+        from mizu.fs import digest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            old = {"mizu-sample-a.service": "[Unit]\nDescription=old-a\n"}
+            new = {"mizu-sample-a.service": "[Unit]\nDescription=new-a\n",
+                   "mizu-sample-b.service": "[Unit]\nDescription=new-b\n",
+                   "mizu-sample-c.service": "[Unit]\nDescription=new-c\n"}
+            no_analyzer = unittest.mock.patch.object(services.shutil, "which", return_value=None)
+            with unittest.mock.patch.object(services, "render", return_value=old), no_analyzer:
+                services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+
+            original_write = services.atomic_write
+            writes = 0
+
+            def fail_third_target(path, data, *args, **kwargs):
+                nonlocal writes
+                if Path(path).parent == directory and Path(path).name in new:
+                    writes += 1
+                    if writes == 3:
+                        raise OSError("simulated disk failure")
+                return original_write(path, data, *args, **kwargs)
+
+            no_analyzer = unittest.mock.patch.object(services.shutil, "which", return_value=None)
+            with (
+                unittest.mock.patch.object(services, "render", return_value=new),
+                unittest.mock.patch.object(services, "atomic_write", side_effect=fail_third_target),
+                no_analyzer,
+            ):
+                with self.assertRaisesRegex(OSError, "simulated disk failure"):
+                    services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+
+            owner_name = ".mizu-" + digest(self.project.name.encode())[:24]
+            owner = directory / (owner_name + ".json")
+            pending = directory / (owner_name + ".pending.json")
+            self.assertTrue(pending.exists())
+            self.assertEqual(read_json(owner)["files"], {unit: digest(text.encode()) for unit, text in old.items()})
+            changed = {**new, "mizu-sample-a.service": "[Unit]\nDescription=changed\n"}
+            with unittest.mock.patch.object(services, "render", return_value=changed):
+                with self.assertRaisesRegex(Denied, "same definitions"):
+                    services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+            original_unlink = Path.unlink
+
+            def fail_pending_cleanup(path, missing_ok=False):
+                if path == pending:
+                    raise OSError("simulated pending cleanup failure")
+                return original_unlink(path, missing_ok=missing_ok)
+
+            no_analyzer = unittest.mock.patch.object(services.shutil, "which", return_value=None)
+            with (
+                unittest.mock.patch.object(services, "render", return_value=new),
+                unittest.mock.patch.object(Path, "unlink", fail_pending_cleanup),
+                no_analyzer,
+            ):
+                with self.assertRaisesRegex(OSError, "simulated pending cleanup failure"):
+                    services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+            self.assertEqual(read_json(owner)["files"], {unit: digest(text.encode()) for unit, text in new.items()})
+            self.assertTrue(pending.exists())
+            no_analyzer = unittest.mock.patch.object(services.shutil, "which", return_value=None)
+            with unittest.mock.patch.object(services, "render", return_value=new), no_analyzer:
+                services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+            self.assertFalse(pending.exists())
+            for unit, content in new.items():
+                self.assertEqual((directory / unit).read_text(), content)
+
+            (directory / "mizu-sample-a.service").write_text("operator edit")
+            no_analyzer = unittest.mock.patch.object(services.shutil, "which", return_value=None)
+            with unittest.mock.patch.object(services, "render", return_value=new), no_analyzer:
+                with self.assertRaisesRegex(Denied, "Owned service definition changed"):
+                    services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+
+    def test_service_install_refuses_matching_unowned_definition(self):
+        import tempfile
+        import unittest.mock
+        from pathlib import Path
+        from mizu import services
+        from mizu.errors import Denied
+        from mizu.fs import digest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            unit = "mizu-sample-worker.service"
+            content = "[Unit]\nDescription=operator-owned\n"
+            path = directory / unit
+            path.write_text(content)
+            with (
+                unittest.mock.patch.object(services, "render", return_value={unit: content}),
+                unittest.mock.patch.object(services.shutil, "which", return_value=None),
+            ):
+                with self.assertRaisesRegex(Denied, "unowned definition"):
+                    services.install(self.config, self.project, ROOT / "bin/mizu", directory, system="linux")
+            owner = directory / (".mizu-" + digest(self.project.name.encode())[:24] + ".json")
+            self.assertFalse(owner.exists())
+            self.assertEqual(path.read_text(), content)
+
     def test_service_install_verification_branches(self):
         import tempfile
         import unittest.mock
