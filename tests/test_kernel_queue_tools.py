@@ -368,7 +368,9 @@ class QueueTools(QueueToolsFixture):
         self.assertIsNotNone(first["next"])
         self.assertIsNone(last["next"])
 
+    @patch("mizu.kernel.queues.MAX_QUERY_INDEX_SCAN", 16)
     def test_scoped_limit_one_sql_work_is_bounded_for_long_history(self):
+        scan_limit = 16
         store = self.project.kernel_queues
         ctx = self.granted()
         original = store._query_index
@@ -393,13 +395,13 @@ class QueueTools(QueueToolsFixture):
             self.assertTrue(page["pending"])
             return operations[0]
 
-        for rank in range(MAX_QUERY_INDEX_SCAN):
+        for rank in range(scan_limit):
             store.append("indexed", {"tag": "target", "rank": rank}, "operator")
         small_history = measure_first_page()
-        for rank in range(MAX_QUERY_INDEX_SCAN, 4 * MAX_QUERY_INDEX_SCAN):
+        for rank in range(scan_limit, 4 * scan_limit):
             store.append("indexed", {"tag": "target", "rank": rank}, "operator")
         large_history = measure_first_page()
-        self.assertLess(large_history, small_history + 500)
+        self.assertLess(large_history, small_history + 100)
 
     def test_scoped_witness_includes_filtered_candidates(self):
         store, ctx = self.project.kernel_queues, self.granted()
