@@ -32,6 +32,28 @@ class PiAuthorityTests(Fixture):
         smaller = authority_sections(dataclasses.replace(role, policy=sources[:1]), goal)
         self.assertNotIn('mizu_authority_policy_1', smaller)
 
+    def test_oversized_policy_read_stops_at_limit_plus_one(self):
+        class Reader:
+            requested = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size=-1):
+                self.requested = size
+                return b'x' * size
+
+        path = self.root / 'policy.md'
+        role = dataclasses.replace(self.config.roles['worker'], policy=(path,))
+        reader = Reader()
+        with patch.object(type(path), 'open', return_value=reader):
+            with self.assertRaisesRegex(ConfigError, 'exceeds 64 KiB'):
+                role_policy_text(role)
+        self.assertEqual(reader.requested, MAX_ROLE_POLICY_BYTES + 1)
+
     def test_shared_byte_bounds_and_fail_closed_reads(self):
         role = self.config.roles['worker']
         path = self.root / 'policy.md'

@@ -1021,23 +1021,30 @@ def role_event_poll_seconds(role: "Role") -> int:
     return EVENT_POLL_SECONDS_DEFAULT
 
 
+def _read_policy_bytes(part: Path) -> bytes:
+    """Read at most the per-file policy limit plus one byte."""
+    try:
+        with part.open("rb") as stream:
+            raw = stream.read(MAX_ROLE_POLICY_BYTES + 1)
+    except OSError as exc:
+        raise ConfigError(f"Policy file not found: {part}") from exc
+    if len(raw) > MAX_ROLE_POLICY_BYTES:
+        raise ConfigError(f"Policy file exceeds 64 KiB: {part}")
+    return raw
+
+
 def role_policy_parts(role: "Role") -> list[str]:
     """Exact independent policy sources, read as UTF-8 in order.
 
     Schema: tuple of policy paths on the role. Bounds: parts validated at
-    config load (each at most 64 KiB, 16 parts, 256 KiB total). Trust:
-    operator-owned Markdown under the config directory, never model input.
-    Retry/cancellation: n/a (read at dispatch). Failure: ConfigError on
+    config load and at each read (64 KiB per file, 16 parts, 256 KiB total).
+    Trust: operator-owned Markdown under the config directory, never model
+    input. Retry/cancellation: n/a (read at dispatch). Failure: ConfigError on
     missing/unreadable/non-UTF-8 content (fail closed, never partial text).
     """
     texts: list[str] = []
     for part in role.policy:
-        try:
-            raw = part.read_bytes()
-        except OSError as exc:
-            raise ConfigError(f"Policy file not found: {part}") from exc
-        if len(raw) > MAX_ROLE_POLICY_BYTES:
-            raise ConfigError(f"Policy file exceeds 64 KiB: {part}")
+        raw = _read_policy_bytes(part)
         try:
             texts.append(raw.decode("utf-8"))
         except UnicodeDecodeError as exc:
@@ -1691,10 +1698,7 @@ def _role_policies(name: str, role: dict, file: Path) -> tuple[Path, ...]:
         if size > MAX_ROLE_POLICY_BYTES:
             raise ConfigError(f"Policy file exceeds 64 KiB: {candidate}")
         policies.append(candidate)
-    try:
-        total = sum(len(part.read_bytes()) for part in policies)
-    except OSError as exc:
-        raise ConfigError(f"Policy file not found: {exc}") from exc
+    total = sum(len(_read_policy_bytes(part)) for part in policies)
     if total > MAX_ROLE_POLICY_TOTAL:
         raise ConfigError(f"Composed role policy exceeds 256 KiB: {name}")
     return tuple(policies)
