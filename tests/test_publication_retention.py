@@ -23,7 +23,7 @@ from mizu.config import load
 from mizu_development.driver_config import EvidenceBounds
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
-from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
+from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt, PublicationUncertain
 from mizu.fs import canonical, digest
 from mizu.project import Project
 from mizu_development.publication import (EXTERNAL_OP, KEY_INDEX_DIR, KEY_INDEX_FILE,
@@ -435,8 +435,9 @@ class CollectionTests(RetentionFixture):
             return real_sync(path)
 
         with patch("mizu.fs.sync_dir", side_effect=refuse_seek_sync):
-            with self.assertRaisesRegex(OSError, "seek directory sync refused"):
+            with self.assertRaises(PublicationUncertain) as raised:
                 self.record(1)
+        self.assertRegex(str(raised.exception.__cause__), "seek directory sync refused")
         self.assertEqual(self.ids(), set())
         self.assertEqual(self.seek_ids(), set())
         clean = self.record(1)
