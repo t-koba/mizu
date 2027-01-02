@@ -506,7 +506,8 @@ def provision(store, reservation, directory, scope):
 def live(path):
     path.parent.mkdir(mode=0o700)  # refuse reuse; CI owns this disposable directory
     require_host()
-    command('podman', 'pull', '--quiet', IMAGE, seconds=60)
+    command('podman', 'pull', '--quiet', IMAGE, seconds=60,
+            diagnostic_bytes=COMMAND_DIAGNOSTIC_BYTES_MAX)
     # Phase 1: bounded real pre-binding recovery. A fixture container is durably
     # prepared and created, then this controller simulates interruption before ID
     # binding; a separate recovery process must fence, validate the singleton
