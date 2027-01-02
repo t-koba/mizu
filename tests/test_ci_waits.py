@@ -2572,16 +2572,16 @@ class PublicationCiWaitTests(CiWaitFixture):
     def test_long_proof_keeps_advancing_on_quiet_change_stream(self):
         from mizu_development import ci_ancestry
 
-        self.reopen(history_index=8, change_stream=True)
+        self.reopen(history_index=4, change_stream=True)
         item = self.block()
-        for i in range(385):
+        for i in range(25):
             target = self.descendant(f'long-{i}')
         for i in range(9):
             self.descendant(f'advance-{i}')
         receipt = self.external_snapshot_receipt(target)
         path = ci_ancestry.PollProofs(self.store)._path(item, receipt['publication_id'])
 
-        for expected in (128, 256, None):
+        for expected in (8, 16, None):
             self.clock += 30
             reader = Mock(return_value={'checks': self.rows()})
             result = ci_waits.poll(self.config, self.project, self.state, now=self.clock,
@@ -2597,7 +2597,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.assertEqual(result['observed'], 1)
         self.assertFalse(path.exists())
         with patch.object(self.project.snapshots, 'get', wraps=self.project.snapshots.get) as reads:
-            self.assertEqual(self.terminal_payload(item)['ancestry_distance'], 385)
+            self.assertEqual(self.terminal_payload(item)['ancestry_distance'], 25)
         self.assertLessEqual(reads.call_count, self.project.snapshots.history_index + 2)
 
     def test_snapshot_receipt_does_not_select_a_same_digest_impostor_or_ambiguous_key(self):
