@@ -17,6 +17,10 @@ class Denied(MizuError):
     code = 77
 
 
+class ProjectPublicationUncertain(MizuError):
+    """An atomic project promotion completed, but directory durability is unknown."""
+
+
 class MissingPublicationReceipt(Denied):
     """An exact publication proof is absent or incomplete, never valid authority."""
 

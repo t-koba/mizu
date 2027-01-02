@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
 from support import Fixture, bind_delivery
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Denied, LimitExceeded, ProjectPublicationUncertain
 from mizu.project import Project
 from mizu.storage import backup, prune, restore
 from mizu import storage
@@ -290,6 +290,42 @@ class RestoreTests(Fixture):
             restore(self.config, 'restored', archive)
         self.assertEqual(list(destination.iterdir()), [])
         self.assertEqual(list((self.config.data / 'staging/projects').iterdir()), [])
+
+    def test_restore_reports_uncertain_publication_after_directory_sync_failure(self):
+        from mizu import project
+
+        self.project.set_control(paused=True)
+        archive = self.root / "sync-failure.tar.gz"
+        checkpoint = backup(self.project, archive)["checkpoint"]
+        original_sync = project.sync_dir
+        for failed_sync in (1, 2):
+            with self.subTest(failed_sync=failed_sync):
+                name = f"restored-sync-{failed_sync}"
+                destination = self.config.data / "projects" / name
+                calls = 0
+
+                def fail_selected_sync(path):
+                    nonlocal calls
+                    calls += 1
+                    if calls == failed_sync:
+                        raise OSError("simulated directory sync failure")
+                    original_sync(path)
+
+                with patch.object(project, "sync_dir", side_effect=fail_selected_sync):
+                    with self.assertRaisesRegex(
+                            ProjectPublicationUncertain, "inspect the destination before retrying"):
+                        restore(self.config, name, archive)
+                self.assertEqual(calls, failed_sync)
+                self.assertTrue(destination.is_dir())
+                restored = Project(self.config, name)
+                try:
+                    self.assertTrue(restored.control()["paused"])
+                    self.assertFalse(restored.control()["armed"])
+                    self.assertEqual(restored.snapshots.get()["id"], checkpoint)
+                finally:
+                    restored.close()
+                with self.assertRaisesRegex(Denied, "Project already exists"):
+                    restore(self.config, name, archive)
 
     def test_roundtrip_preserves_work_item_completion_evidence(self):
         item = self.project.work_items.create(
