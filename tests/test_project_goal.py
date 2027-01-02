@@ -20,6 +20,8 @@ class ProjectGoalLimitTests(Fixture):
         path = self.project.root / "PROJECT.md"
         path.write_bytes(b"g" * 65536)
         self.assertEqual(len(self.project.goal.encode("utf-8")), 65536)
+        path.write_bytes(b"first\r\nsecond\rthird")
+        self.assertEqual(self.project.goal, "first\nsecond\nthird")
         path.write_bytes(b"g" * 65537)
         with self.assertRaisesRegex(ConfigError, "65536 bytes"):
             self.project.goal
@@ -57,12 +59,26 @@ class ProjectGoalLimitTests(Fixture):
         restored = Project(config, "goal-restore-override")
         self.assertEqual(restored.goal.encode("utf-8"), content)
 
-    def test_decoded_content_is_rechecked_after_pre_read_stat(self):
+    def test_read_stops_at_limit_plus_one_after_pre_read_stat(self):
+        class Reader:
+            requested = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size=-1):
+                self.requested = size
+                return b"g" * size
+
         maximum = 65536
         path = self.project.root / "PROJECT.md"
         path.write_bytes(b"g" * (maximum + 1))
         self.project.config = self.configured(maximum)
         original_stat = Path.stat
+        reader = Reader()
 
         def report_in_range(candidate, *args, **kwargs):
             result = original_stat(candidate, *args, **kwargs)
@@ -71,8 +87,10 @@ class ProjectGoalLimitTests(Fixture):
             return result
 
         with patch.object(Path, "stat", autospec=True, side_effect=report_in_range):
-            with self.assertRaisesRegex(ConfigError, "65536 bytes"):
-                self.project.goal
+            with patch.object(Path, "open", return_value=reader):
+                with self.assertRaisesRegex(ConfigError, "65536 bytes"):
+                    self.project.goal
+        self.assertEqual(reader.requested, maximum + 1)
 
 
 if __name__ == "__main__":

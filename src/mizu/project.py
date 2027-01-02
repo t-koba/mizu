@@ -396,7 +396,7 @@ def check_project_settings(
 
 
 def read_goal(path: Path, complaint: str, max_bytes: int) -> str:
-    """Read a bounded operator goal file before validating its UTF-8 content."""
+    """Read an operator goal without materializing more than its byte limit."""
     message = complaint.format(max_bytes=max_bytes)
     try:
         oversized = path.stat().st_size > max_bytes
@@ -404,8 +404,12 @@ def read_goal(path: Path, complaint: str, max_bytes: int) -> str:
         oversized = False
     if oversized:
         raise ConfigError(message)
-    value = path.read_text(encoding="utf-8")
-    if not value.strip() or len(value.encode("utf-8")) > max_bytes:
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ConfigError(message)
+    value = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    if not value.strip():
         raise ConfigError(message)
     return value
 
