@@ -2,13 +2,15 @@ import gzip
 import io
 import tarfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 from support import Fixture, bind_delivery
 from mizu.errors import Denied, LimitExceeded
 from mizu.project import Project
 from mizu.storage import backup, prune, restore
 from mizu import storage
-from mizu.fs import canonical, digest, held
+from mizu.fs import canonical, digest, held, lock
 from mizu.web import Web
 
 
@@ -205,6 +207,51 @@ class RestoreTests(Fixture):
         (self.project.root / INTENT_NAME).write_bytes(b'x' * (INTENT_MAX_BYTES + 1))
         with self.assertRaises(LimitExceeded):
             backup(self.project, self.root / 'saved.tar.gz')
+
+    def test_stale_project_stages_are_reaped_before_restore(self):
+        self.project.set_control(paused=True)
+        archive = self.root / 'saved.tar.gz'
+        backup(self.project, archive)
+        staging = self.config.data / 'staging/projects'
+        abandoned = []
+        for prefix in ('.init-', '.restore-'):
+            path = staging / (prefix + uuid.uuid4().hex)
+            path.mkdir(parents=True)
+            (path / 'partial').write_bytes(b'abandoned stage')
+            abandoned.append(path)
+
+        restore(self.config, 'restored', archive)
+        self.assertTrue(all(not path.exists() for path in abandoned))
+
+    def test_active_init_lock_preserves_stale_stage_until_a_later_sweep(self):
+        self.project.set_control(paused=True)
+        archive = self.root / 'saved.tar.gz'
+        backup(self.project, archive)
+        staging = self.config.data / 'staging/projects'
+        abandoned = staging / ('.restore-' + uuid.uuid4().hex)
+        abandoned.mkdir(parents=True)
+        sentinel = abandoned / 'partial'
+        sentinel.write_bytes(b'preserve while another init is active')
+        active_lock = self.config.data / 'locks' / 'init-other-project.lock'
+        entered, release = Event(), Event()
+
+        def hold_other_init():
+            with lock(active_lock, blocking=False):
+                entered.set()
+                release.wait(5)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(hold_other_init)
+            self.assertTrue(entered.wait(5))
+            try:
+                restore(self.config, 'restored', archive)
+                self.assertEqual(sentinel.read_bytes(), b'preserve while another init is active')
+            finally:
+                release.set()
+            future.result(timeout=5)
+
+        restore(self.config, 'restored-again', archive)
+        self.assertFalse(abandoned.exists())
 
     def test_preflight_validates_without_publishing_a_project(self):
         self.project.set_control(paused=True)

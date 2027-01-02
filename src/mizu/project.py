@@ -13,9 +13,9 @@ from pathlib import Path
 
 from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
-from .errors import ConfigError, Denied, LimitExceeded, MizuError
+from .errors import Busy, ConfigError, Denied, LimitExceeded, MizuError
 from .fs import (ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, path_present,
-                 read_json, rename_exclusive, safe_read, sync_dir, write_json)
+                 read_json, rename_exclusive, safe_read, shared_lock, sync_dir, write_json)
 from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
@@ -623,6 +623,51 @@ def _discard_project_stage(stage: Path, identities: dict[Path, tuple[int, int]])
     shutil.rmtree(stage)
 
 
+def _reap_project_stages(data: Path, staging: Path,
+                         identities: dict[Path, tuple[int, int]]) -> None:
+    """Remove abandoned stage directories only when no initializer can own them.
+
+    New stage writers hold a shared project-staging lock throughout their
+    lifetime. The exclusive sweep also probes every per-destination init lock
+    so an older in-flight writer prevents cleanup.
+    """
+    prefixes = (".init-", ".restore-")
+    _check_project_paths(identities)
+    try:
+        with os.scandir(staging) as entries:
+            if not any(entry.name.startswith(prefixes) for entry in entries):
+                return
+    except OSError as exc:
+        raise Denied("Cannot safely enumerate project staging") from exc
+    try:
+        with lock(data / "locks" / "project-staging.lock", blocking=False):
+            with contextlib.ExitStack() as held:
+                try:
+                    with os.scandir(data / "locks") as entries:
+                        owner_locks = sorted(Path(entry.path) for entry in entries
+                                             if entry.name.startswith("init-")
+                                             and entry.name.endswith(".lock"))
+                    for path in owner_locks:
+                        held.enter_context(lock(path, blocking=False, create=False))
+                except (Busy, FileNotFoundError):
+                    return
+                _check_project_paths(identities)
+                with os.scandir(staging) as entries:
+                    candidates = sorted(Path(entry.path) for entry in entries
+                                        if entry.name.startswith(prefixes))
+                if not candidates:
+                    return
+                for candidate in candidates:
+                    try:
+                        candidate_identity = _directory_identity(candidate)
+                    except Denied:
+                        continue
+                    _discard_project_stage(candidate, identities | {candidate: candidate_identity})
+                sync_dir(staging)
+    except Busy:
+        return
+
+
 def managed_projects(config: Config) -> list[Path]:
     """Managed project directories under the configured data directory."""
     directory = config.data / "projects"
@@ -666,8 +711,10 @@ def _project_stage(destination: Path, *, prefix: str, preflight: bool = False):
         identities[path] = _directory_identity(path)
     if identities[parent][0] != identities[staging][0]:
         raise Denied("Project staging and destination must share a filesystem")
+    _reap_project_stages(data, staging, identities)
     lock_name = "restore-preflight" if preflight else destination.name
-    with lock(data / "locks" / f"init-{lock_name}.lock", blocking=False):
+    with shared_lock(data / "locks" / "project-staging.lock"), \
+            lock(data / "locks" / f"init-{lock_name}.lock", blocking=False):
         if path_present(destination):
             raise Denied("Project already exists")
         _check_project_paths(identities)
