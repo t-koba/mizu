@@ -1438,7 +1438,12 @@ children do not pass through this gate; a run that starts for such a reason
 still delivers the pending inputs it would deliver today.
 
 The optional `[services]` table controls systemd deployment and validation
-policy only. `systemd_restart_delay_seconds` (default 15) sets `RestartSec` for
+policy only. Mizu caps each generated or inspected service definition at 1 MiB;
+this is Mizu's own resource and file-format limit, not an operating-system
+maximum. Installation refuses oversized generated or existing definitions, and
+doctor fails closed on oversized installed definitions.
+
+`systemd_restart_delay_seconds` (default 15) sets `RestartSec` for
 daemon units; `systemd_stop_timeout_seconds` (default 45) sets `TimeoutStopSec`
 for role, event-dispatch, and check-runner units. `check_recovery_interval_seconds`
 (default 30, range 1–86,400) sets the generated Linux check-runner timer's

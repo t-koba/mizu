@@ -452,6 +452,44 @@ class OperationsTests(Fixture):
         args = parser().parse_args(["--config", str(self.file), "budget", "sample"])
         self.assertEqual(execute(args)["limit"], status["budget"]["limit_requests"])
 
+    def test_service_install_bounds_generated_and_existing_definitions(self):
+        import tempfile
+        from pathlib import Path
+        from mizu import services
+        from mizu.errors import LimitExceeded
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            unit = "mizu-sample-worker.service"
+            maximum = services.MAX_SERVICE_DEFINITION_BYTES
+            oversized = "x" * (maximum + 1)
+            with (
+                patch.object(services, "render", return_value={unit: oversized}),
+                patch.object(services.shutil, "which", return_value=None),
+                self.assertRaises(LimitExceeded),
+            ):
+                services.install(self.config, self.project, ROOT / "bin/mizu", directory,
+                                 system="linux")
+            target = directory / unit
+            self.assertFalse(target.exists())
+
+            content = "[Unit]\nDescription=bounded\n"
+            with (
+                patch.object(services, "render", return_value={unit: content}),
+                patch.object(services.shutil, "which", return_value=None),
+            ):
+                services.install(self.config, self.project, ROOT / "bin/mizu", directory,
+                                 system="linux")
+            target.write_bytes(b"x" * (maximum + 1))
+            with (
+                patch.object(services, "render", return_value={unit: content}),
+                patch.object(services.shutil, "which", return_value=None),
+                self.assertRaises(LimitExceeded),
+            ):
+                services.install(self.config, self.project, ROOT / "bin/mizu", directory,
+                                 system="linux")
+            self.assertEqual(target.stat().st_size, maximum + 1)
+
     def test_service_install_rejects_unscheduled_and_cleans_stale(self):
         import tempfile
         from mizu.services import install

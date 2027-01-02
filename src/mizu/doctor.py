@@ -18,6 +18,7 @@ from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import identifier, mkdir
 from .pi import credentials
 from .process import run, stop_note
+from .services import read_service_definition
 from .sandbox import CHECKPOINT_ANNOTATION, CHECKPOINT_INSPECT_MAXIMUM, Sandbox, ensure_single, inspect_text_has_valueless_env, inspect_text_is_checkpoint, runtime_base, runtime_env
 # The host-relative bound's shape and the record it is derived from are
 # re-exported here: the installed-adapter contract check and the
@@ -655,6 +656,8 @@ def _check_units(directory: Path, patterns, system: str, noun: str,
             argv = extract(directory / unit)
             if not argv or not Path(argv[0] if isinstance(argv, list) else argv).exists():
                 broken.append(unit)
+        except LimitExceeded as exc:
+            raise ConfigError(f"{noun} exceed Mizu's 1 MiB per-file limit: {unit}") from exc
         except (OSError, ValueError, StopIteration):
             broken.append(unit)
         except Exception:
@@ -665,7 +668,7 @@ def _check_units(directory: Path, patterns, system: str, noun: str,
 
 
 def _systemd_executable(path: Path):
-    text = path.read_text(encoding="utf-8").splitlines()
+    text = read_service_definition(path).decode("utf-8").splitlines()
     if path.name.endswith((".timer", ".path")):
         target = next(l for l in text if l.startswith("Unit=")).partition("=")[2]
         return [str(path.parent / target)] if (path.parent / target).exists() else []
@@ -675,11 +678,11 @@ def _systemd_executable(path: Path):
 
 def _launchd_executable(path: Path):
     import plistlib
-    return plistlib.loads(path.read_bytes()).get("ProgramArguments", [])
+    return plistlib.loads(read_service_definition(path)).get("ProgramArguments", [])
 
 
 def _task_executable(path: Path):
     import xml.etree.ElementTree as ET
-    command = ET.fromstring(path.read_bytes()).findtext(
+    command = ET.fromstring(read_service_definition(path)).findtext(
         ".//{http://schemas.microsoft.com/windows/2004/02/mit/task}Command")
     return [command] if command else []
