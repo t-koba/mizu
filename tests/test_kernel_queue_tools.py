@@ -1076,13 +1076,13 @@ class QueueTools(QueueToolsFixture):
             self.assertNotIn("compact_from", read_json(progress))
             self.assertIsNotNone(store._message("notes", 3))
 
-    @patch("mizu.kernel.queues.MAX_RETENTION_SCAN", 96)
+    @patch("mizu.kernel.queues.MAX_RETENTION_SCAN", 16)
     def test_retention_advances_past_a_referenced_prefix(self):
         """A pinned oldest row must not stall bounded retention of later rows."""
         ctx, store = self.granted(), self.project.kernel_queues
         old_at = "2026-01-01T00:00:00+00:00"
         fresh_at = "2026-03-05T00:00:00+00:00"
-        scan_budget = 96
+        scan_budget = 16
         with patch("mizu.kernel.queues.clock", return_value=old_at):
             # Keep a small tail beyond one scan window to exercise a later bounded pass.
             messages = [store.append("notes", {"title": f"old{i}"}, "operator", now=old_at)
