@@ -295,6 +295,30 @@ class IncludeTests(Fixture):
                 load(self.file)
         self.assertIn("bytes", str(ctx.exception).lower())
 
+    def test_size_limit_stops_read_at_remaining_plus_one(self):
+        import mizu.config as config_mod
+
+        class Reader:
+            requested = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, size=-1):
+                self.requested = size
+                payload = b"x" * 100
+                return payload if size < 0 else payload[:size]
+
+        reader = Reader()
+        with patch.object(config_mod, "MAX_INCLUDE_BYTES", 10):
+            with patch.object(type(self.file), "open", return_value=reader):
+                with self.assertRaisesRegex(ConfigError, "exceeds 10 bytes"):
+                    config_mod._read_toml_bounded(self.file, [4])
+        self.assertEqual(reader.requested, 7)
+
     def test_env_substitution_unchanged(self):
         # ${VAR} in values stays fail-closed after includes land.
         # data_dir is expanded at load time (path_value -> expand).

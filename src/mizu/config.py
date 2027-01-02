@@ -268,14 +268,18 @@ def path_value(value: str, base: Path) -> Path:
 
 
 def _read_toml_bounded(path: Path, budget: list[int]) -> dict:
-    """Read one TOML file against the shared include byte budget."""
+    """Read one TOML file without exceeding the shared include byte budget."""
+    remaining = MAX_INCLUDE_BYTES - budget[0]
+    if remaining < 0:
+        raise ConfigError(f"Included configuration exceeds {MAX_INCLUDE_BYTES} bytes")
     try:
-        raw = path.read_bytes()
+        with path.open("rb") as stream:
+            raw = stream.read(remaining + 1)
     except OSError as exc:
         raise ConfigError(f"Cannot load configuration: {exc}") from exc
-    budget[0] += len(raw)
-    if budget[0] > MAX_INCLUDE_BYTES:
+    if len(raw) > remaining:
         raise ConfigError(f"Included configuration exceeds {MAX_INCLUDE_BYTES} bytes")
+    budget[0] += len(raw)
     try:
         data = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
