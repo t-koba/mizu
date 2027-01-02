@@ -21,7 +21,7 @@ from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (_open_read, _rename_exclusive_posix, _replace_windows, atomic_write,
                      canonical, lock, read_json, relative_parts, safe_read, safe_write,
                      write_json)
-from mizu.pi import credentials
+from mizu.pi import MAX_CREDENTIAL_BYTES, credentials
 from mizu.process import environment, run
 
 
@@ -833,6 +833,18 @@ class ConfigTests(Fixture):
         path.chmod(0o600)
         self.assertEqual(credentials(path)["API_KEY"], "$(touch should-not-exist)")
         self.assertFalse((self.file.parent / "should-not-exist").exists())
+
+    def test_credentials_byte_limit(self):
+        path = self.file.parent / "credentials.env"
+        prefix = b"API_KEY="
+        bounded = prefix + b"x" * (MAX_CREDENTIAL_BYTES - len(prefix))
+        path.write_bytes(bounded)
+        path.chmod(0o600)
+        self.assertEqual(len(credentials(path)["API_KEY"]),
+                         MAX_CREDENTIAL_BYTES - len(prefix))
+        path.write_bytes(bounded + b"x")
+        with self.assertRaisesRegex(ConfigError, "credentials.env exceeds"):
+            credentials(path)
 
     def test_unknown_timezone_is_refused(self):
         self.file.write_text(self.file.read_text().replace('timezone = "UTC"', 'timezone = "Mars/Olympus"'))

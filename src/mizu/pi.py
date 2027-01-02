@@ -21,6 +21,8 @@ from .protocol import tool_definitions
 from .startup import RUNTIME_ENDPOINT, record_startup, startup_bound
 
 ROOT = Path(__file__).resolve().parents[2]
+#: Fixed byte ceiling for the private credentials.env input.
+MAX_CREDENTIAL_BYTES = 1 << 20
 
 
 # Fixed prefix; mutable authority belongs in independently replaceable sections.
@@ -310,8 +312,15 @@ def credentials(path: Path) -> dict[str, str]:
         return {}
     if not _platform.credentials_owner_ok(path):
         raise ConfigError("credentials.env must be owned by the current user, mode 0600, and not a symlink")
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CREDENTIAL_BYTES + 1)
+    except OSError as exc:
+        raise ConfigError("Cannot read credentials.env") from exc
+    if len(raw) > MAX_CREDENTIAL_BYTES:
+        raise ConfigError(f"credentials.env exceeds {MAX_CREDENTIAL_BYTES} bytes")
     result = {}
-    for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for index, line in enumerate(raw.decode("utf-8").splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
