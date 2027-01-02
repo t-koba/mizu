@@ -219,7 +219,7 @@ def _verify_immutable(path: Path, data: bytes) -> None:
     raise Denied(f"Immutable object conflict: {path.name}")
 
 
-def _sync_atomic_write_directory(path: Path) -> None:
+def _sync_published_file_directory(path: Path) -> None:
     try:
         sync_dir(path)
     except OSError as exc:
@@ -261,7 +261,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         _verify_immutable(path, data)
         # A concurrent creator may not have synced its rename yet.
         if durable and sync_directory:
-            _sync_atomic_write_directory(path.parent)
+            _sync_published_file_directory(path.parent)
         return
     fd, temporary = tempfile.mkstemp(prefix=ATOMIC_WRITE_TEMP_PREFIX, dir=path.parent)
     try:
@@ -282,7 +282,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         else:
             os.replace(temporary, path)
         if durable and sync_directory:
-            _sync_atomic_write_directory(path.parent)
+            _sync_published_file_directory(path.parent)
     finally:
         with contextlib.suppress(FileNotFoundError, OSError):
             os.unlink(temporary)
@@ -1146,7 +1146,8 @@ def safe_write(root: Path, name: str, data: bytes, *, replace_only: bool = False
     are refused. The write stages a temporary sibling and renames it, so
     a failed validation or write never partially replaces the destination;
     only complete bytes are published, followed by the platform directory sync
-    where supported (POSIX; Windows adds no directory-flush guarantee).
+    where supported (POSIX; Windows adds no directory-flush guarantee). A sync
+    failure after rename raises PublicationUncertain; inspect before retrying.
 
     On POSIX the parent chain is pinned with ``openat``/``O_NOFOLLOW`` so
     a swapped component fails instead of following it. Where the OS lacks
@@ -1227,13 +1228,18 @@ def _safe_write_openat(root: Path, name: str, parts: tuple[str, ...], data: byte
                 os.fsync(fd)
             except OSError as exc:
                 if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
-                    raise
+                    raise PublicationUncertain(
+                        "File is visible, but directory durability could not be confirmed; "
+                        "inspect before retrying"
+                    ) from exc
             # The rename consumed the temporary name; do not unlink it.
             temporary = None
         finally:
             if temporary is not None:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary, dir_fd=fd)
+    except PublicationUncertain:
+        raise
     except (Denied, LimitExceeded):
         raise
     except OSError as exc:
@@ -1294,11 +1300,13 @@ def _safe_write_portable(root: Path, name: str, parts: tuple[str, ...], data: by
             check_components()
             os.replace(temporary, target)
             temporary = None
-            sync_dir(parent)
+            _sync_published_file_directory(parent)
         finally:
             if temporary is not None:
                 with contextlib.suppress(FileNotFoundError, OSError):
                     os.unlink(temporary)
+    except PublicationUncertain:
+        raise
     except (Denied, LimitExceeded):
         raise
     except OSError as exc:

@@ -223,6 +223,39 @@ class FileTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"original")
         self.assertFalse(list(self.root.glob(".new-*")))
 
+    def test_safe_write_reports_openat_directory_sync_failure_after_rename(self):
+        from mizu import platform
+        if not (platform.HAS_OPENAT and platform.HAS_DIR_FD):
+            self.skipTest("openat writer is unavailable")
+        target = self.root / "keep.txt"
+        target.write_bytes(b"old")
+        syncs = 0
+
+        def fail_directory_sync(_fd):
+            nonlocal syncs
+            syncs += 1
+            if syncs == 2:
+                raise OSError("not durable")
+
+        with patch("mizu.fs.os.fsync", side_effect=fail_directory_sync):
+            with self.assertRaises(PublicationUncertain):
+                safe_write(self.root, "keep.txt", b"new")
+        self.assertEqual(syncs, 2)
+        self.assertEqual(target.read_bytes(), b"new")
+        self.assertFalse(list(self.root.glob(".new-*")))
+
+    def test_safe_write_reports_portable_directory_sync_failure_after_replace(self):
+        from mizu import fs
+        target = self.root / "keep.txt"
+        target.write_bytes(b"old")
+        with patch.object(fs._platform, "HAS_OPENAT", False), \
+                patch.object(fs._platform, "HAS_DIR_FD", False), \
+                patch("mizu.fs.sync_dir", side_effect=OSError("not durable")):
+            with self.assertRaises(PublicationUncertain):
+                safe_write(self.root, "keep.txt", b"new")
+        self.assertEqual(target.read_bytes(), b"new")
+        self.assertFalse(list(self.root.glob(".new-*")))
+
     def test_atomic_replace_with_retained_reader(self):
         # This same test runs on actual Windows CI: no mocked filesystem,
         # PermissionError suppression, polling, or release-before-replace.
