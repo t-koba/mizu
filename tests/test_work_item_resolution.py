@@ -1270,6 +1270,7 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         self.assertEqual(self.store.get(blocked['id']), blocked)
 
+    @patch("mizu_development.work_bounds.MAX_PAGE_ROWS", 8)
     def test_long_held_open_item_can_be_dropped_by_its_holder(self):
         history_revisions = work_bounds.MAX_PAGE_ROWS + 1
         item = self.block()
@@ -1279,11 +1280,11 @@ class WaitResolutionTests(Fixture):
             self.store._append_history(item['id'], rev, item)
         forget_ledger(self.project.root)
         self.snapshot()
-        self.reconcile()
+        self.reconcile(limit=8)
         opened = self.store.get(item['id'])
         self.assertEqual((opened['rev'], opened['status'], opened['holder']),
                          (history_revisions + 1, 'open', 'worker'))
-        self.reconcile()
+        self.reconcile(limit=8)
         with self.assertRaises(Denied):
             self.store.transition(item['id'], expected_rev=history_revisions + 1, status='dropped',
                                   actor='reviewer', reason='Cannot take')
