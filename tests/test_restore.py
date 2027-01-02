@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
 from support import Fixture, bind_delivery
-from mizu.errors import Denied, LimitExceeded, ProjectPublicationUncertain
+from mizu.errors import Denied, LimitExceeded, PublicationUncertain
 from mizu.project import Project
 from mizu.storage import backup, prune, restore
 from mizu import storage
@@ -31,6 +31,32 @@ class RestoreTests(Fixture):
                 with self.assertRaisesRegex(Denied, 'Backup exceeds restore limits'):
                     storage._read_backup(io.BytesIO(raw.getvalue()), {}, None,
                                          max_bytes - 1, 1)
+
+    def test_backup_reports_uncertain_publication_after_directory_sync_failure(self):
+        self.project.set_control(paused=True)
+        archive = self.root / "uncertain-backup.tar.gz"
+        calls = 0
+
+        def fail_directory_sync(_path):
+            nonlocal calls
+            calls += 1
+            raise OSError("simulated directory sync failure")
+
+        with patch.object(storage, "sync_dir", side_effect=fail_directory_sync):
+            with self.assertRaisesRegex(
+                    PublicationUncertain, "inspect the destination before retrying"):
+                backup(self.project, archive, verify=True)
+        self.assertEqual(calls, 1)
+        self.assertTrue(archive.is_file())
+        with self.assertRaisesRegex(Denied, "Backup must be a new file"):
+            backup(self.project, archive)
+
+        result = restore(self.config, "restored-from-uncertain-backup", archive)
+        restored = Project(self.config, "restored-from-uncertain-backup")
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.snapshots.get()["id"], result["checkpoint"])
+        self.assertTrue(restored.control()["paused"])
+        self.assertFalse(restored.control()["armed"])
 
     def test_roundtrip_preserves_uncommitted_code_and_remains_unarmed(self):
         self.project.set_control(paused=True)
@@ -313,7 +339,7 @@ class RestoreTests(Fixture):
 
                 with patch.object(project, "sync_dir", side_effect=fail_selected_sync):
                     with self.assertRaisesRegex(
-                            ProjectPublicationUncertain, "inspect the destination before retrying"):
+                            PublicationUncertain, "inspect the destination before retrying"):
                         restore(self.config, name, archive)
                 self.assertEqual(calls, failed_sync)
                 self.assertTrue(destination.is_dir())

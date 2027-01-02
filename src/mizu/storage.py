@@ -26,7 +26,7 @@ from .delegation_jobs import DelegationJobs
 from .admission import check_slot_exclusions, role_exclusions
 from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_BYTES
 from .run_records import RUN_RECORDS, isolated_child_start
-from .errors import Busy, Denied, LimitExceeded
+from .errors import Busy, Denied, LimitExceeded, PublicationUncertain
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, path_present, read_json,
                  rename_exclusive, reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
@@ -267,7 +267,12 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
-        sync_dir(destination.parent)
+        try:
+            sync_dir(destination.parent)
+        except OSError as exc:
+            raise PublicationUncertain(
+                "Backup archive was published, but directory durability could not be confirmed; "
+                "inspect the destination before retrying") from exc
     result = {"archive": str(destination), "checkpoint": checkpoint["id"],
               "note": "Contains private code and model conversations. Credentials/configuration excluded. Protect this archive."}
     if verify:

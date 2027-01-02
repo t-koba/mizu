@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .budget import Budget
 from .config import Config, ProjectImport, keys, strings
-from .errors import Busy, ConfigError, Denied, LimitExceeded, MizuError, ProjectPublicationUncertain
+from .errors import Busy, ConfigError, Denied, LimitExceeded, MizuError, PublicationUncertain
 from .fs import (ID, SCRIPT_MAX, atomic_write, digest, identifier, lock, mkdir, now, path_present,
                  read_json, rename_exclusive, safe_read, shared_lock, sync_dir, write_json)
 from .kernel import QueueStore
@@ -739,7 +739,7 @@ def _project_stage(destination: Path, *, prefix: str, preflight: bool = False):
                 sync_dir(staging)
                 sync_dir(parent)
             except OSError as exc:
-                raise ProjectPublicationUncertain(
+                raise PublicationUncertain(
                     "Project was published, but directory durability could not be confirmed; "
                     "inspect the destination before retrying") from exc
 

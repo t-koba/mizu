@@ -17,8 +17,8 @@ class Denied(MizuError):
     code = 77
 
 
-class ProjectPublicationUncertain(MizuError):
-    """An atomic project promotion completed, but directory durability is unknown."""
+class PublicationUncertain(MizuError):
+    """An atomic promotion completed, but directory durability is unknown."""
 
 
 class MissingPublicationReceipt(Denied):
