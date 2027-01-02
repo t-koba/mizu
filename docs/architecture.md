@@ -180,7 +180,9 @@ on POSIX, where the containing directory is also fsynced. A snapshot capture
 stages every object durably and syncs their directory once at the end, so its
 cost follows the capture and not the file count. Windows gets atomic
 replacement and staged-data fsync but no containing-directory fsync or
-power-loss guarantee. Use a local filesystem, not NFS/object-store/FUSE mounts
+power-loss guarantee. On POSIX, if the directory sync fails after rename,
+`PublicationUncertain` means the destination may already be visible; inspect
+it before retrying. Use a local filesystem, not NFS/object-store/FUSE mounts
 with weaker locking/rename guarantees. Disk/host failure recovery is not a
 substitute for independent backups. Snapshots have hashes, not digital signatures.
 
