@@ -20,7 +20,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from . import __version__
-from .errors import ConfigError, Denied
+from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, atomic_write, canonical, digest, loads_finite, now, read_json, safe_read, write_json
 from .process import (
     ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, Result, adapter_failure_diagnostic, run,
@@ -399,13 +399,18 @@ def validate_retained_record(record: dict, receipts: Path, scope: str | None,
     return record
 
 
+def _source_record_limit(max_bytes: int) -> int:
+    """Bound serialized body and metadata envelopes for one source record."""
+    return 6 * max_bytes + 4 * 1024 * 1024
+
+
 def _load_record(receipts: Path, scope: str | None, settings: dict, identity: str, kind: str) -> dict:
     if not isinstance(identity, str) or not DIGEST.fullmatch(identity):
         raise Denied("Invalid continuation ID")
     name = f"search-{identity}.json" if kind == "search" else f"{identity}/receipt.json"
     # Match the existing worker body/metadata envelopes, not unbounded JSON.
     maximum = (2 * 1024 * 1024 + 1024 if kind == "search" else
-               6 * settings["max_bytes"] + 4 * 1024 * 1024)
+               _source_record_limit(settings["max_bytes"]))
     try:
         record = json.loads(safe_read(receipts, name, maximum))
     except (OSError, ValueError, TypeError) as exc:
@@ -640,8 +645,9 @@ class Web:
         policy_digest = None if decider else digest(canonical(policy))
         cache_file = self.cache / f"{digest(url.encode())}.json"
         try:
-            cached = None if decider else read_json(cache_file)
-        except (OSError, ValueError):
+            cached = None if decider else read_json(
+                cache_file, max_bytes=_source_record_limit(self.settings["max_bytes"]))
+        except (OSError, ValueError, LimitExceeded):
             cached = None
         epoch = cached.get("retrieved_epoch") if isinstance(cached, dict) else None
         if (type(epoch) in (int, float) and epoch == epoch

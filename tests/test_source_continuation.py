@@ -140,6 +140,23 @@ class SourceContinuationTests(Fixture):
                 with self.assertRaises(Denied): getattr(self.ctx, '_op_' + kind)({key: identity})
                 bounded.assert_not_called()
 
+    def test_oversized_web_cache_entry_is_a_miss(self):
+        self.web.settings["cache_seconds"] = 1800
+        self.web.settings["max_bytes"] = len(RAW)
+        maximum = 6 * self.web.settings["max_bytes"] + 4 * 1024 * 1024
+        cache_file = self.web.cache / f"{digest(URL.encode())}.json"
+        self.web.fetch(URL)
+        receipt = read_json(cache_file)
+        receipt["text"] = "x" * (maximum + 1)
+        write_json(cache_file, receipt)
+
+        fresh = self.web.fetch(URL)
+
+        self.assertIsNone(fresh.get("cached"))
+        self.assertEqual(fresh["text"], decode_fetch(RAW, "text/html"))
+        self.assertEqual(len(self.requests), 2)
+        self.assertLess(cache_file.stat().st_size, maximum + 1)
+
     def test_text_only_cache_hit_is_pageable_but_not_raw_input(self):
         self.web.settings['cache_seconds'] = 1800
         self.web.fetch(URL)
