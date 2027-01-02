@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
-from .fs import ID, MCP_RESULT_BYTES, READ_PAGE_CHARS, canonical, lock_policy
+from .fs import ID, MCP_RESULT_BYTES, READ_PAGE_CHARS, canonical, digest, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 
@@ -265,6 +265,15 @@ def expand(value: str) -> str:
 def path_value(value: str, base: Path) -> Path:
     path = Path(os.path.expanduser(expand(value)))
     return (base / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+def configuration_file_digest(path: Path) -> str:
+    """Hash one configuration file without exceeding the load-time byte ceiling."""
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_INCLUDE_BYTES + 1)
+    if len(raw) > MAX_INCLUDE_BYTES:
+        raise ConfigError(f"Configuration exceeds {MAX_INCLUDE_BYTES} bytes")
+    return digest(raw)
 
 
 def _read_toml_bounded(path: Path, budget: list[int]) -> dict:

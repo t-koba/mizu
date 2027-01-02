@@ -23,7 +23,7 @@ from . import (check_jobs, pending_units, engine_admission, delegation_gates, de
                lock_diagnostics, queue_facts, safe_point)
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
-from .config import (recorded_finish_effects,
+from .config import (configuration_file_digest, recorded_finish_effects,
                      role_cooldown_seconds, role_policy_bytes)
 from .context_lifecycle import WRAP_UP_OPS
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
@@ -1052,7 +1052,7 @@ class EngineRunMixin:
                     "admission": admission,
                     "queue_messages": sum(row.get("count", 0) for row in queues),
                     "wait_events": len(wait_events),
-                    "config_sha256": digest(self.config.file.read_bytes()),
+                    "config_sha256": configuration_file_digest(self.config.file),
                     "policy_sha256": digest(role_policy_bytes(role))}
         if continuation is not None:
             started["continuation"] = pending_units.identity(continuation)

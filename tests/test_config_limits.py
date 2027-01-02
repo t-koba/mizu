@@ -10,12 +10,24 @@ from pathlib import Path
 from support import Fixture, completion_table
 from mizu_development.project_config import LIMIT_RANGES, ROOT_KEYS, Limits
 from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, DEFAULT_PROGRESS_OUTCOMES,
-                         MAX_CHECK_INPUT_BOUND, MAX_PROJECT_GOAL_BYTES,
+                         MAX_CHECK_INPUT_BOUND, MAX_INCLUDE_BYTES, MAX_PROJECT_GOAL_BYTES,
                          MAX_STORAGE_RUN_ENTRIES, TOML_INTEGER_MAX,
-                         load, outcome_effects, role_progress_outcomes)
+                         configuration_file_digest, load, outcome_effects,
+                         role_progress_outcomes)
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu import fs, platform
+
+
+class ConfigFileDigestTests(Fixture):
+    def test_reuses_configuration_byte_ceiling(self):
+        path = self.root / "config.toml"
+        bounded = b"x" * MAX_INCLUDE_BYTES
+        path.write_bytes(bounded)
+        self.assertEqual(configuration_file_digest(path), fs.digest(bounded))
+        path.write_bytes(bounded + b"x")
+        with self.assertRaisesRegex(ConfigError, "Configuration exceeds"):
+            configuration_file_digest(path)
 
 
 class CheckInputBoundConfigTests(Fixture):
